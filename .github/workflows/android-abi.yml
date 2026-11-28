@@ -76,3 +76,48 @@ jobs:
           name: oot-abi-android-arm64-apk
           path: target/android-apk/OotAbiProbe.apk
           if-no-files-found: error
+
+  android-arm64-abi-emulator:
+    name: Android ARM64 ABI runtime (experimental emulator)
+    needs: android-arm64-abi-link
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      ANDROID_AVD_HOME: ${{ runner.temp }}/oot-arm64-avd
+      ANDROID_EMULATOR_LOG: ${{ runner.temp }}/oot-arm64-emulator.log
+      ANDROID_SYSTEM_IMAGE: system-images;android-28;default;arm64-v8a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: oot-abi-android-arm64-apk
+          path: target/android-apk
+
+      - name: Install stock Android 28 ARM64 system image
+        timeout-minutes: 5
+        run: |
+          test "$(uname -m)" = arm64
+          "$ANDROID_HOME/emulator/emulator" -version
+          cmdline_tools="$ANDROID_HOME/cmdline-tools/16.0/bin"
+          if [[ ! -x "$cmdline_tools/sdkmanager" ]]; then
+            cmdline_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          fi
+          "$cmdline_tools/sdkmanager" "$ANDROID_SYSTEM_IMAGE" </dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$cmdline_tools/avdmanager" create avd \
+            --name oot-arm64 --package "$ANDROID_SYSTEM_IMAGE"
+
+      - name: Boot Android ARM64 and run the NativeActivity probe
+        run: bash tools/probes/android/run_android_arm64_emulator.sh target/android-apk/OotAbiProbe.apk
+
+      - name: Upload emulator diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oot-abi-android-arm64-emulator-log
+          path: ${{ env.ANDROID_EMULATOR_LOG }}
+          if-no-files-found: ignore
