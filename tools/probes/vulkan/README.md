@@ -57,11 +57,11 @@ the hosted CPU run.
 
 To run those existing ARM64 binaries and SPIR-V fixtures on an explicitly
 authorized Android target, first run the link script, then provide the target's
-ADB serial to the host-side runner:
+ADB serial to the host-side runner. Set `ANDROID_SERIAL` to that device's serial:
 
 ```sh
 python3 tools/probes/android/run_android_vulkan.py \
-  --serial <authorized-serial> \
+  --serial "$ANDROID_SERIAL" \
   --compute target/android-arm64-vulkan/vulkan-compute-probe \
   --draw target/android-arm64-vulkan/vulkan-draw-probe \
   --compute-shader target/android-arm64-vulkan/compute.spv \
@@ -72,7 +72,10 @@ python3 tools/probes/android/run_android_vulkan.py \
 The runner addresses only that serial, requires an online ARM64 device, stages
 all five authored files in a unique private temporary directory, runs both
 probes in `--hardware` mode, requires their distinct mapped-readback results,
-and removes its directory on success or failure. The serial is an explicit
+and attempts to remove its confirmed staging directory on success or failure.
+Cleanup has a separate 15-second timeout, including after the device run
+deadline. Successful runs print both probes' Vulkan device and readback output.
+The serial is an explicit
 operator authorization boundary; no device is discovered or selected by the
 workflow. SDK link output, mocked ADB tests, and Lavapipe output are not
 hardware evidence. Use `python3 -m unittest

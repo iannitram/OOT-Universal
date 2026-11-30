@@ -3,7 +3,7 @@
 use crate::{file, windows_path};
 use file::FileError;
 use oot_contracts::Settings;
-use std::{ffi::OsStr, fmt, fs, io, path::Path};
+use std::{ffi::OsStr, fmt};
 use windows_path::SettingsPathError;
 
 /// Failure while resolving or accessing the Windows settings store.
@@ -48,7 +48,9 @@ impl From<FileError> for StoreError {
 /// A missing file is not created or otherwise changed. Invalid content and all
 /// errors other than `NotFound` are returned to the caller.
 pub fn load_current_user() -> Result<Settings, StoreError> {
-    load_path(&windows_path::resolve_current_user()?)
+    Ok(file::load_from_store(
+        &windows_path::resolve_current_user()?
+    )?)
 }
 
 /// Loads settings beneath an explicit Local AppData directory.
@@ -57,12 +59,15 @@ pub fn load_current_user() -> Result<Settings, StoreError> {
 /// process environment.
 pub fn load_from_local_app_data(local_app_data: Option<&OsStr>) -> Result<Settings, StoreError> {
     let path = windows_path::resolve_local_app_data(local_app_data)?;
-    load_path(&path)
+    Ok(file::load_from_store(&path)?)
 }
 
 /// Saves settings beneath the current user's Local AppData directory.
 pub fn save_current_user(settings: &Settings) -> Result<(), StoreError> {
-    save_path(&windows_path::resolve_current_user()?, settings)
+    Ok(file::save_in_store(
+        &windows_path::resolve_current_user()?,
+        settings,
+    )?)
 }
 
 /// Saves settings beneath an explicit Local AppData directory.
@@ -73,53 +78,10 @@ pub fn save_to_local_app_data(
     local_app_data: Option<&OsStr>,
     settings: &Settings,
 ) -> Result<(), StoreError> {
-    save_path(
+    Ok(file::save_in_store(
         &windows_path::resolve_local_app_data(local_app_data)?,
         settings,
-    )
-}
-
-fn save_path(path: &Path, settings: &Settings) -> Result<(), StoreError> {
-    let parent = path.parent().expect("resolved settings path has a parent");
-    fs::create_dir_all(parent).map_err(FileError::Io)?;
-    file::write_atomic(path, settings).map_err(StoreError::File)
-}
-
-fn load_path(path: &Path) -> Result<Settings, StoreError> {
-    match file::read(path) {
-        Ok(settings) => Ok(settings),
-        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            load_missing_path(path)
-        }
-        Err(error) => Err(StoreError::File(error)),
-    }
-}
-
-fn load_missing_path(path: &Path) -> Result<Settings, StoreError> {
-    // Windows can report NotFound when an intermediate component is a file.
-    // Check the first existing ancestor before treating the file as absent.
-    match fs::symlink_metadata(path) {
-        Ok(_) => return file::read(path).map_err(StoreError::File),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(FileError::Io(error).into()),
-    }
-    for parent in path.ancestors().skip(1) {
-        match fs::symlink_metadata(parent) {
-            Ok(_) => {
-                if fs::metadata(parent).map_err(FileError::Io)?.is_dir() {
-                    return Ok(Settings::default());
-                }
-                return Err(FileError::Io(io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    "settings parent is not a directory",
-                ))
-                .into());
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(FileError::Io(error).into()),
-        }
-    }
-    Ok(Settings::default())
+    )?)
 }
 
 #[cfg(test)]
@@ -127,7 +89,7 @@ mod tests {
     use super::*;
     use oot_contracts::{FrameCap, Resolution, Upscaler};
     use std::{
-        fs,
+        fs, io,
         num::NonZeroU32,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},

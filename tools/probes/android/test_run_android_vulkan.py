@@ -1,7 +1,10 @@
+import io
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.probes.android import run_android_vulkan as harness
 
@@ -40,7 +43,9 @@ class FakeAdb:
             return subprocess.CompletedProcess(command, 0, "", "")
         if len(args) >= 2 and args[0] == "shell" and args[1].startswith("/data/local/tmp/oot-vulkan-testtoken/"):
             output = self.compute_result if any(item.endswith("/compute.spv") for item in args) else self.draw_result
-            return subprocess.CompletedProcess(command, 0, output + "\n", "")
+            return subprocess.CompletedProcess(
+                command, 0, "Vulkan device: Mock GPU type=integrated API=1.1.0\n" + output + "\n", "",
+            )
         raise AssertionError(f"unexpected command: {command}")
 
 
@@ -71,7 +76,12 @@ class AndroidVulkanRunnerTests(unittest.TestCase):
 
     def test_stages_both_probes_and_cleans_owned_directory(self):
         device = FakeAdb()
-        self.run_with(device)
+        with redirect_stdout(io.StringIO()) as output:
+            self.run_with(device)
+        self.assertEqual(output.getvalue().count("Vulkan device: Mock GPU type=integrated"), 2)
+        self.assertIn(harness.COMPUTE_RESULT, output.getvalue())
+        self.assertIn(harness.DRAW_RESULT, output.getvalue())
+        self.assertTrue(all(command[:3] == ["adb", "-s", "device-1"] for command in device.commands))
         commands = [" ".join(command) for command in device.commands]
         self.assertEqual(sum(" push " in f" {command} " for command in commands), 5)
         self.assertTrue(any(" rm -rf /data/local/tmp/oot-vulkan-testtoken" in command for command in commands))
@@ -87,6 +97,34 @@ class AndroidVulkanRunnerTests(unittest.TestCase):
         with self.assertRaises(harness.ProbeError):
             self.run_with(device)
         self.assertTrue(any(command[3:5] == ["shell", "rm"] for command in device.commands))
+
+    def test_expired_probe_deadline_still_cleans_confirmed_staging(self):
+        device = FakeAdb()
+        with (
+            patch.object(harness.time, "monotonic", side_effect=[0, 0, 0, 0, 0, 90]),
+            self.assertRaisesRegex(harness.ProbeError, "overall device run timed out"),
+        ):
+            self.run_with(device)
+        self.assertEqual(device.commands[-1][3:], [
+            "shell", "rm", "-rf", "/data/local/tmp/oot-vulkan-testtoken",
+        ])
+
+    def test_reports_both_probe_and_cleanup_failure(self):
+        device = FakeAdb(fail_push=True, fail_cleanup=True)
+        with self.assertRaisesRegex(harness.ProbeError, "push failed.*staging cleanup failed.*rm failed"):
+            self.run_with(device)
+
+    def test_mkdir_timeout_does_not_remove_directory_without_confirmed_ownership(self):
+        device = FakeAdb()
+
+        def time_out_at_mkdir(command, **kwargs):
+            if command[3:5] == ["shell", "mkdir"]:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return device(command, **kwargs)
+
+        with self.assertRaisesRegex(harness.ProbeError, "could not confirm ownership of staging directory"):
+            harness.run_probes(*self.paths, "device-1", runner=time_out_at_mkdir)
+        self.assertEqual(len(device.commands), 3)
 
 
 if __name__ == "__main__":

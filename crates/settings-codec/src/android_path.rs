@@ -70,14 +70,18 @@ pub fn resolve_files_dir(files_dir: &Path) -> Result<PathBuf, SettingsPathError>
     Ok(files_dir.join(APPLICATION_DIRECTORY).join(SETTINGS_FILE))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::{resolve_files_dir, SettingsPathError};
     use std::path::Path;
 
     #[test]
     fn appends_fixed_settings_path() {
-        let root = Path::new("/data/user/0/example.app/files");
+        let root = if cfg!(windows) {
+            Path::new("C:/data/user/0/example.app/files")
+        } else {
+            Path::new("/data/user/0/example.app/files")
+        };
         assert_eq!(
             resolve_files_dir(root).unwrap(),
             root.join("oot-universal/settings.json")
@@ -94,16 +98,22 @@ mod tests {
             resolve_files_dir(Path::new("data/app/files")),
             Err(SettingsPathError::RelativeRoot)
         );
+        let root = if cfg!(windows) { "C:/" } else { "/" };
         assert_eq!(
-            resolve_files_dir(Path::new("/data/../shared")),
+            resolve_files_dir(&Path::new(root).join("data/../shared")),
             Err(SettingsPathError::Traversal)
         );
         assert_eq!(
-            resolve_files_dir(Path::new("/")),
+            resolve_files_dir(Path::new(root)),
             Err(SettingsPathError::FilesystemRoot)
+        );
+        assert_eq!(
+            resolve_files_dir(&Path::new(root).join("files\0")),
+            Err(SettingsPathError::NulByte)
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn preserves_non_utf8_root() {
         use std::os::unix::ffi::OsStrExt;

@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 COMPUTE_RESULT = "compute dispatch wrote and mapped readback verified: 0x13579bdf"
+ADB_COMMAND_TIMEOUT_SECONDS = 15
 DRAW_RESULT = "offscreen triangle draw verified: center pixel red; corner pixel remains background"
 
 
@@ -75,7 +76,7 @@ def run_probes(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
-        return _run(_adb(adb, serial, *args), min(remaining, 15), runner=runner)
+        return _run(_adb(adb, serial, *args), min(remaining, ADB_COMMAND_TIMEOUT_SECONDS), runner=runner)
 
     # The serial is the operator's authorization boundary: never discover or
     # select another device implicitly.
@@ -91,10 +92,13 @@ def run_probes(
         "vertex_shader": f"{remote_dir}/triangle.vert.spv",
         "fragment_shader": f"{remote_dir}/triangle.frag.spv",
     }
-    owned = False
     try:
         call("shell", "mkdir", "-m", "700", remote_dir)
-        owned = True
+    except ProbeError as exc:
+        raise ProbeError(f"could not confirm ownership of staging directory {remote_dir}: {exc}") from exc
+
+    probe_error = None
+    try:
         for key, local in zip(remote_files, inputs):
             call("push", str(local.resolve()), remote_files[key])
         call("shell", "chmod", "700", remote_files["compute"], remote_files["draw"])
@@ -102,12 +106,25 @@ def run_probes(
         _validate_result(compute_output, COMPUTE_RESULT, "compute")
         draw_output = call("shell", remote_files["draw"], "--hardware", remote_files["vertex_shader"], remote_files["fragment_shader"])
         _validate_result(draw_output, DRAW_RESULT, "draw")
+    except ProbeError as exc:
+        probe_error = exc
+        raise
     finally:
-        if owned:
-            try:
-                call("shell", "rm", "-rf", remote_dir)
-            except ProbeError as exc:
-                raise ProbeError(f"probe failed or passed but staging cleanup failed: {exc}") from exc
+        # Cleanup needs its own bounded budget even if the probe run timed out.
+        try:
+            _run(
+                _adb(adb, serial, "shell", "rm", "-rf", remote_dir),
+                ADB_COMMAND_TIMEOUT_SECONDS,
+                runner=runner,
+            )
+        except ProbeError as exc:
+            detail = f"staging cleanup failed for {remote_dir}: {exc}"
+            if probe_error is not None:
+                raise ProbeError(f"{probe_error}; {detail}") from probe_error
+            raise ProbeError(detail) from exc
+
+    print(compute_output.rstrip())
+    print(draw_output.rstrip())
     print("PASS: Android ARM64 Vulkan compute and draw readback verified on the selected device")
 
 

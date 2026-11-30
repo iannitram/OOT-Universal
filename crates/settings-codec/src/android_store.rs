@@ -4,7 +4,7 @@ use crate::{android_path, file};
 use android_path::SettingsPathError;
 use file::FileError;
 use oot_contracts::Settings;
-use std::{fmt, fs, io, path::Path};
+use std::{fmt, path::Path};
 
 /// Failure while resolving or accessing the Android settings store.
 #[derive(Debug)]
@@ -49,48 +49,17 @@ impl From<FileError> for StoreError {
 /// parent directories are also treated as absent; malformed data and other
 /// I/O failures are returned unchanged.
 pub fn load_from_files_dir(files_dir: &Path) -> Result<Settings, StoreError> {
-    load_path(&android_path::resolve_files_dir(files_dir)?)
+    Ok(file::load_from_store(&android_path::resolve_files_dir(
+        files_dir,
+    )?)?)
 }
 
 /// Saves settings beneath the supplied `Context.getFilesDir()` path.
 pub fn save_to_files_dir(files_dir: &Path, settings: &Settings) -> Result<(), StoreError> {
-    let path = android_path::resolve_files_dir(files_dir)?;
-    let parent = path.parent().expect("resolved settings path has a parent");
-    fs::create_dir_all(parent).map_err(FileError::Io)?;
-    file::write_atomic(path, settings).map_err(StoreError::File)
-}
-
-fn load_path(path: &Path) -> Result<Settings, StoreError> {
-    match file::read(path) {
-        Ok(settings) => Ok(settings),
-        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            // A missing intermediate component is absent only when its first
-            // existing ancestor is a directory. Preserve a file-in-the-way
-            // as a typed I/O failure.
-            match fs::symlink_metadata(path) {
-                Ok(_) => return file::read(path).map_err(StoreError::File),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(StoreError::File(FileError::Io(error))),
-            }
-            for parent in path.ancestors().skip(1) {
-                match fs::symlink_metadata(parent) {
-                    Ok(_) => {
-                        if fs::metadata(parent).map_err(FileError::Io)?.is_dir() {
-                            return Ok(Settings::default());
-                        }
-                        return Err(StoreError::File(FileError::Io(io::Error::new(
-                            io::ErrorKind::NotADirectory,
-                            "settings parent is not a directory",
-                        ))));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(StoreError::File(FileError::Io(error))),
-                }
-            }
-            Ok(Settings::default())
-        }
-        Err(error) => Err(StoreError::File(error)),
-    }
+    Ok(file::save_in_store(
+        &android_path::resolve_files_dir(files_dir)?,
+        settings,
+    )?)
 }
 
 #[cfg(test)]
@@ -98,7 +67,7 @@ mod tests {
     use super::*;
     use oot_contracts::{FrameCap, Resolution, Upscaler};
     use std::{
-        fs,
+        fs, io,
         num::NonZeroU32,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
@@ -154,6 +123,7 @@ mod tests {
     fn save_round_trips_and_replaces_atomically() {
         let root = TestDir::new();
         let value = explicit();
+        save_to_files_dir(&root.0, &Settings::default()).unwrap();
         save_to_files_dir(&root.0, &value).unwrap();
         assert_eq!(load_from_files_dir(&root.0).unwrap(), value);
         assert_eq!(
