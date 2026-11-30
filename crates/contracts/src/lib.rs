@@ -4,6 +4,7 @@
 //! do not establish that a game copy is supported or that a target can run it.
 
 mod copy;
+pub mod launcher_focus;
 mod settings;
 mod target;
 
