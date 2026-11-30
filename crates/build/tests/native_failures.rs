@@ -6,8 +6,9 @@ mod concurrent;
 mod windows_tree;
 
 use oot_build_probe::{
-    build_synthetic, build_synthetic_snapshot, verify_generation, BuildConfig, BuildError,
-    VerifyError, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
+    build_synthetic, build_synthetic_snapshot, compute_cache_key, staged_fixture,
+    verify_generation, BuildConfig, BuildError, CacheKeyInputs, CompilerIdentity, TargetTriple,
+    VerifyError, COMPILER_OPTIONS, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -831,4 +832,50 @@ fn native_missing_and_invalid_compiler_outputs_are_actionable() {
             assert_prior_generation(&output_root, &previous);
         }
     }
+}
+
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER to name an absolute native compiler executable"]
+fn native_cache_key_uses_compiler_identity_without_host_paths() {
+    let compiler = native_compiler();
+    let run = |arg: &str| {
+        let output = Command::new(&compiler)
+            .arg(arg)
+            .output()
+            .expect("run compiler query");
+        assert!(output.status.success(), "compiler {arg} failed");
+        String::from_utf8(output.stdout).expect("compiler query output is UTF-8")
+    };
+    let identity = CompilerIdentity::from_version_output(&run("--version"))
+        .expect("compiler version line is a valid identity");
+    let target = TargetTriple::from_dumpmachine_output(&run("-dumpmachine"))
+        .expect("compiler target is a valid triple");
+
+    let path = compiler.to_string_lossy().to_ascii_lowercase();
+    let parent = compiler
+        .parent()
+        .expect("compiler has a parent directory")
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    for recorded in [identity.as_str(), target.as_str()] {
+        let recorded = recorded.to_ascii_lowercase();
+        assert!(!recorded.contains(&path), "recorded field holds the path");
+        assert!(!recorded.contains(&parent), "recorded field holds the path");
+        assert!(!recorded.contains('\\'), "recorded field holds a backslash");
+    }
+
+    let staged = staged_fixture(None);
+    let key = || {
+        compute_cache_key(&CacheKeyInputs {
+            fixture_id: staged.fixture_id,
+            files: &staged.files,
+            target: &target,
+            compiler: &identity,
+            options: COMPILER_OPTIONS,
+            abi_version: 1,
+        })
+        .expect("cache key")
+    };
+    assert_eq!(key(), key());
+    assert_eq!(key().to_string().len(), 64);
 }
