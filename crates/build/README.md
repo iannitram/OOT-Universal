@@ -4,7 +4,7 @@ This crate is an isolated orchestration probe. It compiles only the bundled `fix
 
 `build_synthetic_snapshot(&BuildConfig, &OwnedSyntheticAcceptance, cancelled)` adds a separate synthetic path. It writes the snapshot's already-validated bytes as `fixture/manifest.bin` and `fixture/payload.bin` under the private staging directory, then compiles `fixtures/snapshot.c` with that directory as its current working directory. The C fixture compares every byte against the authored fixture, checks EOF after each expected byte sequence, and emits `synthetic-snapshot-ok` only on success. The two fixture files remain in the published generation for inspection. Its manifest uses fixture ID `oot-build-probe.snapshot-c.v1`; `verify_generation` accepts this ID and the original `oot-build-probe.synthetic-c.v1`. The verifier checks only manifest structure and the executable's size and SHA-256. The compiled snapshot fixture performs the asset readback check before publication.
 
-Cancellation is checked before staging, while the compiler or synthetic executable runs, after each child exits, and before publication. Cancellation stops and reaps the direct child. Descendant processes may continue running and delay staging cleanup. Compiler diagnostics and probe output are captured in temporary staging files to avoid pipe backpressure.
+Cancellation is checked before staging, while the compiler or synthetic executable runs, after each child exits, and before publication. On Windows, each compiler and probe runs inside a Job Object. The build drains the job after direct-child exit or cancellation before it inspects output or removes staging. Other hosts stop and reap the direct child. Compiler diagnostics and probe output are captured in temporary staging files to avoid pipe backpressure.
 
 Run the isolated crate checks from the repository root:
 
@@ -30,7 +30,7 @@ The job also runs native regression tests that require a compiler, including bui
 cargo test --locked -p oot-build-probe --test native_failures --test compressed_snapshot -- --ignored
 ```
 
-The tests check that compiler exit, a staged executable failure, incorrect output, and cancellation during or after compilation, during probe execution, or before publication each preserve the prior generation and remove staging. Native Windows coverage verifies the record and rejects altered or truncated metadata and executable files. Tests also check that simultaneous successful builds publish two separate runnable generations to one output root.
+The tests check that compiler exit, a staged executable failure, incorrect output, and cancellation during or after compilation, during probe execution, or before publication each preserve the prior generation and remove staging. Windows native tests hold staging files open from descendants during compiler exit and during compiler and probe cancellation. The compressed snapshot native test passes the bounded decoded fixture to the normal staging entry point and runs the published executable. Native Windows coverage verifies the record and rejects altered or truncated metadata and executable files. Tests also check that simultaneous successful builds publish two separate runnable generations to one output root.
 
 No production game-build CLI is exposed.
 
