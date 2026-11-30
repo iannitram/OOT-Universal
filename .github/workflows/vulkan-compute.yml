@@ -5,12 +5,16 @@ on:
     paths:
       - 'tools/probes/vulkan/**'
       - 'tools/probes/android/build-android-vulkan.sh'
+      - 'tools/probes/android/run_android_vulkan.py'
+      - 'tools/probes/android/test_run_android_vulkan.py'
       - '.github/workflows/vulkan-compute.yml'
   push:
     branches: [main]
     paths:
       - 'tools/probes/vulkan/**'
       - 'tools/probes/android/build-android-vulkan.sh'
+      - 'tools/probes/android/run_android_vulkan.py'
+      - 'tools/probes/android/test_run_android_vulkan.py'
       - '.github/workflows/vulkan-compute.yml'
   workflow_dispatch:
 
@@ -50,6 +54,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes glslc
+
+      - name: Test the Android Vulkan device runner with mocked ADB
+        run: python3 -B -m unittest tools.probes.android.test_run_android_vulkan
 
       - name: Link synthetic probes with runner NDK
         run: |

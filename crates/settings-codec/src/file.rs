@@ -102,6 +102,48 @@ pub fn write_atomic(destination: impl AsRef<Path>, settings: &Settings) -> Resul
     Ok(())
 }
 
+pub(crate) fn save_in_store(path: &Path, settings: &Settings) -> Result<(), FileError> {
+    let parent = path.parent().expect("resolved settings path has a parent");
+    fs::create_dir_all(parent)?;
+    write_atomic(path, settings)
+}
+
+pub(crate) fn load_from_store(path: &Path) -> Result<Settings, FileError> {
+    match read(path) {
+        Ok(settings) => Ok(settings),
+        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            load_missing_path(path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn load_missing_path(path: &Path) -> Result<Settings, FileError> {
+    // Windows can report NotFound when an intermediate component is a file.
+    // Check the first existing ancestor before treating the file as absent.
+    match fs::symlink_metadata(path) {
+        Ok(_) => return read(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    for parent in path.ancestors().skip(1) {
+        match fs::symlink_metadata(parent) {
+            Ok(_) => {
+                if fs::metadata(parent).map_err(FileError::Io)?.is_dir() {
+                    return Ok(Settings::default());
+                }
+                return Err(FileError::Io(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "settings parent is not a directory",
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(Settings::default())
+}
+
 fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
     if metadata.is_file() {
         return Ok(());

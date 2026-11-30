@@ -2,6 +2,8 @@ use oot_contracts::{FrameCap, Resolution, Settings, SettingsError, Upscaler};
 use serde::{Deserialize, Serialize};
 use std::{fmt, num::NonZeroU32};
 
+pub mod android_path;
+pub mod android_store;
 pub mod file;
 #[cfg(windows)]
 pub mod windows_path;
