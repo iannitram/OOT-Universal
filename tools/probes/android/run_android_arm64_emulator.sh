@@ -15,7 +15,8 @@ fi
 # The hosted macOS VM advertises HVF but cannot initialize it.
 export ANDROID_I_WANT_MY_TCG=yes
 "$emulator" -avd oot-arm64 -port 5554 -accel off \
-  -no-window -no-snapshot -no-boot-anim -gpu swiftshader -verbose -show-kernel >"$log" 2>&1 &
+  -no-window -no-snapshot -no-boot-anim -gpu swiftshader -verbose -show-kernel \
+  -qemu -accel tcg >"$log" 2>&1 &
 emulator_pid=$!
 
 # Called by the EXIT trap.
