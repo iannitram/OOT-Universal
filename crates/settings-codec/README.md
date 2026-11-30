@@ -11,3 +11,12 @@ Schema version 1 has this exact shape; every value is required and unknown field
 ```
 
 `resolution.kind` is `native` (with no other resolution fields) or `explicit` (with positive `width` and `height`). `frame_cap` is the number `30` or `60`; `upscaler` is `off` or `platform_default`. Defaults are explicitly encoded as native resolution, 60 FPS, off and false. Unsupported schema versions and malformed or invalid values are rejected.
+
+On Windows, `windows_path::resolve_current_user` reads `LOCALAPPDATA` and
+returns `LOCALAPPDATA/OOT-Universal/settings.json`. The input-based
+`windows_path::resolve_local_app_data` applies the same validation without
+reading or changing ambient environment state. Both reject missing, empty,
+drive-relative, rooted-without-drive, and device-namespace paths, and preserve
+native Unicode and spaces. Resolution does not create directories or write
+files; callers explicitly pass the returned path to `file::write_atomic` or
+`file::read`. Launcher migration and settings-file migration are not included.
