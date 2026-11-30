@@ -330,7 +330,7 @@ fn native_snapshot_build_checks_bytes_eof_and_preserves_prior_generation_on_fail
             .filter_map(Result::ok)
             .any(|entry| {
                 entry.file_name().to_string_lossy().starts_with("staging-")
-                    && entry.path().join(PROBE_NAME).exists()
+                    && entry.path().join("artifact.manifest").exists()
             })
     });
     assert!(matches!(cancelled, Err(BuildError::Cancelled)));
