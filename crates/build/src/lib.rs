@@ -6,6 +6,176 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod win32 {
+    use super::{Command, RunningChild};
+    use std::io;
+    use std::mem::size_of;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use std::os::windows::process::{ChildExt, CommandExt};
+    use std::ptr::null_mut;
+
+    use std::time::{Duration, Instant};
+
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: u32 = 1;
+
+    #[repr(C)]
+    struct JobBasicLimitInformation {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    struct JobExtendedLimitInformation {
+        basic: JobBasicLimitInformation,
+        io: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+    #[repr(C)]
+    struct JobBasicAccountingInformation {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        period_user_time: i64,
+        period_kernel_time: i64,
+        page_faults: u32,
+        total_processes: u32,
+        active_processes: u32,
+        terminated_processes: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> RawHandle;
+        fn SetInformationJobObject(
+            job: RawHandle,
+            class: u32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
+        fn QueryInformationJobObject(
+            job: RawHandle,
+            class: u32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn ResumeThread(thread: RawHandle) -> u32;
+    }
+
+    pub fn spawn(mut command: Command) -> io::Result<RunningChild> {
+        let handle = unsafe { CreateJobObjectW(null_mut(), null_mut()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let limits = JobExtendedLimitInformation {
+            basic: JobBasicLimitInformation {
+                per_process_user_time: 0,
+                per_job_user_time: 0,
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                minimum_working_set_size: 0,
+                maximum_working_set_size: 0,
+                active_process_limit: 0,
+                affinity: 0,
+                priority_class: 0,
+                scheduling_class: 0,
+            },
+            io: [0; 6],
+            process_memory_limit: 0,
+            job_memory_limit: 0,
+            peak_process_memory_used: 0,
+            peak_job_memory_used: 0,
+        };
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&limits as *const JobExtendedLimitInformation).cast(),
+                size_of::<JobExtendedLimitInformation>() as u32,
+            ) != 0
+        };
+        if !configured {
+            return Err(io::Error::last_os_error());
+        }
+
+        // The primary thread cannot create descendants before assignment.
+        command.creation_flags(CREATE_SUSPENDED);
+        let mut child = command.spawn()?;
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+            let error = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        if unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } == u32::MAX {
+            let error = io::Error::last_os_error();
+            // Closing the assigned job terminates the still-suspended process.
+            drop(job);
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(RunningChild {
+            child,
+            job: Some(job),
+        })
+    }
+
+    pub fn terminate_job(job: OwnedHandle) -> io::Result<()> {
+        if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut info = JobBasicAccountingInformation {
+                total_user_time: 0,
+                total_kernel_time: 0,
+                period_user_time: 0,
+                period_kernel_time: 0,
+                page_faults: 0,
+                total_processes: 0,
+                active_processes: 0,
+                terminated_processes: 0,
+            };
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    (&mut info as *mut JobBasicAccountingInformation).cast(),
+                    size_of::<JobBasicAccountingInformation>() as u32,
+                    null_mut(),
+                )
+            } != 0;
+            if !ok {
+                return Err(io::Error::last_os_error());
+            }
+            if info.active_processes == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Windows process job did not drain",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const FIXTURE: &str = include_str!("../fixtures/synthetic.c");
 const SNAPSHOT_FIXTURE: &str = include_str!("../fixtures/snapshot.c");
@@ -202,8 +372,9 @@ pub struct BuildConfig {
 
 /// Compile and execute the bundled fixture, then atomically publish a new generation.
 ///
-/// Cancellation kills and reaps the direct compiler or synthetic executable
-/// child; it does not manage descendants spawned by either process.
+/// On Windows, cancellation terminates and drains a Job Object containing the
+/// compiler or synthetic executable and every descendant. Other platforms
+/// retain direct-child cancellation behavior.
 pub fn build_synthetic<F>(config: &BuildConfig, mut cancelled: F) -> Result<PathBuf, BuildError>
 where
     F: FnMut() -> bool,
@@ -289,7 +460,8 @@ where
         .write(true)
         .create_new(true)
         .open(&stderr_path)?;
-    let child = Command::new(&config.compiler)
+    let mut command = Command::new(&config.compiler);
+    command
         .current_dir(staging)
         .arg("-std=c11")
         .arg("-Wall")
@@ -301,10 +473,8 @@ where
         .arg(binary_name())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .map_err(BuildError::CompilerLaunch)?;
-    let mut child = RunningChild(child);
+        .stderr(Stdio::from(stderr));
+    let mut child = spawn_contained(command).map_err(BuildError::CompilerLaunch)?;
     let status = wait_cancellable(&mut child, cancelled)?;
     if !status.success() {
         return Err(BuildError::CompilerFailed {
@@ -494,14 +664,13 @@ where
         .write(true)
         .create_new(true)
         .open(&stderr_path)?;
-    let child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .current_dir(staging)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
-        .map_err(BuildError::ProbeLaunch)?;
-    let mut child = RunningChild(child);
+        .stderr(Stdio::from(stderr));
+    let mut child = spawn_contained(command).map_err(BuildError::ProbeLaunch)?;
     let status = wait_cancellable(&mut child, cancelled)?;
     let output = std::process::Output {
         status,
@@ -513,25 +682,59 @@ where
     Ok(output)
 }
 
-struct RunningChild(Child);
+struct RunningChild {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+#[cfg(windows)]
+fn spawn_contained(command: Command) -> io::Result<RunningChild> {
+    win32::spawn(command)
+}
+
+#[cfg(not(windows))]
+fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
+    Ok(RunningChild {
+        child: command.spawn()?,
+    })
+}
 
 impl RunningChild {
-    fn terminate(&mut self) -> io::Result<()> {
-        if let Err(error) = self.0.kill() {
-            // On Windows an exit racing with kill can return an error.
-            return match self.0.try_wait()? {
-                Some(_) => Ok(()),
-                None => Err(error),
-            };
+    #[cfg(windows)]
+    fn drain_job(&mut self) -> io::Result<()> {
+        if let Some(job) = self.job.take() {
+            win32::terminate_job(job)?;
         }
-        self.0.wait()?;
         Ok(())
+    }
+
+    fn terminate(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.drain_job()?;
+            self.child.wait()?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            if let Err(error) = self.child.kill() {
+                return match self.child.try_wait()? {
+                    Some(_) => Ok(()),
+                    None => Err(error),
+                };
+            }
+            self.child.wait()?;
+            Ok(())
+        }
     }
 }
 
 impl Drop for RunningChild {
     fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+        #[cfg(windows)]
+        let _ = self.drain_job();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.terminate();
         }
     }
@@ -542,7 +745,11 @@ fn wait_cancellable<F: FnMut() -> bool>(
     cancelled: &mut F,
 ) -> Result<std::process::ExitStatus, BuildError> {
     loop {
-        if let Some(status) = child.0.try_wait()? {
+        if let Some(status) = child.child.try_wait()? {
+            // The direct process may have exited while descendants still own
+            // staged files or inherited diagnostic handles.
+            #[cfg(windows)]
+            child.drain_job()?;
             check_cancelled(cancelled)?;
             return Ok(status);
         }

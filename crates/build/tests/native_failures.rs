@@ -1,6 +1,10 @@
 #[path = "native_failures/concurrent.rs"]
 mod concurrent;
 
+#[cfg(windows)]
+#[path = "native_failures/windows_tree.rs"]
+mod windows_tree;
+
 use oot_build_probe::{
     build_synthetic, build_synthetic_snapshot, verify_generation, BuildConfig, BuildError,
     VerifyError, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
