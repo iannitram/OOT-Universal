@@ -24,3 +24,12 @@ These checks demonstrate software Vulkan compute and offscreen drawing with
 mapped readback on hosted Linux only. They do not establish Adreno support,
 renderer integration or presentation coverage, validation-layer cleanliness,
 or device performance.
+
+The Android ARM64 workflow separately cross-links the same compute and draw C
+probes with the Android NDK at API 24 and compiles these authored shader
+fixtures. It verifies the ELF architecture, Android interpreter, and
+`libvulkan.so` dependency. Run it locally on Linux x86-64 with an installed
+NDK and `glslc` using `ANDROID_NDK_HOME=/path/to/ndk bash
+tools/probes/android/build-android-vulkan.sh`. This checks SDK link
+availability only: it does not run either probe or establish Vulkan runtime,
+Adreno graphics, presentation, or performance support.
