@@ -256,13 +256,7 @@ where
     }
     check_cancelled(cancelled)?;
 
-    let capture_id = next_id();
-    let stdout_path = staging.join(format!("compiler-stdout-{capture_id}"));
-    let stderr_path = staging.join(format!("compiler-stderr-{capture_id}"));
-    let stdout = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&stdout_path)?;
+    let stderr_path = staging.join(format!("compiler-stderr-{}", next_id()));
     let stderr = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -279,21 +273,20 @@ where
             .arg("-o")
             .arg(binary_name())
             .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
+            .stdout(Stdio::null())
             .stderr(Stdio::from(stderr))
             .spawn()?,
     );
     let status = wait_cancellable(&mut child, cancelled)?;
-    let compile_stderr = fs::read(&stderr_path)?;
-    fs::remove_file(stdout_path)?;
-    fs::remove_file(stderr_path)?;
     if !status.success() {
         return Err(BuildError::CompilerFailed {
             status: status.code(),
-            stderr: String::from_utf8_lossy(&compile_stderr).into_owned(),
+            stderr: String::from_utf8_lossy(&fs::read(&stderr_path)?).into_owned(),
         });
     }
+    fs::remove_file(stderr_path)?;
 
+    check_cancelled(cancelled)?;
     require_regular_file(&fs::symlink_metadata(&executable)?)?;
     let run = run_probe(&executable, staging, cancelled)?;
     if !run.status.success() {

@@ -242,7 +242,15 @@ fn native_success_compiler_failure_and_post_compile_cancellation() {
                 let is_staging = path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with("staging-"));
-                if is_staging {
+                if is_staging
+                    && !fs::read_dir(&path).unwrap().any(|entry| {
+                        entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("compiler-stderr-")
+                    })
+                {
                     let executable = path.join(PROBE_NAME);
                     executable.exists().then_some(executable)
                 } else {
@@ -656,7 +664,7 @@ int main(void) {
     assert!(matches!(cancelled, Err(BuildError::Cancelled)));
 
     let handle = compiler_handle.unwrap();
-    let wait = unsafe { WaitForSingleObject(handle, 5_000) };
+    let wait = unsafe { WaitForSingleObject(handle, 0) };
     unsafe { CloseHandle(handle) };
     assert_eq!(wait, WAIT_OBJECT_0, "compiler process should be reaped");
     assert_prior_generation(&output_root, &previous);

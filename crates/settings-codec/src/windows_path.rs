@@ -3,7 +3,13 @@
 //! Resolution does not create directories or access the filesystem. Callers
 //! choose when to pass the returned path to the explicit file codec.
 
-use std::{env, ffi::OsStr, fmt, path::PathBuf};
+use std::{
+    env,
+    ffi::OsStr,
+    fmt,
+    os::windows::ffi::OsStrExt,
+    path::{Component, PathBuf, Prefix},
+};
 
 const APPLICATION_DIRECTORY: &str = "OOT-Universal";
 const SETTINGS_FILE: &str = "settings.json";
@@ -50,17 +56,21 @@ pub fn resolve_local_app_data(
     if value.is_empty() {
         return Err(SettingsPathError::EmptyLocalAppData);
     }
+    if value.encode_wide().any(|unit| unit == 0) {
+        return Err(SettingsPathError::InvalidLocalAppData);
+    }
 
     let base = PathBuf::from(value);
     let mut components = base.components();
-    let prefix = components.next();
-    let root = components.next();
-    let accepted_prefix = matches!(
-        prefix,
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::UNC(_, _))
-    );
-    if !accepted_prefix || !matches!(root, Some(std::path::Component::RootDir)) {
+    let accepted_prefix = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => true,
+            Prefix::UNC(server, share) => !server.is_empty() && !share.is_empty(),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !accepted_prefix || !matches!(components.next(), Some(Component::RootDir)) {
         return Err(SettingsPathError::InvalidLocalAppData);
     }
 

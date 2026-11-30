@@ -31,14 +31,28 @@ try {
             (Join-Path $probe 'runtime_bridge.c') `
             (Join-Path $work 'target/release/oot_abi_probe.lib') `
             -o $exe -lws2_32 -luserenv -lbcrypt -ladvapi32 -lntdll -lsynchronization
-        & $exe $unicodeDll
-        if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
         $nativeErrorPreference = $PSNativeCommandUseErrorActionPreference
         $PSNativeCommandUseErrorActionPreference = $false
         try {
-            & $exe $missingExportDll
-            if ($LASTEXITCODE -eq 0) { throw 'Loader unexpectedly accepted a DLL missing oot_shared_run' }
+            $missingExport = & $exe $missingExportDll 2>&1
+            if ($LASTEXITCODE -eq 0 -or "$missingExport" -notmatch 'required export oot_shared_run missing') {
+                throw "Expected the missing oot_shared_run diagnostic, got: $missingExport"
+            }
+            Write-Host "PASS: $missingExport"
+            Push-Location $work
+            try {
+                $relativeDll = [IO.Path]::GetPathRoot($dll).TrimEnd('\') + [IO.Path]::GetFileName($dll)
+                foreach ($invalidPath in @($relativeDll, '\\server', '\\server\share', '\\?\C:\bridge.dll')) {
+                    $rejected = & $exe $invalidPath 2>&1
+                    if ($LASTEXITCODE -eq 0 -or "$rejected" -notmatch 'ABSOLUTE_DLL_PATH') {
+                        throw "Expected invalid-path rejection, got: $rejected"
+                    }
+                }
+                Write-Host 'PASS: rejected drive-relative, incomplete UNC and device DLL paths'
+            } finally { Pop-Location }
         } finally { $PSNativeCommandUseErrorActionPreference = $nativeErrorPreference }
+        & $exe $unicodeDll
+        if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
     } finally { Pop-Location }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

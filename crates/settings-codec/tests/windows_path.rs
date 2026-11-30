@@ -46,11 +46,15 @@ fn rejects_missing_empty_relative_rooted_and_device_paths() {
         Err(windows_path::SettingsPathError::EmptyLocalAppData)
     );
     for value in [
+        r"relative\Local",
         r"C:Users\Example\AppData\Local",
         r"\Users\Example\AppData\Local",
+        r"\\server",
+        r"\\server\",
         r"\\?\C:\Users\Example\AppData\Local",
         r"\\.\C:\Users\Example\AppData\Local",
         r"\\?\UNC\server\share\Local",
+        "C:\\Local\0Truncated",
     ] {
         assert_eq!(
             windows_path::resolve_local_app_data(Some(OsStr::new(value))),
