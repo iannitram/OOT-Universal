@@ -28,3 +28,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
       - name: Compile, load, call Rust ABI, check symbols, and unload
         run: bash tools/probes/shared-library/run-linux.sh
+
+  windows-load:
+    name: Windows x86-64 DLL bridge
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Compile, load, call Rust ABI, and unload
+        shell: pwsh
+        run: ./tools/probes/shared-library/run-windows.ps1

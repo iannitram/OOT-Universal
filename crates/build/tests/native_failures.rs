@@ -242,7 +242,15 @@ fn native_success_compiler_failure_and_post_compile_cancellation() {
                 let is_staging = path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with("staging-"));
-                if is_staging {
+                if is_staging
+                    && !fs::read_dir(&path).unwrap().any(|entry| {
+                        entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("compiler-stderr-")
+                    })
+                {
                     let executable = path.join(PROBE_NAME);
                     executable.exists().then_some(executable)
                 } else {
@@ -322,7 +330,7 @@ fn native_snapshot_build_checks_bytes_eof_and_preserves_prior_generation_on_fail
             .filter_map(Result::ok)
             .any(|entry| {
                 entry.file_name().to_string_lossy().starts_with("staging-")
-                    && entry.path().join(PROBE_NAME).exists()
+                    && entry.path().join("artifact.manifest").exists()
             })
     });
     assert!(matches!(cancelled, Err(BuildError::Cancelled)));
@@ -570,5 +578,94 @@ int main(void) {
     assert!(observed_start, "probe did not start");
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert!(matches!(cancelled, Err(BuildError::Cancelled)));
+    assert_prior_generation(&output_root, &previous);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER to name an absolute native compiler executable"]
+fn native_compiler_cancellation_reaps_child_and_preserves_prior_generation() {
+    use std::os::raw::c_void;
+    use std::time::Duration;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let compiler = native_compiler();
+    let temp = TempDir::new();
+    let output_root = temp.0.join("output");
+    let config = BuildConfig {
+        compiler: compiler.clone(),
+        output_root: output_root.clone(),
+    };
+    let previous = build_synthetic(&config, || false).expect("establish prior generation");
+    let source = temp.0.join("blocking_compiler.c");
+    let standin = temp.0.join("blocking_compiler.exe");
+    fs::write(
+        &source,
+        r#"
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <windows.h>
+int main(void) {
+    FILE *pid = fopen("compiler.pid", "w");
+    if (!pid) return 31;
+    fprintf(pid, "%lu", (unsigned long)GetCurrentProcessId());
+    if (fclose(pid)) return 32;
+    FILE *marker = fopen("compiler-running", "w");
+    if (!marker || fclose(marker)) return 33;
+    Sleep(30000);
+    return 34;
+}
+"#,
+    )
+    .expect("write blocking compiler source");
+    compile_native_fixture(&compiler, &source, &standin);
+
+    let mut compiler_handle = None;
+    let started = std::time::Instant::now();
+    let cancelled = build_synthetic(
+        &BuildConfig {
+            compiler: standin,
+            output_root: output_root.clone(),
+        },
+        || {
+            fs::read_dir(&output_root).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                let running = path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("staging-"))
+                    && path.join("compiler-running").exists();
+                if running {
+                    let pid = fs::read_to_string(path.join("compiler.pid"))
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap();
+                    if compiler_handle.is_none() {
+                        compiler_handle = Some(unsafe { OpenProcess(SYNCHRONIZE, 0, pid) });
+                    }
+                }
+                running
+            })
+        },
+    );
+    assert!(
+        compiler_handle.is_some_and(|handle| !handle.is_null()),
+        "compiler did not reach its handshake"
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(matches!(cancelled, Err(BuildError::Cancelled)));
+
+    let handle = compiler_handle.unwrap();
+    let wait = unsafe { WaitForSingleObject(handle, 0) };
+    unsafe { CloseHandle(handle) };
+    assert_eq!(wait, WAIT_OBJECT_0, "compiler process should be reaped");
     assert_prior_generation(&output_root, &previous);
 }

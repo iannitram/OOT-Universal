@@ -174,8 +174,8 @@ pub struct BuildConfig {
 
 /// Compile and execute the bundled fixture, then atomically publish a new generation.
 ///
-/// A running compiler is not interrupted. Cancellation kills and reaps the direct
-/// synthetic executable child; it does not manage any descendants.
+/// Cancellation kills and reaps the direct compiler or synthetic executable
+/// child; it does not manage descendants spawned by either process.
 pub fn build_synthetic<F>(config: &BuildConfig, mut cancelled: F) -> Result<PathBuf, BuildError>
 where
     F: FnMut() -> bool,
@@ -256,25 +256,37 @@ where
     }
     check_cancelled(cancelled)?;
 
-    let compile = Command::new(&config.compiler)
-        .current_dir(staging)
-        .arg("-std=c11")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-Werror")
-        .arg("-O2")
-        .arg(source)
-        .arg("-o")
-        .arg(binary_name())
-        .output()?;
-    check_cancelled(cancelled)?;
-    if !compile.status.success() {
+    let stderr_path = staging.join(format!("compiler-stderr-{}", next_id()));
+    let stderr = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stderr_path)?;
+    let mut child = RunningChild(
+        Command::new(&config.compiler)
+            .current_dir(staging)
+            .arg("-std=c11")
+            .arg("-Wall")
+            .arg("-Wextra")
+            .arg("-Werror")
+            .arg("-O2")
+            .arg(source)
+            .arg("-o")
+            .arg(binary_name())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr))
+            .spawn()?,
+    );
+    let status = wait_cancellable(&mut child, cancelled)?;
+    if !status.success() {
         return Err(BuildError::CompilerFailed {
-            status: compile.status.code(),
-            stderr: String::from_utf8_lossy(&compile.stderr).into_owned(),
+            status: status.code(),
+            stderr: String::from_utf8_lossy(&fs::read(&stderr_path)?).into_owned(),
         });
     }
+    fs::remove_file(stderr_path)?;
 
+    check_cancelled(cancelled)?;
     require_regular_file(&fs::symlink_metadata(&executable)?)?;
     let run = run_probe(&executable, staging, cancelled)?;
     if !run.status.success() {
@@ -447,7 +459,7 @@ where
         .write(true)
         .create_new(true)
         .open(&stderr_path)?;
-    let mut child = RunningProbe(
+    let mut child = RunningChild(
         Command::new(executable)
             .current_dir(staging)
             .stdin(Stdio::null())
@@ -455,17 +467,7 @@ where
             .stderr(Stdio::from(stderr))
             .spawn()?,
     );
-    let status = loop {
-        if let Some(status) = child.0.try_wait()? {
-            break status;
-        }
-        if cancelled() {
-            child.terminate()?;
-            return Err(BuildError::Cancelled);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    check_cancelled(cancelled)?;
+    let status = wait_cancellable(&mut child, cancelled)?;
     let output = std::process::Output {
         status,
         stdout: fs::read(&stdout_path)?,
@@ -476,9 +478,9 @@ where
     Ok(output)
 }
 
-struct RunningProbe(Child);
+struct RunningChild(Child);
 
-impl RunningProbe {
+impl RunningChild {
     fn terminate(&mut self) -> io::Result<()> {
         if let Err(error) = self.0.kill() {
             // On Windows an exit racing with kill can return an error.
@@ -492,11 +494,28 @@ impl RunningProbe {
     }
 }
 
-impl Drop for RunningProbe {
+impl Drop for RunningChild {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
             let _ = self.terminate();
         }
+    }
+}
+
+fn wait_cancellable<F: FnMut() -> bool>(
+    child: &mut RunningChild,
+    cancelled: &mut F,
+) -> Result<std::process::ExitStatus, BuildError> {
+    loop {
+        if let Some(status) = child.0.try_wait()? {
+            check_cancelled(cancelled)?;
+            return Ok(status);
+        }
+        if cancelled() {
+            child.terminate()?;
+            return Err(BuildError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
