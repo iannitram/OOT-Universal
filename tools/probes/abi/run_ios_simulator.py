@@ -123,10 +123,10 @@ def main() -> None:
             raise RuntimeError(f"driver result file did not match the exact success marker: {contents!r}")
         raise RuntimeError(f"timed out waiting 120s for {RESULT_NAME} from the launched app")
     finally:
-        # The UUID was created by this run; delete only that simulator.
+        # Deleting the owned simulator can wait for CoreSimulator to shut it down.
         active_error = sys.exc_info()[0] is not None
         try:
-            run(["delete", owned_udid], timeout=30)
+            run(["delete", owned_udid], timeout=120)
             print(f"Removed owned simulator {owned_udid}", flush=True)
         except Exception as cleanup_error:
             if not active_error:
