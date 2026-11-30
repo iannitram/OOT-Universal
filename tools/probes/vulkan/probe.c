@@ -1,8 +1,10 @@
 #include <vulkan/vulkan.h>
+#include "device_select.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define EXPECTED_VALUE UINT32_C(0x13579bdf)
 
@@ -57,14 +59,16 @@ static unsigned char *read_file(const char *path, size_t *size_out) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <shader.spv>\n", argv[0]);
+    int hardware = argc == 3 && strcmp(argv[1], "--hardware") == 0;
+    if ((argc != 2 && !hardware) || (argc == 3 && !hardware)) {
+        fprintf(stderr, "usage: %s [--hardware] <shader.spv>\n", argv[0]);
         return EXIT_FAILURE;
     }
+    const char *shader_path = argv[hardware ? 2 : 1];
 
     int exit_code = EXIT_FAILURE;
     size_t shader_size = 0;
-    unsigned char *shader_bytes = read_file(argv[1], &shader_size);
+    unsigned char *shader_bytes = read_file(shader_path, &shader_size);
     if (shader_bytes == NULL) {
         return EXIT_FAILURE;
     }
@@ -96,59 +100,13 @@ int main(int argc, char **argv) {
     };
     VK_CHECK(vkCreateInstance(&instance_info, NULL, &instance));
 
-    uint32_t physical_count = 0;
-    VK_CHECK(vkEnumeratePhysicalDevices(instance, &physical_count, NULL));
-    if (physical_count == 0) {
-        fprintf(stderr, "no Vulkan physical devices found\n");
-        goto cleanup;
-    }
-    VkPhysicalDevice *physical_devices = calloc(physical_count, sizeof(*physical_devices));
-    if (physical_devices == NULL) {
-        fprintf(stderr, "could not allocate physical-device list\n");
-        goto cleanup;
-    }
-    VkResult enumerate_result = vkEnumeratePhysicalDevices(instance, &physical_count, physical_devices);
-    if (!report_vk("vkEnumeratePhysicalDevices", enumerate_result)) {
-        free(physical_devices);
-        goto cleanup;
-    }
-
-    uint32_t queue_family = UINT32_MAX;
-    VkPhysicalDeviceProperties selected_properties = {0};
-    for (uint32_t i = 0; i < physical_count && physical_device == VK_NULL_HANDLE; ++i) {
-        VkPhysicalDeviceProperties properties;
-        vkGetPhysicalDeviceProperties(physical_devices[i], &properties);
-        if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) {
-            continue;
-        }
-        uint32_t family_count = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(physical_devices[i], &family_count, NULL);
-        VkQueueFamilyProperties *families = calloc(family_count, sizeof(*families));
-        if (families == NULL) {
-            fprintf(stderr, "could not allocate queue-family list\n");
-            free(physical_devices);
-            goto cleanup;
-        }
-        vkGetPhysicalDeviceQueueFamilyProperties(physical_devices[i], &family_count, families);
-        for (uint32_t j = 0; j < family_count; ++j) {
-            if ((families[j].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0 && families[j].queueCount > 0) {
-                physical_device = physical_devices[i];
-                queue_family = j;
-                selected_properties = properties;
-                break;
-            }
-        }
-        free(families);
-    }
-    free(physical_devices);
-    if (physical_device == VK_NULL_HANDLE) {
-        fprintf(stderr, "no CPU Vulkan device with a compute queue found\n");
-        goto cleanup;
-    }
-    printf("Vulkan CPU device: %s (vendor 0x%04x, device 0x%04x)\n",
-           selected_properties.deviceName,
-           selected_properties.vendorID,
-           selected_properties.deviceID);
+    OotSelectedDevice selected = {0};
+    if (!oot_select_device(instance, hardware, VK_QUEUE_COMPUTE_BIT,
+                           VK_FORMAT_UNDEFINED, 0, 0,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           &selected)) goto cleanup;
+    physical_device = selected.device;
+    uint32_t queue_family = selected.queue_family;
 
     float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = {
