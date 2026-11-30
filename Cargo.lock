@@ -105,6 +105,10 @@ name = "oot-platform-support"
 version = "0.1.0"
 
 [[package]]
+name = "oot-saves"
+version = "0.1.0"
+
+[[package]]
 name = "oot-settings-codec"
 version = "0.1.0"
 dependencies = [
