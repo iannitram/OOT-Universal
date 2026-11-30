@@ -845,3 +845,185 @@ fn backup_directories_are_private_on_unix() {
         assert_eq!(rx.recv().unwrap(), 0o700);
     }
 }
+
+#[test]
+fn colliding_generation_directory_is_not_deleted_on_failure() {
+    struct Collide;
+    impl BackupIo for Collide {
+        fn before_publish(&mut self, generation_path: &Path) -> io::Result<()> {
+            fs::create_dir(generation_path)?;
+            fs::write(generation_path.join("foreign"), b"not ours")
+        }
+    }
+    let (_temp, save, root, first, _before) = tree_with_prior();
+    let result = back_up_with(&save, &root, &limits(), &mut Collide);
+    assert!(matches!(result, Err(BackupError::Io(_))), "{result:?}");
+    let foreign: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("foreign").exists())
+        .collect();
+    assert_eq!(foreign.len(), 1, "the foreign directory must survive");
+    assert_eq!(fs::read(foreign[0].join("foreign")).unwrap(), b"not ours");
+    assert_eq!(read_receipt(&root, &limits()).unwrap(), first);
+    assert!(root.join(&first.generation).is_dir());
+    assert_no_staging(&root);
+}
+
+#[test]
+fn failure_between_generation_rename_and_receipt_keeps_prior_and_removes_new_generation() {
+    struct FailReceipt;
+    impl BackupIo for FailReceipt {
+        fn before_receipt(&mut self, generation_path: &Path) -> io::Result<()> {
+            assert!(generation_path.is_dir());
+            Err(io::Error::other("injected"))
+        }
+    }
+    let (_temp, save, root, first, before) = tree_with_prior();
+    assert!(back_up_with(&save, &root, &limits(), &mut FailReceipt).is_err());
+    assert_prior_intact(&root, &first, &before);
+}
+
+#[test]
+fn orphan_generation_from_a_dead_process_is_not_current_and_is_left_alone() {
+    let (temp, save, root, first, _before) = tree_with_prior();
+    // A process that died after renaming a generation but before the receipt.
+    let orphan = root.join("generation-dead-0-0");
+    fs::create_dir(&orphan).unwrap();
+    fs::write(orphan.join("stale"), b"stale").unwrap();
+    assert_eq!(read_receipt(&root, &limits()).unwrap(), first);
+    let dest = temp.sub("restored-orphan");
+    restore(&root, &dest, &limits()).unwrap();
+    assert!(!dest.join("stale").exists());
+    fs::remove_dir_all(&dest).unwrap();
+    fs::create_dir(&dest).unwrap();
+
+    let second = back_up(&save, &root, &limits()).unwrap();
+    assert_ne!(second.generation, "generation-dead-0-0");
+    assert!(
+        orphan.join("stale").exists(),
+        "orphan is not ours to delete"
+    );
+    assert!(!root.join(&first.generation).exists());
+    restore(&root, &dest, &limits()).unwrap();
+    assert_eq!(
+        fs::read(dest.join("header.txt")).unwrap(),
+        b"changed after the first backup"
+    );
+}
+
+#[test]
+fn huge_limits_do_not_overflow_or_preallocate() {
+    let (temp, save, root) = setup();
+    let huge = BackupLimits {
+        max_entries: usize::MAX,
+        max_file_bytes: u64::MAX,
+        max_total_bytes: u64::MAX,
+        ..limits()
+    };
+    let receipt = back_up(&save, &root, &huge).unwrap();
+    let dest = temp.sub("restored");
+    assert_eq!(restore(&root, &dest, &huge).unwrap(), receipt);
+    let hostile = b"oot-saves-receipt v1\ngeneration generation-a\nentries 999999999\n";
+    assert!(matches!(
+        Receipt::parse(hostile, &huge),
+        Err(BackupError::Receipt("fewer entries than declared"))
+    ));
+}
+
+#[test]
+fn oversized_directory_is_rejected_without_collecting_every_name() {
+    let (_temp, save, root) = setup();
+    for i in 0..40 {
+        fs::write(save.join(format!("extra-{i}.bin")), b"x").unwrap();
+    }
+    let tight = BackupLimits {
+        max_entries: 10,
+        ..limits()
+    };
+    assert!(matches!(
+        back_up(&save, &root, &tight),
+        Err(BackupError::LimitExceeded {
+            what: "entry count",
+            ..
+        })
+    ));
+    assert_no_staging(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_root_that_is_a_symlink_is_refused() {
+    let (temp, save, root) = setup();
+    let link = temp.0.join("root-link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    assert!(matches!(
+        back_up(&save, &link, &limits()),
+        Err(BackupError::Unsupported { .. })
+    ));
+    back_up(&save, &root, &limits()).unwrap();
+    let dest = temp.sub("restored");
+    assert!(matches!(
+        restore(&link, &dest, &limits()),
+        Err(BackupError::Unsupported { .. })
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn backup_root_that_is_a_junction_is_refused() {
+    let (temp, save, root) = setup();
+    let junction = temp.0.join("root-junction");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "mklink /J failed: {status:?}");
+    let result = back_up(&save, &junction, &limits());
+    let restored = restore(&junction, &temp.sub("restored"), &limits());
+    fs::remove_dir(&junction).unwrap();
+    assert!(
+        matches!(result, Err(BackupError::Unsupported { .. })),
+        "{result:?}"
+    );
+    assert!(matches!(restored, Err(BackupError::Unsupported { .. })));
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+#[test]
+fn open_regular_refuses_directories() {
+    let (_temp, save, _root) = setup();
+    assert!(matches!(
+        open_regular(&save.join("slot1"), "slot1"),
+        Err(BackupError::Unsupported { .. })
+    ));
+    assert!(open_regular(&save.join("header.txt"), "header.txt").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_regular_refuses_a_symlink_and_a_swapped_file() {
+    let (temp, save, _root) = setup();
+    let outside = temp.sub("outside");
+    fs::write(outside.join("secret.txt"), b"x").unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), save.join("l")).unwrap();
+    assert!(matches!(
+        open_regular(&save.join("l"), "l"),
+        Err(BackupError::Unsupported { .. })
+    ));
+    // Identity of the checked path must match the opened handle.
+    let before = fs::symlink_metadata(save.join("header.txt")).unwrap();
+    let other = fs::File::open(outside.join("secret.txt"))
+        .unwrap()
+        .metadata()
+        .unwrap();
+    assert!(!same_file_identity(&before, &other));
+}
+
+#[test]
+fn console_device_names_are_rejected() {
+    assert!(validate_name("CONIN$", 255).is_err());
+    assert!(validate_name("conout$.txt", 255).is_err());
+}

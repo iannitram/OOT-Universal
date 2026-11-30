@@ -176,6 +176,14 @@ pub(crate) trait BackupIo {
     fn before_verify(&mut self, _staging: &Path) -> io::Result<()> {
         Ok(())
     }
+    /// Runs just before staging is renamed to `generation_path`.
+    fn before_publish(&mut self, _generation_path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    /// Runs after the generation rename and before the receipt is written.
+    fn before_receipt(&mut self, _generation_path: &Path) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct RealIo;
@@ -198,7 +206,7 @@ pub fn restore(
 ) -> Result<Receipt, BackupError> {
     require_absolute(backup_root)?;
     require_absolute(dest_empty_dir)?;
-    require_existing_dir(backup_root)?;
+    require_real_dir(backup_root)?;
     require_real_dir(dest_empty_dir)?;
     require_not_nested(backup_root, dest_empty_dir)?;
     if fs::read_dir(dest_empty_dir)?.next().is_some() {
@@ -228,16 +236,18 @@ pub fn restore(
 /// Reads and strictly parses `backup_root/receipt`.
 pub fn read_receipt(backup_root: &Path, limits: &BackupLimits) -> Result<Receipt, BackupError> {
     let path = backup_root.join(RECEIPT_FILE);
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() && !is_link_like(&metadata) => {}
-        Ok(_) => return Err(BackupError::Receipt("receipt is not a regular file")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(BackupError::NoBackup),
-        Err(error) => return Err(error.into()),
-    }
+    let file = match open_regular(&path, RECEIPT_FILE) {
+        Ok(file) => file,
+        Err(BackupError::Unsupported { .. }) => {
+            return Err(BackupError::Receipt("receipt is not a regular file"))
+        }
+        Err(BackupError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(BackupError::NoBackup)
+        }
+        Err(error) => return Err(error),
+    };
     let mut bytes = Vec::new();
-    fs::File::open(&path)?
-        .take(MAX_RECEIPT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(MAX_RECEIPT_BYTES + 1).read_to_end(&mut bytes)?;
     Receipt::parse(&bytes, limits)
 }
 
@@ -298,7 +308,7 @@ impl Receipt {
             return Err(bad("entry count exceeds the limit"));
         }
 
-        let mut entries: Vec<ReceiptEntry> = Vec::with_capacity(count);
+        let mut entries: Vec<ReceiptEntry> = Vec::with_capacity(count.min(bytes.len() / 6));
         let mut dirs: HashSet<String> = HashSet::new();
         let mut folded: HashSet<String> = HashSet::new();
         let mut total = 0u64;
@@ -373,7 +383,7 @@ fn back_up_with(
     require_absolute(save_dir)?;
     require_absolute(backup_root)?;
     require_real_dir(save_dir)?;
-    require_existing_dir(backup_root)?;
+    require_real_dir(backup_root)?;
     require_not_nested(save_dir, backup_root)?;
     let plan = scan(save_dir, limits)?;
     let prior = read_receipt(backup_root, limits).ok();
@@ -381,6 +391,7 @@ fn back_up_with(
     let (staging, id) = create_staging(backup_root)?;
     let generation = format!("generation-{id}");
     let generation_path = backup_root.join(&generation);
+    let mut published = false;
     let result = stage_verify_publish(
         save_dir,
         backup_root,
@@ -391,6 +402,7 @@ fn back_up_with(
         &plan,
         limits,
         io,
+        &mut published,
     );
     match result {
         Ok(receipt) => {
@@ -404,7 +416,10 @@ fn back_up_with(
         }
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
-            let _ = fs::remove_dir_all(&generation_path);
+            // Only a generation this call renamed into place is ours to remove.
+            if published {
+                let _ = fs::remove_dir_all(&generation_path);
+            }
             Err(error)
         }
     }
@@ -421,6 +436,7 @@ fn stage_verify_publish(
     plan: &[Scanned],
     limits: &BackupLimits,
     io: &mut dyn BackupIo,
+    published: &mut bool,
 ) -> Result<Receipt, BackupError> {
     let mut entries = Vec::with_capacity(plan.len());
     let mut total = 0u64;
@@ -454,10 +470,13 @@ fn stage_verify_publish(
         other => other,
     })?;
 
+    io.before_publish(generation_path)?;
     if fs::symlink_metadata(generation_path).is_ok() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "generation exists").into());
     }
     fs::rename(staging, generation_path)?;
+    *published = true;
+    io.before_receipt(generation_path)?;
     write_receipt(backup_root, id, &receipt)?;
     Ok(receipt)
 }
@@ -560,17 +579,6 @@ fn require_absolute(path: &Path) -> Result<(), BackupError> {
     }
 }
 
-fn require_existing_dir(path: &Path) -> Result<(), BackupError> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) => Err(BackupError::NotADirectory(path.to_owned())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Err(BackupError::NotADirectory(path.to_owned()))
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 /// The directory itself must be a directory, not a symlink, junction or other reparse point.
 fn require_real_dir(path: &Path) -> Result<(), BackupError> {
     match fs::symlink_metadata(path) {
@@ -657,6 +665,8 @@ pub(crate) fn validate_name(name: &str, max_bytes: usize) -> Result<(), &'static
         .any(|reserved| stem.eq_ignore_ascii_case(reserved))
         || reserved_numbered("COM")
         || reserved_numbered("LPT")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
     {
         return Err("name is a Windows reserved device name");
     }
@@ -716,6 +726,13 @@ fn scan_dir(
 ) -> Result<(), BackupError> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
+        // Never hold more names than the remaining entry budget allows.
+        if names.len() >= limits.max_entries.saturating_sub(out.len()) {
+            return Err(BackupError::LimitExceeded {
+                what: "entry count",
+                path: prefix.to_owned(),
+            });
+        }
         let os_name = entry?.file_name();
         match os_name.into_string() {
             Ok(name) => names.push(name),
@@ -806,11 +823,33 @@ fn open_regular(path: &Path, rel: &str) -> Result<fs::File, BackupError> {
     if is_link_like(&before) || !before.is_file() {
         return Err(unsupported());
     }
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link swapped in after the check is
+        // opened as the link itself, not followed, and rejected below.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
+    // Judge the opened handle, not the path, so a swap after the check is caught.
+    let opened = file.metadata()?;
+    if is_link_like(&opened) || !opened.is_file() || !same_file_identity(&before, &opened) {
         return Err(unsupported());
     }
     Ok(file)
+}
+
+#[cfg(unix)]
+fn same_file_identity(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    before.dev() == opened.dev() && before.ino() == opened.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_before: &fs::Metadata, _opened: &fs::Metadata) -> bool {
+    true
 }
 
 fn read_limited(
@@ -820,7 +859,7 @@ fn read_limited(
     total: &mut u64,
     mut sink: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<(u64, [u8; 32]), BackupError> {
-    let mut reader = file.take(limits.max_file_bytes + 1);
+    let mut reader = file.take(limits.max_file_bytes.saturating_add(1));
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; COPY_BUFFER];
     let mut len = 0u64;
@@ -829,14 +868,14 @@ fn read_limited(
         if read == 0 {
             break;
         }
-        len += read as u64;
+        len = len.saturating_add(read as u64);
         if len > limits.max_file_bytes {
             return Err(BackupError::LimitExceeded {
                 what: "file size",
                 path: rel.to_owned(),
             });
         }
-        *total += read as u64;
+        *total = total.saturating_add(read as u64);
         if *total > limits.max_total_bytes {
             return Err(BackupError::LimitExceeded {
                 what: "total size",
