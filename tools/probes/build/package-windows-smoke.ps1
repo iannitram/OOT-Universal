@@ -85,13 +85,65 @@ try {
     $ownsArchive = $true
     try { Write-AllowlistedArchive $packageStage $stream }
     finally { $stream.Dispose() }
-    $readZip = [System.IO.Compression.ZipFile]::OpenRead($temporaryArchive)
-    try { $archiveEntries = @($readZip.Entries | ForEach-Object { $_.FullName }) }
-    finally { $readZip.Dispose() }
-    if ($archiveEntries.Count -ne $allowed.Count -or
-        $archiveEntries[0] -cne $allowed[0] -or $archiveEntries[1] -cne $allowed[1]) {
-        throw "Archive entries violate exact allowlist: $($archiveEntries -join ', ')"
+    # The standalone verifier checks arbitrary ZIP bytes without launching the
+    # supplied executable. The local fixture execution remains below.
+    & (Join-Path $PSScriptRoot 'verify-windows-package.ps1') -ArchivePath $temporaryArchive
+    if ($LASTEXITCODE -ne 0) { throw "Standalone ZIP verifier failed: $LASTEXITCODE" }
+
+    function New-TestArchive([string]$Path, [object[]]$Entries) {
+        $file = [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew)
+        try {
+            $zip = [System.IO.Compression.ZipArchive]::new($file, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+            try {
+                foreach ($item in $Entries) {
+                    $entry = $zip.CreateEntry($item.Name)
+                    $destination = $entry.Open()
+                    try { $destination.Write($item.Bytes, 0, $item.Bytes.Length) }
+                    finally { $destination.Dispose() }
+                }
+            } finally { $zip.Dispose() }
+        } finally { $file.Dispose() }
     }
+    function Assert-VerifierRejects([string]$Path, [string]$Label) {
+        # Run out of process so the verifier's deliberate terminating rejection
+        # cannot abort this smoke before the expected-failure assertion.
+        $shell = Join-Path $PSHOME 'pwsh.exe'
+        if (-not (Test-Path -LiteralPath $shell -PathType Leaf)) { $shell = 'powershell.exe' }
+        $null = & $shell -NoProfile -File (Join-Path $PSScriptRoot 'verify-windows-package.ps1') -ArchivePath $Path 2>&1
+        if ($LASTEXITCODE -eq 0) { throw "Standalone verifier accepted $Label." }
+        Write-Host "Rejected ZIP case: $Label"
+    }
+    $manifestBytes = [System.IO.File]::ReadAllBytes((Join-Path $packageStage 'artifact.manifest'))
+    $probeBytes = [System.IO.File]::ReadAllBytes($exe)
+    $testEntries = @(
+        @{ Name = 'artifact.manifest'; Bytes = $manifestBytes },
+        @{ Name = 'probe.exe'; Bytes = $probeBytes }
+    )
+    New-TestArchive (Join-Path $work 'duplicate.zip') @($testEntries + @{ Name = 'probe.exe'; Bytes = $probeBytes })
+    Assert-VerifierRejects (Join-Path $work 'duplicate.zip') 'duplicate entry'
+    New-TestArchive (Join-Path $work 'extra.zip') @($testEntries + @{ Name = 'extra'; Bytes = [byte[]](1) })
+    Assert-VerifierRejects (Join-Path $work 'extra.zip') 'extra entry'
+    New-TestArchive (Join-Path $work 'traversal.zip') @(@{ Name = '../probe.exe'; Bytes = $probeBytes }, @{ Name = 'artifact.manifest'; Bytes = $manifestBytes })
+    Assert-VerifierRejects (Join-Path $work 'traversal.zip') 'traversal entry'
+    New-TestArchive (Join-Path $work 'missing.zip') @(@{ Name = 'artifact.manifest'; Bytes = $manifestBytes })
+    Assert-VerifierRejects (Join-Path $work 'missing.zip') 'missing entry'
+    New-TestArchive (Join-Path $work 'oversized.zip') @(@{ Name = 'artifact.manifest'; Bytes = [byte[]](New-Object byte[] 257) }, @{ Name = 'probe.exe'; Bytes = $probeBytes })
+    Assert-VerifierRejects (Join-Path $work 'oversized.zip') 'oversized manifest'
+    $corruptPath = Join-Path $work 'corrupt.zip'
+    [System.IO.File]::Copy($temporaryArchive, $corruptPath)
+    $corruptBytes = [System.IO.File]::ReadAllBytes($corruptPath)
+    $corruptBytes[$corruptBytes.Length - 1] = $corruptBytes[$corruptBytes.Length - 1] -bxor 1
+    [System.IO.File]::WriteAllBytes($corruptPath, $corruptBytes)
+    Assert-VerifierRejects $corruptPath 'corrupt ZIP bytes'
+    $badManifestPath = Join-Path $work 'bad-manifest.zip'
+    $badManifest = [byte[]][System.Text.Encoding]::UTF8.GetBytes('not a manifest')
+    New-TestArchive $badManifestPath @(@{ Name = 'artifact.manifest'; Bytes = $badManifest }, @{ Name = 'probe.exe'; Bytes = $probeBytes })
+    Assert-VerifierRejects $badManifestPath 'corrupt manifest bytes'
+    $badProbePath = Join-Path $work 'bad-probe.zip'
+    $badProbe = [byte[]]$probeBytes.Clone()
+    $badProbe[0] = $badProbe[0] -bxor 1
+    New-TestArchive $badProbePath @(@{ Name = 'artifact.manifest'; Bytes = $manifestBytes }, @{ Name = 'probe.exe'; Bytes = $badProbe })
+    Assert-VerifierRejects $badProbePath 'corrupt executable bytes'
     $extract = Join-Path $work 'extracted'
     [System.IO.Compression.ZipFile]::ExtractToDirectory($temporaryArchive, $extract)
     & cargo +1.100.0 run --locked --manifest-path crates/build/Cargo.toml --example verify -- $extract
