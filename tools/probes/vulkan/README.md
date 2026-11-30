@@ -31,5 +31,6 @@ fixtures. It verifies the ELF architecture, Android interpreter, and
 `libvulkan.so` dependency. Run it locally on Linux x86-64 with an installed
 NDK and `glslc` using `ANDROID_NDK_HOME=/path/to/ndk bash
 tools/probes/android/build-android-vulkan.sh`. This checks SDK link
-availability only: it does not run either probe or establish Vulkan runtime,
-Adreno graphics, presentation, or performance support.
+availability only. Both fixtures select CPU Vulkan devices for the Lavapipe
+run. Linking them for Android leaves Vulkan execution, Adreno graphics,
+presentation, and performance unverified.

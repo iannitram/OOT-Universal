@@ -43,11 +43,13 @@ pub fn decide_pack_step(
 /// `BatteryManager.EXTRA_LEVEL` and `EXTRA_SCALE` from
 /// `Intent.ACTION_BATTERY_CHANGED`. `battery_status` corresponds to
 /// `EXTRA_STATUS`: Android defines 2 as charging, 5 as full, 3 as
-/// discharging, and 4 as not charging. Missing or unrecognized status is
-/// kept unknown and cannot by itself cause a low-battery pause.
+/// discharging, and 4 as not charging. Status 1 (`BATTERY_STATUS_UNKNOWN`),
+/// absent status, and unrecognized values leave the charge state unknown.
+/// A low-battery pause requires a known discharging or not-charging status.
 ///
-/// `thermal_status` is the `PowerManager` thermal status (0 through 6),
-/// available from API 29. Older Android versions should pass `None`.
+/// `thermal_status` is obtained from `PowerManager.getCurrentThermalStatus`,
+/// available from API 29. Below API 29, pass `None` to keep the requested
+/// worker count (with a minimum of one) when battery policy allows a build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AndroidPackReadings {
     pub battery_level: Option<i32>,
@@ -59,9 +61,9 @@ pub struct AndroidPackReadings {
 impl AndroidPackReadings {
     /// Applies Android framework readings to the existing build-step policy.
     ///
-    /// Battery percentages use integer floor rounding, matching Android's
-    /// integer percentage convention. Widening before multiplication keeps
-    /// all possible `i32` inputs safe. Invalid and absent values stay unknown.
+    /// Battery percentages are rounded down before applying the policy.
+    /// Widening before multiplication keeps all `i32` inputs safe. Invalid
+    /// and absent values stay unknown.
     pub fn decide(self, requested_workers: usize) -> PackDecision {
         let battery_percent = match (self.battery_level, self.battery_scale) {
             (Some(level), Some(scale)) if scale > 0 && level >= 0 && level <= scale => {
@@ -77,7 +79,7 @@ impl AndroidPackReadings {
         };
         let thermal_status = self
             .thermal_status
-            .filter(|status| (0..=6).contains(status));
+            .filter(|status| (0..=SHUTDOWN_THERMAL_STATUS).contains(status));
 
         // The legacy policy accepts a bool. Unknown charging state is
         // conservatively represented by no battery percentage, avoiding a
@@ -189,6 +191,8 @@ mod tests {
             readings(Some(-1), Some(100), Some(3), Some(0)),
             readings(Some(101), Some(100), Some(3), Some(0)),
             readings(Some(0), Some(0), Some(3), Some(0)),
+            readings(Some(0), Some(i32::MIN), Some(3), Some(0)),
+            readings(Some(i32::MIN), Some(i32::MAX), Some(3), Some(0)),
             readings(Some(0), Some(100), None, Some(0)),
             readings(Some(0), Some(100), Some(1), Some(0)),
             readings(Some(0), Some(100), Some(99), Some(0)),
@@ -233,6 +237,14 @@ mod tests {
         assert_eq!(
             readings(Some(90), Some(100), Some(4), None).decide(8),
             PackDecision::Run { workers: 8 }
+        );
+        assert_eq!(
+            readings(Some(19), Some(100), Some(3), None).decide(8),
+            PackDecision::WaitForCharge
+        );
+        assert_eq!(
+            readings(Some(19), Some(100), Some(1), Some(3)).decide(8),
+            PackDecision::Run { workers: 1 }
         );
     }
 }
