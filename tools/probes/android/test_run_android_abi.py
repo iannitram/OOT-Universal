@@ -9,13 +9,18 @@ from tools.probes.android import run_android_abi as harness
 class FakeDevice:
     def __init__(self, *, abilist="arm64-v8a,armeabi-v7a", machine="aarch64",
                  installed=False, complete=True, exit_after_launch=False,
-                 package=harness.PACKAGE):
+                 package=harness.PACKAGE, known_packages="", launch_status="Status: ok",
+                 pid="432", result="PASS"):
         self.abilist = abilist
         self.machine = machine
         self.installed = installed
         self.complete = complete
         self.exit_after_launch = exit_after_launch
         self.package = package
+        self.known_packages = known_packages
+        self.launch_status = launch_status
+        self.pid = pid
+        self.result = result
         self.commands = []
         self.launch_seen = False
         self.run_id = None
@@ -23,6 +28,7 @@ class FakeDevice:
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
+        status = 0
         if command[0] == "aapt2":
             out = f"package: name='{self.package}' versionCode='1'\n"
         elif command[:3] == ["adb", "-s", "device-1"]:
@@ -36,32 +42,33 @@ class FakeDevice:
                 out = self.machine + "\n"
             elif args == ["shell", "am", "get-current-user"]:
                 out = "10\n"
-            elif args == ["shell", "pm", "path", harness.PACKAGE]:
-                out = f"package:/data/app/{harness.PACKAGE}/base.apk\n" if self.installed else ""
-            elif args == ["shell", "pm", "list", "packages", "--user", "10", harness.PACKAGE]:
-                out = f"package:{harness.PACKAGE}\n" if self.installed else ""
-            elif args[:3] == ["install", "--user", "10"]:
+            elif args == ["shell", "pm", "list", "packages", "--user", "10", "-u", harness.PACKAGE]:
+                out = f"package:{harness.PACKAGE}\n" if self.installed else self.known_packages
+            elif args[:4] == ["install", "-R", "--user", "10"]:
                 self.installed = True
                 out = "Success\n"
             elif args[:5] == ["shell", "am", "start", "--user", "10"]:
                 self.launch_seen = True
                 self.run_id = args[args.index("--es") + 2]
-                out = "Starting: Intent\nStatus: ok\n"
+                out = f"Starting: Intent\n{self.launch_status}\n"
             elif args == ["logcat", "-d", "-v", "brief", "-s", "OotAbiProbe:I", "*:S"]:
                 if self.launch_seen and self.complete:
-                    out = f"I/OotAbiProbe( 432): OOT_ABI_RESULT={self.run_id}:PASS\n"
+                    out = f"I/OotAbiProbe( 432): OOT_ABI_RESULT={self.run_id}:{self.result}\n"
             elif args == ["shell", "pidof", harness.PACKAGE]:
-                self.pidof_after_launch += 1
-                out = ("" if self.exit_after_launch and self.launch_seen and
-                       self.pidof_after_launch > 1 else "432\n")
-            elif args[:3] == ["shell", "pm", "uninstall"]:
+                if self.launch_seen:
+                    self.pidof_after_launch += 1
+                if not self.launch_seen or self.exit_after_launch and self.pidof_after_launch > 1:
+                    status = 1
+                else:
+                    out = f"{self.pid}\n"
+            elif args == ["shell", "pm", "uninstall", "--user", "10", harness.PACKAGE]:
                 self.installed = False
                 out = "Success\n"
             else:
                 raise AssertionError(f"unexpected command: {command}")
         else:
             raise AssertionError(f"unexpected command: {command}")
-        return subprocess.CompletedProcess(command, 0, out, "")
+        return subprocess.CompletedProcess(command, status, out, "")
 
 
 class RunAndroidAbiTests(unittest.TestCase):
@@ -100,12 +107,29 @@ class RunAndroidAbiTests(unittest.TestCase):
         self.assertFalse(any(command[0] == "adb" for command in device.commands))
 
     def test_exact_nonce_result_scoped_to_pid_and_cleanup(self):
-        device = FakeDevice()
+        device = FakeDevice(known_packages=f"package:{harness.PACKAGE}.other\n")
         self.run_with(device)
         command_text = " ".join(" ".join(command) for command in device.commands)
         self.assertIn("am start --user 10 -W -n", command_text)
         self.assertIn("--es oot_abi_run_id", command_text)
         self.assertIn("shell pm uninstall --user 10", command_text)
+        self.assertFalse(device.installed)
+
+    def test_rejects_failed_or_ambiguous_launch_and_cleans_up(self):
+        for device, message in (
+            (FakeDevice(launch_status="Status: timeout"), "did not launch"),
+            (FakeDevice(pid="432 433"), "expected one"),
+            (FakeDevice(result="FAIL"), "driver reported failure"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(harness.ProbeError, message):
+                    self.run_with(device)
+                self.assertFalse(device.installed)
+
+    def test_missing_result_times_out_and_cleans_up(self):
+        device = FakeDevice(complete=False)
+        with self.assertRaisesRegex(harness.ProbeError, "timed out waiting"):
+            self.run_with(device, timeout_seconds=1)
         self.assertFalse(device.installed)
 
     def test_missing_result_after_process_exit_fails_and_cleans_up(self):
@@ -116,13 +140,13 @@ class RunAndroidAbiTests(unittest.TestCase):
 
     def test_result_match_requires_exact_line_and_pid(self):
         run_id = "0123456789abcdef0123456789abcdef"
-        self.assertTrue(harness._has_result_for_pid(
-            f"I/{harness.LOG_TAG}( 42): OOT_ABI_RESULT={run_id}:PASS\n", 42, run_id))
-        self.assertFalse(harness._has_result_for_pid(
+        self.assertEqual(harness._result_for_pid(
+            f"I/{harness.LOG_TAG}( 42): OOT_ABI_RESULT={run_id}:PASS\n", 42, run_id), "PASS")
+        self.assertIsNone(harness._result_for_pid(
             f"I/{harness.LOG_TAG}( 43): OOT_ABI_RESULT={run_id}:PASS\n", 42, run_id))
-        self.assertFalse(harness._has_result_for_pid(
+        self.assertIsNone(harness._result_for_pid(
             f"I/{harness.LOG_TAG}( 42): OOT_ABI_RESULT={run_id}:PASS EXTRA\n", 42, run_id))
-        self.assertFalse(harness._has_result_for_pid(
+        self.assertIsNone(harness._result_for_pid(
             f"I/{harness.LOG_TAG}( 42): OOT_ABI_RESULT={'0' * 32}:PASS\n", 42, run_id))
 
     def test_rejects_nonfinite_timeout(self):

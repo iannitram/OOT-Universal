@@ -2,8 +2,15 @@
 #include <android/log.h>
 #include <string.h>
 
-static int get_run_id(ANativeActivity *activity, char *buffer, size_t size) {
+enum { RUN_ID_LENGTH = 32 };
+
+static int get_run_id(ANativeActivity *activity, char run_id[RUN_ID_LENGTH + 1]) {
     JNIEnv *env = activity->env;
+    if ((*env)->PushLocalFrame(env, 5) != JNI_OK) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return 0;
+    }
+    int valid = 0;
     jclass activity_class = (*env)->GetObjectClass(env, activity->clazz);
     if (activity_class == NULL || (*env)->ExceptionCheck(env)) goto failed;
     jmethodID get_intent = (*env)->GetMethodID(
@@ -23,20 +30,20 @@ static int get_run_id(ANativeActivity *activity, char *buffer, size_t size) {
         goto failed;
     }
     const char *utf8 = (*env)->GetStringUTFChars(env, value, NULL);
-    if (utf8 == NULL || (*env)->ExceptionCheck(env)) goto failed;
-    int valid = strlen(utf8) == 32;
-    for (size_t index = 0; valid && index < 32; ++index) {
+    if (utf8 == NULL) goto failed;
+    valid = strlen(utf8) == RUN_ID_LENGTH;
+    for (size_t index = 0; valid && index < RUN_ID_LENGTH; ++index) {
         char character = utf8[index];
         valid = (character >= '0' && character <= '9') ||
                 (character >= 'a' && character <= 'f');
     }
-    if (valid && size >= 33) memcpy(buffer, utf8, 33);
+    if (valid) memcpy(run_id, utf8, RUN_ID_LENGTH + 1);
     (*env)->ReleaseStringUTFChars(env, value, utf8);
-    return valid && size >= 33;
 
 failed:
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-    return 0;
+    (*env)->PopLocalFrame(env, NULL);
+    return valid;
 }
 
 extern int oot_abi_driver_main(void);
@@ -44,11 +51,10 @@ extern int oot_abi_driver_main(void);
 __attribute__((visibility("default")))
 void ANativeActivity_onCreate(ANativeActivity *activity, void *saved_state,
                               size_t saved_state_size) {
-    (void)activity;
     (void)saved_state;
     (void)saved_state_size;
-    char run_id[33];
-    int has_run_id = get_run_id(activity, run_id, sizeof(run_id));
+    char run_id[RUN_ID_LENGTH + 1];
+    int has_run_id = get_run_id(activity, run_id);
     int result = oot_abi_driver_main();
     if (has_run_id) {
         __android_log_print(ANDROID_LOG_INFO, "OotAbiProbe",

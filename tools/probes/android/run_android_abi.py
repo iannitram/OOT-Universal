@@ -32,11 +32,12 @@ def _run(
 ) -> str:
     try:
         completed = runner(
-            list(command), capture_output=True, text=True, timeout=max(0.1, timeout), check=False
+            list(command), capture_output=True, text=True, timeout=timeout, check=False
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError(f"command failed or timed out: {Path(command[0]).name}: {exc}") from exc
-    if allow_no_match and completed.returncode == 1 and not completed.stdout.strip():
+    if (allow_no_match and completed.returncode == 1
+            and not completed.stdout.strip() and not completed.stderr.strip()):
         return ""
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
@@ -56,15 +57,16 @@ def _require_arm64(abilist: str, machine: str) -> None:
         raise ProbeError(f"device uname -m is not aarch64: {machine.strip()!r}")
 
 
-def _has_result_for_pid(logcat: str, pid: int, run_id: str) -> bool:
+def _result_for_pid(logcat: str, pid: int, run_id: str) -> str | None:
     # brief format is `I/Tag( 1234): message`; require the full result line and
     # the PID of this freshly installed app process.
     pattern = re.compile(
         rf"^I/{re.escape(LOG_TAG)}\([ \t]*{pid}\):[ \t]*"
-        rf"{re.escape(RESULT_PREFIX + run_id + ':PASS')}[ \t]*$",
+        rf"{re.escape(RESULT_PREFIX + run_id + ':')}(PASS|FAIL)$",
         re.MULTILINE,
     )
-    return pattern.search(logcat) is not None
+    match = pattern.search(logcat)
+    return match.group(1) if match else None
 
 
 def run_probe(
@@ -94,61 +96,59 @@ def run_probe(
 
     deadline = monotonic() + timeout_seconds
 
-    def call(*args: str, timeout: float | None = None) -> str:
+    def call(*args: str, timeout: float = 10, allow_no_match: bool = False) -> str:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
         return _run(
-            _adb(adb, serial, *args), min(remaining, timeout or 10), runner=runner
+            _adb(adb, serial, *args), min(remaining, timeout),
+            runner=runner, allow_no_match=allow_no_match,
         )
 
-    def pidof() -> str:
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            raise ProbeError("overall device run timed out")
-        return _run(_adb(adb, serial, "shell", "pidof", PACKAGE),
-                    min(remaining, 10), runner=runner, allow_no_match=True)
+    def pidof() -> int | None:
+        output = call("shell", "pidof", PACKAGE, allow_no_match=True).strip()
+        if not output:
+            return None
+        if not re.fullmatch(r"[1-9][0-9]*", output):
+            raise ProbeError(f"expected one NativeActivity process ID, got {output!r}")
+        return int(output)
 
-    call("get-state")
+    if call("get-state").strip() != "device":
+        raise ProbeError("selected ADB serial is not an online device")
     abilist = call("shell", "getprop", "ro.product.cpu.abilist")
     machine = call("shell", "uname", "-m")
     _require_arm64(abilist, machine)
 
     current_user_output = call("shell", "am", "get-current-user").strip()
-    if not re.fullmatch(r"\d+", current_user_output):
+    if not re.fullmatch(r"[0-9]+", current_user_output):
         raise ProbeError(f"could not determine current Android user: {current_user_output!r}")
     user = current_user_output
-    # Android package identity is shared across users even when enabled only
-    # for another profile; refuse that case instead of updating its APK.
-    globally_installed = call("shell", "pm", "path", PACKAGE).strip()
-    if globally_installed:
-        raise ProbeError(f"refusing to replace an existing package installation: {PACKAGE}")
-    installed = call("shell", "pm", "list", "packages", "--user", user, PACKAGE).strip()
-    if installed:
+    known_packages = call("shell", "pm", "list", "packages", "--user", user, "-u", PACKAGE)
+    if f"package:{PACKAGE}" in known_packages.splitlines():
         raise ProbeError(f"refusing to replace an existing package installation: {PACKAGE}")
 
     owns_install = False
     probe_passed = False
     try:
-        # Recheck immediately before installation in case another actor changed the device.
-        if (call("shell", "pm", "path", PACKAGE).strip() or
-                call("shell", "pm", "list", "packages", "--user", user, PACKAGE).strip()):
-            raise ProbeError(f"refusing to replace an existing package installation: {PACKAGE}")
-        install_result = call("install", "--user", user, str(apk),
-                              timeout=min(deadline - monotonic(), 45))
-        if "Success" not in install_result:
+        # Android's package installer defaults to replacement. Disable it at commit.
+        install_result = call("install", "-R", "--user", user, str(apk), timeout=45)
+        if "Success" not in install_result.splitlines():
             raise ProbeError(f"adb install did not confirm success: {install_result.strip()!r}")
         owns_install = True
 
         run_id = secrets.token_hex(16)
-        call("shell", "am", "start", "--user", user, "-W", "-n", COMPONENT,
-             "--es", "oot_abi_run_id", run_id)
+        if pidof() is not None:
+            raise ProbeError("NativeActivity process was already running before launch")
+        launch = call("shell", "am", "start", "--user", user, "-W", "-n", COMPONENT,
+                      "--es", "oot_abi_run_id", run_id)
+        if "Status: ok" not in launch.splitlines() or any(
+            line.startswith(("Error:", "Warning:")) for line in launch.splitlines()
+        ):
+            raise ProbeError(f"NativeActivity did not launch successfully: {launch.strip()!r}")
         pid: int | None = None
         while monotonic() < deadline:
-            pid_output = pidof()
-            match = re.search(r"\b(\d+)\b", pid_output)
-            if match:
-                pid = int(match.group(1))
+            pid = pidof()
+            if pid is not None:
                 break
             sleep(min(0.25, max(0.0, deadline - monotonic())))
         if pid is None:
@@ -156,11 +156,14 @@ def run_probe(
 
         while monotonic() < deadline:
             logcat = call("logcat", "-d", "-v", "brief", "-s", f"{LOG_TAG}:I", "*:S")
-            if _has_result_for_pid(logcat, pid, run_id):
+            result = _result_for_pid(logcat, pid, run_id)
+            if result == "FAIL":
+                raise ProbeError("synthetic C/Rust ABI driver reported failure")
+            if result == "PASS":
                 probe_passed = True
                 break
             # Fail promptly if the process exited without publishing completion.
-            if not pidof().strip():
+            if pidof() != pid:
                 raise ProbeError("NativeActivity exited before publishing the ABI result")
             sleep(min(0.5, max(0.0, deadline - monotonic())))
         if not probe_passed:
@@ -171,7 +174,7 @@ def run_probe(
                 # The package was absent at preflight, so this removes only our fixture.
                 cleanup = _run(_adb(adb, serial, "shell", "pm", "uninstall", "--user", user,
                                     PACKAGE), 15, runner=runner)
-                if "Success" not in cleanup:
+                if "Success" not in cleanup.splitlines():
                     raise ProbeError(f"uninstall did not confirm success: {cleanup.strip()!r}")
             except ProbeError as exc:
                 if probe_passed:
