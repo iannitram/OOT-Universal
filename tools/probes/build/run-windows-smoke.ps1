@@ -52,7 +52,7 @@ try {
     $originalCompiler = [Environment]::GetEnvironmentVariable('OOT_BUILD_TEST_COMPILER')
     try {
         $env:OOT_BUILD_TEST_COMPILER = $clang
-        & cargo +1.100.0 test --locked -p oot-build-probe --test native_failures -- --ignored
+        & cargo +1.100.0 test --locked -p oot-build-probe --test native_failures --test compressed_snapshot -- --ignored
         if ($LASTEXITCODE -ne 0) {
             throw "Native regression check failed with exit code $LASTEXITCODE."
         }

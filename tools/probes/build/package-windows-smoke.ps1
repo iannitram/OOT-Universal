@@ -85,6 +85,14 @@ try {
     $ownsArchive = $true
     try { Write-AllowlistedArchive $packageStage $stream }
     finally { $stream.Dispose() }
+    $readZip = [System.IO.Compression.ZipFile]::OpenRead($temporaryArchive)
+    try { $archiveEntries = @($readZip.Entries | ForEach-Object { $_.FullName }) }
+    finally { $readZip.Dispose() }
+    if ($archiveEntries.Count -ne $allowed.Count -or
+        $archiveEntries[0] -cne $allowed[0] -or $archiveEntries[1] -cne $allowed[1]) {
+        throw "Archive entries violate exact allowlist: $($archiveEntries -join ', ')"
+    }
+
     # The standalone verifier checks arbitrary ZIP bytes without launching the
     # supplied executable. The local fixture execution remains below.
     & (Join-Path $PSScriptRoot 'verify-windows-package.ps1') -ArchivePath $temporaryArchive
@@ -104,13 +112,16 @@ try {
             } finally { $zip.Dispose() }
         } finally { $file.Dispose() }
     }
-    function Assert-VerifierRejects([string]$Path, [string]$Label) {
+    function Assert-VerifierRejects([string]$Path, [string]$Label, [string]$Expected) {
         # Run out of process so the verifier's deliberate terminating rejection
         # cannot abort this smoke before the expected-failure assertion.
         $shell = Join-Path $PSHOME 'pwsh.exe'
         if (-not (Test-Path -LiteralPath $shell -PathType Leaf)) { $shell = 'powershell.exe' }
-        $null = & $shell -NoProfile -File (Join-Path $PSScriptRoot 'verify-windows-package.ps1') -ArchivePath $Path 2>&1
+        $diagnostic = & $shell -NoProfile -File (Join-Path $PSScriptRoot 'verify-windows-package.ps1') -ArchivePath $Path 2>&1
         if ($LASTEXITCODE -eq 0) { throw "Standalone verifier accepted $Label." }
+        if ($Expected -and (($diagnostic | Out-String) -notmatch [regex]::Escape($Expected))) {
+            throw "Unexpected rejection of ${Label}: $diagnostic"
+        }
         Write-Host "Rejected ZIP case: $Label"
     }
     $manifestBytes = [System.IO.File]::ReadAllBytes((Join-Path $packageStage 'artifact.manifest'))
@@ -119,7 +130,7 @@ try {
         @{ Name = 'artifact.manifest'; Bytes = $manifestBytes },
         @{ Name = 'probe.exe'; Bytes = $probeBytes }
     )
-    New-TestArchive (Join-Path $work 'duplicate.zip') @($testEntries + @{ Name = 'probe.exe'; Bytes = $probeBytes })
+    New-TestArchive (Join-Path $work 'duplicate.zip') @($testEntries[1], $testEntries[1])
     Assert-VerifierRejects (Join-Path $work 'duplicate.zip') 'duplicate entry'
     New-TestArchive (Join-Path $work 'extra.zip') @($testEntries + @{ Name = 'extra'; Bytes = [byte[]](1) })
     Assert-VerifierRejects (Join-Path $work 'extra.zip') 'extra entry'
@@ -135,6 +146,34 @@ try {
     $corruptBytes[$corruptBytes.Length - 1] = $corruptBytes[$corruptBytes.Length - 1] -bxor 1
     [System.IO.File]::WriteAllBytes($corruptPath, $corruptBytes)
     Assert-VerifierRejects $corruptPath 'corrupt ZIP bytes'
+    New-TestArchive (Join-Path $work 'case.zip') @(@{ Name = 'Artifact.manifest'; Bytes = $manifestBytes }, $testEntries[1])
+    Assert-VerifierRejects (Join-Path $work 'case.zip') 'case-altered manifest name' 'outside the exact allowlist'
+
+    # Patch header metadata in a valid archive. The decoded bytes still
+    # match the artifact manifest, so the crate verifier cannot detect this.
+    $cleanBytes = [System.IO.File]::ReadAllBytes($temporaryArchive)
+    $central = [BitConverter]::ToInt32($cleanBytes, $cleanBytes.Length - 6)
+    foreach ($case in @(
+        @{ Name = 'CRC'; Offset = 16; LocalOffset = 14; Expected = 'CRC-32 mismatch' },
+        @{ Name = 'decoded-size'; Offset = 24; LocalOffset = 22; Expected = 'declared size' }
+    )) {
+        $patched = [byte[]]$cleanBytes.Clone()
+        $offset = $central + $case.Offset
+        if ($case.Name -eq 'decoded-size') { $patched[$offset] = $patched[$offset] - 1 }
+        else { $patched[$offset] = $patched[$offset] -bxor 1 }
+        $local = [BitConverter]::ToInt32($patched, $central + 42)
+        $patched[$local + $case.LocalOffset] = $patched[$offset]
+        $path = Join-Path $work "$($case.Name).zip"
+        [System.IO.File]::WriteAllBytes($path, $patched)
+        Assert-VerifierRejects $path "incorrect $($case.Name) metadata" $case.Expected
+    }
+    $localNameBytes = [byte[]]$cleanBytes.Clone()
+    $local = [BitConverter]::ToInt32($localNameBytes, $central + 42)
+    $localNameBytes[$local + 30] = [byte][char]'X'
+    $localNamePath = Join-Path $work 'local-name.zip'
+    [System.IO.File]::WriteAllBytes($localNamePath, $localNameBytes)
+    Assert-VerifierRejects $localNamePath 'mismatched local header name' 'entry names differ'
+
     $badManifestPath = Join-Path $work 'bad-manifest.zip'
     $badManifest = [byte[]][System.Text.Encoding]::UTF8.GetBytes('not a manifest')
     New-TestArchive $badManifestPath @(@{ Name = 'artifact.manifest'; Bytes = $badManifest }, @{ Name = 'probe.exe'; Bytes = $probeBytes })
