@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'tools/probes/vulkan/**'
+      - 'tools/probes/android/build-android-vulkan.sh'
       - '.github/workflows/vulkan-compute.yml'
   push:
     branches: [main]
     paths:
       - 'tools/probes/vulkan/**'
+      - 'tools/probes/android/build-android-vulkan.sh'
       - '.github/workflows/vulkan-compute.yml'
   workflow_dispatch:
 
@@ -33,3 +35,28 @@ jobs:
 
       - name: Compile and run compute and offscreen draw probes on Lavapipe
         run: bash tools/probes/vulkan/run.sh
+
+  android-arm64-link:
+    name: Android ARM64 API 24 Vulkan link
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install shader compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes glslc
+
+      - name: Link synthetic probes with runner NDK
+        run: |
+          if [[ -z "${ANDROID_NDK_LATEST_HOME:-}" ]]; then
+            echo "GitHub-hosted Ubuntu image did not expose its preinstalled Android NDK." >&2
+            exit 1
+          fi
+          ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" \
+            ANDROID_API_LEVEL=24 \
+            bash tools/probes/android/build-android-vulkan.sh
