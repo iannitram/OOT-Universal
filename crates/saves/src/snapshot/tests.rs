@@ -470,7 +470,11 @@ fn rejects_non_utf8_name_on_unix() {
     use std::os::unix::ffi::OsStrExt;
     let (_temp, save, root) = setup();
     let name = std::ffi::OsStr::from_bytes(b"bad-\xff-name");
-    fs::write(save.join(name), b"x").unwrap();
+    // APFS refuses names that are not valid UTF-8; Linux filesystems accept them.
+    if let Err(error) = fs::write(save.join(name), b"x") {
+        eprintln!("skipped: this filesystem refuses non-UTF-8 names ({error})");
+        return;
+    }
     assert!(matches!(
         back_up(&save, &root, &limits()),
         Err(BackupError::InvalidName { .. })
