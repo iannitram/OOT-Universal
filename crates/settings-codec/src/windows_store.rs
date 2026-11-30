@@ -48,7 +48,7 @@ impl From<FileError> for StoreError {
 /// A missing file is not created or otherwise changed. Invalid content and all
 /// errors other than `NotFound` are returned to the caller.
 pub fn load_current_user() -> Result<Settings, StoreError> {
-    load_from_local_app_data(std::env::var_os("LOCALAPPDATA").as_deref())
+    load_path(&windows_path::resolve_current_user()?)
 }
 
 /// Loads settings beneath an explicit Local AppData directory.
@@ -62,7 +62,7 @@ pub fn load_from_local_app_data(local_app_data: Option<&OsStr>) -> Result<Settin
 
 /// Saves settings beneath the current user's Local AppData directory.
 pub fn save_current_user(settings: &Settings) -> Result<(), StoreError> {
-    save_to_local_app_data(std::env::var_os("LOCALAPPDATA").as_deref(), settings)
+    save_path(&windows_path::resolve_current_user()?, settings)
 }
 
 /// Saves settings beneath an explicit Local AppData directory.
@@ -73,7 +73,13 @@ pub fn save_to_local_app_data(
     local_app_data: Option<&OsStr>,
     settings: &Settings,
 ) -> Result<(), StoreError> {
-    let path = windows_path::resolve_local_app_data(local_app_data)?;
+    save_path(
+        &windows_path::resolve_local_app_data(local_app_data)?,
+        settings,
+    )
+}
+
+fn save_path(path: &Path, settings: &Settings) -> Result<(), StoreError> {
     let parent = path.parent().expect("resolved settings path has a parent");
     fs::create_dir_all(parent).map_err(FileError::Io)?;
     file::write_atomic(path, settings).map_err(StoreError::File)
@@ -83,10 +89,37 @@ fn load_path(path: &Path) -> Result<Settings, StoreError> {
     match file::read(path) {
         Ok(settings) => Ok(settings),
         Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(Settings::default())
+            load_missing_path(path)
         }
         Err(error) => Err(StoreError::File(error)),
     }
+}
+
+fn load_missing_path(path: &Path) -> Result<Settings, StoreError> {
+    // Windows can report NotFound when an intermediate component is a file.
+    // Check the first existing ancestor before treating the file as absent.
+    match fs::symlink_metadata(path) {
+        Ok(_) => return file::read(path).map_err(StoreError::File),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(FileError::Io(error).into()),
+    }
+    for parent in path.ancestors().skip(1) {
+        match fs::symlink_metadata(parent) {
+            Ok(_) => {
+                if fs::metadata(parent).map_err(FileError::Io)?.is_dir() {
+                    return Ok(Settings::default());
+                }
+                return Err(FileError::Io(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "settings parent is not a directory",
+                ))
+                .into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(FileError::Io(error).into()),
+        }
+    }
+    Ok(Settings::default())
 }
 
 #[cfg(test)]
@@ -165,6 +198,51 @@ mod tests {
             load_from_local_app_data(Some(local_data(&root))),
             Err(StoreError::File(FileError::Io(error)))
                 if error.kind() == io::ErrorKind::InvalidInput
+        ));
+        let destination = app_dir.join("settings.json");
+        let keep = destination.join("keep");
+        fs::write(&keep, b"prior data").unwrap();
+        assert!(matches!(
+            save_to_local_app_data(Some(local_data(&root)), &explicit_settings()),
+            Err(StoreError::File(FileError::Io(_)))
+        ));
+        assert_eq!(fs::read(&keep).unwrap(), b"prior data");
+        assert_eq!(fs::read_dir(app_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn explicit_save_creates_application_directory() {
+        let root = TestDir::new();
+        let settings = explicit_settings();
+        save_to_local_app_data(Some(local_data(&root)), &settings).unwrap();
+        assert_eq!(
+            load_from_local_app_data(Some(local_data(&root))).unwrap(),
+            settings
+        );
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_application_directory_is_an_io_error() {
+        let root = TestDir::new();
+        let path = windows_path::resolve_local_app_data(Some(local_data(&root))).unwrap();
+        let app_dir = path.parent().unwrap();
+        fs::write(app_dir, b"prior data").unwrap();
+        assert!(matches!(
+            load_from_local_app_data(Some(local_data(&root))),
+            Err(StoreError::File(FileError::Io(_)))
+        ));
+        assert_eq!(fs::read(app_dir).unwrap(), b"prior data");
+    }
+
+    #[test]
+    fn resolution_errors_are_preserved() {
+        assert!(matches!(
+            load_from_local_app_data(None),
+            Err(StoreError::Path(SettingsPathError::MissingLocalAppData))
+        ));
+        assert!(matches!(
+            save_to_local_app_data(Some(OsStr::new(r"C:relative")), &explicit_settings()),
+            Err(StoreError::Path(SettingsPathError::InvalidLocalAppData))
         ));
     }
 
