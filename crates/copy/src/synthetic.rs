@@ -2,7 +2,11 @@
 //!
 //! This module does not inspect game copies, paths, archives, or extracted files.
 
-use crate::{validate_identity, SupportedIdentity, UnsupportedIdentity};
+use crate::{
+    validate_identity,
+    zstd_decode::{decode_frame, DecodeLimits, SYNTHETIC_LIMITS},
+    SupportedIdentity, UnsupportedIdentity,
+};
 use oot_contracts::CopyIdentity;
 use std::{fmt, io};
 
@@ -24,6 +28,33 @@ pub struct NamedAsset<'a> {
     name: &'a str,
     bytes: &'a [u8],
 }
+
+/// A named, bounded Zstandard frame supplied by a synthetic fixture caller.
+///
+/// The frame is decoded only after the identity and asset descriptors have
+/// passed the same preflight checks used by the uncompressed reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompressedNamedAsset<'a> {
+    name: &'a str,
+    frame: &'a [u8],
+}
+
+impl<'a> CompressedNamedAsset<'a> {
+    pub const fn new(name: &'a str, frame: &'a [u8]) -> Self {
+        Self { name, frame }
+    }
+
+    pub const fn name(&self) -> &'a str {
+        self.name
+    }
+
+    pub const fn frame(&self) -> &'a [u8] {
+        self.frame
+    }
+}
+
+/// Compatibility spelling for callers that put the adjective first.
+pub type NamedCompressedAsset<'a> = CompressedNamedAsset<'a>;
 
 impl<'a> NamedAsset<'a> {
     /// Creates a borrowed named asset. Validation is performed by
@@ -190,6 +221,10 @@ impl std::error::Error for SyntheticAcceptanceError {
 #[derive(Debug)]
 pub enum OwnedSyntheticAcceptanceError {
     Validation(SyntheticAcceptanceError),
+    Decode {
+        name: &'static str,
+        source: io::Error,
+    },
     Io {
         name: &'static str,
         source: io::Error,
@@ -200,6 +235,9 @@ impl fmt::Display for OwnedSyntheticAcceptanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Validation(error) => write!(f, "{error}"),
+            Self::Decode { name, source } => {
+                write!(f, "could not decode synthetic asset {name}: {source}")
+            }
             Self::Io { name, source } => {
                 write!(f, "could not read synthetic asset {name}: {source}")
             }
@@ -211,9 +249,101 @@ impl std::error::Error for OwnedSyntheticAcceptanceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Validation(error) => Some(error),
+            Self::Decode { source, .. } => Some(source),
             Self::Io { source, .. } => Some(source),
         }
     }
+}
+
+/// Decodes and validates exactly the authored fixture into an owned snapshot.
+///
+/// Each input must contain exactly one standard Zstandard frame. Decoding is
+/// bounded by the authored fixture limits (and the caller may provide tighter
+/// limits with [`read_compressed_synthetic_fixture_with_limits`]). Decoded
+/// bytes are passed to [`read_synthetic_fixture`], so this function returns the
+/// same `OwnedSyntheticAcceptance` token and applies the same exact identity,
+/// name, count, size, and content checks.
+pub fn read_compressed_synthetic_fixture<'a>(
+    identity: &CopyIdentity,
+    assets: &[CompressedNamedAsset<'a>],
+) -> Result<OwnedSyntheticAcceptance, OwnedSyntheticAcceptanceError> {
+    read_compressed_synthetic_fixture_with_limits(identity, assets, SYNTHETIC_LIMITS)
+}
+
+/// Variant of [`read_compressed_synthetic_fixture`] with explicit frame limits.
+pub fn read_compressed_synthetic_fixture_with_limits<'a>(
+    identity: &CopyIdentity,
+    assets: &[CompressedNamedAsset<'a>],
+    mut limits: DecodeLimits,
+) -> Result<OwnedSyntheticAcceptance, OwnedSyntheticAcceptanceError> {
+    preflight_compressed_descriptors(identity, assets)?;
+    // The authored validator permits only MAX_ASSET_BYTES, so never allow a
+    // compressed asset to allocate a larger decoded buffer than that.
+    limits.output_bytes = limits.output_bytes.min(MAX_ASSET_BYTES);
+    let mut decoded = Vec::with_capacity(assets.len());
+    for asset in assets {
+        let bytes = decode_frame(asset.frame, limits).map_err(|source| {
+            OwnedSyntheticAcceptanceError::Decode {
+                name: known_asset_name(asset.name),
+                source,
+            }
+        })?;
+        decoded.push((asset.name, bytes));
+    }
+
+    let mut cursors: Vec<_> = decoded
+        .iter()
+        .map(|(_, bytes)| io::Cursor::new(bytes.as_slice()))
+        .collect();
+    let mut readers: Vec<_> = decoded
+        .iter()
+        .zip(cursors.iter_mut())
+        .map(|((name, _), cursor)| NamedAssetReader::new(name, cursor))
+        .collect();
+    read_synthetic_fixture(identity, &mut readers)
+}
+
+fn preflight_compressed_descriptors(
+    identity: &CopyIdentity,
+    assets: &[CompressedNamedAsset<'_>],
+) -> Result<(), OwnedSyntheticAcceptanceError> {
+    validate_identity(identity).map_err(SyntheticAcceptanceError::UnsupportedIdentity)?;
+    if assets.len() > MAX_ASSET_COUNT {
+        return Err(SyntheticAcceptanceError::TooManyAssets {
+            found: assets.len(),
+            maximum: MAX_ASSET_COUNT,
+        }
+        .into());
+    }
+    let mut has_manifest = false;
+    let mut has_payload = false;
+    for asset in assets {
+        if asset.name.len() > MAX_ASSET_NAME_BYTES {
+            return Err(SyntheticAcceptanceError::AssetNameTooLong {
+                found: asset.name.len(),
+                maximum: MAX_ASSET_NAME_BYTES,
+            }
+            .into());
+        }
+        match asset.name {
+            MANIFEST_NAME if !has_manifest => has_manifest = true,
+            MANIFEST_NAME => {
+                return Err(SyntheticAcceptanceError::DuplicateAsset(MANIFEST_NAME).into())
+            }
+            PAYLOAD_NAME if !has_payload => has_payload = true,
+            PAYLOAD_NAME => {
+                return Err(SyntheticAcceptanceError::DuplicateAsset(PAYLOAD_NAME).into())
+            }
+            _ => return Err(SyntheticAcceptanceError::UnknownAsset.into()),
+        }
+    }
+    if !has_manifest {
+        return Err(SyntheticAcceptanceError::MissingAsset(MANIFEST_NAME).into());
+    }
+    if !has_payload {
+        return Err(SyntheticAcceptanceError::MissingAsset(PAYLOAD_NAME).into());
+    }
+    Ok(())
 }
 
 impl From<SyntheticAcceptanceError> for OwnedSyntheticAcceptanceError {
@@ -406,6 +536,7 @@ fn known_asset_name(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
     use std::io::{Cursor, Read};
 
     fn identity(program: &str, version: &str, build: &str) -> CopyIdentity {
@@ -417,6 +548,87 @@ mod tests {
             NamedAsset::new(MANIFEST_NAME, MANIFEST_BYTES),
             NamedAsset::new(PAYLOAD_NAME, PAYLOAD_BYTES),
         ]
+    }
+
+    fn compressed_fixture<'a>() -> [CompressedNamedAsset<'a>; 2] {
+        // Keep these frames in the test so acceptance exercises the decoder
+        // and the exact byte validator together, rather than duplicating a
+        // precomputed binary fixture in the repository.
+        let manifest = Box::leak(
+            compress_to_vec(MANIFEST_BYTES, CompressionLevel::Fastest).into_boxed_slice(),
+        );
+        let payload =
+            Box::leak(compress_to_vec(PAYLOAD_BYTES, CompressionLevel::Fastest).into_boxed_slice());
+        [
+            CompressedNamedAsset::new(MANIFEST_NAME, manifest),
+            CompressedNamedAsset::new(PAYLOAD_NAME, payload),
+        ]
+    }
+
+    #[test]
+    fn decodes_and_accepts_compressed_authored_fixture_into_owned_snapshot() {
+        let assets = compressed_fixture();
+        let accepted = read_compressed_synthetic_fixture(
+            &identity("0400486024DEC000", "v131072", "e0f3ccfa"),
+            &assets,
+        )
+        .unwrap();
+        assert_eq!(accepted.manifest(), MANIFEST_BYTES);
+        assert_eq!(accepted.payload(), PAYLOAD_BYTES);
+    }
+
+    #[test]
+    fn rejects_invalid_compressed_descriptors_before_decoding() {
+        let id = identity("0400486024DEC000", "v131072", "e0f3ccfa");
+        let bad = [CompressedNamedAsset::new("unknown", &[1, 2, 3])];
+        assert!(matches!(
+            read_compressed_synthetic_fixture(&id, &bad),
+            Err(OwnedSyntheticAcceptanceError::Validation(
+                SyntheticAcceptanceError::UnknownAsset
+            ))
+        ));
+        let wrong = identity("0400486024DEC001", "v131072", "e0f3ccfa");
+        let assets = compressed_fixture();
+        assert!(matches!(
+            read_compressed_synthetic_fixture(&wrong, &assets),
+            Err(OwnedSyntheticAcceptanceError::Validation(
+                SyntheticAcceptanceError::UnsupportedIdentity(_)
+            ))
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_oversize_and_wrong_decoded_bytes() {
+        let id = identity("0400486024DEC000", "v131072", "e0f3ccfa");
+        let mut assets = compressed_fixture();
+        assets[0] = CompressedNamedAsset::new(MANIFEST_NAME, &[0; 65 * 1024]);
+        assert!(matches!(
+            read_compressed_synthetic_fixture(&id, &assets),
+            Err(OwnedSyntheticAcceptanceError::Decode {
+                name: MANIFEST_NAME,
+                ..
+            })
+        ));
+
+        let bad_frame = [
+            0x28, 0xb5, 0x2f, 0xfd, 0x20, 3, 0x19, 0, 0, b'x', b'y', b'z',
+        ];
+        assets[0] = CompressedNamedAsset::new(MANIFEST_NAME, &bad_frame);
+        assert!(matches!(
+            read_compressed_synthetic_fixture(&id, &assets),
+            Err(OwnedSyntheticAcceptanceError::Validation(
+                SyntheticAcceptanceError::CorruptAsset(MANIFEST_NAME)
+            ))
+        ));
+
+        assets[0] = CompressedNamedAsset::new(MANIFEST_NAME, &[0, 1, 2]);
+        assert!(matches!(
+            read_compressed_synthetic_fixture(&id, &assets),
+            Err(OwnedSyntheticAcceptanceError::Decode {
+                name: MANIFEST_NAME,
+                ..
+            })
+        ));
     }
 
     #[test]
