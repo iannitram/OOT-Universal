@@ -176,6 +176,13 @@ mod win32 {
     }
 }
 
+mod cache_key;
+pub use cache_key::{
+    compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
+    CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
+    CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS,
+};
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const FIXTURE: &str = include_str!("../fixtures/synthetic.c");
 const SNAPSHOT_FIXTURE: &str = include_str!("../fixtures/snapshot.c");
@@ -436,22 +443,24 @@ fn build_in_staging<F>(
 where
     F: FnMut() -> bool,
 {
-    let (source, source_content, fixture_id, expected_output) = match snapshot {
-        Some(_) => (
-            "snapshot.c",
-            SNAPSHOT_FIXTURE,
-            SNAPSHOT_FIXTURE_ID,
-            SNAPSHOT_EXPECTED_OUTPUT,
-        ),
-        None => ("fixture.c", FIXTURE, SYNTHETIC_FIXTURE_ID, EXPECTED_OUTPUT),
+    // The cache key covers this exact file set; see `staged_fixture`.
+    let staged = staged_fixture(snapshot);
+    let (source, fixture_id) = (staged.source_name, staged.fixture_id);
+    let expected_output = match snapshot {
+        Some(_) => SNAPSHOT_EXPECTED_OUTPUT,
+        None => EXPECTED_OUTPUT,
     };
     let executable = staging.join(binary_name());
-    fs::write(staging.join(source), source_content)?;
-    if let Some(snapshot) = snapshot {
-        let fixture_dir = staging.join("fixture");
-        fs::create_dir(&fixture_dir)?;
-        fs::write(fixture_dir.join("manifest.bin"), snapshot.manifest())?;
-        fs::write(fixture_dir.join("payload.bin"), snapshot.payload())?;
+    for file in &staged.files {
+        let mut path = staging.to_path_buf();
+        let mut segments = file.name.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            path.push(segment);
+            if segments.peek().is_some() && !path.is_dir() {
+                fs::create_dir(&path)?;
+            }
+        }
+        fs::write(&path, file.bytes)?;
     }
     check_cancelled(cancelled)?;
 
@@ -463,11 +472,7 @@ where
     let mut command = Command::new(&config.compiler);
     command
         .current_dir(staging)
-        .arg("-std=c11")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-Werror")
-        .arg("-O2")
+        .args(COMPILER_OPTIONS)
         .arg(source)
         .arg("-o")
         .arg(binary_name())
@@ -857,6 +862,25 @@ mod tests {
         fs::create_dir(&previous).unwrap();
         fs::write(previous.join("keep.txt"), "previous-good-output").unwrap();
         previous
+    }
+
+    #[test]
+    fn existing_v1_records_still_parse_unchanged() {
+        let record = b"format_version=1\nfixture_id=oot-build-probe.snapshot-c.v1\nexecutable_size=4096\nsha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        assert_eq!(
+            parse_manifest(record).unwrap(),
+            ArtifactRecord {
+                format_version: 1,
+                fixture_id: SNAPSHOT_FIXTURE_ID.to_owned(),
+                executable_size: 4096,
+                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    .to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_manifest(record).unwrap().format_version,
+            ARTIFACT_RECORD_FORMAT_VERSION
+        );
     }
 
     #[test]
