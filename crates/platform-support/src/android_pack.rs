@@ -37,6 +37,64 @@ pub fn decide_pack_step(
     }
 }
 
+/// Raw values read at the Android platform boundary.
+///
+/// `battery_level` and `battery_scale` correspond to
+/// `BatteryManager.EXTRA_LEVEL` and `EXTRA_SCALE` from
+/// `Intent.ACTION_BATTERY_CHANGED`. `battery_status` corresponds to
+/// `EXTRA_STATUS`: Android defines 2 as charging, 5 as full, 3 as
+/// discharging, and 4 as not charging. Missing or unrecognized status is
+/// kept unknown and cannot by itself cause a low-battery pause.
+///
+/// `thermal_status` is the `PowerManager` thermal status (0 through 6),
+/// available from API 29. Older Android versions should pass `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidPackReadings {
+    pub battery_level: Option<i32>,
+    pub battery_scale: Option<i32>,
+    pub battery_status: Option<i32>,
+    pub thermal_status: Option<i32>,
+}
+
+impl AndroidPackReadings {
+    /// Applies Android framework readings to the existing build-step policy.
+    ///
+    /// Battery percentages use integer floor rounding, matching Android's
+    /// integer percentage convention. Widening before multiplication keeps
+    /// all possible `i32` inputs safe. Invalid and absent values stay unknown.
+    pub fn decide(self, requested_workers: usize) -> PackDecision {
+        let battery_percent = match (self.battery_level, self.battery_scale) {
+            (Some(level), Some(scale)) if scale > 0 && level >= 0 && level <= scale => {
+                Some((i64::from(level) * 100 / i64::from(scale)) as i32)
+            }
+            _ => None,
+        };
+
+        let charging = match self.battery_status {
+            Some(2 | 5) => Some(true),
+            Some(3 | 4) => Some(false),
+            _ => None,
+        };
+        let thermal_status = self
+            .thermal_status
+            .filter(|status| (0..=6).contains(status));
+
+        // The legacy policy accepts a bool. Unknown charging state is
+        // conservatively represented by no battery percentage, avoiding a
+        // false wait while retaining the policy's established behavior.
+        decide_pack_step(
+            if charging.is_some() {
+                battery_percent
+            } else {
+                None
+            },
+            charging.unwrap_or(false),
+            thermal_status,
+            requested_workers,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +136,103 @@ mod tests {
         assert_eq!(
             decide_pack_step(None, false, None, 0),
             PackDecision::Run { workers: 1 }
+        );
+    }
+
+    fn readings(
+        level: Option<i32>,
+        scale: Option<i32>,
+        status: Option<i32>,
+        thermal: Option<i32>,
+    ) -> AndroidPackReadings {
+        AndroidPackReadings {
+            battery_level: level,
+            battery_scale: scale,
+            battery_status: status,
+            thermal_status: thermal,
+        }
+    }
+
+    #[test]
+    fn android_status_and_battery_threshold_are_adapted() {
+        assert_eq!(
+            readings(Some(19), Some(100), Some(3), Some(0)).decide(4),
+            PackDecision::WaitForCharge
+        );
+        assert_eq!(
+            readings(Some(19), Some(100), Some(2), Some(0)).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+        assert_eq!(
+            readings(Some(19), Some(100), Some(5), Some(0)).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+        assert_eq!(
+            readings(Some(20), Some(100), Some(4), Some(0)).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+        assert_eq!(
+            readings(Some(199), Some(1000), Some(4), Some(0)).decide(4),
+            PackDecision::WaitForCharge
+        );
+        assert_eq!(
+            readings(Some(200), Some(1000), Some(4), Some(0)).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+    }
+
+    #[test]
+    fn invalid_or_unknown_framework_values_do_not_pause_builds() {
+        for sample in [
+            readings(None, Some(100), Some(3), Some(0)),
+            readings(Some(10), None, Some(3), Some(0)),
+            readings(Some(-1), Some(100), Some(3), Some(0)),
+            readings(Some(101), Some(100), Some(3), Some(0)),
+            readings(Some(0), Some(0), Some(3), Some(0)),
+            readings(Some(0), Some(100), None, Some(0)),
+            readings(Some(0), Some(100), Some(1), Some(0)),
+            readings(Some(0), Some(100), Some(99), Some(0)),
+        ] {
+            assert_eq!(sample.decide(4), PackDecision::Run { workers: 4 });
+        }
+        assert_eq!(
+            readings(Some(90), Some(100), Some(3), None).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+        assert_eq!(
+            readings(Some(90), Some(100), Some(3), Some(7)).decide(4),
+            PackDecision::Run { workers: 4 }
+        );
+    }
+
+    #[test]
+    fn arbitrary_i32_battery_inputs_use_overflow_safe_integer_math() {
+        assert_eq!(
+            readings(Some(i32::MAX), Some(i32::MAX), Some(4), Some(0)).decide(3),
+            PackDecision::Run { workers: 3 }
+        );
+        assert_eq!(
+            readings(Some(i32::MAX), Some(i32::MAX - 1), Some(4), Some(0)).decide(3),
+            PackDecision::Run { workers: 3 }
+        );
+    }
+
+    #[test]
+    fn android_thermal_statuses_apply_existing_worker_policy() {
+        for status in 3..=6 {
+            assert_eq!(
+                readings(Some(90), Some(100), Some(4), Some(status)).decide(8),
+                PackDecision::Run { workers: 1 }
+            );
+        }
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), Some(2)).decide(8),
+            PackDecision::Run { workers: 8 }
+        );
+        // Missing thermal status is the expected representation below API 29.
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), None).decide(8),
+            PackDecision::Run { workers: 8 }
         );
     }
 }
