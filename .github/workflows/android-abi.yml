@@ -83,8 +83,6 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     env:
-      ANDROID_AVD_HOME: ${{ runner.temp }}/oot-arm64-avd
-      ANDROID_EMULATOR_LOG: ${{ runner.temp }}/oot-arm64-emulator.log
       ANDROID_SYSTEM_IMAGE: system-images;android-28;default;arm64-v8a
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +97,8 @@ jobs:
 
       - name: Install stock Android 28 ARM64 system image
         timeout-minutes: 5
+        env:
+          ANDROID_AVD_HOME: ${{ runner.temp }}/oot-arm64-avd
         run: |
           test "$(uname -m)" = arm64
           "$ANDROID_HOME/emulator/emulator" -version
@@ -112,6 +112,9 @@ jobs:
             --name oot-arm64 --package "$ANDROID_SYSTEM_IMAGE"
 
       - name: Boot Android ARM64 and run the NativeActivity probe
+        env:
+          ANDROID_AVD_HOME: ${{ runner.temp }}/oot-arm64-avd
+          ANDROID_EMULATOR_LOG: ${{ runner.temp }}/oot-arm64-emulator.log
         run: bash tools/probes/android/run_android_arm64_emulator.sh target/android-apk/OotAbiProbe.apk
 
       - name: Upload emulator diagnostics on failure
@@ -119,5 +122,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: oot-abi-android-arm64-emulator-log
-          path: ${{ env.ANDROID_EMULATOR_LOG }}
+          path: ${{ runner.temp }}/oot-arm64-emulator.log
           if-no-files-found: ignore
