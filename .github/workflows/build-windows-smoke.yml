@@ -33,3 +33,15 @@ jobs:
       - name: Build, publish, and execute synthetic probe
         shell: pwsh
         run: ./tools/probes/build/run-windows-smoke.ps1
+
+      - name: Verify allowlisted synthetic package and extracted executable
+        shell: pwsh
+        run: ./tools/probes/build/package-windows-smoke.ps1 -OutputPath "${{ runner.temp }}\oot-universal-synthetic-package.zip"
+
+      - name: Upload synthetic validation package
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-synthetic-validation
+          path: ${{ runner.temp }}/oot-universal-synthetic-package.zip
+          if-no-files-found: error
+          retention-days: 7

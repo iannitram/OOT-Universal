@@ -22,6 +22,8 @@ cargo run --manifest-path crates/build/Cargo.toml --example smoke -- /usr/bin/cc
 
 The hosted Windows job runs the same smoke example with Clang and an output path containing spaces, then runs the published executable. From the repository root, run `./tools/probes/build/run-windows-smoke.ps1` in PowerShell to reproduce it.
 
+The Windows packaging smoke runs `./tools/probes/build/package-windows-smoke.ps1 [-OutputPath <zip-path>]`. It calls the crate verifier, creates a fresh private package stage containing only `probe.exe` and `artifact.manifest`, validates that exact allowlist, and creates a ZIP with those two root entries. It deliberately injects an unexpected compiler-source extra and requires packaging to reject it. It checks the ZIP entries before extraction, extracts the archive, re-verifies the record and executable, and runs the extracted executable. Without an output path, it leaves a uniquely named ZIP in the system temporary directory; hosted CI uploads the ZIP as a short-lived workflow artifact. The artifact is synthetic validation output only; this probe does not package game inputs or claim a distributable game build.
+
 The job also runs a native regression test that requires a compiler. To run just that test, set `OOT_BUILD_TEST_COMPILER` to the absolute path of a compatible host compiler and run:
 
 ```sh
