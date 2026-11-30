@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
 
     OotSelectedDevice selected = {0};
     if (!oot_select_device(instance, hardware, VK_QUEUE_COMPUTE_BIT,
-                           VK_FORMAT_UNDEFINED, 0, 0,
+                           NULL, 0,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                            &selected)) goto cleanup;
     physical_device = selected.device;

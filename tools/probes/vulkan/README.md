@@ -37,7 +37,9 @@ probe. Successful runs report the verified compute value `0x13579bdf` and
 confirm the covered and background draw pixels.
 Default mode sets `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` to the x86-64
 Lavapipe manifest. Hosted Linux Lavapipe checks demonstrate software Vulkan
-compute and offscreen drawing with mapped readback. Hardware mode proves only
+compute and offscreen drawing with mapped readback. Default mode also invokes
+both binaries directly with `--hardware` while retaining the Lavapipe ICD
+and checks that each rejects the CPU device. Hardware mode proves only
 the selected host GPU's execution of these fixtures when run there; it does
 not establish Adreno support, renderer integration or presentation coverage,
 validation-layer cleanliness, or device performance.

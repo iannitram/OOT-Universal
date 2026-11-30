@@ -47,7 +47,7 @@ static uint32_t find_memory_type(VkPhysicalDevice physical, uint32_t allowed,
 
 int main(int argc, char **argv) {
     int hardware = argc == 4 && strcmp(argv[1], "--hardware") == 0;
-    if ((argc != 3 && !hardware) || (argc == 4 && !hardware)) {
+    if (argc != 3 && !hardware) {
         fprintf(stderr, "usage: %s [--hardware] <vertex.spv> <fragment.spv>\n", argv[0]);
         return EXIT_FAILURE;
     }
@@ -78,9 +78,14 @@ int main(int argc, char **argv) {
     CHECK(vkCreateInstance(&ici, NULL, &instance));
     OotSelectedDevice selected = {0};
     VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    VkImageCreateInfo imgi = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D, .format = format,
+        .extent = { WIDTH, HEIGHT, 1 }, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     if (!oot_select_device(instance, hardware, VK_QUEUE_GRAPHICS_BIT,
-                           format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
-                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                           &imgi, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                            &selected)) goto cleanup;
     physical = selected.device;
@@ -93,12 +98,6 @@ int main(int argc, char **argv) {
     CHECK(vkCreateDevice(physical, &dci, NULL, &device));
     VkQueue queue; vkGetDeviceQueue(device, family, 0, &queue);
 
-    VkImageCreateInfo imgi = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D, .format = format,
-        .extent = { WIDTH, HEIGHT, 1 }, .mipLevels = 1, .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     CHECK(vkCreateImage(device, &imgi, NULL, &image));
     VkMemoryRequirements imgr; vkGetImageMemoryRequirements(device, image, &imgr);
     uint32_t image_type = find_memory_type(physical, imgr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);

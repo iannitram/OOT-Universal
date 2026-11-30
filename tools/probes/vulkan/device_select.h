@@ -34,9 +34,8 @@ static const char *oot_device_type_name(VkPhysicalDeviceType type) {
 }
 
 static int oot_select_device(VkInstance instance, int hardware,
-                             VkQueueFlags required_queue, VkFormat required_format,
+                             VkQueueFlags required_queue, const VkImageCreateInfo *image,
                              VkFormatFeatureFlags required_format_features,
-                             VkImageUsageFlags required_image_usage,
                              VkMemoryPropertyFlags required_memory,
                              OotSelectedDevice *selected) {
     uint32_t count = 0;
@@ -74,19 +73,21 @@ static int oot_select_device(VkInstance instance, int hardware,
         if (rank <= best_rank) continue;
 
         VkFormatFeatureFlags actual_format_features = 0;
-        if (required_format != VK_FORMAT_UNDEFINED) {
+        if (image != NULL) {
             VkFormatProperties format_properties;
-            vkGetPhysicalDeviceFormatProperties(devices[i], required_format, &format_properties);
+            vkGetPhysicalDeviceFormatProperties(devices[i], image->format, &format_properties);
             actual_format_features = format_properties.optimalTilingFeatures;
             if ((actual_format_features & required_format_features) != required_format_features) continue;
             VkImageFormatProperties image_properties;
             VkResult image_result = vkGetPhysicalDeviceImageFormatProperties(
-                devices[i], required_format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-                required_image_usage, 0, &image_properties);
-            if (image_result != VK_SUCCESS || image_properties.maxExtent.width < 64 ||
-                image_properties.maxExtent.height < 64 || image_properties.maxMipLevels < 1 ||
-                image_properties.maxArrayLayers < 1 ||
-                (image_properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT) == 0) continue;
+                devices[i], image->format, image->imageType, image->tiling,
+                image->usage, image->flags, &image_properties);
+            if (image_result != VK_SUCCESS || image_properties.maxExtent.width < image->extent.width ||
+                image_properties.maxExtent.height < image->extent.height ||
+                image_properties.maxExtent.depth < image->extent.depth ||
+                image_properties.maxMipLevels < image->mipLevels ||
+                image_properties.maxArrayLayers < image->arrayLayers ||
+                (image_properties.sampleCounts & image->samples) == 0) continue;
         }
         if (required_memory != 0 && !oot_has_memory_type(devices[i], required_memory)) continue;
 
@@ -134,11 +135,11 @@ static int oot_select_device(VkInstance instance, int hardware,
            VK_VERSION_MINOR(selected->properties.apiVersion),
            VK_VERSION_PATCH(selected->properties.apiVersion),
            selected->queue_family, (unsigned)selected->queue_flags);
-    if (required_format != VK_FORMAT_UNDEFINED) {
+    if (image != NULL) {
         printf(" format=%d optimal_features=0x%x required=0x%x image_usage=0x%x",
-               (int)required_format,
+               (int)image->format,
                (unsigned)selected->format_features, (unsigned)required_format_features,
-               (unsigned)required_image_usage);
+               (unsigned)image->usage);
     }
     if (required_memory != 0) printf(" memory_properties=0x%x", (unsigned)required_memory);
     printf("\n");

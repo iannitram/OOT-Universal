@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 pub enum AndroidBuildPathError {
     EmptyRoot,
     RelativeRoot,
+    FilesystemRoot,
+    UnsupportedPrefix,
     Traversal,
     NulByte,
 }
@@ -23,6 +25,12 @@ impl std::fmt::Display for AndroidBuildPathError {
         match self {
             Self::EmptyRoot => f.write_str("Android private storage root is empty"),
             Self::RelativeRoot => f.write_str("Android private storage root must be absolute"),
+            Self::FilesystemRoot => f.write_str(
+                "Android private storage root must name a directory below the filesystem root",
+            ),
+            Self::UnsupportedPrefix => {
+                f.write_str("Android private storage root uses an unsupported path prefix")
+            }
             Self::Traversal => f.write_str("Android private storage root contains traversal"),
             Self::NulByte => f.write_str("Android private storage root contains a NUL byte"),
         }
@@ -45,8 +53,8 @@ pub fn resolve_android_build_root(
     }
     if no_backup_files_dir
         .as_os_str()
-        .to_string_lossy()
-        .contains('\0')
+        .as_encoded_bytes()
+        .contains(&0)
     {
         return Err(AndroidBuildPathError::NulByte);
     }
@@ -58,6 +66,15 @@ pub fn resolve_android_build_root(
         .any(|component| component == Component::ParentDir)
     {
         return Err(AndroidBuildPathError::Traversal);
+    }
+
+    if let Some(Component::Prefix(prefix)) = no_backup_files_dir.components().next() {
+        if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+            return Err(AndroidBuildPathError::UnsupportedPrefix);
+        }
+    }
+    if no_backup_files_dir.file_name().is_none() {
+        return Err(AndroidBuildPathError::FilesystemRoot);
     }
 
     Ok(no_backup_files_dir
@@ -77,7 +94,8 @@ mod tests {
         assert_eq!(build, root.join("oot-universal").join("synthetic-build"));
         let staging = build.join("staging-123");
         let generation = build.join("generation-123");
-        assert_eq!(staging.parent(), generation.parent());
+        assert_eq!(staging.parent(), Some(build.as_path()));
+        assert_eq!(generation.parent(), Some(build.as_path()));
     }
 
     #[cfg(unix)]
@@ -114,6 +132,30 @@ mod tests {
         );
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_filesystem_root() {
+        #[cfg(unix)]
+        let root = Path::new("/");
+        #[cfg(windows)]
+        let root = Path::new(r"C:\");
+        assert_eq!(
+            resolve_android_build_root(root),
+            Err(AndroidBuildPathError::FilesystemRoot)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_device_and_remote_prefixes() {
+        for root in [r"\\.\C:\no_backup", r"\\server\share\no_backup"] {
+            assert_eq!(
+                resolve_android_build_root(Path::new(root)),
+                Err(AndroidBuildPathError::UnsupportedPrefix)
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_host_paths_keep_their_os_native_prefix() {
@@ -125,9 +167,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn preserves_non_utf8_unix_root() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/data/app\xff/no_backup"));
+        assert_eq!(
+            resolve_android_build_root(root)
+                .unwrap()
+                .as_os_str()
+                .as_bytes(),
+            b"/data/app\xff/no_backup/oot-universal/synthetic-build"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rejects_nul_in_unix_os_string() {
         use std::os::unix::ffi::OsStrExt;
-        let root = Path::new(std::ffi::OsStr::from_bytes(b"/data/app\0tail"));
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/data/app\xff\0tail"));
         assert_eq!(
             resolve_android_build_root(root),
             Err(AndroidBuildPathError::NulByte)
