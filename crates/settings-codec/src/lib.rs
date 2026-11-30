@@ -5,6 +5,8 @@ use std::{fmt, num::NonZeroU32};
 pub mod file;
 #[cfg(windows)]
 pub mod windows_path;
+#[cfg(windows)]
+pub mod windows_store;
 
 /// Maximum accepted encoded settings size, in bytes.
 pub const MAX_SETTINGS_BYTES: usize = 4096;
