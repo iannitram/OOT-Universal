@@ -38,6 +38,7 @@ Current invocation: `cargo run --locked -- path/to/frame.zs [another.zs]`. Curre
 - [`audit_m1_macros`](../crates/platform-support/src/apple_cpu.rs) evaluates Clang macro output for the donor’s Apple ARM64 M1 floor. Run `clang -target arm64-apple-ios -mcpu=apple-m1 -dM -E -x c - </dev/null | cargo run --locked -p oot-platform-support --example apple_cpu`. Use `arm64-apple-macos` for a macOS preprocessor check. SDK linking, signing and device support have separate gates.
 
 - [`decide_pack_step`](../crates/platform-support/src/android_pack.rs) evaluates battery and thermal readings for the next Android local build step. `AndroidPackReadings` translates raw framework values into that policy. Live reading collection and worker scheduling remain planned.
+- [`resolve_android_build_root`](../crates/platform-support/src/android_paths.rs) derives a fixed synthetic build root from the app's no-backup directory, with staging and published generations as siblings. Live Android Context wiring remains open.
 
 - [`unexpected_load_names`](../crates/platform-support/src/macos_links.rs) flags machine-specific Mach-O dependency paths. Run `otool -arch arm64 -L <binary>` and check that it exits successfully before saving stdout as `report.txt`; then run `cargo run --locked -p oot-platform-support --example macos_links < report.txt`. Empty stdout is rejected, while a valid header-only report means the binary has no dylib dependencies and is accepted with an explanatory message. Actual dyld resolution and signing still need Mac validation.
 

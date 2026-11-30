@@ -1,4 +1,5 @@
 #include <vulkan/vulkan.h>
+#include "device_select.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,17 +46,21 @@ static uint32_t find_memory_type(VkPhysicalDevice physical, uint32_t allowed,
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) { fprintf(stderr, "usage: %s <vertex.spv> <fragment.spv>\n", argv[0]); return EXIT_FAILURE; }
+    int hardware = argc == 4 && strcmp(argv[1], "--hardware") == 0;
+    if (argc != 3 && !hardware) {
+        fprintf(stderr, "usage: %s [--hardware] <vertex.spv> <fragment.spv>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    int path_index = hardware ? 2 : 1;
     size_t vert_size = 0, frag_size = 0;
-    unsigned char *vert_bytes = read_spv(argv[1], &vert_size);
-    unsigned char *frag_bytes = read_spv(argv[2], &frag_size);
+    unsigned char *vert_bytes = read_spv(argv[path_index], &vert_size);
+    unsigned char *frag_bytes = read_spv(argv[path_index + 1], &frag_size);
     if (!vert_bytes || !frag_bytes) { free(vert_bytes); free(frag_bytes); return EXIT_FAILURE; }
 
     int status = EXIT_FAILURE, queue_idle = 0;
     VkInstance instance = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
-    VkPhysicalDevice *devices = NULL;
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE, image_memory = VK_NULL_HANDLE;
     VkImage image = VK_NULL_HANDLE;
@@ -71,30 +76,20 @@ int main(int argc, char **argv) {
         .pApplicationName = "synthetic-vulkan-offscreen-draw-probe", .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
     CHECK(vkCreateInstance(&ici, NULL, &instance));
-    uint32_t physical_count = 0;
-    CHECK(vkEnumeratePhysicalDevices(instance, &physical_count, NULL));
-    devices = calloc(physical_count ? physical_count : 1, sizeof(*devices));
-    if (!devices) goto cleanup;
-    CHECK(vkEnumeratePhysicalDevices(instance, &physical_count, devices));
-    uint32_t family = UINT32_MAX;
-    VkPhysicalDeviceProperties selected = {0};
-    for (uint32_t i = 0; i < physical_count && physical == VK_NULL_HANDLE; ++i) {
-        VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(devices[i], &p);
-        if (p.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
-        uint32_t count = 0; vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &count, NULL);
-        VkQueueFamilyProperties *families = calloc(count ? count : 1, sizeof(*families));
-        if (!families) goto cleanup;
-        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &count, families);
-        for (uint32_t j = 0; j < count; ++j) {
-            if ((families[j].queueFlags & VK_QUEUE_GRAPHICS_BIT) && families[j].queueCount) {
-                physical = devices[i]; family = j; selected = p; break;
-            }
-        }
-        free(families);
-    }
-    free(devices); devices = NULL;
-    if (physical == VK_NULL_HANDLE) { fprintf(stderr, "no CPU Vulkan device with a graphics queue found\n"); goto cleanup; }
-    printf("Vulkan CPU device: %s (vendor 0x%04x, device 0x%04x)\n", selected.deviceName, selected.vendorID, selected.deviceID);
+    OotSelectedDevice selected = {0};
+    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    VkImageCreateInfo imgi = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D, .format = format,
+        .extent = { WIDTH, HEIGHT, 1 }, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+    if (!oot_select_device(instance, hardware, VK_QUEUE_GRAPHICS_BIT,
+                           &imgi, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           &selected)) goto cleanup;
+    physical = selected.device;
+    uint32_t family = selected.queue_family;
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
@@ -103,13 +98,6 @@ int main(int argc, char **argv) {
     CHECK(vkCreateDevice(physical, &dci, NULL, &device));
     VkQueue queue; vkGetDeviceQueue(device, family, 0, &queue);
 
-    VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-    VkImageCreateInfo imgi = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D, .format = format,
-        .extent = { WIDTH, HEIGHT, 1 }, .mipLevels = 1, .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     CHECK(vkCreateImage(device, &imgi, NULL, &image));
     VkMemoryRequirements imgr; vkGetImageMemoryRequirements(device, image, &imgr);
     uint32_t image_type = find_memory_type(physical, imgr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -237,7 +225,6 @@ int main(int argc, char **argv) {
     vkUnmapMemory(device, staging_memory);
 
 cleanup:
-    free(devices);
     if (device && !queue_idle && !vk_ok("vkDeviceWaitIdle during cleanup", vkDeviceWaitIdle(device))) status = EXIT_FAILURE;
     if (device) {
         if (command_pool) vkDestroyCommandPool(device, command_pool, NULL);
