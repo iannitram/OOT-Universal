@@ -145,10 +145,11 @@ pub struct CompilerIdentity(String);
 impl CompilerIdentity {
     /// Validate a compiler identity line.
     ///
-    /// The line must be printable ASCII. A token (split on whitespace and
-    /// parentheses) is rejected as path-like if it contains a backslash,
-    /// starts with `/`, `~`, `./` or `../`, or starts with a drive letter
-    /// such as `C:`. A `/` inside a token is allowed, so the
+    /// The line must be printable ASCII. A token (split on whitespace,
+    /// parentheses, `=` and `,`) is rejected as path-like if it contains a
+    /// backslash, starts with `/`, `~`, `./` or `../`, starts with a drive
+    /// letter such as `C:`, or is a `file:` URL. A `/` inside a token is
+    /// allowed, so the
     /// `(https://github.com/llvm/llvm-project <sha>)` part of a Clang version
     /// line is kept: it identifies the compiler build.
     pub fn new(line: &str) -> Result<Self, CacheKeyError> {
@@ -309,16 +310,24 @@ fn validate_file_name(name: &str) -> Result<(), CacheKeyError> {
     Ok(())
 }
 
-/// Options: printable ASCII with no space, no path-like form.
+/// Options: `[A-Za-z0-9._=+,-]` only. Without `/`, `:`, `\` or `~` an option
+/// cannot carry a path, even after a prefix such as `-I` or `--sysroot=`.
 fn validate_option(option: &str) -> Result<(), CacheKeyError> {
     let field = CacheKeyField::Option;
     if option.is_empty() {
         return Err(CacheKeyError::Empty(field));
     }
-    if looks_like_host_path(option) {
+    if looks_like_host_path(option)
+        || option
+            .bytes()
+            .any(|byte| matches!(byte, b'/' | b':' | b'~'))
+    {
         return Err(CacheKeyError::PathLike(field));
     }
-    if !option.bytes().all(|byte| byte.is_ascii_graphic()) {
+    if !option
+        .bytes()
+        .all(|byte| is_token_byte(byte) || matches!(byte, b'=' | b'+' | b','))
+    {
         return Err(CacheKeyError::InvalidCharacter(field));
     }
     Ok(())
@@ -339,13 +348,21 @@ fn validate_identity_text(text: &str, field: CacheKeyField) -> Result<(), CacheK
     {
         return Err(CacheKeyError::InvalidCharacter(field));
     }
+    // Split on `=` and `,` too, so `--prefix=/usr` or `x,C:/y` is caught.
     if text
-        .split(|c: char| c.is_ascii_whitespace() || c == '(' || c == ')')
-        .any(looks_like_host_path)
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | ')' | '=' | ','))
+        .any(|token| looks_like_host_path(token) || is_file_url(token))
     {
         return Err(CacheKeyError::PathLike(field));
     }
     Ok(())
+}
+
+/// A `file:` URL names a host path.
+fn is_file_url(token: &str) -> bool {
+    token
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
 /// A backslash, NUL, CR or LF anywhere, or a leading `/`, `~`, `./`, `../`
@@ -655,6 +672,10 @@ mod tests {
         );
         assert_eq!(staged.files[1].bytes, snapshot.manifest());
         assert_eq!(staged.files[2].bytes, snapshot.payload());
+        // The compiled source is the first keyed file, so its name is keyed.
+        for fixture in [&plain, &staged] {
+            assert_eq!(fixture.files[0].name, fixture.source_name);
+        }
     }
 
     #[test]
@@ -672,6 +693,13 @@ mod tests {
             "clang ../bin/clang",
             "clang\tversion",
             "clang version 19\u{e9}",
+            "clang \\\\server\\share",
+            "clang //server/share",
+            "clang C:foo",
+            "clang version 19 (prefix=/opt/llvm)",
+            "clang version 19 (built,C:/llvm)",
+            "clang version 19 (file:///opt/llvm abc123)",
+            "clang version 19 (FILE://host/llvm abc123)",
         ] {
             assert!(CompilerIdentity::new(line).is_err(), "{line:?}");
         }
@@ -721,9 +749,25 @@ mod tests {
             Err(CacheKeyError::InvalidCharacter(CacheKeyField::FileName))
         );
         assert!(check("fixture/manifest.bin", COMPILER_OPTIONS).is_ok());
-        for option in ["-IC:\\inc", "/O2", "C:/inc", "-I /usr", ""] {
+        for option in [
+            "-IC:\\inc",
+            "/O2",
+            "C:/inc",
+            "-I /usr",
+            "",
+            "-I/usr/include",
+            "-IC:/inc",
+            "--sysroot=/opt/sdk",
+            "-I~/inc",
+            "-I\\\\server\\inc",
+        ] {
             assert!(check("fixture.c", &[option]).is_err(), "{option:?}");
         }
+        assert!(check(
+            "fixture.c",
+            &["-march=armv8-a+crc", "-DX=1", "-Wl,--gc-sections"]
+        )
+        .is_ok());
         assert_eq!(
             check("fixture.c", &[]),
             Err(CacheKeyError::Empty(CacheKeyField::Options))
@@ -792,6 +836,9 @@ mod tests {
         for line in [
             "gcc (Ubuntu 13.2.0-23ubuntu4) 13.2.0\nCopyright (C) 2023\n",
             "Apple clang version 15.0.0 (clang-1500.3.9.4)\n",
+            "clang version 23.1.5 (https://github.com/llvm/llvm-project 0123456789abcdef0123456789abcdef01234567)\n",
+            "gcc.exe (Rev2, Built by MSYS2 project) 13.2.0\n",
+            "Ubuntu clang version 18.1.3 (1ubuntu1)\n",
         ] {
             assert!(
                 CompilerIdentity::from_version_output(line).is_ok(),
