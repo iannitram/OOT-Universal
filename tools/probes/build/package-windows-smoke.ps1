@@ -3,14 +3,19 @@ param([string]$OutputPath)
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-Push-Location $repoRoot
 $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
 $runId = [guid]::NewGuid().ToString('N')
 $work = Join-Path $tempRoot "oot synthetic package $runId"
 if (-not $OutputPath) { $OutputPath = Join-Path $tempRoot "oot-universal-synthetic-$runId.zip" }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
+$temporaryArchive = Join-Path ([System.IO.Path]::GetDirectoryName($OutputPath)) ".oot-synthetic-$runId.tmp"
+$ownsWork = $false
+$ownsArchive = $false
+$allowed = @('artifact.manifest', 'probe.exe')
+Push-Location $repoRoot
 try {
     New-Item -ItemType Directory -Path $work | Out-Null
+    $ownsWork = $true
     $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
     if ($clangCommand) { $clang = $clangCommand.Source }
     else { $clang = Join-Path $env:ProgramFiles 'LLVM\bin\clang.exe' }
@@ -33,27 +38,28 @@ try {
         throw 'Verified executable smoke failed before packaging.'
     }
 
-    function New-AllowlistedArchive([string]$Source, [string]$Archive) {
-        $allowed = @('artifact.manifest', 'probe.exe')
-        $actual = @(Get-ChildItem -LiteralPath $Source -Force | ForEach-Object { $_.Name } | Sort-Object)
-        $expected = @($allowed | Sort-Object)
-        if (($actual -join "`n") -cne ($expected -join "`n")) {
-            throw "Staging directory violates exact allowlist: $($actual -join ', ')"
+    function Assert-AllowlistedStage([string]$Source) {
+        $actual = @(Get-ChildItem -LiteralPath $Source -Force)
+        $names = @($actual | ForEach-Object { $_.Name })
+        if ($actual.Count -ne $allowed.Count -or
+            ($allowed | Where-Object { $_ -cnotin $names }) -or
+            ($actual | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) })) {
+            throw "Staging directory violates exact allowlist: $($names -join ', ')"
         }
-        $stream = [System.IO.File]::Open($Archive, [System.IO.FileMode]::CreateNew)
+    }
+
+    function Write-AllowlistedArchive([string]$Source, [System.IO.Stream]$Stream) {
+        $zip = [System.IO.Compression.ZipArchive]::new($Stream, [System.IO.Compression.ZipArchiveMode]::Create, $true)
         try {
-            $zip = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create, $false)
-            try {
-                foreach ($name in $allowed) {
-                    $entry = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
-                    $input = [System.IO.File]::OpenRead((Join-Path $Source $name))
-                    try {
-                        $destination = $entry.Open()
-                        try { $input.CopyTo($destination) } finally { $destination.Dispose() }
-                    } finally { $input.Dispose() }
-                }
-            } finally { $zip.Dispose() }
-        } finally { $stream.Dispose() }
+            foreach ($name in $allowed) {
+                $entry = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
+                $sourceFile = [System.IO.File]::OpenRead((Join-Path $Source $name))
+                try {
+                    $destination = $entry.Open()
+                    try { $sourceFile.CopyTo($destination) } finally { $destination.Dispose() }
+                } finally { $sourceFile.Dispose() }
+            }
+        } finally { $zip.Dispose() }
     }
 
     # Create a fresh private package stage from only the verified allowlist.
@@ -67,41 +73,52 @@ try {
     Copy-Item -LiteralPath $packageStage -Destination $dirty -Recurse
     Set-Content -LiteralPath (Join-Path $dirty 'compiler-source.c') -Value 'synthetic extra'
     $rejected = $false
-    $forbiddenArchive = Join-Path $work 'must-not-exist.zip'
-    try { New-AllowlistedArchive $dirty $forbiddenArchive }
+    try { Assert-AllowlistedStage $dirty }
     catch {
         if ($_.Exception.Message -notlike 'Staging directory violates exact allowlist:*') { throw }
         $rejected = $true
     }
-    if (Test-Path -LiteralPath $forbiddenArchive) { throw 'Rejected stage unexpectedly created an archive.' }
     if (-not $rejected) { throw 'Packaging accepted an unwanted staged extra.' }
 
-    New-AllowlistedArchive $packageStage $OutputPath
-    $readZip = [System.IO.Compression.ZipFile]::OpenRead($OutputPath)
-    try { $archiveEntries = @($readZip.Entries | ForEach-Object { $_.FullName } | Sort-Object) }
+    Assert-AllowlistedStage $packageStage
+    $stream = [System.IO.File]::Open($temporaryArchive, [System.IO.FileMode]::CreateNew)
+    $ownsArchive = $true
+    try { Write-AllowlistedArchive $packageStage $stream }
+    finally { $stream.Dispose() }
+    $readZip = [System.IO.Compression.ZipFile]::OpenRead($temporaryArchive)
+    try { $archiveEntries = @($readZip.Entries | ForEach-Object { $_.FullName }) }
     finally { $readZip.Dispose() }
-    $expectedEntries = @('artifact.manifest', 'probe.exe')
-    if (($archiveEntries -join "`n") -cne ($expectedEntries -join "`n")) {
+    if ($archiveEntries.Count -ne $allowed.Count -or
+        $archiveEntries[0] -cne $allowed[0] -or $archiveEntries[1] -cne $allowed[1]) {
         throw "Archive entries violate exact allowlist: $($archiveEntries -join ', ')"
     }
     $extract = Join-Path $work 'extracted'
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($OutputPath, $extract)
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($temporaryArchive, $extract)
     & cargo +1.100.0 run --locked --manifest-path crates/build/Cargo.toml --example verify -- $extract
     if ($LASTEXITCODE -ne 0) { throw 'Extracted archive failed artifact verification.' }
     $extractedOutput = @(& (Join-Path $extract 'probe.exe'))
     if ($LASTEXITCODE -ne 0 -or ($extractedOutput -join "`n") -ne 'synthetic-build-ok') {
         throw 'Extracted archived executable failed its smoke run.'
     }
+    [System.IO.File]::Move($temporaryArchive, $OutputPath)
+    $ownsArchive = $false
     Write-Host "Windows synthetic package passed: $OutputPath"
     Write-Host 'Validated exact two-entry allowlist, extracted verification, executable run, and unwanted-extra rejection.'
 } finally {
-    $resolvedWork = [System.IO.Path]::GetFullPath($work)
-    $expectedLeaf = "oot synthetic package $runId"
-    $tempPrefix = $tempRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
-    if (-not $resolvedWork.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
-        [System.IO.Path]::GetFileName($resolvedWork) -cne $expectedLeaf) {
-        throw 'Refusing to clean an unexpected temporary work directory.'
+    try {
+        if ($ownsArchive) { [System.IO.File]::Delete($temporaryArchive) }
+    } finally {
+        try {
+            if ($ownsWork) {
+                $resolvedWork = [System.IO.Path]::GetFullPath($work)
+                $expectedLeaf = "oot synthetic package $runId"
+                $tempPrefix = $tempRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+                if (-not $resolvedWork.StartsWith($tempPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+                    [System.IO.Path]::GetFileName($resolvedWork) -cne $expectedLeaf) {
+                    throw 'Refusing to clean an unexpected temporary work directory.'
+                }
+                Remove-Item -LiteralPath $resolvedWork -Recurse -Force
+            }
+        } finally { Pop-Location }
     }
-    if (Test-Path -LiteralPath $resolvedWork) { Remove-Item -LiteralPath $resolvedWork -Recurse -Force }
-    Pop-Location
 }
