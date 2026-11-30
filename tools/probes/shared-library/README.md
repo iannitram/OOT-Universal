@@ -11,6 +11,13 @@ requests are rejected without corrupting scratch data. The shared library has
 no unresolved Rust ABI symbols and no direct Rust dependency. The original
 `loader.c` remains the Android loader and does not require Rust.
 
+On Windows x86-64, `run-windows.ps1` builds the same bridge scenario as a DLL
+and host executable. The host requires an absolute path, loads it with
+`LoadLibraryExW`, resolves exports with `GetProcAddress`, and unloads it with
+`FreeLibrary`. It checks the library version, a missing export, null and
+incompatible runtime tables, and the successful Rust ABI scenario. Its DLL
+path contains Unicode and spaces to exercise wide path handling.
+
 On Linux, run from the repository root:
 
 ```sh
@@ -24,3 +31,8 @@ x86-64 with the NDK installed, run
 `bash tools/probes/android/build-android-shared-library.sh`. The Android
 workflow uses API 24 and checks ELF metadata, symbols and explicit loader
 linkage. Android device execution remains open.
+
+On Windows x86-64 with Rust 1.100.0 and LLVM Clang installed, run from the
+repository root with `./tools/probes/shared-library/run-windows.ps1`. The
+script falls back to the LLVM installation under `Program Files` when
+`clang.exe` is not on `PATH`; hosted Windows CI runs the same script.

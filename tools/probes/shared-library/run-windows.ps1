@@ -1,0 +1,45 @@
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$rustcVersion = (& rustc --version).Split(' ')[1]
+if ($rustcVersion -ne '1.100.0') { throw "Expected Rust 1.100.0, found $rustcVersion" }
+$clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
+$clang = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
+$clang = (Resolve-Path -LiteralPath $clang).Path
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+$work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+    Push-Location $repo
+    try {
+        cargo build --locked --manifest-path tools/probes/abi/Cargo.toml --release --target-dir (Join-Path $work 'target')
+        $probe = Join-Path $repo 'tools/probes/shared-library'
+        $abi = Join-Path $repo 'tools/probes/abi'
+        $dll = Join-Path $work 'oot_bridge.dll'
+        $unicodeDir = Join-Path $work 'DLL path Ω with spaces'
+        $exe = Join-Path $work 'oot-bridge-loader.exe'
+        & $clang -std=c11 -Wall -Wextra -Werror -shared -I$abi `
+            (Join-Path $probe 'library.c') (Join-Path $probe 'bridge_library.c') -o $dll
+        New-Item -ItemType Directory -Path $unicodeDir | Out-Null
+        $unicodeDll = Join-Path $unicodeDir 'oot bridge.dll'
+        Copy-Item -LiteralPath $dll -Destination $unicodeDll
+        $missingExportDll = Join-Path $work 'missing-export.dll'
+        & $clang -std=c11 -Wall -Wextra -Werror -shared `
+            (Join-Path $probe 'library.c') -o $missingExportDll
+        & $clang -std=c11 -Wall -Wextra -Werror -I$probe -I$abi `
+            (Join-Path $probe 'bridge_loader_windows.c') `
+            (Join-Path $probe 'runtime_bridge.c') `
+            (Join-Path $work 'target/release/oot_abi_probe.lib') `
+            -o $exe -lws2_32 -luserenv -lbcrypt -ladvapi32 -lntdll -lsynchronization
+        & $exe $unicodeDll
+        if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
+        $nativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+        try {
+            & $exe $missingExportDll
+            if ($LASTEXITCODE -eq 0) { throw 'Loader unexpectedly accepted a DLL missing oot_shared_run' }
+        } finally { $PSNativeCommandUseErrorActionPreference = $nativeErrorPreference }
+    } finally { Pop-Location }
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}

@@ -2,11 +2,17 @@
 
 #include <stddef.h>
 
+#if defined(_WIN32)
+#define OOT_SHARED_EXPORT __declspec(dllexport)
+#else
+#define OOT_SHARED_EXPORT
+#endif
+
 static int32_t add_context(void *context, int32_t value) {
     return value + *(const int32_t *)context;
 }
 
-int32_t oot_shared_run(const OotRuntimeApi *api) {
+OOT_SHARED_EXPORT int32_t oot_shared_run(const OotRuntimeApi *api) {
     if (api == NULL || api->version != OOT_RUNTIME_API_VERSION || api->create == NULL ||
         api->call == NULL || api->read == NULL || api->write == NULL || api->shutdown == NULL) {
         return OOT_SHARED_INVALID;
