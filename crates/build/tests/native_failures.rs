@@ -84,8 +84,25 @@ fn assert_prior_generation(root: &Path, previous: &Path) {
         [previous.file_name().expect("generation name")],
         "only the prior generation should remain"
     );
-    assert_probe_output(&previous.join(PROBE_NAME));
-    verify_generation(previous).expect("prior generation manifest should still verify");
+    let record =
+        verify_generation(previous).expect("prior generation manifest should still verify");
+    let output = Command::new(previous.join(PROBE_NAME))
+        .current_dir(previous)
+        .output()
+        .expect("run prior generation probe");
+    assert!(output.status.success());
+    let expected = if record.fixture_id == SNAPSHOT_FIXTURE_ID {
+        if cfg!(windows) {
+            "synthetic-snapshot-ok\r\n"
+        } else {
+            "synthetic-snapshot-ok\n"
+        }
+    } else if cfg!(windows) {
+        "synthetic-build-ok\r\n"
+    } else {
+        "synthetic-build-ok\n"
+    };
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
 fn copy_generation(source: &Path, destination: &Path) {
@@ -397,7 +414,7 @@ fn native_snapshot_build_checks_bytes_eof_and_preserves_prior_generation_on_fail
     };
     assert!(matches!(
         build_synthetic_snapshot(&failing, &snapshot, || false),
-        Err(BuildError::Io(_))
+        Err(BuildError::CompilerLaunch(error)) if error.kind() == std::io::ErrorKind::NotFound
     ));
     assert_probe_output(&prior.join(PROBE_NAME));
     verify_generation(&prior).unwrap();
@@ -668,4 +685,115 @@ int main(void) {
     unsafe { CloseHandle(handle) };
     assert_eq!(wait, WAIT_OBJECT_0, "compiler process should be reaped");
     assert_prior_generation(&output_root, &previous);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER to name an absolute native compiler executable"]
+fn native_missing_and_invalid_compiler_outputs_are_actionable() {
+    use std::error::Error;
+
+    let native = native_compiler();
+    let temp = TempDir::new();
+    let snapshot = owned_snapshot();
+
+    for use_snapshot in [false, true] {
+        let label = if use_snapshot { "snapshot" } else { "original" };
+        let launch_root = temp.0.join(format!("{label}-missing-compiler"));
+        fs::create_dir(&launch_root).expect("create output root for launch failure");
+        let launch_config = BuildConfig {
+            compiler: native.clone(),
+            output_root: launch_root.clone(),
+        };
+        let previous = if use_snapshot {
+            build_synthetic_snapshot(&launch_config, &snapshot, || false).unwrap()
+        } else {
+            build_synthetic(&launch_config, || false).unwrap()
+        };
+        let missing_config = BuildConfig {
+            compiler: temp.0.join(format!("missing-{label}-compiler.exe")),
+            output_root: launch_root.clone(),
+        };
+        let result = if use_snapshot {
+            build_synthetic_snapshot(&missing_config, &snapshot, || false)
+        } else {
+            build_synthetic(&missing_config, || false)
+        };
+        match result {
+            Err(error @ BuildError::CompilerLaunch(_)) => {
+                assert!(error.source().is_some());
+            }
+            other => panic!("expected compiler launch failure, got {other:?}"),
+        }
+        assert_prior_generation(&launch_root, &previous);
+
+        for (case, standin_source, expected_missing) in [
+            ("missing", "int main(void) { return 0; }\n", true),
+            (
+                "invalid",
+                "#define _CRT_SECURE_NO_WARNINGS\n#include <stdio.h>\nint main(void) { FILE *f = fopen(\"probe.exe\", \"wb\"); if (!f) return 91; fputs(\"not an executable\", f); return fclose(f) != 0; }\n",
+                false,
+            ),
+        ] {
+            let stem = format!("{label}-{case}");
+            let source = temp.0.join(format!("{stem}.c"));
+            let standin = temp.0.join(format!("{stem}.exe"));
+            fs::write(&source, standin_source).expect("write compiler stand-in source");
+            let compilation = Command::new(&native)
+                .arg("-std=c11")
+                .arg("-Wall")
+                .arg("-Wextra")
+                .arg("-Werror")
+                .arg("-O2")
+                .arg(&source)
+                .arg("-o")
+                .arg(&standin)
+                .output()
+                .expect("compile compiler stand-in");
+            assert!(
+                compilation.status.success(),
+                "stand-in compilation failed: {}",
+                String::from_utf8_lossy(&compilation.stderr)
+            );
+
+            let output_root = temp.0.join(&stem);
+            fs::create_dir(&output_root).expect("create output root");
+            let config = BuildConfig {
+                compiler: native.clone(),
+                output_root: output_root.clone(),
+            };
+            let previous = if use_snapshot {
+                build_synthetic_snapshot(&config, &snapshot, || false).unwrap()
+            } else {
+                build_synthetic(&config, || false).unwrap()
+            };
+            let broken_config = BuildConfig {
+                compiler: standin,
+                output_root: output_root.clone(),
+            };
+            let result = if use_snapshot {
+                build_synthetic_snapshot(&broken_config, &snapshot, || false)
+            } else {
+                build_synthetic(&broken_config, || false)
+            };
+
+            if expected_missing {
+                match result {
+                    Err(ref error @ BuildError::CompilerOutput(ref source)) => {
+                        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+                        assert!(error.source().is_some());
+                    }
+                    other => panic!("expected missing compiler output, got {other:?}"),
+                }
+            } else {
+                match result {
+                    Err(error @ BuildError::ProbeLaunch(_)) => {
+                        assert!(error.source().is_some());
+                    }
+                    other => panic!("expected invalid executable launch failure, got {other:?}"),
+                }
+            }
+            assert_prior_generation(&output_root, &previous);
+        }
+    }
 }
