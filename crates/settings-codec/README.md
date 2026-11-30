@@ -20,3 +20,9 @@ drive-relative, rooted-without-drive, and device-namespace paths, and preserve
 native Unicode and spaces. Resolution does not create directories or write
 files; callers explicitly pass the returned path to `file::write_atomic` or
 `file::read`. Launcher migration and settings-file migration are not included.
+
+On Windows, `windows_store::load_current_user` and
+`windows_store::load_from_local_app_data` return defaults only when the settings
+file is genuinely absent; malformed data and other I/O failures are returned
+without modifying the file. The matching `save_*` entrypoints create the
+application directory on explicit save and use the atomic file writer.

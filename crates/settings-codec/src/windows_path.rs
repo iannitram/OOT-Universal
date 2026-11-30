@@ -73,6 +73,48 @@ pub fn resolve_local_app_data(
     if !accepted_prefix || !matches!(components.next(), Some(Component::RootDir)) {
         return Err(SettingsPathError::InvalidLocalAppData);
     }
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(SettingsPathError::InvalidLocalAppData);
+        };
+        if !valid_directory_name(name) {
+            return Err(SettingsPathError::InvalidLocalAppData);
+        }
+    }
 
     Ok(base.join(APPLICATION_DIRECTORY).join(SETTINGS_FILE))
+}
+
+fn valid_directory_name(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    if name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|ch| ch <= '\u{1f}' || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+
+    // Win32 also recognizes DOS devices when a file extension is present.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
 }

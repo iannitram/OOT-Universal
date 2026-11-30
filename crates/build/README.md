@@ -22,6 +22,8 @@ cargo run --manifest-path crates/build/Cargo.toml --example smoke -- /usr/bin/cc
 
 The hosted Windows job runs the same smoke example with Clang and an output path containing spaces, then runs the published executable. From the repository root, run `./tools/probes/build/run-windows-smoke.ps1` in PowerShell to reproduce it.
 
+The Windows packaging smoke runs `./tools/probes/build/package-windows-smoke.ps1 [-OutputPath <zip-path>]`. It calls the crate verifier, runs the verified executable, and creates a fresh private package stage for `artifact.manifest` and `probe.exe`. It deliberately injects an unexpected compiler-source extra and requires the stage check to reject it. The smoke checks the ZIP's two root entries in that order, extracts the archive, verifies the extracted files, and runs the extracted executable. After those checks pass, it publishes the ZIP at the output path without replacing an existing file. Without an output path, it leaves a uniquely named ZIP in the system temporary directory. Hosted CI uploads the ZIP as a short-lived synthetic validation artifact.
+
 The job also runs a native regression test that requires a compiler. To run just that test, set `OOT_BUILD_TEST_COMPILER` to the absolute path of a compatible host compiler and run:
 
 ```sh

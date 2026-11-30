@@ -84,8 +84,25 @@ fn assert_prior_generation(root: &Path, previous: &Path) {
         [previous.file_name().expect("generation name")],
         "only the prior generation should remain"
     );
-    assert_probe_output(&previous.join(PROBE_NAME));
-    verify_generation(previous).expect("prior generation manifest should still verify");
+    let record =
+        verify_generation(previous).expect("prior generation manifest should still verify");
+    let output = Command::new(previous.join(PROBE_NAME))
+        .current_dir(previous)
+        .output()
+        .expect("run prior generation probe");
+    assert!(output.status.success());
+    let expected = if record.fixture_id == SNAPSHOT_FIXTURE_ID {
+        if cfg!(windows) {
+            "synthetic-snapshot-ok\r\n"
+        } else {
+            "synthetic-snapshot-ok\n"
+        }
+    } else if cfg!(windows) {
+        "synthetic-build-ok\r\n"
+    } else {
+        "synthetic-build-ok\n"
+    };
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
 fn copy_generation(source: &Path, destination: &Path) {
@@ -397,7 +414,7 @@ fn native_snapshot_build_checks_bytes_eof_and_preserves_prior_generation_on_fail
     };
     assert!(matches!(
         build_synthetic_snapshot(&failing, &snapshot, || false),
-        Err(BuildError::Io(_))
+        Err(BuildError::CompilerLaunch(error)) if error.kind() == std::io::ErrorKind::NotFound
     ));
     assert_probe_output(&prior.join(PROBE_NAME));
     verify_generation(&prior).unwrap();
@@ -668,4 +685,146 @@ int main(void) {
     unsafe { CloseHandle(handle) };
     assert_eq!(wait, WAIT_OBJECT_0, "compiler process should be reaped");
     assert_prior_generation(&output_root, &previous);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER to name an absolute native compiler executable"]
+fn native_missing_and_invalid_compiler_outputs_are_actionable() {
+    use std::error::Error;
+    use std::io;
+
+    const ERROR_BAD_EXE_FORMAT: i32 = 193;
+    const ERROR_EXE_MACHINE_TYPE_MISMATCH: i32 = 216;
+
+    fn io_source(error: &BuildError) -> &io::Error {
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("diagnostic should preserve the I/O error as its source")
+    }
+
+    fn assert_executable_format_error(source: &io::Error) {
+        assert!(
+            matches!(
+                source.raw_os_error(),
+                Some(ERROR_BAD_EXE_FORMAT | ERROR_EXE_MACHINE_TYPE_MISMATCH)
+            ),
+            "expected a Windows executable format error, got {source:?}"
+        );
+    }
+
+    let native = native_compiler();
+    let temp = TempDir::new();
+    let snapshot = owned_snapshot();
+
+    for use_snapshot in [false, true] {
+        let label = if use_snapshot { "snapshot" } else { "original" };
+        let launch_root = temp.0.join(format!("{label}-missing-compiler"));
+        fs::create_dir(&launch_root).expect("create output root for launch failure");
+        let launch_config = BuildConfig {
+            compiler: native.clone(),
+            output_root: launch_root.clone(),
+        };
+        let previous = if use_snapshot {
+            build_synthetic_snapshot(&launch_config, &snapshot, || false).unwrap()
+        } else {
+            build_synthetic(&launch_config, || false).unwrap()
+        };
+        let invalid_compiler = temp.0.join(format!("invalid-{label}-compiler.exe"));
+        fs::write(&invalid_compiler, b"invalid compiler executable").unwrap();
+        for compiler in [
+            temp.0.join(format!("missing-{label}-compiler.exe")),
+            invalid_compiler.clone(),
+        ] {
+            let broken_config = BuildConfig {
+                compiler,
+                output_root: launch_root.clone(),
+            };
+            let result = if use_snapshot {
+                build_synthetic_snapshot(&broken_config, &snapshot, || false)
+            } else {
+                build_synthetic(&broken_config, || false)
+            };
+            let error = result.expect_err("build should reject an unavailable compiler");
+            assert!(matches!(&error, BuildError::CompilerLaunch(_)), "{error:?}");
+            let source = io_source(&error);
+            if broken_config.compiler == invalid_compiler {
+                assert_executable_format_error(source);
+            } else {
+                assert_eq!(source.kind(), io::ErrorKind::NotFound);
+            }
+            assert_prior_generation(&launch_root, &previous);
+        }
+
+        for (case, standin_source) in [
+            ("missing", "int main(void) { return 0; }\n"),
+            (
+                "directory",
+                "#include <direct.h>\nint main(void) { return _mkdir(\"probe.exe\") != 0; }\n",
+            ),
+            (
+                "invalid-image",
+                "#define _CRT_SECURE_NO_WARNINGS\n#include <stdio.h>\nint main(void) { FILE *f = fopen(\"probe.exe\", \"wb\"); if (!f) return 91; fputs(\"not an executable\", f); return fclose(f) != 0; }\n",
+            ),
+        ] {
+            let stem = format!("{label}-{case}");
+            let source = temp.0.join(format!("{stem}.c"));
+            let standin = temp.0.join(format!("{stem}.exe"));
+            fs::write(&source, standin_source).expect("write compiler stand-in source");
+            let compilation = Command::new(&native)
+                .arg("-std=c11")
+                .arg("-Wall")
+                .arg("-Wextra")
+                .arg("-Werror")
+                .arg("-O2")
+                .arg(&source)
+                .arg("-o")
+                .arg(&standin)
+                .output()
+                .expect("compile compiler stand-in");
+            assert!(
+                compilation.status.success(),
+                "stand-in compilation failed: {}",
+                String::from_utf8_lossy(&compilation.stderr)
+            );
+
+            let output_root = temp.0.join(&stem);
+            fs::create_dir(&output_root).expect("create output root");
+            let config = BuildConfig {
+                compiler: native.clone(),
+                output_root: output_root.clone(),
+            };
+            let previous = if use_snapshot {
+                build_synthetic_snapshot(&config, &snapshot, || false).unwrap()
+            } else {
+                build_synthetic(&config, || false).unwrap()
+            };
+            let broken_config = BuildConfig {
+                compiler: standin,
+                output_root: output_root.clone(),
+            };
+            let result = if use_snapshot {
+                build_synthetic_snapshot(&broken_config, &snapshot, || false)
+            } else {
+                build_synthetic(&broken_config, || false)
+            };
+
+            let error = result.expect_err("build should reject an invalid compiler output");
+            let source = io_source(&error);
+            match (case, &error) {
+                ("missing", BuildError::CompilerOutput(_)) => {
+                    assert_eq!(source.kind(), io::ErrorKind::NotFound);
+                }
+                ("directory", BuildError::InvalidCompilerOutput(_)) => {
+                    assert_eq!(source.kind(), io::ErrorKind::InvalidData);
+                }
+                ("invalid-image", BuildError::ProbeLaunch(_)) => {
+                    assert_executable_format_error(source);
+                }
+                _ => panic!("unexpected error for {case}: {error:?}"),
+            }
+            assert_prior_generation(&output_root, &previous);
+        }
+    }
 }

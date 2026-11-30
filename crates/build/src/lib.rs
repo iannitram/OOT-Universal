@@ -27,6 +27,10 @@ const SNAPSHOT_EXPECTED_OUTPUT: &str = "synthetic-snapshot-ok\r\n";
 pub enum BuildError {
     Cancelled,
     Io(io::Error),
+    CompilerLaunch(io::Error),
+    CompilerOutput(io::Error),
+    InvalidCompilerOutput(io::Error),
+    ProbeLaunch(io::Error),
     CompilerFailed { status: Option<i32>, stderr: String },
     ProbeFailed { status: Option<i32>, stderr: String },
     UnexpectedOutput(String),
@@ -38,6 +42,18 @@ impl std::fmt::Display for BuildError {
         match self {
             Self::Cancelled => write!(f, "build cancelled"),
             Self::Io(error) => write!(f, "build I/O failed: {error}"),
+            Self::CompilerLaunch(error) => write!(f, "could not launch compiler: {error}"),
+            Self::CompilerOutput(error) => write!(
+                f,
+                "compiler succeeded but the expected executable is unavailable: {error}"
+            ),
+            Self::InvalidCompilerOutput(error) => {
+                write!(
+                    f,
+                    "compiler output is not a regular executable file: {error}"
+                )
+            }
+            Self::ProbeLaunch(error) => write!(f, "could not launch compiled probe: {error}"),
             Self::CompilerFailed { status, stderr } => {
                 write!(f, "compiler failed ({status:?}): {stderr}")
             }
@@ -50,7 +66,19 @@ impl std::fmt::Display for BuildError {
     }
 }
 
-impl std::error::Error for BuildError {}
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error)
+            | Self::CompilerLaunch(error)
+            | Self::CompilerOutput(error)
+            | Self::InvalidCompilerOutput(error)
+            | Self::ProbeLaunch(error)
+            | Self::Publication(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// A strictly parsed record for a successfully published synthetic executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,22 +289,22 @@ where
         .write(true)
         .create_new(true)
         .open(&stderr_path)?;
-    let mut child = RunningChild(
-        Command::new(&config.compiler)
-            .current_dir(staging)
-            .arg("-std=c11")
-            .arg("-Wall")
-            .arg("-Wextra")
-            .arg("-Werror")
-            .arg("-O2")
-            .arg(source)
-            .arg("-o")
-            .arg(binary_name())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr))
-            .spawn()?,
-    );
+    let child = Command::new(&config.compiler)
+        .current_dir(staging)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg("-O2")
+        .arg(source)
+        .arg("-o")
+        .arg(binary_name())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .map_err(BuildError::CompilerLaunch)?;
+    let mut child = RunningChild(child);
     let status = wait_cancellable(&mut child, cancelled)?;
     if !status.success() {
         return Err(BuildError::CompilerFailed {
@@ -287,7 +315,14 @@ where
     fs::remove_file(stderr_path)?;
 
     check_cancelled(cancelled)?;
-    require_regular_file(&fs::symlink_metadata(&executable)?)?;
+    let executable_metadata = match fs::symlink_metadata(&executable) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(BuildError::CompilerOutput(error))
+        }
+        Err(error) => return Err(BuildError::Io(error)),
+    };
+    require_regular_file(&executable_metadata).map_err(BuildError::InvalidCompilerOutput)?;
     let run = run_probe(&executable, staging, cancelled)?;
     if !run.status.success() {
         return Err(BuildError::ProbeFailed {
@@ -459,14 +494,14 @@ where
         .write(true)
         .create_new(true)
         .open(&stderr_path)?;
-    let mut child = RunningChild(
-        Command::new(executable)
-            .current_dir(staging)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr))
-            .spawn()?,
-    );
+    let child = Command::new(executable)
+        .current_dir(staging)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .map_err(BuildError::ProbeLaunch)?;
+    let mut child = RunningChild(child);
     let status = wait_cancellable(&mut child, cancelled)?;
     let output = std::process::Output {
         status,
@@ -703,10 +738,12 @@ mod tests {
             compiler: temp.0.join("missing-compiler"),
             output_root: temp.0.clone(),
         };
+        let error = build_synthetic(&config, || false).unwrap_err();
         assert!(matches!(
-            build_synthetic(&config, || false),
-            Err(BuildError::Io(_))
+            &error,
+            BuildError::CompilerLaunch(source) if source.kind() == io::ErrorKind::NotFound
         ));
+        assert!(std::error::Error::source(&error).is_some());
         assert_eq!(
             fs::read_to_string(previous.join("keep.txt")).unwrap(),
             "previous-good-output"

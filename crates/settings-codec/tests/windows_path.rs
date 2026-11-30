@@ -54,6 +54,11 @@ fn rejects_missing_empty_relative_rooted_and_device_paths() {
         r"\\?\C:\Users\Example\AppData\Local",
         r"\\.\C:\Users\Example\AppData\Local",
         r"\\?\UNC\server\share\Local",
+        r"C:\Local\..\Elsewhere",
+        r"C:\Local\directory:stream",
+        r"C:\Local\directory. ",
+        r"C:\Local\NUL.txt",
+        r"C:\Local\lpt²",
         "C:\\Local\0Truncated",
     ] {
         assert_eq!(
