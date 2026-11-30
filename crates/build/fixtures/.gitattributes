@@ -1,0 +1,2 @@
+# Fixture bytes feed the cache key; keep them identical on every host.
+*.c text eol=lf
