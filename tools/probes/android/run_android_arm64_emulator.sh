@@ -12,15 +12,9 @@ if [[ ! -x "$aapt2" ]]; then
   exit 1
 fi
 
-if "$emulator" -accel-check; then
-  acceleration=on
-else
-  # GitHub-hosted macOS ARM64 VMs do not expose nested virtualization.
-  acceleration=off
-  export ANDROID_I_WANT_MY_TCG=yes
-fi
-
-"$emulator" -avd oot-arm64 -port 5554 -accel "$acceleration" \
+# The hosted macOS VM advertises HVF but cannot initialize it.
+export ANDROID_I_WANT_MY_TCG=yes
+"$emulator" -avd oot-arm64 -port 5554 -accel off \
   -no-window -no-snapshot -no-boot-anim -gpu swiftshader -verbose -show-kernel >"$log" 2>&1 &
 emulator_pid=$!
 
