@@ -18,10 +18,12 @@ Two candidates, the same game build. I benchmark both before approval and record
 
 Use the [G1 benchmark procedure](docs/validation/base-benchmark.md) to capture comparable results and record the revisions tested.
 
+The desktop comparison supports [provisional ProjectReLink integration on Windows](docs/adr/0001-provisional-windows-base.md). The full base choice awaits the SteamOS handheld comparison.
+
 | Check (same scene, same settings, upscaler and frame generation off, 60 FPS cap) | Relink (pixl27/ProjectReLink) | Longshot (Recomper/Longshot) |
 |---|---|---|
 | Average frame rate, AMD handheld | | |
-| Average frame rate, RTX 3090 Ti desktop | | |
+| Average frame rate, RTX 3090 Ti desktop | 59.994 FPS | 59.999 FPS |
 | Crashes or hangs in a 30-minute soak, each device | | |
 | Platforms the base builds for | Windows only (its README) | Windows and Linux, AppImage (its README) |
 

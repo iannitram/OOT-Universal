@@ -36,3 +36,12 @@ On Windows x86-64 with Rust 1.100.0 and LLVM Clang installed, run from the
 repository root with `./tools/probes/shared-library/run-windows.ps1`. The
 script falls back to the LLVM installation under `Program Files` when
 `clang.exe` is not on `PATH`; hosted Windows CI runs the same script.
+
+Pass `-Emitter relink` or `-Emitter longshot` to run the same Windows DLL
+scenario with a callback emitted from a synthetic AArch64 `ADD` instruction.
+The [G2 probe](../g2/README.md) supplies the C translation of that instruction
+from the named pinned import. The DLL passes the callback to Rust through the
+versioned table, Rust invokes it, and the loader verifies the result. The
+Longshot option refers to the earlier GitHub import. Both options require
+Python and the local import Git objects. The generated source and DLL live in
+the probe's temporary directory.

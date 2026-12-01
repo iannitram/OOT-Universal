@@ -36,3 +36,20 @@ Fetch the imported revisions and verify both candidate emitters using the [G2 pr
 4. Observe a separate 30-minute gameplay soak per candidate and device. Record the elapsed time and any crash or hang. Leave raw captures, test saves, and build outputs outside the repo. Put the results and verified revision in the spec, then document the chosen base, dependency and license inventory, and integration boundary in an ADR.
 
 Run the summary tests with `python -B -m unittest discover -s tools/benchmark`.
+
+## Windows desktop evidence
+
+Both pinned import builders accepted the owner copy as build `e0f3ccfa`. The Windows desktop runs use ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e` and Longshot `nightly-837-7015105c` at `7015105c64ba1d248dec559ce045b9b0e52c5b85`. The Longshot nightly is the maintained revision identified in the peer survey and differs from the earlier GitHub import. Both release package checksums matched before use.
+
+The desktop was running Windows 11 build 26200 on a Core i7-13700K and RTX 3090 Ti with driver 621.40. Both runs use the same isolated Castle Town Market entrance save, a 1280×720 game window on a 60 Hz display, fixed 100% render resolution, a 60 FPS cap, and frame generation, external upscaling and frame pacing disabled. The requested game output is 2048×1152. PresentMon returned no rows in the Vulkan capture preflight, so desktop frame intervals come from `RX_VK_FRAME_LOG` in both candidates.
+
+The timed windows start after initial shader preparation and loading the save. The camera stays at the save's starting view while timing. Shader preparation and gameplay at other locations are outside this measurement.
+
+| Desktop measurement | ProjectReLink | Longshot |
+|---|---:|---:|
+| Average FPS over 60 seconds | 59.994 | 59.999 |
+| 99th-percentile frame time over 60 seconds | 19.467 ms | 20.405 ms |
+| Longest frame time over 60 seconds | 42.319 ms | 37.242 ms |
+| 30-minute Market soak | No crash or hang | First attempt ended cleanly at 14 min 36 s. A full rerun is pending. |
+
+The SteamOS handheld runs are deferred for this pass.

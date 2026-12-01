@@ -8,9 +8,24 @@
 #define OOT_SHARED_EXPORT
 #endif
 
+#if defined(OOT_RECOMPILED_CALLBACK)
+typedef struct {
+    uint64_t x[32];
+} CallbackContext;
+
+static int32_t add_context(void *context, int32_t value) {
+    CallbackContext *c = context;
+    c->x[0] = (uint64_t)value;
+#include "add.inc"
+    return (int32_t)c->x[0];
+}
+#else
+typedef int32_t CallbackContext;
+
 static int32_t add_context(void *context, int32_t value) {
     return value + *(const int32_t *)context;
 }
+#endif
 
 OOT_SHARED_EXPORT int32_t oot_shared_run(const OotRuntimeApi *api) {
     if (api == NULL || api->version != OOT_RUNTIME_API_VERSION || api->create == NULL ||
@@ -19,18 +34,22 @@ OOT_SHARED_EXPORT int32_t oot_shared_run(const OotRuntimeApi *api) {
     }
 
     OotAbiProbe *probe = NULL;
-    int32_t delta = 7;
+#if defined(OOT_RECOMPILED_CALLBACK)
+    CallbackContext context = {0};
+#else
+    CallbackContext context = 7;
+#endif
     int32_t result = 0;
     uint8_t initial[2] = { 0xff, 0xff };
     const uint8_t written[2] = { 0xaa, 0xbb };
     uint8_t readback[2] = { 0, 0 };
     int32_t scenario_status = OOT_SHARED_OK;
 
-    if (api->create(NULL, &delta, &probe) != OOT_ABI_INVALID || probe != NULL) {
+    if (api->create(NULL, &context, &probe) != OOT_ABI_INVALID || probe != NULL) {
         if (probe != NULL) (void)api->shutdown(&probe);
         return 10;
     }
-    if (api->create(add_context, &delta, &probe) != OOT_ABI_OK || probe == NULL) {
+    if (api->create(add_context, &context, &probe) != OOT_ABI_OK || probe == NULL) {
         if (probe != NULL) (void)api->shutdown(&probe);
         return 11;
     }
