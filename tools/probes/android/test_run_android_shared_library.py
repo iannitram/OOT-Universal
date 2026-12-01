@@ -9,12 +9,14 @@ from tools.probes.android import run_android_shared_library as harness
 class FakeAdb:
     def __init__(self, *, state="device", abilist="arm64-v8a,armeabi-v7a",
                  machine="aarch64", success=harness.SUCCESS_RESULT,
-                 missing=True, fail_push=False, fail_cleanup=False):
+                 missing_exit_code=1, missing_stdout="", fail_push=False,
+                 fail_cleanup=False):
         self.state = state
         self.abilist = abilist
         self.machine = machine
         self.success = success
-        self.missing = missing
+        self.missing_exit_code = missing_exit_code
+        self.missing_stdout = missing_stdout
         self.fail_push = fail_push
         self.fail_cleanup = fail_cleanup
         self.commands = []
@@ -42,11 +44,9 @@ class FakeAdb:
             pass
         elif len(args) == 3 and args[0] == "shell" and args[1].endswith("oot-shared-loader"):
             if args[2].endswith("liboot_probe_missing.so"):
-                status = 1 if self.missing else 0
-                if self.missing:
-                    stderr = f"dlopen failed: {args[2]}: cannot open shared object file\n"
-                else:
-                    stdout = harness.SUCCESS_RESULT + "\n"
+                status = self.missing_exit_code
+                stdout = self.missing_stdout
+                stderr = f"dlopen failed: {args[2]}: cannot open shared object file\n"
             else:
                 stdout = self.success + "\n"
         elif args[:3] == ["shell", "rm", "-rf"]:
@@ -108,7 +108,9 @@ class AndroidSharedLibraryRunnerTests(unittest.TestCase):
     def test_rejects_wrong_success_and_missing_library_outcome_and_cleans(self):
         for device, message in (
             (FakeAdb(success="PASS: partial"), "exact synthetic success"),
-            (FakeAdb(missing=False), "did not reject the missing library"),
+            (FakeAdb(missing_exit_code=0), "command exited 0"),
+            (FakeAdb(missing_exit_code=2), "command exited 2"),
+            (FakeAdb(missing_stdout="unexpected output\n"), "stdout empty"),
         ):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(harness.ProbeError, message):

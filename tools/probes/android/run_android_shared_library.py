@@ -27,7 +27,7 @@ def _run(
     timeout: float,
     *,
     runner: Callable[..., subprocess.CompletedProcess[str]],
-    allow_nonzero: bool = False,
+    expected_returncode: int = 0,
 ) -> str:
     try:
         completed = runner(
@@ -35,12 +35,14 @@ def _run(
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError(f"command failed or timed out: {Path(command[0]).name}: {exc}") from exc
-    if completed.returncode != 0 and not allow_nonzero:
+    if completed.returncode != expected_returncode:
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise ProbeError(
             f"command exited {completed.returncode}: {Path(command[0]).name}: {detail}"
         )
-    return completed.stdout if not allow_nonzero else completed.stdout + completed.stderr
+    if expected_returncode != 0 and completed.stdout:
+        raise ProbeError("expected failing loader command to leave stdout empty")
+    return completed.stdout if expected_returncode == 0 else completed.stderr
 
 
 def _adb(adb: str, serial: str, *args: str) -> list[str]:
@@ -93,13 +95,13 @@ def run_probe(
 
     deadline = monotonic() + timeout_seconds
 
-    def call(*args: str, allow_nonzero: bool = False) -> str:
+    def call(*args: str, expected_returncode: int = 0) -> str:
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
         return _run(
             _adb(adb, serial, *args), min(remaining, ADB_COMMAND_TIMEOUT_SECONDS),
-            runner=runner, allow_nonzero=allow_nonzero,
+            runner=runner, expected_returncode=expected_returncode,
         )
 
     if call("get-state").strip() != "device":
@@ -130,7 +132,7 @@ def run_probe(
         success = call("shell", remote_loader, remote_library)
         _validate_success(success)
 
-        missing = call("shell", remote_loader, missing_library, allow_nonzero=True)
+        missing = call("shell", remote_loader, missing_library, expected_returncode=1)
         _validate_missing_library(missing, missing_library)
     except ProbeError as exc:
         probe_error = exc
