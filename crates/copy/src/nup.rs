@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
+mod compressed;
+
 const HEADER_BYTES: usize = 0x80;
 const TOC_HEADER_BYTES: usize = 0x30;
 const TITLE_BYTES: usize = 0x40;
@@ -33,10 +35,9 @@ pub struct NupUpdate {
     pub romfs_directory: u32,
 }
 
-/// The supported program/update tuple and build prefix verified from raw ExeFS `main`.
+/// The supported program/update tuple and build prefix verified from ExeFS `main`.
 ///
-/// This is an identity report only. It is not a token that accepts the copy or
-/// validates any assets.
+/// Copy acceptance also requires whole-record and asset validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NupMainIdentity {
     pub update: NupUpdate,
@@ -54,6 +55,9 @@ pub enum NupMetadataError {
     MissingMain,
     DuplicateMain,
     UnsupportedCodec { codec: u8 },
+    CompressedMain(io::Error),
+    CompressedPrefixLimit(&'static str),
+    ShortCompressedMainHeader,
     InvalidNsoMagic([u8; 4]),
     UnsupportedBuildId([u8; 4]),
 }
@@ -75,6 +79,9 @@ impl fmt::Display for NupMetadataError {
             Self::UnsupportedCodec { codec } => {
                 write!(f, "selected ExeFS main uses unsupported NUP codec {codec}")
             }
+            Self::CompressedMain(error) => write!(f, "cannot decode compressed ExeFS main header: {error}"),
+            Self::CompressedPrefixLimit(limit) => write!(f, "compressed ExeFS main header exceeds the {limit} limit"),
+            Self::ShortCompressedMainHeader => f.write_str("compressed ExeFS main has fewer than 96 decoded header bytes"),
             Self::InvalidNsoMagic(found) => write!(
                 f,
                 "selected ExeFS main has invalid NSO magic {:02x}{:02x}{:02x}{:02x}",
@@ -93,7 +100,7 @@ impl fmt::Display for NupMetadataError {
 impl std::error::Error for NupMetadataError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) => Some(error),
+            Self::Io(error) | Self::CompressedMain(error) => Some(error),
             _ => None,
         }
     }
@@ -165,13 +172,15 @@ pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, N
     Ok(update)
 }
 
-/// Verifies the exact supported update and raw ExeFS `main` NSO build prefix.
+/// Verifies the exact supported update and ExeFS `main` NSO build prefix.
 ///
 /// This higher-level check reads one TOC snapshot, bounded to 64 MiB, verifies
 /// its SHA-256 before parsing any table, then resolves the selected title's
 /// reachable ExeFS and unique direct `main` file from that snapshot. It reads
-/// only the first 96 bytes of the raw file record. Compressed records are
-/// reported as unsupported; this function never decompresses or extracts.
+/// only the first 96 bytes of a raw record or decodes the first 96 bytes of one
+/// Zstandard frame under input, window and block limits. This checks the NSO
+/// identity prefix. Whole-record hashes, checksums and assets require separate
+/// validation.
 pub fn inspect_nup_main_identity<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupMainIdentity, NupMetadataError> {
@@ -194,11 +203,15 @@ pub fn inspect_nup_main_identity<R: Read + Seek>(
     let layout = parse_toc_layout(toc_header, toc_size)?;
     let update = selected_update(&toc, &layout)?;
     let main = resolve_direct_main(&toc, &layout, update)?;
-    validate_raw_extent(&main, blob_offset, physical_size)?;
+    validate_main_extent(&main, blob_offset, physical_size)?;
 
     let mut nso_header = [0; NSO_HEADER_BYTES];
     reader.seek(SeekFrom::Start(main.offset))?;
-    reader.read_exact(&mut nso_header)?;
+    if main.codec == 0 {
+        reader.read_exact(&mut nso_header)?;
+    } else {
+        compressed::read_header(reader, main.stored_size, main.logical_size, &mut nso_header)?;
+    }
     let magic: [u8; 4] = nso_header[..4].try_into().expect("fixed NSO magic length");
     if &magic != b"NSO0" {
         return Err(NupMetadataError::InvalidNsoMagic(magic));
@@ -462,30 +475,31 @@ fn read_nup_header<R: Read + Seek>(
     Ok((header, file_size, toc_offset, toc_size, blob_offset))
 }
 
-fn validate_raw_extent(
+fn validate_main_extent(
     record: &MainRecord,
     blob_offset: u64,
     physical_size: u64,
 ) -> Result<(), NupMetadataError> {
-    if record.codec != 0 {
+    if record.codec > 1 {
         return Err(NupMetadataError::UnsupportedCodec {
             codec: record.codec,
         });
     }
     if record.flags != 0 || record.reserved.iter().any(|&byte| byte != 0) {
         return Err(NupMetadataError::Invalid(
-            "raw main record has unsupported flags or reserved bytes",
+            "main record has unsupported flags or reserved bytes",
         ));
     }
     if record.logical_size < NSO_HEADER_BYTES as u64
-        || record.stored_size != record.logical_size
+        || record.stored_size == 0
+        || (record.codec == 0 && record.stored_size != record.logical_size)
         || record.offset < blob_offset
         || !record.offset.is_multiple_of(16)
         || record.offset > physical_size
         || record.stored_size > physical_size - record.offset
     {
         return Err(NupMetadataError::Invalid(
-            "raw main extent has invalid logical size, stored size or physical bounds",
+            "main extent has invalid logical size, stored size or physical bounds",
         ));
     }
     Ok(())

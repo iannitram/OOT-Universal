@@ -23,7 +23,7 @@ fn main() -> ExitCode {
     match result {
         Ok(identity) => {
             println!(
-                "verified program {:016X} update v{} and raw NSO build ID prefix {:02x}{:02x}{:02x}{:02x}",
+                "verified program {:016X} update v{} and NSO build ID prefix {:02x}{:02x}{:02x}{:02x}",
                 identity.update.program_id,
                 identity.update.version,
                 identity.build_id[0],
