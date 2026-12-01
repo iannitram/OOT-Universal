@@ -1,5 +1,6 @@
-//! Save handling for OOT Universal. Only the local backup probe exists so far.
+//! Save handling for OOT Universal. Local backup and synthetic relay decision probes.
 
+pub mod relay_decision;
 pub mod snapshot;
 
 pub use snapshot::{
