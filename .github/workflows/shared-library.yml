@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tools/probes/shared-library/**'
+      - 'tools/probes/g2/**'
       - 'tools/probes/abi/**'
       - 'rust-toolchain.toml'
       - '.github/workflows/shared-library.yml'
@@ -10,6 +11,7 @@ on:
     branches: [main]
     paths:
       - 'tools/probes/shared-library/**'
+      - 'tools/probes/g2/**'
       - 'tools/probes/abi/**'
       - 'rust-toolchain.toml'
       - '.github/workflows/shared-library.yml'
@@ -41,3 +43,9 @@ jobs:
       - name: Compile, load, call Rust ABI, and unload
         shell: pwsh
         run: ./tools/probes/shared-library/run-windows.ps1
+      - name: Fetch the pinned ProjectReLink revision
+        shell: pwsh
+        run: git fetch --no-tags --depth=1 origin 16cba0845075868d211c63674156fa37401d852e
+      - name: Exercise emitted ProjectReLink code against the Rust ABI
+        shell: pwsh
+        run: ./tools/probes/shared-library/run-windows.ps1 -Emitter relink
