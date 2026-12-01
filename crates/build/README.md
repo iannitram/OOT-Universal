@@ -31,11 +31,18 @@ The Windows packaging smoke runs `./tools/probes/build/package-windows-smoke.ps1
 The job also runs native regression tests that require a compiler, including building a staged snapshot from framed assets. To run these tests, set `OOT_BUILD_TEST_COMPILER` to the absolute path of a compatible host compiler and run:
 
 ```sh
-cargo test --locked -p oot-build-probe --test native_failures --test compressed_snapshot -- --ignored
+cargo test --locked -p oot-build-probe --test native_failures --test compressed_snapshot --test setup -- --ignored
 ```
 
 The tests check that compiler exit, a staged executable failure, incorrect output, and cancellation during or after compilation, during probe execution, or before publication each preserve the prior generation and remove staging. Windows native tests hold staging files open from descendants during compiler exit and during compiler and probe cancellation. The compressed snapshot native test passes the bounded decoded fixture to the normal staging entry point and runs the published executable. Native Windows coverage verifies the record and rejects altered or truncated metadata and executable files. Tests also check that simultaneous successful builds publish two separate runnable generations to one output root. A native cache key test reads the compiler's `--version` and `-dumpmachine` output and checks that the identity and target hold no part of the compiler path and that the key is stable.
 
-No production game-build CLI is exposed.
+Use the setup example with an authored fixture directory, an absolute host compiler path and a private output directory. The fixture directory contains `fixture/manifest.bin` with the exact bytes `oot-synthetic-fixture-v1\n` and `fixture/payload.bin` with bytes `4f 4f 54 00 01 7f 80 ff`.
+
+```text
+cargo run --locked -p oot-build-probe --example setup -- 0400486024DEC000 v131072 e0f3ccfa <fixture-directory> <absolute-compiler-path> <output-directory>
+```
+
+The example reports the transition to the synthetic build and the final state. The runner API also supports cancellation and explicit retry with a new attempt.
+
 
 The compiler must be a host compiler that accepts the fixed options and produces an executable runnable on the current host. This proves only a local synthetic C build and execution. It does not invoke a real game recompiler, consume an `oot-copy` token, build a game library, establish a selected-base interface, or prove mobile toolchain behavior.
