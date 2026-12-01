@@ -1,0 +1,115 @@
+"""Summarize one frame-time capture from a steady gameplay session."""
+
+import argparse
+import csv
+import math
+from pathlib import Path
+
+
+def read_intervals(capture):
+    rows = csv.DictReader(capture, strict=True)
+    required = {"processid", "swapchainaddress", "msbetweenpresents"}
+    if not rows.fieldnames:
+        raise ValueError("capture has no CSV header")
+    rows.fieldnames = [name.strip().lower() for name in rows.fieldnames]
+    columns = set(rows.fieldnames)
+    if not required <= columns or len(columns) != len(rows.fieldnames):
+        raise ValueError("expected a PresentMon CSV recorded with --v1_metrics")
+
+    source = None
+    intervals = []
+    for row in rows:
+        if None in row or any(row[column] is None for column in required):
+            raise ValueError(f"incomplete CSV record at line {rows.line_num}")
+        identity = (row["processid"].strip(), row["swapchainaddress"].strip().lower())
+        if not all(identity):
+            raise ValueError(f"missing process or swap chain at line {rows.line_num}")
+        if source is None:
+            source = identity
+            continue  # The first interval can start before the capture.
+        if identity != source:
+            raise ValueError("capture contains multiple processes or swap chains")
+        try:
+            interval = float(row["msbetweenpresents"])
+        except ValueError as error:
+            raise ValueError(f"invalid frame interval at line {rows.line_num}") from error
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError(f"invalid frame interval at line {rows.line_num}")
+        intervals.append(interval)
+
+    if not intervals:
+        raise ValueError("capture must contain at least two presents")
+    return intervals
+
+
+def read_renderer_intervals(capture, start, stop):
+    rows = csv.reader(capture, strict=True)
+    if next(rows, None) != ["frame", "time_s", "frametime_ms"]:
+        raise ValueError("expected an RX_VK_FRAME_LOG CSV")
+
+    previous = None
+    intervals = []
+    for expected_frame, row in enumerate(rows):
+        try:
+            frame, timestamp, interval = int(row[0]), float(row[1]), float(row[2])
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"invalid renderer record at line {rows.line_num}") from error
+        if (
+            len(row) != 3
+            or frame != expected_frame
+            or not math.isfinite(timestamp)
+            or not math.isfinite(interval)
+            or (previous is None and (timestamp != 0 or interval != 0))
+            or (previous is not None and (timestamp < previous or interval <= 0))
+        ):
+            raise ValueError(f"invalid renderer record at line {rows.line_num}")
+        if timestamp > stop:
+            break
+        if previous is not None and previous >= start:
+            intervals.append(interval)
+        previous = timestamp
+
+    if not intervals:
+        raise ValueError("capture must contain at least two presents in the selected window")
+    return intervals
+
+
+def summarize(intervals):
+    count = len(intervals)
+    span_ms = math.fsum(intervals)
+    ordered = sorted(intervals)
+    return {
+        "Frame intervals": count,
+        "Observed span (s)": span_ms / 1000,
+        "Average FPS": 1000 * count / span_ms,
+        "P99 frame time (ms)": ordered[math.ceil(count * 0.99) - 1],
+        "Longest frame time (ms)": ordered[-1],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path, help="PresentMon v1 or RX_VK_FRAME_LOG CSV")
+    parser.add_argument("--renderer-log", action="store_true", help="read RX_VK_FRAME_LOG format")
+    parser.add_argument("--start-seconds", type=float, help="first timestamp of the renderer window")
+    parser.add_argument("--stop-seconds", type=float, help="last timestamp of the renderer window")
+    args = parser.parse_args()
+    if args.renderer_log:
+        start, stop = args.start_seconds, args.stop_seconds
+        if start is None or stop is None or not (0 <= start < stop < math.inf):
+            parser.error("renderer logs require finite bounds with 0 <= start < stop")
+    elif args.start_seconds is not None or args.stop_seconds is not None:
+        parser.error("timestamp bounds require --renderer-log")
+    try:
+        with args.capture.open(encoding="utf-8-sig", newline="") as capture:
+            intervals = read_renderer_intervals(capture, start, stop) if args.renderer_log else read_intervals(capture)
+            metrics = summarize(intervals)
+    except (OSError, ValueError, OverflowError, csv.Error) as error:
+        parser.exit(1, f"Capture error: {error}\n")
+    for label, value in metrics.items():
+        formatted = f"{value:.3f}" if isinstance(value, float) else str(value)
+        print(f"{label}: {formatted}")
+
+
+if __name__ == "__main__":
+    main()

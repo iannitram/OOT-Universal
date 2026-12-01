@@ -1,3 +1,5 @@
+param([ValidateSet('relink', 'longshot')][string]$Emitter)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
@@ -7,7 +9,8 @@ $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
 $clang = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
 $clang = (Resolve-Path -LiteralPath $clang).Path
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+$tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
+$work = Join-Path $tempRoot ([Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Push-Location $repo
@@ -15,10 +18,19 @@ try {
         cargo build --locked --manifest-path tools/probes/abi/Cargo.toml --release --target-dir (Join-Path $work 'target')
         $probe = Join-Path $repo 'tools/probes/shared-library'
         $abi = Join-Path $repo 'tools/probes/abi'
+        $callbackFlags = @()
+        if ($Emitter) {
+            $generated = Join-Path $work 'g2'
+            New-Item -ItemType Directory -Path $generated | Out-Null
+            $clangxx = Join-Path (Split-Path -Parent $clang) 'clang++.exe'
+            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated
+            $callbackFlags = @('-DOOT_RECOMPILED_CALLBACK', '-I', (Join-Path $generated $Emitter))
+            Write-Host "Using the pinned $Emitter recompiler for the DLL callback"
+        }
         $dll = Join-Path $work 'oot_bridge.dll'
         $unicodeDir = Join-Path $work 'DLL path Ω with spaces'
         $exe = Join-Path $work 'oot-bridge-loader.exe'
-        & $clang -std=c11 -Wall -Wextra -Werror -shared -I$abi `
+        & $clang -std=c11 -Wall -Wextra -Werror -shared -I$abi @callbackFlags `
             (Join-Path $probe 'library.c') (Join-Path $probe 'bridge_library.c') -o $dll
         New-Item -ItemType Directory -Path $unicodeDir | Out-Null
         $unicodeDll = Join-Path $unicodeDir 'oot bridge.dll'
@@ -53,7 +65,11 @@ try {
         } finally { $PSNativeCommandUseErrorActionPreference = $nativeErrorPreference }
         & $exe $unicodeDll
         if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
+        if ($Emitter) { Write-Host 'PASS: emitted ADD, STR, and LDR exercised the Rust ABI' }
     } finally { Pop-Location }
 } finally {
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    $resolvedWork = Resolve-Path -LiteralPath $work -ErrorAction SilentlyContinue
+    if ($resolvedWork -and (Split-Path -Parent $resolvedWork.Path) -eq $tempRoot) {
+        Remove-Item -LiteralPath $resolvedWork.Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
