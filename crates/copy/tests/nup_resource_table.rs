@@ -408,6 +408,45 @@ fn rejects_compressed_block_larger_than_the_frame_window() {
     );
 }
 
+fn rle_literals_only_frame(window_descriptor: u8, literal_bytes: usize) -> Vec<u8> {
+    let block_size = 5;
+    let block_header = ((block_size as u32) * 8) | 5; // last compressed block
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, window_descriptor];
+    frame.extend_from_slice(&block_header.to_le_bytes()[..3]);
+    // RLE literals, 20-bit regenerated size, one repeated byte, zero sequences.
+    frame.extend_from_slice(&[
+        0x0d | (((literal_bytes & 0x0f) as u8) << 4),
+        (literal_bytes >> 4) as u8,
+        (literal_bytes >> 12) as u8,
+    ]);
+    frame.push(b'x');
+    frame.push(0); // zero sequences
+    frame
+}
+
+#[test]
+fn rejects_literals_only_block_decoding_past_window_and_accepts_control() {
+    // A 1 KiB window cannot contain a 1,536-byte decoded block, even though
+    // the stored compressed block is small.
+    let oversized = rle_literals_only_frame(0, 1_536);
+    assert_frame_error(
+        &mut guarded_record(&oversized, &oversized, 0),
+        "DecompressedSizeTooLarge { max: 1024, at_least: 1536 }",
+    );
+    assert_frame_error(
+        &mut guarded_record(&oversized, &oversized, 1),
+        "DecompressedSizeTooLarge { max: 1024, at_least: 1536 }",
+    );
+
+    // The same block is valid with a 2 KiB window.
+    let valid = rle_literals_only_frame(8, 1_536);
+    let result = verify_nup_resource_table(&mut guarded_record(&valid, &valid, 0)).unwrap();
+    assert_eq!(result.inner_logical_size, 1_536);
+    let outer = compress_to_vec(valid.as_slice(), CompressionLevel::Fastest);
+    let outer_result = verify_nup_resource_table(&mut guarded_record(&outer, &valid, 1)).unwrap();
+    assert_eq!(outer_result.inner_logical_size, 1_536);
+}
+
 #[test]
 fn rejects_truncation_and_trailing_data_without_reading_neighbor_bytes() {
     let stored = compress_to_vec(TINY_FRAME.as_slice(), CompressionLevel::Fastest);
