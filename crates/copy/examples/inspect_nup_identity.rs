@@ -31,7 +31,7 @@ fn main() -> ExitCode {
                 identity.build_id[2],
                 identity.build_id[3]
             );
-            println!("This reports identity only; it does not accept or install the copy.");
+            println!("Asset validation is required before installation.");
             ExitCode::SUCCESS
         }
         Err(error) => {
