@@ -1,22 +1,48 @@
 # Universal build roadmap
 
-## Audited position — 2026-11-30
+## Audited position — 2026-12-01
 
-The workspace audit covered `main` at [`47c8ba39`](https://github.com/iannitram/OOT-Universal/commit/47c8ba3987de82cdf9bfd2dedff249bda6c730f6). The project is in **Spec**. The owner selected ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`. Longshot remains a reference. Spec approval and SteamOS validation are open. See [SPEC.md](SPEC.md), [PIPELINE.md](PIPELINE.md) and [PEERS.md](PEERS.md).
+This update checks `main` at [`aa201329`](https://github.com/iannitram/OOT-Universal/commit/aa201329c92568383658e4be04d5ef5f1dd2eead). The November 30 workspace audit covered [`47c8ba39`](https://github.com/iannitram/OOT-Universal/commit/47c8ba3987de82cdf9bfd2dedff249bda6c730f6). The project is in **Spec**. The owner selected ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`. Longshot remains a reference. Spec approval and SteamOS validation are open. See [SPEC.md](SPEC.md), [PIPELINE.md](PIPELINE.md) and [PEERS.md](PEERS.md).
 
 **The repository has a tested synthetic foundation.** Seven Rust workspace packages cover frame preflight, shared contracts, copy checks, staged builds, platform helpers, settings persistence and save backup. The workspace also has pure models for save-relay decisions and launcher focus and setup. Standalone probes exercise parts of translation, the C/Rust ABI, native toolchains, graphics and packaging. The [code map](docs/code-map.md) lists the source and evidence.
 
-The playable path still needs real copy inspection, production integration of the selected recompiler, a game runtime and renderer, a launcher, live save-relay and application packages. The Windows ZIP, Android APK and iOS Simulator app are authored validation fixtures. Each proof below states the platform and what ran.
+The playable path still needs owner-copy acceptance, production integration of the selected recompiler, a game runtime and renderer, a launcher, live save-relay and application packages. The Windows ZIP, Android APK and iOS Simulator app are authored validation fixtures. Each proof below states the platform and what ran.
 
-| Evidence | At this baseline |
+| Evidence | Recorded result |
 | --- | --- |
-| Workspace | On the audited merge, hosted Linux, Windows and macOS passed workspace tests, formatting and strict Clippy. Android ARM64 and iOS device and simulator ARM64 passed Rust target checks. [Rust checks](https://github.com/iannitram/OOT-Universal/actions/runs/46544228142) |
-| Windows synthetic build | On the same merge, native Clang tests covered staged publication and keyed generation verification. The job verified the two-entry ZIP and ran the extracted executable. [Windows staged build](https://github.com/iannitram/OOT-Universal/actions/runs/46544228135) |
+| Workspace | On the November 30 baseline, hosted Linux, Windows and macOS passed workspace tests, formatting and strict Clippy. Android ARM64 and iOS device and simulator ARM64 passed Rust target checks. [Rust checks](https://github.com/iannitram/OOT-Universal/actions/runs/46544228142) |
+| Windows synthetic build | On the November 30 baseline, native Clang tests covered staged publication and keyed generation verification. The job verified the two-entry ZIP and ran the extracted executable. [Windows staged build](https://github.com/iannitram/OOT-Universal/actions/runs/46544228135) |
 | Specialized probes | The path-filtered workflows have separate proof for native desktop ABI and translation, SDK linking, software Vulkan, paravirtual Metal and iOS Simulator launch. Their runs are listed in the [code map](docs/code-map.md#hosted-verification). |
 
 **Partial** means a named subset exists. **Planned** means the package has no implementation of its own. **Blocked** means an identified prerequisite prevents delivery. A requirement is complete when its acceptance checks pass. An SDK link, simulator launch and owner-device session are different checks.
 
+## Progress through December 1, 2026
+
+### Landed on main
+
+| Package | Completed increment |
+| --- | --- |
+| U01 / G1–G3 | Recorded the owner’s choice of ProjectReLink v0.7.9.2 and the Windows benchmark. Verified authored ADD, STR and LDR through the version 1 Rust ABI in the standalone Windows DLL bridge. [PR #110](https://github.com/iannitram/OOT-Universal/pull/110) |
+| U08 | Gated a caller-owned update on verified save backup. Each update keeps its own restore point. Windows tests restored the exact pre-update bytes after a later backup ran. [PR #116](https://github.com/iannitram/OOT-Universal/pull/116) |
+| U09 / U10 validation | Connected authored fixture acceptance to the staged executable build. The setup runner reports progress, copy rejection, build failure and cancellation, and supports retry. Hosted Windows passed the native setup and synthetic ZIP checks. [PR #117](https://github.com/iannitram/OOT-Universal/pull/117) · [Merged-main Windows run](https://github.com/iannitram/OOT-Universal/actions/runs/46742324957) |
+
+### Verified in open pull requests
+
+| Package | Completed evidence | Remaining acceptance |
+| --- | --- | --- |
+| U04 Windows DLL | The pinned ReLink emitter builds an authored DLL through private U04 staging. The worker loads and self-tests the DLL through the Rust ABI. U04 verifies the digest and publishes the generation. Failed workers, digest rejection and cancellation preserve the previous verified generation. Hosted Windows publication passed. [PR #119](https://github.com/iannitram/OOT-Universal/pull/119) · [Windows publication job](https://github.com/iannitram/OOT-Universal/actions/runs/46738881505/job/142970194747) | Hosted iOS device-target check and merge. Production library generation, runtime integration and owner-copy build acceptance remain. |
+| U01 / G1–G3 source inventory | Recorded build entry points, dependency and license evidence, host-service families and applicable upstream tests at the pin. The version and NUP verification fixtures passed on Windows. Five upstream path cases stopped at fixture symlink creation. [PR #121](https://github.com/iannitram/OOT-Universal/pull/121) | Complete the production dependency and license review, trace the required host calls and define the ABI. Validate SteamOS on the owner handhelds. [Issue #109](https://github.com/iannitram/OOT-Universal/issues/109) |
+| U03 NUP title and ExeFS | Read-only preflight verifies the bounded table of contents and requires a unique exact program and update match. The raw and Zstandard paths check the selected ExeFS `main` NSO build ID. The full-record mode checks logical length, SHA-256 and the Zstandard checksum when present. Authored fixtures cover the success and rejection paths. [Title preflight #122](https://github.com/iannitram/OOT-Universal/pull/122) · [Raw NSO #125](https://github.com/iannitram/OOT-Universal/pull/125) · [Compressed NSO #126](https://github.com/iannitram/OOT-Universal/pull/126) · [ExeFS integrity #128](https://github.com/iannitram/OOT-Universal/pull/128) | Merge the dependent stack and validate the required assets before accepting an owner copy. |
+| U03 RomFS | Checks the required versioned resource table’s path and extent in the selected RomFS. Verified against authored metadata, including wrong version, ambiguity and malformed extent cases. [PR #130](https://github.com/iannitram/OOT-Universal/pull/130) | Verify the table’s payload and inner frame, then validate the rest of the required asset set. |
+| U12 Android loader | The explicit-target ARM64 loader verifier passed mocked ADB tests and hosted NDK linkage. [PR #118](https://github.com/iannitram/OOT-Universal/pull/118) · [Hosted NDK run](https://github.com/iannitram/OOT-Universal/actions/runs/46738882671/job/142970197745) | Run the shared-library loader and NativeActivity APK on an authorized ARM64 target. Adreno readback and app-local compilation have separate checks. [Loader issue #115](https://github.com/iannitram/OOT-Universal/issues/115) · [APK issue #72](https://github.com/iannitram/OOT-Universal/issues/72) |
+
+The combined Windows verification checkout passed 180 default workspace tests, 14 native compiler-dependent cases, 24 mocked Android tests, strict Clippy and formatting. Rust type checks for iOS device, iOS Simulator and Android also passed from that Windows checkout. Hosted Apple jobs for some open PRs were queued or canceled before runner steps. Those jobs and the PR merge states remain separate from local verification and owner-device acceptance. [Combined evidence](https://github.com/iannitram/OOT-Universal/pull/130) · [DLL CI status](https://github.com/iannitram/OOT-Universal/actions/runs/46738881514)
+
+The next copy-acceptance increment is full RomFS resource-table integrity, including the inner frame, followed by verification of the other required assets. Production recompiler and runtime integration, first boot, launcher packaging, signing and spec approval remain open.
+
 ## Decisions and feasibility gates
+
+The gate and work-package tables below use the audited main baseline. Open PR evidence is recorded above.
 
 | Gate | Verified to date | Exit evidence still needed |
 | --- | --- | --- |
@@ -66,7 +92,7 @@ The playable path still needs real copy inspection, production integration of th
 | M1 100% completion | U14 | Planned. Owner playthrough and completion log pending. |
 | M2 One save everywhere | U08, U14 | Partial. Local backup/restore and fake relay decisions exist. Live save-relay and six-device restart round trips remain. |
 | M3 Handheld frame rate | U06, U13, U14 | Planned. Native-size handheld frame-time soaks remain. |
-| M4 Verified merges | U00, all packages | Partial. Hosted workspace coverage is green at the audited SHA. Production launcher and runtime builds remain unavailable. Historical billing and runner cancellations are separate from source failures. |
+| M4 Verified merges | U00, all packages | Partial. Hosted workspace coverage passed on the November 30 baseline. The audited main Windows staged-build run also passed. Production launcher and runtime builds remain unavailable. Historical billing and runner cancellations are separate from source failures. |
 | M5 Continue screen | U08–U09 | Partial. Fake Continue/Settings and native synthetic setup checks pass. Save details, launch and device navigation remain. |
 | M6 Per-device build | U01, U03–U04, U11–U12 | Partial. Host fixtures and mobile link/package probes pass. Each required game-library build route and the Mac/iOS split remain open. |
 | M7 Exact supported version | U03 | Partial. Pure checks enforce the supported tuple for supplied IDs. Real metadata and asset acceptance remain. |
@@ -83,7 +109,7 @@ The playable path still needs real copy inspection, production integration of th
 | M18 Android local build and play | U12 | Blocked by app-local compiler and hardware validation. ARM64 APK packaging and verifier code are available. |
 | M19 Safe updates | U04, U08, U10–U12 | Partial. Synthetic builds preserve prior generations on tested failures. Local backup and restore work on fake saves. The synthetic update gate preserves an exact restore point across subsequent backups. Launcher update wiring and owner-device checks remain. |
 
-## What to do next
+## Baseline implementation sequence
 
 1. Build and publish the authored ReLink DLL via U04 (#111), then inventory the selected toolchain and host interfaces (#112). Track SteamOS validation under [#109](https://github.com/iannitram/OOT-Universal/issues/109).
 2. Run [#72](https://github.com/iannitram/OOT-Universal/issues/72) when an authorized Android ARM64 target is available. Treat APK execution, Adreno readback and app-local compilation as separate checks.
