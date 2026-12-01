@@ -177,6 +177,7 @@ mod win32 {
 }
 
 mod cache_key;
+pub mod setup;
 pub use cache_key::{
     compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
     CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
