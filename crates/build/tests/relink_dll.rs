@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 #[ignore = "requires OOT_BUILD_TEST_COMPILER and the pinned local ProjectReLink Git objects"]
 fn native_relink_dll_failure_and_cancellation_preserve_previous_generation() {
     use oot_build_probe::{
-        build_relink_dll, verify_relink_dll_generation, BuildConfig, BuildError,
+        build_relink_dll, verify_relink_dll_generation, BuildConfig, BuildError, VerifyError,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,6 +52,26 @@ fn native_relink_dll_failure_and_cancellation_preserve_previous_generation() {
         || false,
     );
     assert!(matches!(failed, Err(BuildError::DllWorkerFailed { .. })));
+    assert_prior_generation(&output_root, &previous);
+
+    let fake_repository = temp.join("fake-repository");
+    let worker_dir = fake_repository.join("tools/probes/shared-library");
+    fs::create_dir_all(&worker_dir).expect("create controlled worker path");
+    fs::write(
+        worker_dir.join("run-windows.ps1"),
+        r#"
+param([string]$Emitter, [string]$StagingPath, [string]$ClangPath)
+[IO.File]::WriteAllBytes((Join-Path $StagingPath 'oot-bridge.dll'), [byte[]](1, 2, 3))
+Set-Content -LiteralPath (Join-Path $StagingPath 'artifact.manifest') -NoNewline -Encoding ascii `
+    -Value "format_version=1`nartifact_id=oot-build-probe.relink-dll.v1`ndll_size=3`nsha256=$('0' * 64)`n"
+"#,
+    )
+    .expect("write controlled successful worker");
+    let rejected = build_relink_dll(&config, &fake_repository, || false);
+    assert!(matches!(
+        rejected,
+        Err(BuildError::DllVerification(VerifyError::DigestMismatch))
+    ));
     assert_prior_generation(&output_root, &previous);
 
     let started = std::time::Instant::now();

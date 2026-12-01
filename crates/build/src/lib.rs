@@ -546,16 +546,19 @@ where
         let stderr = fs::File::create(&stderr_path)?;
         let powershell =
             std::env::var_os("OOT_BUILD_POWERSHELL").unwrap_or_else(|| "pwsh.exe".into());
+        let worker_path = powershell_compatible_path(&worker)?;
+        let staging_path = powershell_compatible_path(&staging)?;
+        let compiler_path = powershell_compatible_path(&config.compiler)?;
         let mut command = Command::new(powershell);
         command
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(powershell_compatible_path(&worker))
+            .arg(worker_path)
             .arg("-Emitter")
             .arg("relink")
             .arg("-StagingPath")
-            .arg(powershell_compatible_path(&staging))
+            .arg(staging_path)
             .arg("-ClangPath")
-            .arg(powershell_compatible_path(&config.compiler))
+            .arg(compiler_path)
             .current_dir(&repository)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
@@ -584,9 +587,73 @@ where
 }
 
 #[cfg(windows)]
-fn powershell_compatible_path(path: &Path) -> PathBuf {
-    let text = path.as_os_str().to_string_lossy();
-    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+fn powershell_compatible_path(path: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let extended_prefix = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if wide.starts_with(&extended_prefix) {
+        let unc_prefix = [
+            b'\\' as u16,
+            b'\\' as u16,
+            b'?' as u16,
+            b'\\' as u16,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            b'\\' as u16,
+        ];
+        if wide.starts_with(&unc_prefix) {
+            let mut normal_unc = vec![b'\\' as u16, b'\\' as u16];
+            normal_unc.extend_from_slice(&wide[unc_prefix.len()..]);
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&normal_unc)));
+        }
+        let drive_path = wide.get(4..7).is_some_and(|tail| {
+            ((b'A' as u16..=b'Z' as u16).contains(&tail[0])
+                || (b'a' as u16..=b'z' as u16).contains(&tail[0]))
+                && tail[1] == b':' as u16
+                && tail[2] == b'\\' as u16
+        });
+        if drive_path {
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(
+                &wide[extended_prefix.len()..],
+            )));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PowerShell DLL worker supports local drive and UNC paths only",
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+#[cfg(all(test, windows))]
+mod powershell_path_tests {
+    use super::powershell_compatible_path;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    #[test]
+    fn extended_unc_and_non_unicode_paths_keep_windows_semantics() {
+        let unc = PathBuf::from(r"\\?\UNC\server\share\repo");
+        assert_eq!(
+            powershell_compatible_path(&unc).unwrap(),
+            PathBuf::from(r"\\server\share\repo")
+        );
+
+        let mut wide = r"\\?\C:\repo\".encode_utf16().collect::<Vec<_>>();
+        wide.push(0xd800);
+        let path = PathBuf::from(OsString::from_wide(&wide));
+        let converted = powershell_compatible_path(&path).unwrap();
+        let expected = PathBuf::from(OsString::from_wide(&wide[4..]));
+        assert_eq!(converted, expected);
+        let volume = PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\repo");
+        assert_eq!(
+            powershell_compatible_path(&volume).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 }
 
 /// Verify a ProjectReLink synthetic DLL generation and its distinct bounded

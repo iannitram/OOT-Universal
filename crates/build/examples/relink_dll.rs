@@ -1,8 +1,7 @@
-use std::path::PathBuf;
-
 #[cfg(windows)]
 fn main() {
     use oot_build_probe::{build_relink_dll, BuildConfig};
+    use std::path::PathBuf;
 
     let mut args = std::env::args_os().skip(1);
     let compiler = PathBuf::from(args.next().expect("pass absolute clang.exe path"));
