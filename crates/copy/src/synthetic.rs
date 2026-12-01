@@ -1,6 +1,6 @@
 //! Synthetic-only validation of fixed, authored acceptance fixture bytes.
 //!
-//! This module does not inspect game copies, paths, archives, or extracted files.
+//! The directory loader reads the two fixed files from a trusted authored fixture.
 
 use crate::{
     validate_identity,
@@ -8,7 +8,10 @@ use crate::{
     SupportedIdentity, UnsupportedIdentity,
 };
 use oot_contracts::CopyIdentity;
-use std::{fmt, io};
+use std::{
+    fmt, fs, io,
+    path::{Component, Path, PathBuf},
+};
 
 /// Maximum number of named assets accepted for the synthetic fixture.
 pub const MAX_ASSET_COUNT: usize = 2;
@@ -226,6 +229,161 @@ pub enum OwnedSyntheticAcceptanceError {
         name: &'static str,
         source: io::Error,
     },
+}
+
+/// Failure while loading the fixed authored fixture directory layout.
+#[derive(Debug)]
+pub enum FixtureDirectoryError {
+    /// Identity did not match the supported tuple. No filesystem access occurred.
+    Identity(UnsupportedIdentity),
+    /// A path used parent traversal, was a link, or had the wrong file type.
+    InvalidPath { path: PathBuf, reason: &'static str },
+    /// Metadata or open failed for a fixed path.
+    Io { path: PathBuf, source: io::Error },
+    /// The bytes read from the fixture failed synthetic acceptance.
+    Acceptance(OwnedSyntheticAcceptanceError),
+}
+
+impl fmt::Display for FixtureDirectoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Identity(error) => write!(f, "{error}"),
+            Self::InvalidPath { path, reason } => {
+                write!(f, "invalid fixture path {}: {reason}", path.display())
+            }
+            Self::Io { path, source } => write!(
+                f,
+                "could not access fixture path {}: {source}",
+                path.display()
+            ),
+            Self::Acceptance(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for FixtureDirectoryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Identity(error) => Some(error),
+            Self::Io { source, .. } => Some(source),
+            Self::Acceptance(error) => Some(error),
+            Self::InvalidPath { .. } => None,
+        }
+    }
+}
+
+/// Loads the authored `fixture/manifest.bin` and `fixture/payload.bin` tree.
+///
+/// The caller must provide a trusted fixture directory that remains stable for
+/// the duration of this call. Parent traversal and ambiguous Windows path
+/// components are rejected. Paths above the supplied root are trusted.
+/// Identity is validated
+/// before any filesystem I/O.
+/// Only the two fixed regular files are opened, each bounded by the existing
+/// synthetic reader, and the result owns the validated bytes. Path checks do
+/// not make this suitable for inspecting a hostile, concurrently modified real
+/// game copy; this is acceptance of authored test fixtures only.
+pub fn read_synthetic_fixture_directory(
+    identity: &CopyIdentity,
+    root: &Path,
+) -> Result<OwnedSyntheticAcceptance, FixtureDirectoryError> {
+    validate_identity(identity).map_err(FixtureDirectoryError::Identity)?;
+    if has_ambiguous_root_component(root) {
+        return Err(FixtureDirectoryError::InvalidPath {
+            path: root.to_owned(),
+            reason: "ambiguous root path component",
+        });
+    }
+    // Trim the suffix without rebuilding the root from separately parsed components.
+    let components = root.components();
+    let root = components.as_path();
+    let fixture_dir = root.join("fixture");
+    let manifest = root.join(MANIFEST_NAME);
+    let payload = root.join(PAYLOAD_NAME);
+    check_fixed_path(root, true)?;
+    check_fixed_path(&fixture_dir, true)?;
+    check_fixed_path(&manifest, false)?;
+    check_fixed_path(&payload, false)?;
+    let mut manifest_file =
+        fs::File::open(&manifest).map_err(|source| FixtureDirectoryError::Io {
+            path: manifest.clone(),
+            source,
+        })?;
+    let mut payload_file =
+        fs::File::open(&payload).map_err(|source| FixtureDirectoryError::Io {
+            path: payload.clone(),
+            source,
+        })?;
+    let mut readers = [
+        NamedAssetReader::new(MANIFEST_NAME, &mut manifest_file),
+        NamedAssetReader::new(PAYLOAD_NAME, &mut payload_file),
+    ];
+    read_synthetic_fixture(identity, &mut readers).map_err(FixtureDirectoryError::Acceptance)
+}
+
+fn has_ambiguous_root_component(root: &Path) -> bool {
+    if root.components().any(|part| part == Component::ParentDir) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let mut components = root.components();
+        // Verbatim paths preserve slashes and dots that could otherwise be
+        // reinterpreted by the Windows path APIs when appending a child.
+        if matches!(components.next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+        {
+            return components.any(|part| match part {
+                Component::CurDir => true,
+                Component::Normal(name) => name
+                    .as_encoded_bytes()
+                    .iter()
+                    .any(|byte| matches!(byte, b'/' | b':')),
+                _ => false,
+            });
+        }
+    }
+    false
+}
+
+fn check_fixed_path(path: &Path, directory: bool) -> Result<(), FixtureDirectoryError> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| FixtureDirectoryError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+        return Err(FixtureDirectoryError::InvalidPath {
+            path: path.to_owned(),
+            reason: "links and reparse points are not accepted",
+        });
+    }
+    let expected = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !expected {
+        return Err(FixtureDirectoryError::InvalidPath {
+            path: path.to_owned(),
+            reason: if directory {
+                "expected a directory"
+            } else {
+                "expected a regular file"
+            },
+        });
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 impl fmt::Display for OwnedSyntheticAcceptanceError {
@@ -493,6 +651,142 @@ mod tests {
     use super::*;
     use ruzstd::encoding::{compress_to_vec, CompressionLevel};
     use std::io::{Cursor, Read};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    fn fixture_dir() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "oot-synthetic-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(path.join("fixture")).unwrap();
+        fs::write(path.join("fixture/manifest.bin"), MANIFEST_BYTES).unwrap();
+        fs::write(path.join("fixture/payload.bin"), PAYLOAD_BYTES).unwrap();
+        path
+    }
+
+    fn good_identity() -> CopyIdentity {
+        identity("0400486024DEC000", "v131072", "e0f3ccfa")
+    }
+
+    #[test]
+    fn loads_authored_directory_into_owned_snapshot() {
+        let root = fixture_dir();
+        let accepted = read_synthetic_fixture_directory(&good_identity(), &root).unwrap();
+        assert_eq!(accepted.manifest(), MANIFEST_BYTES);
+        assert_eq!(accepted.payload(), PAYLOAD_BYTES);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_wrong_identity_before_directory_io() {
+        let absent = std::env::temp_dir().join("oot-this-fixture-does-not-exist");
+        let wrong = identity("0400486024DEC001", "v131072", "e0f3ccfa");
+        assert!(matches!(
+            read_synthetic_fixture_directory(&wrong, &absent),
+            Err(FixtureDirectoryError::Identity(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_nonregular_and_oversized_fixed_files() {
+        let root = fixture_dir();
+        fs::remove_file(root.join("fixture/payload.bin")).unwrap();
+        assert!(matches!(
+            read_synthetic_fixture_directory(&good_identity(), &root),
+            Err(FixtureDirectoryError::Io { .. })
+        ));
+        fs::create_dir(root.join("fixture/payload.bin")).unwrap();
+        assert!(matches!(
+            read_synthetic_fixture_directory(&good_identity(), &root),
+            Err(FixtureDirectoryError::InvalidPath { .. })
+        ));
+        fs::remove_dir(root.join("fixture/payload.bin")).unwrap();
+        fs::write(
+            root.join("fixture/payload.bin"),
+            vec![0; MAX_ASSET_BYTES + 20],
+        )
+        .unwrap();
+        assert!(
+            matches!(read_synthetic_fixture_directory(&good_identity(), &root), Err(FixtureDirectoryError::Acceptance(OwnedSyntheticAcceptanceError::Validation(SyntheticAcceptanceError::AssetTooLarge { found, .. }))) if found == MAX_ASSET_BYTES + 1)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_fixed_input() {
+        use std::os::unix::fs::symlink;
+        let root = fixture_dir();
+        let real = root.join("fixture/payload.real");
+        fs::rename(root.join("fixture/payload.bin"), &real).unwrap();
+        symlink(&real, root.join("fixture/payload.bin")).unwrap();
+        assert!(matches!(
+            read_synthetic_fixture_directory(&good_identity(), &root),
+            Err(FixtureDirectoryError::InvalidPath { .. })
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_root_with_trailing_dot() {
+        use std::os::unix::fs::symlink;
+
+        let root = fixture_dir();
+        let link = root.join("root-link");
+        symlink(&root, &link).unwrap();
+        let result = read_synthetic_fixture_directory(&good_identity(), &link.join("."));
+        fs::remove_file(link).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches!(
+            result,
+            Err(FixtureDirectoryError::InvalidPath { .. })
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_at_fixed_fixture_component() {
+        let root = fixture_dir();
+        let real = root.join("real");
+        let junction = root.join("fixture");
+        fs::rename(&junction, &real).unwrap();
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mklink /J failed: {output:?}");
+        let result = read_synthetic_fixture_directory(&good_identity(), &root);
+        fs::remove_dir(&junction).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches!(
+            result,
+            Err(FixtureDirectoryError::InvalidPath { .. })
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_ambiguous_windows_components_before_io() {
+        for raw in [
+            r"\\?\C:\base\child/../fixture-root",
+            r"\\?\C:\base\D:fixture-root",
+            r"\\?\C:\base\fixture-root\.",
+        ] {
+            assert!(matches!(
+                read_synthetic_fixture_directory(&good_identity(), Path::new(raw)),
+                Err(FixtureDirectoryError::InvalidPath { .. })
+            ));
+        }
+    }
 
     fn identity(program: &str, version: &str, build: &str) -> CopyIdentity {
         CopyIdentity::new(program, version, build).unwrap()
