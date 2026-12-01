@@ -388,7 +388,7 @@ fn back_up_with(
     let plan = scan(save_dir, limits)?;
     let prior = read_receipt(backup_root, limits).ok();
 
-    let (staging, id) = create_staging(backup_root)?;
+    let (staging, id) = create_unique_dir(backup_root, "staging")?;
     let generation = format!("generation-{id}");
     let generation_path = backup_root.join(&generation);
     let mut published = false;
@@ -518,10 +518,22 @@ fn write_receipt(backup_root: &Path, id: &str, receipt: &Receipt) -> Result<(), 
     Ok(())
 }
 
-fn create_staging(backup_root: &Path) -> Result<(PathBuf, String), BackupError> {
+pub(crate) fn create_update_backup_root(
+    save_dir: &Path,
+    backup_root: &Path,
+) -> Result<PathBuf, BackupError> {
+    require_absolute(save_dir)?;
+    require_absolute(backup_root)?;
+    require_real_dir(save_dir)?;
+    require_real_dir(backup_root)?;
+    require_not_nested(save_dir, backup_root)?;
+    create_unique_dir(backup_root, "update").map(|(path, _)| path)
+}
+
+fn create_unique_dir(root: &Path, prefix: &str) -> Result<(PathBuf, String), BackupError> {
     for _ in 0..CREATE_ATTEMPTS {
         let id = next_id();
-        let path = backup_root.join(format!("staging-{id}"));
+        let path = root.join(format!("{prefix}-{id}"));
         match create_private_dir(&path) {
             Ok(()) => return Ok((path, id)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -530,7 +542,7 @@ fn create_staging(backup_root: &Path) -> Result<(PathBuf, String), BackupError> 
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "could not allocate a unique staging directory",
+        "could not allocate a unique backup directory",
     )
     .into())
 }
