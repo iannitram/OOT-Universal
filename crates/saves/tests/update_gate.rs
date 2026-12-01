@@ -49,6 +49,7 @@ fn rejected_backup_never_invokes_update() {
         Ok::<_, ()>(())
     });
     assert!(!called);
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
     assert!(matches!(
         result,
         Err(UpdateError::Backup(BackupError::LimitExceeded { .. }))
@@ -67,18 +68,27 @@ fn update_failure_returns_receipt_that_restores_exact_bytes() {
         fs::write(saves.join("slot.bin"), b"partial update output").unwrap();
         Err::<(), _>("synthetic update failed")
     });
-    let receipt = match result {
-        Err(UpdateError::Update { receipt, error }) => {
+    let (failed_root, receipt) = match result {
+        Err(UpdateError::Update {
+            backup_root,
+            receipt,
+            error,
+        }) => {
             assert_eq!(error, "synthetic update failed");
-            receipt
+            (backup_root, receipt)
         }
         other => panic!("unexpected result: {other:?}"),
     };
+    let next = run_after_verified_backup(&saves, &backups, &BackupLimits::default(), || {
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_ne!(failed_root, next.backup_root);
     assert_eq!(
         receipt,
-        oot_saves::read_receipt(&backups, &BackupLimits::default()).unwrap()
+        oot_saves::read_receipt(&failed_root, &BackupLimits::default()).unwrap()
     );
-    restore(&backups, &recovered, &BackupLimits::default()).unwrap();
+    restore(&failed_root, &recovered, &BackupLimits::default()).unwrap();
     assert_eq!(fs::read(recovered.join("slot.bin")).unwrap(), original);
 }
 
@@ -95,6 +105,6 @@ fn successful_update_returns_value_and_receipt() {
     assert_eq!(outcome.value, "updated");
     assert_eq!(
         outcome.receipt,
-        oot_saves::read_receipt(&backups, &BackupLimits::default()).unwrap()
+        oot_saves::read_receipt(&outcome.backup_root, &BackupLimits::default()).unwrap()
     );
 }
