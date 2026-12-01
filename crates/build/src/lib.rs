@@ -189,6 +189,8 @@ const SNAPSHOT_FIXTURE: &str = include_str!("../fixtures/snapshot.c");
 pub const SYNTHETIC_FIXTURE_ID: &str = "oot-build-probe.synthetic-c.v1";
 pub const SNAPSHOT_FIXTURE_ID: &str = "oot-build-probe.snapshot-c.v1";
 const MANIFEST_NAME: &str = "artifact.manifest";
+const KEY_RECEIPT_NAME: &str = "artifact.key";
+const MAX_KEY_RECEIPT_BYTES: usize = 256;
 const MAX_MANIFEST_BYTES: usize = 256;
 const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(not(windows))]
@@ -275,6 +277,10 @@ pub enum VerifyError {
     FixtureMismatch,
     SizeMismatch { expected: u64, actual: u64 },
     DigestMismatch,
+    KeyReceiptMissing,
+    KeyMismatch,
+    MalformedKeyReceipt(&'static str),
+    KeyManifestMismatch,
 }
 
 impl std::fmt::Display for VerifyError {
@@ -291,7 +297,96 @@ impl std::fmt::Display for VerifyError {
                 )
             }
             Self::DigestMismatch => write!(f, "artifact SHA-256 does not match metadata"),
+            Self::KeyReceiptMissing => write!(f, "key receipt is missing"),
+            Self::KeyMismatch => write!(f, "generation cache key does not match"),
+            Self::MalformedKeyReceipt(reason) => write!(f, "malformed key receipt: {reason}"),
+            Self::KeyManifestMismatch => {
+                write!(f, "key receipt does not bind this artifact manifest")
+            }
         }
+    }
+}
+
+/// Verify the selected trusted, immutable generation for exactly `expected_key`.
+/// The receipt must match the digest of the bounded manifest verified
+/// against the executable.
+pub fn verify_keyed_generation(
+    generation: &Path,
+    expected_key: CacheKey,
+) -> Result<ArtifactRecord, VerifyError> {
+    let (record, verified_manifest_digest) = verify_generation_inner(generation)?;
+    let receipt = open_regular_file(&generation.join(KEY_RECEIPT_NAME)).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            VerifyError::KeyReceiptMissing
+        } else {
+            VerifyError::Io(error)
+        }
+    })?;
+    let metadata = receipt.metadata()?;
+    if metadata.len() > MAX_KEY_RECEIPT_BYTES as u64 {
+        return Err(VerifyError::MalformedKeyReceipt(
+            "receipt exceeds the size limit",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    receipt
+        .take((MAX_KEY_RECEIPT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    let (key, manifest_digest) = parse_key_receipt(&bytes)?;
+    if key != expected_key {
+        return Err(VerifyError::KeyMismatch);
+    }
+    if encode_hex(&verified_manifest_digest) != manifest_digest {
+        return Err(VerifyError::KeyManifestMismatch);
+    }
+    Ok(record)
+}
+
+fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
+    if !bytes.ends_with(b"\n") {
+        return Err(VerifyError::MalformedKeyReceipt("missing final newline"));
+    }
+    if bytes.len() > MAX_KEY_RECEIPT_BYTES {
+        return Err(VerifyError::MalformedKeyReceipt(
+            "receipt exceeds the size limit",
+        ));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| VerifyError::MalformedKeyReceipt("receipt is not UTF-8"))?;
+    let mut lines = text.split_terminator('\n');
+    if lines.next() != Some("format_version=1") {
+        return Err(VerifyError::MalformedKeyReceipt("unsupported version"));
+    }
+    let key = lines
+        .next()
+        .and_then(|line| line.strip_prefix("cache_key="))
+        .ok_or(VerifyError::MalformedKeyReceipt("missing key"))?;
+    let manifest = lines
+        .next()
+        .and_then(|line| line.strip_prefix("manifest_sha256="))
+        .ok_or(VerifyError::MalformedKeyReceipt("missing manifest digest"))?;
+    if lines.next().is_some() || !valid_hex(key, 64) || !valid_hex(manifest, 64) {
+        return Err(VerifyError::MalformedKeyReceipt("invalid fields"));
+    }
+    let mut key_bytes = [0u8; 32];
+    let (pairs, remainder) = key.as_bytes().as_chunks::<2>();
+    debug_assert!(remainder.is_empty());
+    for (index, pair) in pairs.iter().enumerate() {
+        key_bytes[index] = (hex_nibble(pair[0]).unwrap() << 4) | hex_nibble(pair[1]).unwrap();
+    }
+    Ok((CacheKey::from_bytes(key_bytes), manifest.to_owned()))
+}
+fn valid_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
     }
 }
 
@@ -317,6 +412,10 @@ impl From<io::Error> for VerifyError {
 /// without concurrent changes. The verifier caps metadata at 256 bytes and
 /// executable hashing at 64 MiB.
 pub fn verify_generation(generation: &Path) -> Result<ArtifactRecord, VerifyError> {
+    verify_generation_inner(generation).map(|(record, _)| record)
+}
+
+fn verify_generation_inner(generation: &Path) -> Result<(ArtifactRecord, [u8; 32]), VerifyError> {
     let manifest = open_regular_file(&generation.join(MANIFEST_NAME))?;
     let metadata = manifest.metadata()?;
     if metadata.len() > MAX_MANIFEST_BYTES as u64 {
@@ -357,7 +456,7 @@ pub fn verify_generation(generation: &Path) -> Result<ArtifactRecord, VerifyErro
     if encode_hex(&digest) != record.sha256 {
         return Err(VerifyError::DigestMismatch);
     }
-    Ok(record)
+    Ok((record, Sha256::digest(bytes).into()))
 }
 
 impl From<io::Error> for BuildError {
@@ -386,7 +485,24 @@ pub fn build_synthetic<F>(config: &BuildConfig, mut cancelled: F) -> Result<Path
 where
     F: FnMut() -> bool,
 {
-    build(config, None, &mut cancelled)
+    build(config, None, None, &mut cancelled)
+}
+
+/// Build and publish a keyed plain synthetic generation. `compiler` and
+/// `target` are caller assertions about the trusted compiler/configuration;
+/// this function neither attests them nor constrains inherited environment.
+pub fn build_synthetic_keyed<F>(
+    config: &BuildConfig,
+    target: &TargetTriple,
+    compiler: &CompilerIdentity,
+    abi_version: u32,
+    mut cancelled: F,
+) -> Result<PathBuf, BuildError>
+where
+    F: FnMut() -> bool,
+{
+    let key = key_for_fixture(None, target, compiler, abi_version)?;
+    build(config, None, Some(key), &mut cancelled)
 }
 
 /// Compile and execute the native fixture against an owned, validated synthetic
@@ -403,12 +519,48 @@ pub fn build_synthetic_snapshot<F>(
 where
     F: FnMut() -> bool,
 {
-    build(config, Some(snapshot), &mut cancelled)
+    build(config, Some(snapshot), None, &mut cancelled)
+}
+
+/// Snapshot counterpart to `build_synthetic_keyed`; caller-supplied compiler
+/// facts remain assertions and are not programmatically attested.
+pub fn build_synthetic_snapshot_keyed<F>(
+    config: &BuildConfig,
+    snapshot: &oot_copy::synthetic::OwnedSyntheticAcceptance,
+    target: &TargetTriple,
+    compiler: &CompilerIdentity,
+    abi_version: u32,
+    mut cancelled: F,
+) -> Result<PathBuf, BuildError>
+where
+    F: FnMut() -> bool,
+{
+    let key = key_for_fixture(Some(snapshot), target, compiler, abi_version)?;
+    build(config, Some(snapshot), Some(key), &mut cancelled)
+}
+
+fn key_for_fixture(
+    snapshot: Option<&oot_copy::synthetic::OwnedSyntheticAcceptance>,
+    target: &TargetTriple,
+    compiler: &CompilerIdentity,
+    abi_version: u32,
+) -> Result<CacheKey, BuildError> {
+    let staged = staged_fixture(snapshot);
+    compute_cache_key(&CacheKeyInputs {
+        fixture_id: staged.fixture_id,
+        files: &staged.files,
+        target,
+        compiler,
+        options: COMPILER_OPTIONS,
+        abi_version,
+    })
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error).into())
 }
 
 fn build<F>(
     config: &BuildConfig,
     snapshot: Option<&oot_copy::synthetic::OwnedSyntheticAcceptance>,
+    key: Option<CacheKey>,
     cancelled: &mut F,
 ) -> Result<PathBuf, BuildError>
 where
@@ -425,7 +577,7 @@ where
     fs::create_dir_all(&config.output_root)?;
     let root = config.output_root.canonicalize()?;
     let (staging, generation) = create_staging_dir(&root)?;
-    let outcome = build_in_staging(config, &staging, snapshot, cancelled)
+    let outcome = build_in_staging(config, &staging, snapshot, key, cancelled)
         .and_then(|()| check_cancelled(cancelled))
         .and_then(|()| fs::rename(&staging, &generation).map_err(BuildError::Publication));
     if outcome.is_err() {
@@ -438,6 +590,7 @@ fn build_in_staging<F>(
     config: &BuildConfig,
     staging: &Path,
     snapshot: Option<&oot_copy::synthetic::OwnedSyntheticAcceptance>,
+    key: Option<CacheKey>,
     cancelled: &mut F,
 ) -> Result<(), BuildError>
 where
@@ -509,11 +662,36 @@ where
     if output != expected_output {
         return Err(BuildError::UnexpectedOutput(output));
     }
-    write_manifest(staging, &executable, fixture_id)?;
+    let manifest_digest = write_manifest(staging, &executable, fixture_id)?;
+    if let Some(key) = key {
+        write_key_receipt(staging, key, &manifest_digest)?;
+    }
     Ok(())
 }
 
-fn write_manifest(staging: &Path, executable: &Path, fixture_id: &str) -> Result<(), BuildError> {
+fn write_key_receipt(
+    staging: &Path,
+    key: CacheKey,
+    manifest_digest: &[u8; 32],
+) -> Result<(), BuildError> {
+    use std::io::Write;
+    let receipt = format!(
+        "format_version=1\ncache_key={key}\nmanifest_sha256={}\n",
+        encode_hex(manifest_digest)
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging.join(KEY_RECEIPT_NAME))
+        .and_then(|mut file| file.write_all(receipt.as_bytes()))
+        .map_err(BuildError::Publication)
+}
+
+fn write_manifest(
+    staging: &Path,
+    executable: &Path,
+    fixture_id: &str,
+) -> Result<[u8; 32], BuildError> {
     use std::io::Write;
 
     let file = open_regular_file(executable).map_err(BuildError::Publication)?;
@@ -524,7 +702,8 @@ fn write_manifest(staging: &Path, executable: &Path, fixture_id: &str) -> Result
     );
     fs::File::create_new(staging.join(MANIFEST_NAME))
         .and_then(|mut file| file.write_all(manifest.as_bytes()))
-        .map_err(BuildError::Publication)
+        .map_err(BuildError::Publication)?;
+    Ok(Sha256::digest(manifest.as_bytes()).into())
 }
 
 fn open_regular_file(path: &Path) -> io::Result<fs::File> {
@@ -908,6 +1087,63 @@ mod tests {
         assert!(matches!(
             verify_generation(&temporary.0),
             Err(VerifyError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+    }
+
+    #[test]
+    fn keyed_verifier_requires_receipt_and_exact_manifest_binding() {
+        let temporary = TempDir::new();
+        let executable = temporary.0.join(binary_name());
+        fs::write(&executable, b"fixture executable").unwrap();
+        let manifest_digest =
+            write_manifest(&temporary.0, &executable, SYNTHETIC_FIXTURE_ID).unwrap();
+        let key = CacheKey::from_bytes([0x41; 32]);
+        assert!(matches!(
+            verify_keyed_generation(&temporary.0, key),
+            Err(VerifyError::KeyReceiptMissing)
+        ));
+        write_key_receipt(&temporary.0, key, &manifest_digest).unwrap();
+        assert!(verify_keyed_generation(&temporary.0, key).is_ok());
+        assert!(matches!(
+            verify_keyed_generation(&temporary.0, CacheKey::from_bytes([0x42; 32])),
+            Err(VerifyError::KeyMismatch)
+        ));
+        // Swap in a valid receipt from a different manifest while preserving
+        // the key: the key must not turn a mixed generation into a hit.
+        let receipt = fs::read(temporary.0.join(KEY_RECEIPT_NAME)).unwrap();
+        fs::write(&executable, b"different valid artifact").unwrap();
+        fs::remove_file(temporary.0.join(MANIFEST_NAME)).unwrap();
+        write_manifest(&temporary.0, &executable, SYNTHETIC_FIXTURE_ID).unwrap();
+        fs::write(temporary.0.join(KEY_RECEIPT_NAME), receipt).unwrap();
+        assert!(matches!(
+            verify_keyed_generation(&temporary.0, key),
+            Err(VerifyError::KeyManifestMismatch)
+        ));
+        fs::write(
+            temporary.0.join(KEY_RECEIPT_NAME),
+            b"format_version=1\ncache_key=bad\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_keyed_generation(&temporary.0, key),
+            Err(VerifyError::MalformedKeyReceipt(_))
+        ));
+    }
+
+    #[test]
+    fn keyed_verifier_rejects_tampered_executable() {
+        let temporary = TempDir::new();
+        let executable = temporary.0.join(binary_name());
+        fs::write(&executable, b"verified executable").unwrap();
+        let manifest_digest =
+            write_manifest(&temporary.0, &executable, SYNTHETIC_FIXTURE_ID).unwrap();
+        let key = CacheKey::from_bytes([0x55; 32]);
+        write_key_receipt(&temporary.0, key, &manifest_digest).unwrap();
+        assert!(verify_keyed_generation(&temporary.0, key).is_ok());
+        fs::write(&executable, b"tampered executable").unwrap();
+        assert!(matches!(
+            verify_keyed_generation(&temporary.0, key),
+            Err(VerifyError::DigestMismatch)
         ));
     }
 

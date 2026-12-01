@@ -6,9 +6,10 @@ mod concurrent;
 mod windows_tree;
 
 use oot_build_probe::{
-    build_synthetic, build_synthetic_snapshot, compute_cache_key, staged_fixture,
-    verify_generation, BuildConfig, BuildError, CacheKeyInputs, CompilerIdentity, TargetTriple,
-    VerifyError, COMPILER_OPTIONS, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
+    build_synthetic, build_synthetic_keyed, build_synthetic_snapshot,
+    build_synthetic_snapshot_keyed, compute_cache_key, staged_fixture, verify_generation,
+    verify_keyed_generation, BuildConfig, BuildError, CacheKeyInputs, CompilerIdentity,
+    TargetTriple, VerifyError, COMPILER_OPTIONS, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -878,4 +879,62 @@ fn native_cache_key_uses_compiler_identity_without_host_paths() {
     };
     assert_eq!(key(), key());
     assert_eq!(key().to_string().len(), 64);
+}
+
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER; explicitly invoked native keyed-generation smoke"]
+fn native_keyed_generation_publishes_and_verifies_receipt() {
+    let compiler = native_compiler();
+    let query = |arg: &str| {
+        let output = Command::new(&compiler)
+            .arg(arg)
+            .output()
+            .expect("query compiler");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let identity = CompilerIdentity::from_version_output(&query("--version")).unwrap();
+    let target = TargetTriple::from_dumpmachine_output(&query("-dumpmachine")).unwrap();
+    let temp = TempDir::new();
+    let config = BuildConfig {
+        compiler,
+        output_root: temp.0.join("out"),
+    };
+    let snapshot = owned_snapshot();
+    let plain = build_synthetic_keyed(&config, &target, &identity, 1, || false).unwrap();
+    let staged_snapshot =
+        build_synthetic_snapshot_keyed(&config, &snapshot, &target, &identity, 1, || false)
+            .unwrap();
+    let key_for = |snapshot, abi_version| {
+        let staged = staged_fixture(snapshot);
+        compute_cache_key(&CacheKeyInputs {
+            fixture_id: staged.fixture_id,
+            files: &staged.files,
+            target: &target,
+            compiler: &identity,
+            options: COMPILER_OPTIONS,
+            abi_version,
+        })
+        .unwrap()
+    };
+    let plain_key = key_for(None, 1);
+    let snapshot_key = key_for(Some(&snapshot), 1);
+    assert_eq!(
+        verify_keyed_generation(&plain, plain_key)
+            .unwrap()
+            .fixture_id,
+        SYNTHETIC_FIXTURE_ID
+    );
+    assert_eq!(
+        verify_keyed_generation(&staged_snapshot, snapshot_key)
+            .unwrap()
+            .fixture_id,
+        SNAPSHOT_FIXTURE_ID
+    );
+    for wrong_key in [snapshot_key, key_for(None, 2)] {
+        assert!(matches!(
+            verify_keyed_generation(&plain, wrong_key),
+            Err(VerifyError::KeyMismatch)
+        ));
+    }
 }
