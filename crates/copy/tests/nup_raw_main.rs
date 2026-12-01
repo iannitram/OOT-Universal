@@ -221,6 +221,34 @@ fn rejects_invalid_and_cyclic_selected_tree_metadata() {
 }
 
 #[test]
+fn rejects_ambiguous_selected_directory_references() {
+    let mut repeated = fixture(&[b"main"], &nso(0x100), 0);
+    let root = HEADER + TOC_HEADER + TITLE;
+    let exefs = root + DIR;
+    let second_child = main_record_offset() + FILE + 4;
+    put_u32(&mut repeated, root + 12, 2);
+    put_u32(&mut repeated, exefs + 12, 0);
+    put_u32(&mut repeated, second_child, 1);
+    seal(&mut repeated);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(repeated)),
+        Err(NupMetadataError::Invalid(
+            "directory has more than one reference in the selected title"
+        ))
+    ));
+
+    let mut shared_roles = fixture(&[b"main"], &nso(0x100), 0);
+    put_u32(&mut shared_roles, HEADER + TOC_HEADER + 16, 1);
+    seal(&mut shared_roles);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(shared_roles)),
+        Err(NupMetadataError::Invalid(
+            "selected ExeFS and RomFS refer to the same directory"
+        ))
+    ));
+}
+
+#[test]
 fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
     let mut short = fixture(&[b"main"], &nso(95), 0);
     assert!(matches!(

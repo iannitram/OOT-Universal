@@ -259,6 +259,11 @@ fn resolve_direct_main(
     layout: &TocLayout,
     update: NupUpdate,
 ) -> Result<MainRecord, NupMetadataError> {
+    if update.exefs_directory == update.romfs_directory {
+        return Err(NupMetadataError::Invalid(
+            "selected ExeFS and RomFS refer to the same directory",
+        ));
+    }
     let title_count = u64::from(layout.title_count);
     let dirs_start = TOC_HEADER_BYTES as u64 + title_count * TITLE_BYTES as u64;
     let files_start = dirs_start + layout.directory_count * DIRECTORY_BYTES;
@@ -321,12 +326,15 @@ fn resolve_direct_main(
                     "directory cycle in selected title",
                 ));
             }
-            if !reached[index] {
-                let (first, child_end) =
-                    directory_child_range(toc, dirs_start, child, child_count, names.len())?;
-                active[index] = true;
-                stack.push((index, first, child_end));
+            if reached[index] {
+                return Err(NupMetadataError::Invalid(
+                    "directory has more than one reference in the selected title",
+                ));
             }
+            let (first, child_end) =
+                directory_child_range(toc, dirs_start, child, child_count, names.len())?;
+            active[index] = true;
+            stack.push((index, first, child_end));
         }
     }
     if !reached[update.exefs_directory as usize] {
