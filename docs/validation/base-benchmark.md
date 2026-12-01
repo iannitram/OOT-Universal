@@ -9,7 +9,7 @@ Use the [supported game build](../../SPEC.md#supported-versions) on the RTX 3090
 | ProjectReLink | `16cba0845075868d211c63674156fa37401d852e` | `nx2/build.py`, `nx2/lift.py`, `third_party/a64-kit/` | `LICENSE`, `NOTICE.md`, dependency notices in the import |
 | Longshot | `fa2cc03aa5c2369dea53856d4b11bdb9d0299b3b` | `nx2/build.py`, `nx2/lift.py`, `third_party/a64-kit/` | `LICENSE` and dependency notices in the import |
 
-Keep each install, cache, and test save separate. Disable automatic updates for the benchmark and record the executable's source revision alongside its results. If a runnable build comes from a different revision, record the actual revision and verify its source before using that result to select a base. See [PEERS.md](../../PEERS.md#best-base-candidates) for the lineage and the newer Longshot source to consider before final selection.
+Keep each install, cache, and test save separate. Disable automatic updates for the benchmark and record the executable's source revision alongside its results. If a runnable build comes from a different revision, record the actual revision and verify its source before comparing results. See [PEERS.md](../../PEERS.md#base-selection) for the lineage and the base decision.
 
 Fetch the imported revisions and verify both candidate emitters using the [G2 probe](../../tools/probes/g2/README.md). On Windows x86-64 with Clang 23.1.5 and Python 3.12.10, both imports passed the synthetic branch, direct and indirect call, memory and vector checks and compiled the synthetic AArch64 object.
 

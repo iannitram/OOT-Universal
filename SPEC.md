@@ -6,7 +6,7 @@
 
 A project is Spec'd only when the line above has a date and a link. Change a Must or a Won't after approval and the approval line goes back to "not yet" until I approve again.
 
-This draft carries my answers from the interview of 2026-11-21 (listed at the end). One thing stays open for me: the base, which my benchmark decides. The licence is decided (GPL-3.0). See "Open for me".
+This draft carries my answers from the interview of 2026-11-21 (listed at the end). The base and GPL-3.0 licence are decided.
 
 ## 1.0 in one sentence
 
@@ -14,11 +14,11 @@ See the top of this page. The version is the one both bases already support (see
 
 ## Base
 
-Two candidates, the same game build. I benchmark both before approval and record the result here; the better one becomes the base, and the other stays a reference.
+ProjectReLink and Longshot support the same game build. The table records their desktop benchmark results. Longshot stays a reference.
 
 Use the [G1 benchmark procedure](docs/validation/base-benchmark.md) to capture comparable results and record the revisions tested.
 
-The desktop comparison supports [provisional ProjectReLink integration on Windows](docs/adr/0001-provisional-windows-base.md). The full base choice awaits the SteamOS handheld comparison.
+The owner selected [ProjectReLink v0.7.9.2](docs/adr/0001-select-projectrelink.md) on 2026-12-01. SteamOS handheld validation remains open.
 
 | Check (same scene, same settings, upscaler and frame generation off, 60 FPS cap) | Relink (pixl27/ProjectReLink) | Longshot (Recomper/Longshot) |
 |---|---|---|
@@ -111,7 +111,7 @@ One Rust launcher and runtime on each of my six devices, opening on a Continue s
 
 ## Implementation decisions
 
-- **Base:** Relink or Longshot, chosen by the benchmark under Base. Both are the same game build (Supported versions).
+- **Base** ProjectReLink at the revision pinned under Base.
 - **Rust:** the launcher, the tools and the runtime are Rust, behind a C ABI that the base's recompiler's C calls. The recompiler stays C++/Python.
 - **Renderer:** native per platform through Rust bindings: Vulkan on Windows, SteamOS and Android; Metal on macOS, iPhone and iPad.
 - **Upscaler:** FSR written in the Rust renderer on Vulkan platforms. On Apple platforms, MetalFX. *(MetalFX is my draft pick; the interview did not cover Metal.)*
@@ -147,8 +147,7 @@ One Rust launcher and runtime on each of my six devices, opening on a Continue s
 
 ## Open for me
 
-1. **Base:** the benchmark above decides it. Which one is the base at approval?
-2. **Licence (decided 2026-11-21):** GPL-3.0, the licence both bases already use. The LICENSE file is in the repo.
+The project spec remains open for approval.
 
 ## Questions I answered (2026-11-21)
 

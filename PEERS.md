@@ -17,7 +17,7 @@ peer: Recomper/Longshot | GPL-3.0 | Longshot, most contributors: Windows and Lin
 
 ### Notes moved from SPEC.md `## Prior art`
 
-Found 2026-11-21. The base choice remains unapproved. On 2026-11-26 the owner authorized focused reuse of useful peer code before that choice; this does not approve a base or the spec.
+Found 2026-11-21. On 2026-11-26 the owner authorized focused reuse of useful peer code. On 2026-12-01 the owner selected ProjectReLink as the base.
 The original two peers do not supply a verified Apple or Android build for this project. The survey below records what the wider ecosystem provides.
 
 ## Platform peer survey — 2026-11-26
@@ -60,7 +60,7 @@ Reviewed live 2026-11-26: ProjectReLink `main` at `54af18cda249233a9a9aafcddf5dc
 
 ### ProjectReLink recompiler probe inputs
 
-The provisional Windows probe reads these files from ProjectReLink `16cba0845075868d211c63674156fa37401d852e` under `third_party/a64-kit/lift/`. The probe compiles them in a temporary directory and passes the emitted synthetic `ADD` to the DLL callback. The pinned import branch holds the donor source and notices. [Windows decision](docs/adr/0001-provisional-windows-base.md)
+The Windows probe reads these files from ProjectReLink `16cba0845075868d211c63674156fa37401d852e` under `third_party/a64-kit/lift/`. The probe compiles them in a temporary directory and uses the emitted synthetic `ADD`, `STR`, and `LDR` in the DLL. The pinned import branch holds the donor source and notices. [Base decision](docs/adr/0001-select-projectrelink.md)
 
 | File | Role | License and attribution evidence |
 |---|---|---|
@@ -95,7 +95,7 @@ Neither peer's README names a Mac, iPhone/iPad or Android build. Those routes ar
 
 Each branch carries its peer's full history as fetched from GitHub; nothing is edited. The peers' other branches are not imported.
 
-## Best base candidates
+## Base selection
 
-1. **pixl27/ProjectReLink** (GPL-3.0): the best performance for me; a base candidate pending the benchmark.
-2. **Recomper/Longshot** (GPL-3.0): second on performance, the biggest contributor base; the second source to compare against.
+- **pixl27/ProjectReLink** is the selected base. [Pinned revision and decision](docs/adr/0001-select-projectrelink.md)
+- **Recomper/Longshot** remains a reference.

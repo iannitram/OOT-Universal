@@ -60,6 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--clangxx", default="clang++")
+    parser.add_argument("--candidate", choices=REVISIONS, help="exercise only the named pinned import")
     parser.add_argument("--emit-dir", type=Path, help="export generated includes to an existing empty directory")
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -73,6 +74,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="oot-g2-") as tmp:
         root = Path(tmp)
         for name, revision in REVISIONS.items():
+            if args.candidate is not None and name != args.candidate:
+                continue
             directory = root / name
             (directory / "suyu").mkdir(parents=True)
             for item in ("a64emit.cpp", "a64emit.py", "a64_lift.py", "suyu/arm64_to_c.h"):

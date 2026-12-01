@@ -42,6 +42,10 @@ scenario with a callback emitted from a synthetic AArch64 `ADD` instruction.
 The [G2 probe](../g2/README.md) supplies the C translation of that instruction
 from the named pinned import. The DLL passes the callback to Rust through the
 versioned table, Rust invokes it, and the loader verifies the result. The
-Longshot option refers to the earlier GitHub import. Both options require
-Python and the local import Git objects. The generated source and DLL live in
-the probe's temporary directory.
+emitted `STR` and `LDR` use Rust-owned scratch memory through the same table.
+The DLL checks that offset 56 round-trips eight little-endian bytes and that
+offset 57 is rejected for both operations without changing those bytes.
+Hosted Windows CI runs the ProjectReLink mode. Each option requires Python
+and its named import's Git objects. The Longshot option refers to the earlier
+GitHub import. The generated source and DLL live in the probe's temporary
+directory.

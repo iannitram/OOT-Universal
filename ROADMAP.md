@@ -2,7 +2,7 @@
 
 ## Audited position — 2026-11-26
 
-Audited `main` at `fdd935716260547c91875617ccbb043bd940b959` ([PR #3](https://github.com/iannitram/OOT-Universal/pull/3)). This document expands the plan; it does not implement the proposed modules. The project remains in **Spec**. The spec and full base choice still await owner approval and the benchmark in [SPEC.md](SPEC.md).
+Audited `main` at `fdd935716260547c91875617ccbb043bd940b959` ([PR #3](https://github.com/iannitram/OOT-Universal/pull/3)). The project remains in **Spec**. The owner selected [ProjectReLink](docs/adr/0001-select-projectrelink.md) on 2026-12-01. Spec approval and SteamOS handheld validation remain open.
 
 **We are at a standalone setup helper, before a game-build prototype.** The only executable on main is the dependency-free Rust `oot-frame-check`. It adapts ProjectReLink's `tools/dump_check.py` frame walker at `54af18cda249233a9a9aafcddf5dc317cb3fad42`. It checks one standard Zstandard frame's structure, skips the payload, and neither decompresses nor verifies checksums, game identity or asset completeness. It is not called by setup because setup does not exist.
 
@@ -36,7 +36,7 @@ The iOS path must establish code-signing, application sandbox access, local game
 
 ## Base code
 
-Choose the base after the owner benchmark. Pin the approved peer revision and inventory its recompiler, host interfaces, applicable tests and dependency licenses. Keep copy identification, asset validation, build orchestration, runtime services, renderer contracts, saves and launcher state reusable across every platform.
+Use the [pinned ProjectReLink revision](docs/adr/0001-select-projectrelink.md) and inventory its recompiler, host interfaces, applicable tests and dependency licenses. The Windows DLL probe exercises emitted memory operations against Rust-owned scratch memory. Keep copy identification, asset validation, build orchestration, runtime services, renderer contracts, saves and launcher state reusable across every platform.
 
 The foundation pins Rust and includes a synthetic C/Rust ABI probe, shared Cargo contracts, a pure copy identity gate and a synthetic staged build. Platform helpers and the G2 probe extend this synthetic evidence. Real copy inspection and asset validation, selected-recompiler integration, runtime services and game boot still need implementation.
 
@@ -127,7 +127,7 @@ Critical path: establish toolchain and portability evidence (U00–U01), then ex
 | M18 Android local build/play | U12 | Planned; feasibility gate open |
 | M19 safe updates | U04, U08, U10–U12 | Planned |
 
-Next: (1) continue bounded U01 feasibility probes, (2) run the owner base benchmark, (3) decide the ABI/storage/UI boundaries and extend U02 contracts, (4) implement U03 acceptance checks before any real install. Synthetic work that does not depend on base choice can proceed while the owner benchmark is pending.
+Next, continue bounded U01 feasibility probes and validate ProjectReLink on SteamOS handhelds. Define the ABI, storage and UI boundaries, extend U02 contracts, and implement U03 acceptance checks before any real install.
 
 ## References for proposed tools
 

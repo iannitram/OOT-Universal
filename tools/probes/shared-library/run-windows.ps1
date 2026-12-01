@@ -23,7 +23,7 @@ try {
             $generated = Join-Path $work 'g2'
             New-Item -ItemType Directory -Path $generated | Out-Null
             $clangxx = Join-Path (Split-Path -Parent $clang) 'clang++.exe'
-            python -B tools/probes/g2/probe.py --clang $clang --clangxx $clangxx --emit-dir $generated
+            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated
             $callbackFlags = @('-DOOT_RECOMPILED_CALLBACK', '-I', (Join-Path $generated $Emitter))
             Write-Host "Using the pinned $Emitter recompiler for the DLL callback"
         }
@@ -65,6 +65,7 @@ try {
         } finally { $PSNativeCommandUseErrorActionPreference = $nativeErrorPreference }
         & $exe $unicodeDll
         if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
+        if ($Emitter) { Write-Host 'PASS: emitted ADD, STR, and LDR exercised the Rust ABI' }
     } finally { Pop-Location }
 } finally {
     $resolvedWork = Resolve-Path -LiteralPath $work -ErrorAction SilentlyContinue
