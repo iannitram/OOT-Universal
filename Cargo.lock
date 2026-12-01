@@ -94,6 +94,7 @@ dependencies = [
  "oot-contracts",
  "oot-frame-check",
  "ruzstd",
+ "sha2",
 ]
 
 [[package]]
