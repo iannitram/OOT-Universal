@@ -1,0 +1,325 @@
+use oot_copy::nup::{inspect_nup_main_identity, NupMetadataError};
+use sha2::{Digest, Sha256};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+const PROGRAM: u64 = 0x0400_4860_24de_c000;
+const UPDATE: u32 = 131_072;
+const BUILD: [u8; 4] = [0xe0, 0xf3, 0xcc, 0xfa];
+const HEADER: usize = 0x80;
+const TOC_HEADER: usize = 0x30;
+const TITLE: usize = 0x40;
+const DIR: usize = 24;
+const FILE: usize = 80;
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
+    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn fixture(names: &[&[u8]], main_bytes: &[u8], codec: u8) -> Vec<u8> {
+    let dirs_count = 3usize;
+    let children_count = 1 + names.len();
+    let dirs_start = TOC_HEADER + TITLE;
+    let files_start = dirs_start + dirs_count * DIR;
+    let children_start = files_start + names.len() * FILE;
+    let names_start = children_start + children_count * 4;
+    let dir_names: [&[u8]; 3] = [b"root", b"exefs", b"romfs"];
+    let mut all_names = Vec::new();
+    let mut dir_offsets = Vec::new();
+    for name in dir_names {
+        dir_offsets.push(all_names.len());
+        all_names.extend_from_slice(name);
+    }
+    let mut file_offsets = Vec::new();
+    for name in names {
+        file_offsets.push(all_names.len());
+        all_names.extend_from_slice(name);
+    }
+    let toc_end = names_start + all_names.len();
+    let toc_size = toc_end;
+    let blob_start = (HEADER + toc_end).next_multiple_of(16);
+    let mut bytes = vec![0; blob_start];
+    bytes[HEADER + names_start..HEADER + toc_end].copy_from_slice(&all_names);
+    bytes.extend_from_slice(main_bytes);
+    bytes[..4].copy_from_slice(b"NUP\x01");
+    put_u64(&mut bytes, 0x08, HEADER as u64);
+    put_u64(&mut bytes, 0x10, toc_size as u64);
+    put_u64(&mut bytes, 0x38, blob_start as u64);
+    let physical_size = bytes.len() as u64;
+    put_u64(&mut bytes, 0x40, physical_size);
+
+    let toc = HEADER;
+    bytes[toc..toc + 4].copy_from_slice(b"TOC\x01");
+    put_u32(&mut bytes, toc + 4, 1);
+    put_u64(&mut bytes, toc + 8, dirs_count as u64);
+    put_u64(&mut bytes, toc + 16, names.len() as u64);
+    put_u64(&mut bytes, toc + 24, names_start as u64);
+    put_u64(&mut bytes, toc + 32, all_names.len() as u64);
+
+    let title = toc + TOC_HEADER;
+    put_u64(&mut bytes, title, PROGRAM);
+    put_u32(&mut bytes, title + 8, 0);
+    put_u32(&mut bytes, title + 12, 1);
+    put_u32(&mut bytes, title + 16, 2);
+    put_u32(&mut bytes, title + 20, UPDATE);
+
+    for (index, (name, name_len)) in dir_offsets.iter().zip([4usize, 5, 5]).enumerate() {
+        let at = toc + dirs_start + index * DIR;
+        put_u32(&mut bytes, at, *name as u32);
+        put_u32(&mut bytes, at + 4, name_len as u32);
+    }
+    put_u32(&mut bytes, toc + dirs_start + 8, 0);
+    put_u32(&mut bytes, toc + dirs_start + 12, 1);
+    put_u32(&mut bytes, toc + dirs_start + DIR + 8, 1);
+    put_u32(&mut bytes, toc + dirs_start + DIR + 12, names.len() as u32);
+    put_u32(
+        &mut bytes,
+        toc + dirs_start + 2 * DIR + 8,
+        (1 + names.len()) as u32,
+    );
+    put_u32(&mut bytes, toc + children_start, 1);
+    for (index, file_name_offset) in file_offsets.into_iter().enumerate() {
+        let at = toc + files_start + index * FILE;
+        put_u32(&mut bytes, at, file_name_offset as u32);
+        put_u32(&mut bytes, at + 4, names[index].len() as u32);
+        put_u64(&mut bytes, at + 8, main_bytes.len() as u64);
+        put_u64(&mut bytes, at + 16, blob_start as u64);
+        put_u64(&mut bytes, at + 24, main_bytes.len() as u64);
+        bytes[at + 64] = codec;
+    }
+    for index in 0..names.len() {
+        put_u32(
+            &mut bytes,
+            toc + children_start + 4 + index * 4,
+            (dirs_count + index) as u32,
+        );
+    }
+    seal(&mut bytes);
+    bytes
+}
+
+fn nso(size: usize) -> Vec<u8> {
+    let mut bytes = vec![0; size];
+    if size >= 4 {
+        bytes[..4].copy_from_slice(b"NSO0");
+    }
+    if size >= 0x44 {
+        bytes[0x40..0x44].copy_from_slice(&BUILD);
+    }
+    bytes
+}
+
+fn seal(bytes: &mut [u8]) {
+    let toc_size = u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()) as usize;
+    let digest = Sha256::digest(&bytes[HEADER..HEADER + toc_size]);
+    bytes[0x18..0x38].copy_from_slice(&digest);
+}
+
+fn main_file_offset(bytes: &[u8]) -> usize {
+    u64::from_le_bytes(bytes[0x38..0x40].try_into().unwrap()) as usize
+}
+
+fn main_record_offset() -> usize {
+    HEADER + TOC_HEADER + TITLE + 3 * DIR
+}
+
+#[test]
+fn verifies_exact_raw_main_identity_from_one_toc_snapshot_and_96_header_bytes() {
+    let package = fixture(&[b"main"], &nso(0x100), 0);
+    let toc_start = HEADER as u64;
+    let toc_end = toc_start + u64::from_le_bytes(package[0x10..0x18].try_into().unwrap());
+    let payload = main_file_offset(&package) as u64;
+    let mut reader = AuditedReader::new(package, payload);
+    let identity = inspect_nup_main_identity(&mut reader).unwrap();
+    assert_eq!(identity.update.program_id, PROGRAM);
+    assert_eq!(identity.update.version, UPDATE);
+    assert_eq!(identity.build_id, BUILD);
+    assert_eq!(reader.toc_reads, vec![(toc_start, toc_end)]);
+    assert_eq!(reader.payload_reads, vec![(payload, payload + 96)]);
+}
+
+#[test]
+fn rejects_wrong_nso_magic_and_build_prefix() {
+    let mut wrong_magic = nso(0x100);
+    wrong_magic[..4].copy_from_slice(b"NOPE");
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"main"], &wrong_magic, 0))),
+        Err(NupMetadataError::InvalidNsoMagic(found)) if found == *b"NOPE"
+    ));
+
+    let mut wrong_build = nso(0x100);
+    wrong_build[0x40] ^= 1;
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"main"], &wrong_build, 0))),
+        Err(NupMetadataError::UnsupportedBuildId(found)) if found == [0xe1, 0xf3, 0xcc, 0xfa]
+    ));
+}
+
+#[test]
+fn rejects_missing_and_duplicate_direct_main_records() {
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"other"], &nso(0x100), 0))),
+        Err(NupMetadataError::MissingMain)
+    ));
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(fixture(
+            &[b"main", b"main"],
+            &nso(0x100),
+            0
+        ))),
+        Err(NupMetadataError::DuplicateMain)
+    ));
+}
+
+#[test]
+fn rejects_invalid_and_cyclic_selected_tree_metadata() {
+    let mut bad_range = fixture(&[b"main"], &nso(0x100), 0);
+    let exefs = HEADER + TOC_HEADER + TITLE + DIR;
+    put_u32(&mut bad_range, exefs + 8, u32::MAX);
+    seal(&mut bad_range);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(bad_range)),
+        Err(NupMetadataError::Invalid(
+            "directory child range is outside the TOC table"
+        ))
+    ));
+
+    let mut cycle = fixture(&[b"main"], &nso(0x100), 0);
+    let children_start = main_record_offset() + FILE;
+    put_u32(&mut cycle, children_start + 4, 0);
+    seal(&mut cycle);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(cycle)),
+        Err(NupMetadataError::Invalid(
+            "directory cycle in selected title"
+        ))
+    ));
+
+    let mut unreachable_exefs = fixture(&[b"main"], &nso(0x100), 0);
+    put_u32(&mut unreachable_exefs, HEADER + TOC_HEADER + TITLE + 8, 1);
+    seal(&mut unreachable_exefs);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(unreachable_exefs)),
+        Err(NupMetadataError::Invalid(
+            "selected ExeFS is not reachable from the title root"
+        ))
+    ));
+
+    let mut overlapping = fixture(&[b"main"], &nso(0x100), 0);
+    let root = HEADER + TOC_HEADER + TITLE;
+    let exefs = root + DIR;
+    put_u32(&mut overlapping, root + 12, 2);
+    put_u32(&mut overlapping, exefs + 8, 1);
+    seal(&mut overlapping);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(overlapping)),
+        Err(NupMetadataError::Invalid("directory child ranges overlap"))
+    ));
+}
+
+#[test]
+fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
+    let mut short = fixture(&[b"main"], &nso(95), 0);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(short.clone())),
+        Err(NupMetadataError::Invalid(
+            "raw main extent has invalid logical size, stored size or physical bounds"
+        ))
+    ));
+
+    let file = main_record_offset();
+    put_u64(&mut short, file + 16, u64::MAX - 15);
+    seal(&mut short);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(short)),
+        Err(NupMetadataError::Invalid(
+            "raw main extent has invalid logical size, stored size or physical bounds"
+        ))
+    ));
+
+    let mut size_mismatch = fixture(&[b"main"], &nso(0x100), 0);
+    put_u64(&mut size_mismatch, file + 24, 0xff);
+    seal(&mut size_mismatch);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(size_mismatch)),
+        Err(NupMetadataError::Invalid(
+            "raw main extent has invalid logical size, stored size or physical bounds"
+        ))
+    ));
+
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"main"], &nso(0x100), 1))),
+        Err(NupMetadataError::UnsupportedCodec { codec: 1 })
+    ));
+
+    for metadata_byte in [65, 66] {
+        let mut invalid = fixture(&[b"main"], &nso(0x100), 0);
+        invalid[main_record_offset() + metadata_byte] = 1;
+        seal(&mut invalid);
+        assert!(matches!(
+            inspect_nup_main_identity(&mut Cursor::new(invalid)),
+            Err(NupMetadataError::Invalid(
+                "raw main record has unsupported flags or reserved bytes"
+            ))
+        ));
+    }
+}
+
+#[test]
+fn rejects_toc_digest_mismatch_before_reading_payload() {
+    let mut bytes = fixture(&[b"main"], &nso(0x100), 0);
+    bytes[HEADER + TOC_HEADER + TITLE + 1] ^= 1;
+    let payload = main_file_offset(&bytes) as u64;
+    let mut reader = AuditedReader::new(bytes, payload);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut reader),
+        Err(NupMetadataError::DigestMismatch)
+    ));
+    assert!(reader.payload_reads.is_empty());
+}
+
+struct AuditedReader {
+    cursor: Cursor<Vec<u8>>,
+    payload_start: u64,
+    toc_reads: Vec<(u64, u64)>,
+    payload_reads: Vec<(u64, u64)>,
+}
+
+impl AuditedReader {
+    fn new(bytes: Vec<u8>, payload_start: u64) -> Self {
+        Self {
+            cursor: Cursor::new(bytes),
+            payload_start,
+            toc_reads: Vec::new(),
+            payload_reads: Vec::new(),
+        }
+    }
+}
+
+impl Read for AuditedReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let start = self.cursor.position();
+        let count = self.cursor.read(buffer)? as u64;
+        let end = start + count;
+        if start
+            < HEADER as u64
+                + u64::from_le_bytes(self.cursor.get_ref()[0x10..0x18].try_into().unwrap())
+            && end > HEADER as u64
+        {
+            self.toc_reads.push((start.max(HEADER as u64), end));
+        }
+        if start >= self.payload_start {
+            self.payload_reads.push((start, end));
+        }
+        Ok(count as usize)
+    }
+}
+
+impl Seek for AuditedReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(position)
+    }
+}
