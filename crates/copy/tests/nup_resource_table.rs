@@ -1,4 +1,8 @@
-use oot_copy::nup::{inspect_nup_resource_table, NupMetadataError};
+use oot_copy::nup::{
+    inspect_nup_resource_table, verify_nup_resource_table, NupMetadataError,
+    RESOURCE_TABLE_VERIFY_MAX_LOGICAL_BYTES, RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES,
+};
+use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
@@ -277,9 +281,216 @@ fn rejects_bad_table_extent_codec_and_record_flags_before_payload_read() {
     }
 }
 
+const TINY_FRAME: [u8; 12] = [
+    0x28, 0xb5, 0x2f, 0xfd, 0x20, 3, 0x19, 0, 0, b'a', b'b', b'c',
+];
+
+fn record(stored: &[u8], logical: &[u8], codec: u8) -> (Vec<u8>, usize, usize) {
+    let (mut bytes, row, start) = fixture(Shape::Correct);
+    bytes.truncate(start);
+    bytes.extend_from_slice(stored);
+    bytes.extend_from_slice(b"unrelated bytes outside the selected extent");
+    let end = bytes.len() as u64;
+    put_u64(&mut bytes, 0x40, end);
+    put_u64(&mut bytes, row + 8, logical.len() as u64);
+    put_u64(&mut bytes, row + 24, stored.len() as u64);
+    bytes[row + 32..row + 64].copy_from_slice(&Sha256::digest(logical));
+    bytes[row + 64] = codec;
+    seal(&mut bytes);
+    (bytes, row, start)
+}
+
+fn guarded_record(stored: &[u8], logical: &[u8], codec: u8) -> AuditedReader {
+    let (bytes, _, start) = record(stored, logical, codec);
+    AuditedReader::with_extent(bytes, start, stored.len())
+}
+
+fn assert_frame_error(reader: &mut AuditedReader, diagnostic: &str) {
+    let error = verify_nup_resource_table(reader).unwrap_err();
+    assert!(matches!(error, NupMetadataError::ResourceTableFrame(_)));
+    assert!(error.to_string().contains(diagnostic), "{error}");
+}
+
+#[test]
+fn verifies_raw_and_outer_zstandard_records_with_exact_payload_reads() {
+    let decoded = b"authored resource table bytes only".repeat(6_000);
+    let checksummed = compress_to_vec(decoded.as_slice(), CompressionLevel::Fastest);
+    let empty = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 1, 0, 0];
+    for (logical, decoded_len) in [
+        (&TINY_FRAME[..], 3),
+        (&checksummed, decoded.len()),
+        (&empty, 0),
+    ] {
+        for (codec, stored) in [
+            (0, logical.to_vec()),
+            (1, compress_to_vec(logical, CompressionLevel::Fastest)),
+        ] {
+            let mut reader = guarded_record(&stored, logical, codec);
+            let result = verify_nup_resource_table(&mut reader).unwrap();
+            assert_eq!(result.update.program_id, PROGRAM);
+            assert_eq!(result.logical_size, logical.len() as u64);
+            assert_eq!(result.stored_size, stored.len() as u64);
+            assert_eq!(result.inner_logical_size, decoded_len as u64);
+            assert_eq!(result.sha256, <[u8; 32]>::from(Sha256::digest(logical)));
+            assert_eq!(
+                reader.payload_reads.first().unwrap().0,
+                reader.payload_start
+            );
+            assert_eq!(reader.payload_reads.last().unwrap().1, reader.payload_end);
+            assert!(reader
+                .payload_reads
+                .windows(2)
+                .all(|pair| pair[0].1 == pair[1].0));
+        }
+    }
+}
+
+#[test]
+fn rejects_bad_record_digest_and_outer_logical_length() {
+    let (mut bytes, row, start) = record(&TINY_FRAME, &TINY_FRAME, 0);
+    bytes[row + 32] ^= 1;
+    seal(&mut bytes);
+    let mut reader = AuditedReader::with_extent(bytes, start, TINY_FRAME.len());
+    assert!(matches!(
+        verify_nup_resource_table(&mut reader),
+        Err(NupMetadataError::ResourceTableDigestMismatch)
+    ));
+
+    let stored = compress_to_vec(TINY_FRAME.as_slice(), CompressionLevel::Fastest);
+    let (mut bytes, row, start) = record(&stored, &TINY_FRAME, 1);
+    for wrong_size in [TINY_FRAME.len() - 1, TINY_FRAME.len() + 1] {
+        put_u64(&mut bytes, row + 8, wrong_size as u64);
+        seal(&mut bytes);
+        let mut reader = AuditedReader::with_extent(bytes.clone(), start, stored.len());
+        assert_frame_error(&mut reader, "outer Zstandard frame");
+    }
+}
+
+#[test]
+fn rejects_bad_checksums_at_both_layers() {
+    let mut invalid_inner =
+        compress_to_vec(b"authored inner".as_slice(), CompressionLevel::Fastest);
+    *invalid_inner.last_mut().unwrap() ^= 1;
+    assert_frame_error(
+        &mut guarded_record(&invalid_inner, &invalid_inner, 0),
+        "inner Zstandard frame: Zstandard checksum mismatch",
+    );
+    let mut invalid_outer = compress_to_vec(TINY_FRAME.as_slice(), CompressionLevel::Fastest);
+    *invalid_outer.last_mut().unwrap() ^= 1;
+    assert_frame_error(
+        &mut guarded_record(&invalid_outer, &TINY_FRAME, 1),
+        "outer Zstandard frame: Zstandard checksum mismatch",
+    );
+}
+
+#[test]
+fn rejects_invalid_inner_header_and_declared_sizes() {
+    for (offset, value) in [(0, 0), (4, 0x28), (5, 0), (5, 2), (5, 4)] {
+        let mut invalid_inner = TINY_FRAME;
+        invalid_inner[offset] = value;
+        assert_frame_error(
+            &mut guarded_record(&invalid_inner, &invalid_inner, 0),
+            "inner Zstandard frame",
+        );
+    }
+}
+
+#[test]
+fn rejects_compressed_block_larger_than_the_frame_window() {
+    // A single-segment frame declares three bytes but stores a five-byte
+    // compressed block containing three literals and no sequences.
+    let frame = [
+        0x28, 0xb5, 0x2f, 0xfd, 0x20, 3, 0x2d, 0, 0, 0x18, b'a', b'b', b'c', 0,
+    ];
+    assert_frame_error(
+        &mut guarded_record(&frame, &frame, 0),
+        "block size exceeds the frame limit",
+    );
+}
+
+#[test]
+fn rejects_truncation_and_trailing_data_without_reading_neighbor_bytes() {
+    let stored = compress_to_vec(TINY_FRAME.as_slice(), CompressionLevel::Fastest);
+    for cut in [1, 5, stored.len() - 1] {
+        assert_frame_error(
+            &mut guarded_record(&stored[..cut], &TINY_FRAME, 1),
+            "outer Zstandard frame",
+        );
+    }
+    for cut in [1, 5, TINY_FRAME.len() - 1] {
+        let inner = &TINY_FRAME[..cut];
+        assert_frame_error(
+            &mut guarded_record(inner, inner, 0),
+            "inner Zstandard frame",
+        );
+    }
+    for suffix in [&[0][..], &TINY_FRAME[..]] {
+        let inner = [&TINY_FRAME[..], suffix].concat();
+        assert!(matches!(
+            verify_nup_resource_table(&mut guarded_record(&inner, &inner, 0)),
+            Err(NupMetadataError::ResourceTableInnerTrailingData)
+        ));
+        let outer = [&stored[..], suffix].concat();
+        assert!(matches!(
+            verify_nup_resource_table(&mut guarded_record(&outer, &TINY_FRAME, 1)),
+            Err(NupMetadataError::ResourceTableOuterTrailingData)
+        ));
+    }
+}
+
+#[test]
+fn rejects_record_limits_before_payload_and_frame_window_and_block_limits() {
+    for (field, value, limit) in [
+        (
+            8,
+            RESOURCE_TABLE_VERIFY_MAX_LOGICAL_BYTES + 1,
+            "64 MiB logical record",
+        ),
+        (
+            24,
+            RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES + 1,
+            "64 MiB stored record",
+        ),
+    ] {
+        let (mut bytes, row, start) = record(&[0], &TINY_FRAME, 1);
+        put_u64(&mut bytes, row + field, value);
+        put_u64(&mut bytes, 0x40, start as u64 + value);
+        seal(&mut bytes);
+        let mut reader = AuditedReader::new(bytes, start as u64);
+        reader.reported_end = Some(start as u64 + value);
+        assert!(matches!(
+            verify_nup_resource_table(&mut reader),
+            Err(NupMetadataError::ResourceTableLimit(found)) if found == limit
+        ));
+        assert!(reader.payload_reads.is_empty());
+    }
+    let mut large_window = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0x88];
+    large_window.extend_from_slice(&TINY_FRAME[6..]);
+    assert_frame_error(
+        &mut guarded_record(&large_window, &large_window, 0),
+        "window",
+    );
+    let mut large_output = vec![0x28, 0xb5, 0x2f, 0xfd, 0x80, 0];
+    large_output.extend_from_slice(&(1024_u32 * 1024 * 1024 + 1).to_le_bytes());
+    large_output.extend_from_slice(&[1, 0, 0]);
+    assert_frame_error(
+        &mut guarded_record(&large_output, &large_output, 0),
+        "declared content size exceeds the limit",
+    );
+    let mut many_blocks = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0];
+    many_blocks.resize(many_blocks.len() + 3 * 65_536, 0);
+    many_blocks.extend_from_slice(&[1, 0, 0]);
+    assert_frame_error(
+        &mut guarded_record(&many_blocks, &many_blocks, 0),
+        "65,536 Zstandard block limit",
+    );
+}
+
 struct AuditedReader {
     cursor: Cursor<Vec<u8>>,
     payload_start: u64,
+    payload_end: u64,
+    reported_end: Option<u64>,
     toc_reads: Vec<(u64, u64)>,
     payload_reads: Vec<(u64, u64)>,
 }
@@ -289,18 +500,33 @@ impl AuditedReader {
         Self {
             cursor: Cursor::new(bytes),
             payload_start,
+            payload_end: payload_start,
+            reported_end: None,
             toc_reads: Vec::new(),
             payload_reads: Vec::new(),
         }
     }
 }
 
+impl AuditedReader {
+    fn with_extent(bytes: Vec<u8>, start: usize, size: usize) -> Self {
+        let mut reader = Self::new(bytes, start as u64);
+        reader.payload_end = (start + size) as u64;
+        reader
+    }
+}
+
 impl Read for AuditedReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let start = self.cursor.position();
+        let limit = if start < self.payload_start {
+            self.payload_start
+        } else {
+            self.payload_end
+        };
         assert!(
-            start < self.payload_start || buffer.is_empty(),
-            "payload was read during metadata inspection"
+            start + buffer.len() as u64 <= limit,
+            "read outside permitted extent"
         );
         let count = self.cursor.read(buffer)? as u64;
         let end = start + count;
@@ -317,6 +543,10 @@ impl Read for AuditedReader {
 
 impl Seek for AuditedReader {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        if let (SeekFrom::End(0), Some(end)) = (position, self.reported_end) {
+            self.cursor.set_position(end);
+            return Ok(end);
+        }
         self.cursor.seek(position)
     }
 }

@@ -64,6 +64,16 @@ pub struct NupResourceTableMetadata {
     pub codec: u8,
 }
 
+/// Full integrity result for the selected RomFS resource-size table record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupResourceTableVerification {
+    pub update: NupUpdate,
+    pub logical_size: u64,
+    pub stored_size: u64,
+    pub sha256: [u8; 32],
+    pub inner_logical_size: u64,
+}
+
 /// Maximum stored bytes accepted by full selected-main verification (1 GiB).
 pub const MAIN_VERIFY_MAX_STORED_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum decoded bytes accepted by full selected-main verification (1 GiB).
@@ -74,7 +84,10 @@ pub const MAIN_VERIFY_MAX_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAIN_VERIFY_MAX_BLOCKS: usize = 65_536;
 /// Streaming working buffer used by full selected-main verification (64 KiB).
 pub const MAIN_VERIFY_BUFFER_BYTES: usize = 64 * 1024;
-
+/// Maximum logical record bytes accepted by resource-table verification.
+pub const RESOURCE_TABLE_VERIFY_MAX_LOGICAL_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum stored bytes accepted while validating the table record.
+pub const RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug)]
 pub enum NupMetadataError {
     Io(io::Error),
@@ -95,6 +108,12 @@ pub enum NupMetadataError {
     MainTrailingData,
     MainLogicalSizeMismatch,
     ZstdChecksumMismatch,
+    ResourceTableLimit(&'static str),
+    ResourceTableSizeMismatch,
+    ResourceTableDigestMismatch,
+    ResourceTableOuterTrailingData,
+    ResourceTableInnerTrailingData,
+    ResourceTableFrame(io::Error),
     MissingResourceTable,
     DuplicateResourceTable,
     InvalidNsoMagic([u8; 4]),
@@ -129,6 +148,12 @@ impl fmt::Display for NupMetadataError {
             Self::MainTrailingData => f.write_str("selected ExeFS main frame has trailing bytes"),
             Self::MainLogicalSizeMismatch => f.write_str("decoded ExeFS main size does not match its NUP file record"),
             Self::ZstdChecksumMismatch => f.write_str("Zstandard main frame checksum mismatch"),
+            Self::ResourceTableLimit(limit) => write!(f, "RomFS resource table exceeds the {limit} limit"),
+            Self::ResourceTableSizeMismatch => f.write_str("RomFS resource table logical size does not match its NUP file record"),
+            Self::ResourceTableDigestMismatch => f.write_str("RomFS resource table SHA-256 does not match its NUP file record"),
+            Self::ResourceTableOuterTrailingData => f.write_str("RomFS resource table outer frame does not consume the selected stored extent"),
+            Self::ResourceTableInnerTrailingData => f.write_str("RomFS resource table has trailing data after its inner frame"),
+            Self::ResourceTableFrame(error) => write!(f, "cannot verify RomFS resource table: {error}"),
             Self::MissingResourceTable => f.write_str("selected RomFS has no required resource size table"),
             Self::DuplicateResourceTable => f.write_str("selected RomFS has ambiguous required resource size table metadata"),
             Self::InvalidNsoMagic(found) => write!(
@@ -165,10 +190,68 @@ pub fn inspect_nup_resource_table<R: Read + Seek>(
     })
 }
 
+/// Verifies the selected RomFS table record and its nested `.zs` payload.
+///
+/// Reads one stable NUP. The verifier streams the selected stored extent,
+/// checks the logical length and recorded SHA-256, and verifies the optional
+/// checksum of a Zstandard-stored record. The record must contain one complete
+/// standard Zstandard frame that decodes without a supplied dictionary, with
+/// no trailing bytes and matching content size and checksum when declared.
+/// The decoded table bytes are discarded. Table schema and entries, other
+/// assets, and full copy acceptance require separate checks.
+pub fn verify_nup_resource_table<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<NupResourceTableVerification, NupMetadataError> {
+    let snapshot = read_checked_toc_snapshot(reader)?;
+    let update = selected_update(&snapshot.toc, &snapshot.layout)?;
+    let record = resolve_resource_table(&snapshot.toc, &snapshot.layout, update)?;
+    validate_resource_table_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
+    if record.stored_size > RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES {
+        return Err(NupMetadataError::ResourceTableLimit("64 MiB stored record"));
+    }
+    if record.logical_size > RESOURCE_TABLE_VERIFY_MAX_LOGICAL_BYTES {
+        return Err(NupMetadataError::ResourceTableLimit(
+            "64 MiB logical record",
+        ));
+    }
+    reader.seek(SeekFrom::Start(record.offset))?;
+    let mut extent = reader.take(record.stored_size);
+    let (logical_size, digest, inner_logical_size) = if record.codec == 0 {
+        compressed::verify_resource_table_inner(&mut extent)?
+    } else {
+        let mut outer = compressed::TableFrame::new(
+            &mut extent,
+            "outer",
+            record.logical_size,
+            Some(record.logical_size),
+        )
+        .map_err(NupMetadataError::ResourceTableFrame)?;
+        compressed::verify_resource_table_inner(&mut outer)?
+    };
+    if extent.limit() != 0 {
+        return Err(NupMetadataError::ResourceTableOuterTrailingData);
+    }
+    if logical_size != record.logical_size {
+        return Err(NupMetadataError::ResourceTableSizeMismatch);
+    }
+    if digest != record.sha256 {
+        return Err(NupMetadataError::ResourceTableDigestMismatch);
+    }
+    Ok(NupResourceTableVerification {
+        update,
+        logical_size: record.logical_size,
+        stored_size: record.stored_size,
+        sha256: digest,
+        inner_logical_size,
+    })
+}
+
 impl std::error::Error for NupMetadataError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) | Self::CompressedMain(error) => Some(error),
+            Self::Io(error) | Self::CompressedMain(error) | Self::ResourceTableFrame(error) => {
+                Some(error)
+            }
             _ => None,
         }
     }
@@ -666,6 +749,7 @@ struct ResourceTableRecord {
     logical_size: u64,
     offset: u64,
     stored_size: u64,
+    sha256: [u8; 32],
     codec: u8,
     flags: u8,
     reserved: [u8; 14],
@@ -732,6 +816,7 @@ fn resolve_resource_table(
                 logical_size: u64_at(file, 8),
                 offset: u64_at(file, 16),
                 stored_size: u64_at(file, 24),
+                sha256: file[32..64].try_into().expect("fixed NUP digest field"),
                 codec: file[64],
                 flags: file[65],
                 reserved: file[66..80].try_into().expect("fixed NUP reserved field"),
