@@ -29,6 +29,8 @@ The playable path still needs real copy inspection, production integration of th
 
 [ADR convention](docs/adr/README.md) and [ProjectReLink selection](docs/adr/0001-select-projectrelink.md).
 
+The [Slint candidate audit](docs/validation/slint-controller-candidate.md) records the sibling adapter and Windows headless tests for G6. Controller-device and toolkit selection checks remain open.
+
 ## Work packages
 
 | Package | Landed on the audited baseline | Remaining work and acceptance | Depends on |

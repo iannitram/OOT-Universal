@@ -34,6 +34,8 @@ Run the frame CLI with `cargo run --locked -- path/to/frame.zs`. Run the workspa
 
 ## Platform helpers
 
+The [Slint controller candidate audit](validation/slint-controller-candidate.md) covers the sibling view models, input source, focus, Back handling and pinned licenses. It records headless Windows evidence and the remaining controller-device checks.
+
 | Location | Entry point | Proven boundary |
 | --- | --- | --- |
 | [XDG Exec quoting](../crates/platform-support/src/desktop_exec.rs), [example](../crates/platform-support/examples/desktop_entry.rs) | `desktop_exec` | Quotes one absolute executable path for a Desktop Entry. Installation, Steam shortcuts and artwork remain open. |
