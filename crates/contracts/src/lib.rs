@@ -6,6 +6,7 @@
 mod copy;
 pub mod launcher_focus;
 mod settings;
+pub mod setup_progress;
 mod target;
 
 pub use copy::{CopyIdentity, CopyIdentityError};
