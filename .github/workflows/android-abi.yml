@@ -37,7 +37,10 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Test the Android runtime verifier
-        run: python3 -B -m unittest tools.probes.android.test_run_android_abi
+        run: >-
+          python3 -B -m unittest
+          tools.probes.android.test_run_android_abi
+          tools.probes.android.test_run_android_shared_library
 
       - name: Link synthetic ABI executable with runner NDK
         run: |

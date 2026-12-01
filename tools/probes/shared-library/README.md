@@ -30,7 +30,16 @@ the C-library-to-Rust-ABI bridge scenario. From the repository root on Linux
 x86-64 with the NDK installed, run
 `bash tools/probes/android/build-android-shared-library.sh`. The Android
 workflow uses API 24 and checks ELF metadata, symbols and explicit loader
-linkage. Android device execution remains open.
+linkage. Android device execution remains open until run on an authorized target.
+
+The synthetic loader can be run on one explicitly selected ARM64 device with
+`python3 -B -m tools.probes.android.run_android_shared_library` and `--serial`,
+`--loader target/android-arm64/oot-shared-loader`, and
+`--library target/android-arm64/liboot_probe.so`. The runner stages both files
+in a fresh device directory, checks the exact transform/version/symbol result,
+verifies that a missing library is rejected by `dlopen`, and removes its owned
+staging directory. Each ADB command and the overall run is bounded. Unit tests
+mock ADB; link evidence and authorized-device runtime evidence remain separate.
 
 On Windows x86-64 with Rust 1.100.0 and LLVM Clang installed, run from the
 repository root with `./tools/probes/shared-library/run-windows.ps1`. The
