@@ -71,12 +71,20 @@ fn native_relink_dll_failure_and_cancellation_preserve_previous_generation() {
         ),
     )
     .expect("write isolated invalid-compiler invocation");
-    let invalid_standalone = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-File"])
+    let powershell_host =
+        std::env::var_os("OOT_BUILD_POWERSHELL").unwrap_or_else(|| "pwsh.exe".into());
+    let invalid_standalone = std::process::Command::new(powershell_host)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&powershell)
         .output()
         .expect("run standalone worker with invalid compiler path");
+    let diagnostic = format!(
+        "{}{}",
+        String::from_utf8_lossy(&invalid_standalone.stdout),
+        String::from_utf8_lossy(&invalid_standalone.stderr)
+    );
     assert!(!invalid_standalone.status.success());
+    assert!(diagnostic.contains("Cannot find path"));
     assert_eq!(
         fs::read_dir(&probe_temp).unwrap().count(),
         0,
@@ -113,7 +121,18 @@ Set-Content -LiteralPath (Join-Path $StagingPath 'artifact.manifest') -NoNewline
             .filter_map(Result::ok)
             .any(|entry| {
                 entry.file_name().to_string_lossy().starts_with("staging-")
-                    && entry.path().join("worker/g2/relink/add.inc").is_file()
+                    && entry
+                        .path()
+                        .join("worker/g2")
+                        .read_dir()
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Result::ok)
+                        .any(|scratch| {
+                            scratch.file_name().to_string_lossy().starts_with("oot-g2-")
+                                && scratch.path().join("relink/a64emit.cpp").is_file()
+                        })
             });
         observed_worker
     });
