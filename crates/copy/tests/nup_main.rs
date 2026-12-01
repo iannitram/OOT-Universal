@@ -1,4 +1,7 @@
-use oot_copy::nup::{inspect_nup_main_identity, NupMetadataError};
+use oot_copy::nup::{
+    inspect_nup_main_identity, verify_nup_main_record, NupMetadataError,
+    MAIN_VERIFY_MAX_LOGICAL_BYTES, MAIN_VERIFY_MAX_STORED_BYTES,
+};
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
@@ -89,6 +92,7 @@ fn fixture(names: &[&[u8]], main_bytes: &[u8], codec: u8) -> Vec<u8> {
         put_u64(&mut bytes, at + 8, main_bytes.len() as u64);
         put_u64(&mut bytes, at + 16, blob_start as u64);
         put_u64(&mut bytes, at + 24, main_bytes.len() as u64);
+        bytes[at + 32..at + 64].copy_from_slice(&Sha256::digest(main_bytes));
         bytes[at + 64] = codec;
     }
     for index in 0..names.len() {
@@ -315,6 +319,217 @@ fn compressed_fixture(frame: &[u8], logical_size: u64) -> Vec<u8> {
     put_u64(&mut bytes, main_record_offset() + 8, logical_size);
     seal(&mut bytes);
     bytes
+}
+
+fn full_compressed_fixture(logical: &[u8]) -> Vec<u8> {
+    let frame = compress_to_vec(logical, CompressionLevel::Fastest);
+    let mut bytes = compressed_fixture(&frame, logical.len() as u64);
+    bytes[main_record_offset() + 32..main_record_offset() + 64]
+        .copy_from_slice(&Sha256::digest(logical));
+    seal(&mut bytes);
+    bytes
+}
+
+#[test]
+fn streams_and_verifies_the_complete_raw_main_record() {
+    let main = nso(256 * 1024);
+    let mut package = fixture(&[b"main"], &main, 0);
+    let payload = main_file_offset(&package) as u64;
+    let extent_end = payload + main.len() as u64;
+    package.extend_from_slice(b"neighbor authored extent");
+    let physical_size = package.len() as u64;
+    put_u64(&mut package, 0x40, physical_size);
+    seal(&mut package);
+    let mut reader = AuditedReader::new(package, payload);
+    reader.payload_read_limit = extent_end;
+    let result = verify_nup_main_record(&mut reader).unwrap();
+    assert_eq!(result.identity.build_id, BUILD);
+    assert_eq!(result.logical_size, main.len() as u64);
+    assert_eq!(result.sha256, Sha256::digest(&main)[..]);
+    assert_eq!(reader.toc_reads.len(), 1);
+    assert!(reader.payload_reads.len() > 1, "raw data was not streamed");
+    assert_eq!(reader.toc_reads.len(), 1);
+    assert!(reader
+        .payload_reads
+        .iter()
+        .all(|&(start, end)| start >= payload && end <= extent_end));
+}
+
+#[test]
+fn streams_and_verifies_compressed_main_and_its_optional_frame_checksum() {
+    let main = nso(384 * 1024);
+    let mut package = full_compressed_fixture(&main);
+    let payload = main_file_offset(&package) as u64;
+    let extent_end = package.len() as u64;
+    package.extend_from_slice(b"neighbor authored extent");
+    let physical_size = package.len() as u64;
+    put_u64(&mut package, 0x40, physical_size);
+    seal(&mut package);
+    let mut reader = AuditedReader::new(package, payload);
+    reader.payload_read_limit = extent_end;
+    let result = verify_nup_main_record(&mut reader).unwrap();
+    assert_eq!(result.identity.build_id, BUILD);
+    assert_eq!(result.logical_size, main.len() as u64);
+    assert_eq!(result.sha256, Sha256::digest(&main)[..]);
+    assert!(reader.toc_reads.len() == 1);
+    assert!(reader
+        .payload_reads
+        .iter()
+        .all(|&(start, end)| start >= payload && end <= extent_end));
+
+    let mut frame = compress_to_vec(main.as_slice(), CompressionLevel::Fastest);
+    assert_ne!(frame[4] & 0x04, 0, "fixture must carry a checksum");
+    frame[4] &= !0x04;
+    frame.truncate(frame.len() - 4);
+    let package = full_compressed_fixture_from_frame(&main, &frame);
+    let result = verify_nup_main_record(&mut Cursor::new(package)).unwrap();
+    assert_eq!(result.sha256, Sha256::digest(&main)[..]);
+}
+
+#[test]
+fn rejects_record_digest_wrong_identity_and_decoded_size_mismatch() {
+    let main = nso(256);
+    let mut wrong_digest = fixture(&[b"main"], &main, 0);
+    wrong_digest[main_record_offset() + 32] ^= 1;
+    seal(&mut wrong_digest);
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(wrong_digest)),
+        Err(NupMetadataError::MainDigestMismatch)
+    ));
+
+    let mut wrong_identity = nso(256);
+    wrong_identity[0x40] ^= 0xff;
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(fixture(&[b"main"], &wrong_identity, 0))),
+        Err(NupMetadataError::UnsupportedBuildId(_))
+    ));
+
+    let mut wrong_size = full_compressed_fixture(&main);
+    put_u64(
+        &mut wrong_size,
+        main_record_offset() + 8,
+        (main.len() + 1) as u64,
+    );
+    seal(&mut wrong_size);
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(wrong_size)),
+        Err(NupMetadataError::MainLogicalSizeMismatch)
+    ));
+}
+
+#[test]
+fn rejects_truncated_trailing_and_bad_checksum_frames() {
+    let main = nso(4096);
+    let full = full_compressed_fixture(&main);
+    let frame_start = main_file_offset(&full);
+    let frame_size = u64::from_le_bytes(
+        full[main_record_offset() + 24..main_record_offset() + 32]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let mut truncated_frame = full[frame_start..frame_start + frame_size].to_vec();
+    truncated_frame.truncate(truncated_frame.len() - 1);
+    let truncated = full_compressed_fixture_from_frame(&main, &truncated_frame);
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(truncated)),
+        Err(NupMetadataError::CompressedMain(_))
+    ));
+
+    let mut trailing = full.clone();
+    trailing.extend_from_slice(b"tail");
+    let new_stored = frame_size as u64 + 4;
+    put_u64(&mut trailing, main_record_offset() + 24, new_stored);
+    let trailing_size = trailing.len() as u64;
+    put_u64(&mut trailing, 0x40, trailing_size);
+    seal(&mut trailing);
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(trailing)),
+        Err(NupMetadataError::MainTrailingData)
+    ));
+
+    let mut bad_checksum_frame = full[frame_start..frame_start + frame_size].to_vec();
+    assert_ne!(
+        bad_checksum_frame[4] & 0x04,
+        0,
+        "fixture must carry a checksum"
+    );
+    *bad_checksum_frame.last_mut().unwrap() ^= 0x80;
+    let bad_checksum = full_compressed_fixture_from_frame(&main, &bad_checksum_frame);
+    assert!(matches!(
+        verify_nup_main_record(&mut Cursor::new(bad_checksum)),
+        Err(NupMetadataError::ZstdChecksumMismatch)
+    ));
+}
+
+fn full_compressed_fixture_from_frame(logical: &[u8], frame: &[u8]) -> Vec<u8> {
+    let mut bytes = compressed_fixture(frame, logical.len() as u64);
+    bytes[main_record_offset() + 32..main_record_offset() + 64]
+        .copy_from_slice(&Sha256::digest(logical));
+    seal(&mut bytes);
+    bytes
+}
+
+#[test]
+fn rejects_selected_record_resource_limits_before_reading_payload() {
+    for (field_offset, value, expected) in [
+        (8, MAIN_VERIFY_MAX_LOGICAL_BYTES + 1, "1 GiB decoded output"),
+        (24, MAIN_VERIFY_MAX_STORED_BYTES + 1, "1 GiB stored input"),
+    ] {
+        let mut bytes = fixture(&[b"main"], &nso(256), 0);
+        put_u64(&mut bytes, main_record_offset() + field_offset, value);
+        seal(&mut bytes);
+        let payload = main_file_offset(&bytes) as u64;
+        let mut reader = AuditedReader::new(bytes, payload);
+        assert!(matches!(
+            verify_nup_main_record(&mut reader),
+            Err(NupMetadataError::MainVerificationLimit(limit)) if limit == expected
+        ));
+        assert!(reader.payload_reads.is_empty());
+    }
+}
+
+#[test]
+fn bounds_compressed_window_and_block_work_during_full_verification() {
+    let oversized_window = [0x28, 0xb5, 0x2f, 0xfd, 0, 0x88];
+    let mut bytes = compressed_fixture(&oversized_window, 256);
+    let payload = main_file_offset(&bytes) as u64;
+    let mut reader = AuditedReader::new(bytes, payload);
+    assert!(matches!(
+        verify_nup_main_record(&mut reader),
+        Err(NupMetadataError::MainVerificationLimit(
+            "64 MiB decoder window"
+        ))
+    ));
+
+    let mut too_many_blocks = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0];
+    too_many_blocks.extend_from_slice(&[0; 65_537 * 3]);
+    bytes = compressed_fixture(&too_many_blocks, 256);
+    let payload = main_file_offset(&bytes) as u64;
+    let mut reader = AuditedReader::new(bytes, payload);
+    assert!(matches!(
+        verify_nup_main_record(&mut reader),
+        Err(NupMetadataError::MainVerificationLimit(
+            "65,536 Zstandard blocks"
+        ))
+    ));
+}
+
+#[test]
+fn rejects_full_verification_extent_before_reading_payload() {
+    let main = nso(256);
+    let mut bytes = full_compressed_fixture(&main);
+    let invalid_stored_size = bytes.len() as u64;
+    put_u64(&mut bytes, main_record_offset() + 24, invalid_stored_size);
+    seal(&mut bytes);
+    let payload = main_file_offset(&bytes) as u64;
+    let mut reader = AuditedReader::new(bytes, payload);
+    assert!(matches!(
+        verify_nup_main_record(&mut reader),
+        Err(NupMetadataError::Invalid(
+            "main extent has invalid logical size, stored size or physical bounds"
+        ))
+    ));
+    assert!(reader.payload_reads.is_empty());
 }
 
 #[test]

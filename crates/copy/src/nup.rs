@@ -44,6 +44,25 @@ pub struct NupMainIdentity {
     pub build_id: [u8; 4],
 }
 
+/// Full, streaming verification result for the selected ExeFS `main` record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupMainVerification {
+    pub identity: NupMainIdentity,
+    pub logical_size: u64,
+    pub sha256: [u8; 32],
+}
+
+/// Maximum stored bytes accepted by full selected-main verification (1 GiB).
+pub const MAIN_VERIFY_MAX_STORED_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum decoded bytes accepted by full selected-main verification (1 GiB).
+pub const MAIN_VERIFY_MAX_LOGICAL_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum Zstandard decoder window for full selected-main verification (64 MiB).
+pub const MAIN_VERIFY_MAX_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum Zstandard blocks processed by full selected-main verification.
+pub const MAIN_VERIFY_MAX_BLOCKS: usize = 65_536;
+/// Streaming working buffer used by full selected-main verification (64 KiB).
+pub const MAIN_VERIFY_BUFFER_BYTES: usize = 64 * 1024;
+
 #[derive(Debug)]
 pub enum NupMetadataError {
     Io(io::Error),
@@ -57,7 +76,12 @@ pub enum NupMetadataError {
     UnsupportedCodec { codec: u8 },
     CompressedMain(io::Error),
     CompressedPrefixLimit(&'static str),
+    MainVerificationLimit(&'static str),
     ShortCompressedMainHeader,
+    MainDigestMismatch,
+    MainTrailingData,
+    MainLogicalSizeMismatch,
+    ZstdChecksumMismatch,
     InvalidNsoMagic([u8; 4]),
     UnsupportedBuildId([u8; 4]),
 }
@@ -79,9 +103,14 @@ impl fmt::Display for NupMetadataError {
             Self::UnsupportedCodec { codec } => {
                 write!(f, "selected ExeFS main uses unsupported NUP codec {codec}")
             }
-            Self::CompressedMain(error) => write!(f, "cannot decode compressed ExeFS main header: {error}"),
+            Self::CompressedMain(error) => write!(f, "cannot read compressed ExeFS main: {error}"),
             Self::CompressedPrefixLimit(limit) => write!(f, "compressed ExeFS main header exceeds the {limit} limit"),
+            Self::MainVerificationLimit(limit) => write!(f, "ExeFS main verification exceeds the {limit} limit"),
             Self::ShortCompressedMainHeader => f.write_str("compressed ExeFS main has fewer than 96 decoded header bytes"),
+            Self::MainDigestMismatch => f.write_str("ExeFS main SHA-256 does not match its NUP file record"),
+            Self::MainTrailingData => f.write_str("selected ExeFS main frame has trailing bytes"),
+            Self::MainLogicalSizeMismatch => f.write_str("decoded ExeFS main size does not match its NUP file record"),
+            Self::ZstdChecksumMismatch => f.write_str("Zstandard main frame checksum mismatch"),
             Self::InvalidNsoMagic(found) => write!(
                 f,
                 "selected ExeFS main has invalid NSO magic {:02x}{:02x}{:02x}{:02x}",
@@ -184,6 +213,79 @@ pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, N
 pub fn inspect_nup_main_identity<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupMainIdentity, NupMetadataError> {
+    let selection = read_main_selection(reader)?;
+    validate_main_extent(
+        &selection.main,
+        selection.blob_offset,
+        selection.physical_size,
+    )?;
+
+    let mut nso_header = [0; NSO_HEADER_BYTES];
+    reader.seek(SeekFrom::Start(selection.main.offset))?;
+    if selection.main.codec == 0 {
+        reader.read_exact(&mut nso_header)?;
+    } else {
+        compressed::read_header(
+            reader,
+            selection.main.stored_size,
+            selection.main.logical_size,
+            &mut nso_header,
+        )?;
+    }
+    verify_nso_identity(selection.update, nso_header)
+}
+
+/// Streams and verifies every logical byte of the selected ExeFS `main`.
+///
+/// Uses one digest-verified TOC snapshot and compares the decoded main SHA-256
+/// with its NUP file record. It never retains or emits the full record. Stored
+/// and logical data are each limited to 1 GiB; Zstandard uses a 64 MiB maximum
+/// window and at most 65,536 blocks, with a 64 KiB application buffer. Optional
+/// frame checksums are compared after draining complete output. One frame only
+/// is accepted, with no trailing bytes.
+pub fn verify_nup_main_record<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<NupMainVerification, NupMetadataError> {
+    let selection = read_main_selection(reader)?;
+    validate_verification_limits(&selection.main)?;
+    validate_main_extent(
+        &selection.main,
+        selection.blob_offset,
+        selection.physical_size,
+    )?;
+    reader.seek(SeekFrom::Start(selection.main.offset))?;
+
+    let streamed = if selection.main.codec == 0 {
+        stream_raw_main(reader, &selection.main)?
+    } else {
+        compressed::verify_main(
+            reader,
+            selection.main.stored_size,
+            selection.main.logical_size,
+        )?
+    };
+    if streamed.logical_size != selection.main.logical_size {
+        return Err(NupMetadataError::MainLogicalSizeMismatch);
+    }
+    if streamed.sha256 != selection.main.sha256 {
+        return Err(NupMetadataError::MainDigestMismatch);
+    }
+    let identity = verify_nso_identity(selection.update, streamed.header)?;
+    Ok(NupMainVerification {
+        identity,
+        logical_size: streamed.logical_size,
+        sha256: streamed.sha256,
+    })
+}
+
+struct MainSelection {
+    update: NupUpdate,
+    main: MainRecord,
+    physical_size: u64,
+    blob_offset: u64,
+}
+
+fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, NupMetadataError> {
     let (package_header, physical_size, toc_offset, toc_size, blob_offset) =
         read_nup_header(reader)?;
     let toc_len = usize::try_from(toc_size)
@@ -203,15 +305,18 @@ pub fn inspect_nup_main_identity<R: Read + Seek>(
     let layout = parse_toc_layout(toc_header, toc_size)?;
     let update = selected_update(&toc, &layout)?;
     let main = resolve_direct_main(&toc, &layout, update)?;
-    validate_main_extent(&main, blob_offset, physical_size)?;
+    Ok(MainSelection {
+        update,
+        main,
+        physical_size,
+        blob_offset,
+    })
+}
 
-    let mut nso_header = [0; NSO_HEADER_BYTES];
-    reader.seek(SeekFrom::Start(main.offset))?;
-    if main.codec == 0 {
-        reader.read_exact(&mut nso_header)?;
-    } else {
-        compressed::read_header(reader, main.stored_size, main.logical_size, &mut nso_header)?;
-    }
+fn verify_nso_identity(
+    update: NupUpdate,
+    nso_header: [u8; NSO_HEADER_BYTES],
+) -> Result<NupMainIdentity, NupMetadataError> {
     let magic: [u8; 4] = nso_header[..4].try_into().expect("fixed NSO magic length");
     if &magic != b"NSO0" {
         return Err(NupMetadataError::InvalidNsoMagic(magic));
@@ -225,6 +330,70 @@ pub fn inspect_nup_main_identity<R: Read + Seek>(
     Ok(NupMainIdentity { update, build_id })
 }
 
+pub(super) struct StreamedMain {
+    pub header: [u8; NSO_HEADER_BYTES],
+    pub logical_size: u64,
+    pub sha256: [u8; 32],
+}
+
+fn validate_verification_limits(record: &MainRecord) -> Result<(), NupMetadataError> {
+    if record.stored_size > MAIN_VERIFY_MAX_STORED_BYTES {
+        return Err(NupMetadataError::MainVerificationLimit(
+            "1 GiB stored input",
+        ));
+    }
+    if record.logical_size > MAIN_VERIFY_MAX_LOGICAL_BYTES {
+        return Err(NupMetadataError::MainVerificationLimit(
+            "1 GiB decoded output",
+        ));
+    }
+    Ok(())
+}
+
+fn stream_raw_main<R: Read>(
+    reader: &mut R,
+    record: &MainRecord,
+) -> Result<StreamedMain, NupMetadataError> {
+    let mut source = reader.take(record.stored_size);
+    let mut hasher = Sha256::new();
+    let mut header = [0; NSO_HEADER_BYTES];
+    let mut buffer = [0; MAIN_VERIFY_BUFFER_BYTES];
+    let mut logical_size = 0u64;
+    loop {
+        let remaining = record.logical_size.saturating_sub(logical_size);
+        let request = usize::try_from(remaining.saturating_add(1))
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let count = source.read(&mut buffer[..request])?;
+        if count == 0 {
+            break;
+        }
+        let new_size = logical_size + count as u64;
+        if new_size > record.logical_size {
+            return Err(NupMetadataError::MainLogicalSizeMismatch);
+        }
+        copy_prefix(&mut header, logical_size, &buffer[..count]);
+        hasher.update(&buffer[..count]);
+        logical_size = new_size;
+    }
+    if logical_size != record.logical_size {
+        return Err(NupMetadataError::MainLogicalSizeMismatch);
+    }
+    Ok(StreamedMain {
+        header,
+        logical_size,
+        sha256: hasher.finalize().into(),
+    })
+}
+
+fn copy_prefix(header: &mut [u8; NSO_HEADER_BYTES], offset: u64, bytes: &[u8]) {
+    let offset = offset as usize;
+    if offset < header.len() {
+        let count = bytes.len().min(header.len() - offset);
+        header[offset..offset + count].copy_from_slice(&bytes[..count]);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct MainRecord {
     offset: u64,
@@ -233,6 +402,7 @@ struct MainRecord {
     codec: u8,
     flags: u8,
     reserved: [u8; 14],
+    sha256: [u8; 32],
 }
 
 fn selected_update(toc: &[u8], layout: &TocLayout) -> Result<NupUpdate, NupMetadataError> {
@@ -392,6 +562,9 @@ fn resolve_direct_main(
                     reserved: file[66..80]
                         .try_into()
                         .expect("fixed NUP file reserved field"),
+                    sha256: file[32..64]
+                        .try_into()
+                        .expect("fixed NUP file SHA-256 field"),
                 });
             }
         }
