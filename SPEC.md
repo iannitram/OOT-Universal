@@ -16,6 +16,8 @@ See the top of this page. The version is the one both bases already support (see
 
 Two candidates, the same game build. I benchmark both before approval and record the result here; the better one becomes the base, and the other stays a reference.
 
+Use the [G1 benchmark procedure](docs/validation/base-benchmark.md) to capture comparable results and record the revisions tested.
+
 | Check (same scene, same settings, upscaler and frame generation off, 60 FPS cap) | Relink (pixl27/ProjectReLink) | Longshot (Recomper/Longshot) |
 |---|---|---|
 | Average frame rate, AMD handheld | | |
