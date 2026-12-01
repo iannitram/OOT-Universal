@@ -85,6 +85,7 @@ fn native_relink_dll_failure_and_cancellation_preserve_previous_generation() {
     );
     assert!(!invalid_standalone.status.success());
     assert!(diagnostic.contains("Cannot find path"));
+    assert!(diagnostic.contains("missing-clang.exe"));
     assert_eq!(
         fs::read_dir(&probe_temp).unwrap().count(),
         0,
