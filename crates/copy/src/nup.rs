@@ -20,6 +20,9 @@ const MAX_TITLE_COUNT: u32 = 4096;
 const MAX_TOC_BYTES: u64 = 64 * 1024 * 1024;
 const NSO_HEADER_BYTES: usize = 96;
 const NSO_BUILD_ID_OFFSET: usize = 0x40;
+// ProjectReLink's pinned make_game.py ROMFS_TABLE, selected in nx2/nup.py
+// through resource_names(path, title) at 16cba0845075868d211c63674156fa37401d852e.
+const ROMFS_TABLE_NAME: &[u8] = b"ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
 
 /// One exact program and update match in the checked NUP table of contents.
 ///
@@ -52,6 +55,15 @@ pub struct NupMainVerification {
     pub sha256: [u8; 32],
 }
 
+/// Metadata-only result for the required selected-RomFS resource size table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupResourceTableMetadata {
+    pub update: NupUpdate,
+    pub logical_size: u64,
+    pub stored_size: u64,
+    pub codec: u8,
+}
+
 /// Maximum stored bytes accepted by full selected-main verification (1 GiB).
 pub const MAIN_VERIFY_MAX_STORED_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum decoded bytes accepted by full selected-main verification (1 GiB).
@@ -74,6 +86,7 @@ pub enum NupMetadataError {
     MissingMain,
     DuplicateMain,
     UnsupportedCodec { codec: u8 },
+    UnsupportedResourceTableCodec { codec: u8 },
     CompressedMain(io::Error),
     CompressedPrefixLimit(&'static str),
     MainVerificationLimit(&'static str),
@@ -82,6 +95,8 @@ pub enum NupMetadataError {
     MainTrailingData,
     MainLogicalSizeMismatch,
     ZstdChecksumMismatch,
+    MissingResourceTable,
+    DuplicateResourceTable,
     InvalidNsoMagic([u8; 4]),
     UnsupportedBuildId([u8; 4]),
 }
@@ -103,6 +118,9 @@ impl fmt::Display for NupMetadataError {
             Self::UnsupportedCodec { codec } => {
                 write!(f, "selected ExeFS main uses unsupported NUP codec {codec}")
             }
+            Self::UnsupportedResourceTableCodec { codec } => {
+                write!(f, "required resource table uses unsupported NUP codec {codec}")
+            }
             Self::CompressedMain(error) => write!(f, "cannot read compressed ExeFS main: {error}"),
             Self::CompressedPrefixLimit(limit) => write!(f, "compressed ExeFS main header exceeds the {limit} limit"),
             Self::MainVerificationLimit(limit) => write!(f, "ExeFS main verification exceeds the {limit} limit"),
@@ -111,6 +129,8 @@ impl fmt::Display for NupMetadataError {
             Self::MainTrailingData => f.write_str("selected ExeFS main frame has trailing bytes"),
             Self::MainLogicalSizeMismatch => f.write_str("decoded ExeFS main size does not match its NUP file record"),
             Self::ZstdChecksumMismatch => f.write_str("Zstandard main frame checksum mismatch"),
+            Self::MissingResourceTable => f.write_str("selected RomFS has no required resource size table"),
+            Self::DuplicateResourceTable => f.write_str("selected RomFS has ambiguous required resource size table metadata"),
             Self::InvalidNsoMagic(found) => write!(
                 f,
                 "selected ExeFS main has invalid NSO magic {:02x}{:02x}{:02x}{:02x}",
@@ -124,6 +144,25 @@ impl fmt::Display for NupMetadataError {
             ),
         }
     }
+}
+
+/// Checks metadata and physical bounds for the required versioned RomFS table.
+/// The table payload is never read or decoded.
+pub fn inspect_nup_resource_table<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<NupResourceTableMetadata, NupMetadataError> {
+    let snapshot = read_checked_toc_snapshot(reader)?;
+    let toc = &snapshot.toc;
+    let layout = &snapshot.layout;
+    let update = selected_update(toc, layout)?;
+    let record = resolve_resource_table(toc, layout, update)?;
+    validate_resource_table_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
+    Ok(NupResourceTableMetadata {
+        update,
+        logical_size: record.logical_size,
+        stored_size: record.stored_size,
+        codec: record.codec,
+    })
 }
 
 impl std::error::Error for NupMetadataError {
@@ -286,6 +325,32 @@ struct MainSelection {
 }
 
 fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, NupMetadataError> {
+    let snapshot = read_checked_toc_snapshot(reader)?;
+    let toc = snapshot.toc;
+    let layout = snapshot.layout;
+    let physical_size = snapshot.physical_size;
+    let blob_offset = snapshot.blob_offset;
+
+    let update = selected_update(&toc, &layout)?;
+    let main = resolve_direct_main(&toc, &layout, update)?;
+    Ok(MainSelection {
+        update,
+        main,
+        physical_size,
+        blob_offset,
+    })
+}
+
+struct CheckedTocSnapshot {
+    toc: Vec<u8>,
+    layout: TocLayout,
+    physical_size: u64,
+    blob_offset: u64,
+}
+
+fn read_checked_toc_snapshot<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<CheckedTocSnapshot, NupMetadataError> {
     let (package_header, physical_size, toc_offset, toc_size, blob_offset) =
         read_nup_header(reader)?;
     let toc_len = usize::try_from(toc_size)
@@ -296,18 +361,13 @@ fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, 
     if Sha256::digest(&toc)[..] != package_header[0x18..0x38] {
         return Err(NupMetadataError::DigestMismatch);
     }
-
-    // No table values are interpreted until the complete bounded snapshot has
-    // passed its package-provided digest check.
     let toc_header: &[u8; TOC_HEADER_BYTES] = toc[..TOC_HEADER_BYTES]
         .try_into()
         .expect("fixed TOC header length");
     let layout = parse_toc_layout(toc_header, toc_size)?;
-    let update = selected_update(&toc, &layout)?;
-    let main = resolve_direct_main(&toc, &layout, update)?;
-    Ok(MainSelection {
-        update,
-        main,
+    Ok(CheckedTocSnapshot {
+        toc,
+        layout,
         physical_size,
         blob_offset,
     })
@@ -451,76 +511,12 @@ fn resolve_direct_main(
     let dirs_start = TOC_HEADER_BYTES as u64 + title_count * TITLE_BYTES as u64;
     let files_start = dirs_start + layout.directory_count * DIRECTORY_BYTES;
     let children_start = files_start + layout.file_count * FILE_BYTES;
-    let child_count = (layout.names_offset - children_start) / CHILD_BYTES;
-    let names_start = usize::try_from(layout.names_offset)
-        .map_err(|_| NupMetadataError::Invalid("name table offset does not fit address space"))?;
-    let names_end = usize::try_from(layout.names_offset + layout.names_bytes)
-        .map_err(|_| NupMetadataError::Invalid("name table end does not fit address space"))?;
-    let names = &toc[names_start..names_end];
+    let tree = validate_reachable_tree(toc, layout, update)?;
+    let child_count = tree.child_count;
+    let names = tree.names;
     let dir_count = layout.directory_count;
     let file_count = layout.file_count;
-
-    let mut active = vec![
-        false;
-        usize::try_from(dir_count).map_err(|_| {
-            NupMetadataError::Invalid("directory count does not fit memory address space")
-        })?
-    ];
-    let mut reached = vec![false; active.len()];
-    let child_count_usize = usize::try_from(child_count)
-        .map_err(|_| NupMetadataError::Invalid("child table does not fit address space"))?;
-    // A directory may not claim child rows already owned by another reachable
-    // directory. This keeps traversal work and stack growth linear in the
-    // bounded child table, even for adversarial overlapping ranges.
-    let mut visited_child_rows = vec![false; child_count_usize];
-    let root = update.root_directory as usize;
-    let (root_start, root_end) =
-        directory_child_range(toc, dirs_start, root as u64, child_count, names.len())?;
-    active[root] = true;
-    let mut stack = vec![(root, root_start, root_end)];
-    while let Some((directory, cursor, end)) = stack.last_mut() {
-        if *cursor == *end {
-            let finished = *directory;
-            stack.pop();
-            active[finished] = false;
-            reached[finished] = true;
-            continue;
-        }
-        let child_index = *cursor;
-        *cursor += 1;
-        let child_row = usize::try_from(child_index)
-            .map_err(|_| NupMetadataError::Invalid("child index does not fit address space"))?;
-        if visited_child_rows[child_row] {
-            return Err(NupMetadataError::Invalid("directory child ranges overlap"));
-        }
-        visited_child_rows[child_row] = true;
-        let at = usize::try_from(children_start + child_index * CHILD_BYTES)
-            .map_err(|_| NupMetadataError::Invalid("child offset does not fit address space"))?;
-        let child = u64::from(u32_at(toc, at));
-        if child >= dir_count + file_count {
-            return Err(NupMetadataError::Invalid(
-                "child index is outside directory and file tables",
-            ));
-        }
-        if child < dir_count {
-            let index = child as usize;
-            if active[index] {
-                return Err(NupMetadataError::Invalid(
-                    "directory cycle in selected title",
-                ));
-            }
-            if reached[index] {
-                return Err(NupMetadataError::Invalid(
-                    "directory has more than one reference in the selected title",
-                ));
-            }
-            let (first, child_end) =
-                directory_child_range(toc, dirs_start, child, child_count, names.len())?;
-            active[index] = true;
-            stack.push((index, first, child_end));
-        }
-    }
-    if !reached[update.exefs_directory as usize] {
+    if !tree.reached[update.exefs_directory as usize] {
         return Err(NupMetadataError::Invalid(
             "selected ExeFS is not reachable from the title root",
         ));
@@ -570,6 +566,266 @@ fn resolve_direct_main(
         }
     }
     main.ok_or(NupMetadataError::MissingMain)
+}
+
+struct ReachableTree<'a> {
+    dirs_start: u64,
+    files_start: u64,
+    children_start: u64,
+    child_count: u64,
+    names: &'a [u8],
+    reached: Vec<bool>,
+}
+
+fn validate_reachable_tree<'a>(
+    toc: &'a [u8],
+    layout: &TocLayout,
+    update: NupUpdate,
+) -> Result<ReachableTree<'a>, NupMetadataError> {
+    let titles_end = TOC_HEADER_BYTES as u64 + u64::from(layout.title_count) * TITLE_BYTES as u64;
+    let dirs_start = titles_end;
+    let files_start = dirs_start + layout.directory_count * DIRECTORY_BYTES;
+    let children_start = files_start + layout.file_count * FILE_BYTES;
+    let child_count = (layout.names_offset - children_start) / CHILD_BYTES;
+    let names_start = usize::try_from(layout.names_offset)
+        .map_err(|_| NupMetadataError::Invalid("name table offset does not fit address space"))?;
+    let names_end = usize::try_from(layout.names_offset + layout.names_bytes)
+        .map_err(|_| NupMetadataError::Invalid("name table end does not fit address space"))?;
+    let names = &toc[names_start..names_end];
+    let dir_count = layout.directory_count;
+    let file_count = layout.file_count;
+    let mut active = vec![
+        false;
+        usize::try_from(dir_count).map_err(|_| {
+            NupMetadataError::Invalid("directory count does not fit memory address space")
+        })?
+    ];
+    let mut reached = vec![false; active.len()];
+    let child_count_usize = usize::try_from(child_count)
+        .map_err(|_| NupMetadataError::Invalid("child table does not fit address space"))?;
+    let mut visited_child_rows = vec![false; child_count_usize];
+    let root = update.root_directory as usize;
+    let (root_start, root_end) =
+        directory_child_range(toc, dirs_start, root as u64, child_count, names.len())?;
+    active[root] = true;
+    let mut stack = vec![(root, root_start, root_end)];
+    while let Some((directory, cursor, end)) = stack.last_mut() {
+        if *cursor == *end {
+            let finished = *directory;
+            stack.pop();
+            active[finished] = false;
+            reached[finished] = true;
+            continue;
+        }
+        let child_index = *cursor;
+        *cursor += 1;
+        let child_row = usize::try_from(child_index)
+            .map_err(|_| NupMetadataError::Invalid("child index does not fit address space"))?;
+        if visited_child_rows[child_row] {
+            return Err(NupMetadataError::Invalid("directory child ranges overlap"));
+        }
+        visited_child_rows[child_row] = true;
+        let at = usize::try_from(children_start + child_index * CHILD_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("child offset does not fit address space"))?;
+        let child = u64::from(u32_at(toc, at));
+        if child >= dir_count + file_count {
+            return Err(NupMetadataError::Invalid(
+                "child index is outside directory and file tables",
+            ));
+        }
+        if child < dir_count {
+            let index = child as usize;
+            if active[index] {
+                return Err(NupMetadataError::Invalid(
+                    "directory cycle in selected title",
+                ));
+            }
+            if reached[index] {
+                return Err(NupMetadataError::Invalid(
+                    "directory has more than one reference in the selected title",
+                ));
+            }
+            let (first, child_end) =
+                directory_child_range(toc, dirs_start, child, child_count, names.len())?;
+            active[index] = true;
+            stack.push((index, first, child_end));
+        }
+    }
+    Ok(ReachableTree {
+        dirs_start,
+        files_start,
+        children_start,
+        child_count,
+        names,
+        reached,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct ResourceTableRecord {
+    logical_size: u64,
+    offset: u64,
+    stored_size: u64,
+    codec: u8,
+    flags: u8,
+    reserved: [u8; 14],
+}
+
+fn resolve_resource_table(
+    toc: &[u8],
+    layout: &TocLayout,
+    update: NupUpdate,
+) -> Result<ResourceTableRecord, NupMetadataError> {
+    let tree = validate_reachable_tree(toc, layout, update)?;
+    if !tree.reached[update.romfs_directory as usize] {
+        return Err(NupMetadataError::Invalid(
+            "selected RomFS is not reachable from the title root",
+        ));
+    }
+    let system = unique_directory_named(toc, layout, &tree, update.romfs_directory, b"System")?;
+    let resource = unique_directory_named(toc, layout, &tree, system, b"Resource")?;
+    let (first, end) = directory_child_range(
+        toc,
+        tree.dirs_start,
+        u64::from(resource),
+        tree.child_count,
+        tree.names.len(),
+    )?;
+    let mut found = None;
+    for child_index in first..end {
+        let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("child offset does not fit address space"))?;
+        let child = u64::from(u32_at(toc, child_at));
+        if child < layout.directory_count {
+            let dir_at =
+                usize::try_from(tree.dirs_start + child * DIRECTORY_BYTES).map_err(|_| {
+                    NupMetadataError::Invalid("directory offset does not fit address space")
+                })?;
+            let dir = &toc[dir_at..dir_at + DIRECTORY_BYTES as usize];
+            let offset = u32_at(dir, 0);
+            let len = u32_at(dir, 4);
+            check_name_range(offset, len, tree.names.len())?;
+            let start = offset as usize;
+            let finish = start + len as usize;
+            if &tree.names[start..finish] == ROMFS_TABLE_NAME {
+                return Err(NupMetadataError::DuplicateResourceTable);
+            }
+            continue;
+        }
+        if child >= layout.directory_count + layout.file_count {
+            continue;
+        }
+        let file_index = child - layout.directory_count;
+        let file_at = usize::try_from(tree.files_start + file_index * FILE_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("file offset does not fit address space"))?;
+        let file = &toc[file_at..file_at + FILE_BYTES as usize];
+        let name_offset = u32_at(file, 0);
+        let name_len = u32_at(file, 4);
+        check_name_range(name_offset, name_len, tree.names.len())?;
+        let name_start = name_offset as usize;
+        let name_end = name_start + name_len as usize;
+        if &tree.names[name_start..name_end] == ROMFS_TABLE_NAME {
+            if found.is_some() {
+                return Err(NupMetadataError::DuplicateResourceTable);
+            }
+            found = Some(ResourceTableRecord {
+                logical_size: u64_at(file, 8),
+                offset: u64_at(file, 16),
+                stored_size: u64_at(file, 24),
+                codec: file[64],
+                flags: file[65],
+                reserved: file[66..80].try_into().expect("fixed NUP reserved field"),
+            });
+        }
+    }
+    found.ok_or(NupMetadataError::MissingResourceTable)
+}
+
+fn unique_directory_named(
+    toc: &[u8],
+    layout: &TocLayout,
+    tree: &ReachableTree<'_>,
+    parent: u32,
+    wanted: &[u8],
+) -> Result<u32, NupMetadataError> {
+    let (first, end) = directory_child_range(
+        toc,
+        tree.dirs_start,
+        u64::from(parent),
+        tree.child_count,
+        tree.names.len(),
+    )?;
+    let mut found = None;
+    for child_index in first..end {
+        let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("child offset does not fit address space"))?;
+        let child = u64::from(u32_at(toc, child_at));
+        if child >= layout.directory_count {
+            let file_index = child - layout.directory_count;
+            let file_at = usize::try_from(tree.files_start + file_index * FILE_BYTES)
+                .map_err(|_| NupMetadataError::Invalid("file offset does not fit address space"))?;
+            let file = &toc[file_at..file_at + FILE_BYTES as usize];
+            let offset = u32_at(file, 0);
+            let len = u32_at(file, 4);
+            check_name_range(offset, len, tree.names.len())?;
+            let start = offset as usize;
+            let finish = start + len as usize;
+            if &tree.names[start..finish] == wanted {
+                return Err(NupMetadataError::Invalid(
+                    "selected RomFS path is ambiguous",
+                ));
+            }
+            continue;
+        }
+        let dir_at = usize::try_from(tree.dirs_start + child * DIRECTORY_BYTES).map_err(|_| {
+            NupMetadataError::Invalid("directory offset does not fit address space")
+        })?;
+        let dir = &toc[dir_at..dir_at + DIRECTORY_BYTES as usize];
+        let offset = u32_at(dir, 0);
+        let len = u32_at(dir, 4);
+        check_name_range(offset, len, tree.names.len())?;
+        let start = offset as usize;
+        let finish = start + len as usize;
+        if &tree.names[start..finish] == wanted {
+            if found.is_some() {
+                return Err(NupMetadataError::Invalid(
+                    "selected RomFS path is ambiguous",
+                ));
+            }
+            found = Some(child as u32);
+        }
+    }
+    found.ok_or(NupMetadataError::MissingResourceTable)
+}
+
+fn validate_resource_table_extent(
+    record: &ResourceTableRecord,
+    blob_offset: u64,
+    physical_size: u64,
+) -> Result<(), NupMetadataError> {
+    if record.codec > 1 {
+        return Err(NupMetadataError::UnsupportedResourceTableCodec {
+            codec: record.codec,
+        });
+    }
+    if record.flags != 0 || record.reserved.iter().any(|&byte| byte != 0) {
+        return Err(NupMetadataError::Invalid(
+            "resource table record has unsupported flags or reserved bytes",
+        ));
+    }
+    if record.logical_size == 0
+        || record.stored_size == 0
+        || (record.codec == 0 && record.logical_size != record.stored_size)
+        || record.offset < blob_offset
+        || !record.offset.is_multiple_of(16)
+        || record.offset > physical_size
+        || record.stored_size > physical_size - record.offset
+    {
+        return Err(NupMetadataError::Invalid(
+            "resource table extent has invalid sizes, alignment or physical bounds",
+        ));
+    }
+    Ok(())
 }
 
 fn check_name_range(offset: u32, len: u32, names_len: usize) -> Result<(), NupMetadataError> {
