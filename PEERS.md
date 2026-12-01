@@ -99,3 +99,5 @@ Each branch carries its peer's full history as fetched from GitHub; nothing is e
 
 - **pixl27/ProjectReLink** is the selected base. [Pinned revision and decision](docs/adr/0001-select-projectrelink.md)
 - **Recomper/Longshot** remains a reference.
+
+The selected base's public build pipeline, file-level notices, host service map, test limits, and next synthetic-to-real-copy acceptance increment are recorded in [the ProjectReLink production boundary inventory](docs/validation/projectrelink-production-boundary.md). That inventory is scoped to the pinned public source; it does not import donor host/runtime code or any game material.
