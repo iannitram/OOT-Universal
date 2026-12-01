@@ -30,7 +30,7 @@ fn main() -> ExitCode {
                 table.stored_size,
                 table.codec
             );
-            println!("Table payload and inner frame were not read or validated.");
+            println!("Table payload and inner-frame integrity require a separate check.");
             ExitCode::SUCCESS
         }
         Err(error) => {

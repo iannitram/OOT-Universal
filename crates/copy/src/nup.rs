@@ -502,11 +502,6 @@ fn resolve_direct_main(
     layout: &TocLayout,
     update: NupUpdate,
 ) -> Result<MainRecord, NupMetadataError> {
-    if update.exefs_directory == update.romfs_directory {
-        return Err(NupMetadataError::Invalid(
-            "selected ExeFS and RomFS refer to the same directory",
-        ));
-    }
     let title_count = u64::from(layout.title_count);
     let dirs_start = TOC_HEADER_BYTES as u64 + title_count * TITLE_BYTES as u64;
     let files_start = dirs_start + layout.directory_count * DIRECTORY_BYTES;
@@ -582,6 +577,11 @@ fn validate_reachable_tree<'a>(
     layout: &TocLayout,
     update: NupUpdate,
 ) -> Result<ReachableTree<'a>, NupMetadataError> {
+    if update.exefs_directory == update.romfs_directory {
+        return Err(NupMetadataError::Invalid(
+            "selected ExeFS and RomFS refer to the same directory",
+        ));
+    }
     let titles_end = TOC_HEADER_BYTES as u64 + u64::from(layout.title_count) * TITLE_BYTES as u64;
     let dirs_start = titles_end;
     let files_start = dirs_start + layout.directory_count * DIRECTORY_BYTES;

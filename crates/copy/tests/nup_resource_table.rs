@@ -222,6 +222,23 @@ fn rejects_missing_wrong_version_duplicate_unreachable_and_cyclic_tables() {
 }
 
 #[test]
+fn rejects_shared_exefs_and_romfs_directory_before_payload_read() {
+    let (mut aliased, _, payload) = fixture(Shape::Correct);
+    let title = HEADER + TOC_HEADER;
+    let romfs = u32::from_le_bytes(aliased[title + 16..title + 20].try_into().unwrap());
+    put_u32(&mut aliased, title + 12, romfs);
+    seal(&mut aliased);
+    let mut reader = AuditedReader::new(aliased, payload as u64);
+    assert!(matches!(
+        inspect_nup_resource_table(&mut reader),
+        Err(NupMetadataError::Invalid(
+            "selected ExeFS and RomFS refer to the same directory"
+        ))
+    ));
+    assert!(reader.payload_reads.is_empty());
+}
+
+#[test]
 fn rejects_bad_table_extent_codec_and_record_flags_before_payload_read() {
     for (field_offset, value) in [(8, 0), (16, 0), (16, 0x81), (24, 0), (24, u64::MAX)] {
         let (mut bad_extent, row, payload) = fixture(Shape::Correct);
