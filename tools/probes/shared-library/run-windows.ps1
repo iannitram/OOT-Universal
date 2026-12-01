@@ -9,18 +9,18 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $rustcVersion = (& rustc --version).Split(' ')[1]
 if ($rustcVersion -ne '1.100.0') { throw "Expected Rust 1.100.0, found $rustcVersion" }
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+if (-not $ClangPath) {
+    $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
+    $ClangPath = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
+}
+$clang = (Resolve-Path -LiteralPath $ClangPath).Path
 $ownedStage = -not $StagingPath
 if ($ownedStage) {
     $StagingPath = Join-Path ([IO.Path]::GetTempPath()) "oot-relink-worker-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $StagingPath | Out-Null
 }
 $StagingPath = (Resolve-Path -LiteralPath $StagingPath).Path
-if (-not $ClangPath) {
-    $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
-    $ClangPath = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
-}
-$clang = (Resolve-Path -LiteralPath $ClangPath).Path
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
 $StagingPath = (Resolve-Path -LiteralPath $StagingPath).Path
 $work = Join-Path $StagingPath 'worker'
@@ -36,7 +36,7 @@ try {
             $generated = Join-Path $work 'g2'
             New-Item -ItemType Directory -Path $generated | Out-Null
             $clangxx = Join-Path (Split-Path -Parent $clang) 'clang++.exe'
-            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated
+            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated --temp-root $generated
             $callbackFlags = @('-DOOT_RECOMPILED_CALLBACK', '-I', (Join-Path $generated $Emitter))
             Write-Host "Using the pinned $Emitter recompiler for the DLL callback"
         }

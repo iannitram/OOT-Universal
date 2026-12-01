@@ -54,6 +54,35 @@ fn native_relink_dll_failure_and_cancellation_preserve_previous_generation() {
     assert!(matches!(failed, Err(BuildError::DllWorkerFailed { .. })));
     assert_prior_generation(&output_root, &previous);
 
+    let powershell = temp.join("invalid-clang.ps1");
+    let probe_temp = temp.join("probe-temp");
+    fs::create_dir(&probe_temp).expect("create isolated PowerShell temp root");
+    let worker_script = repository.join("tools/probes/shared-library/run-windows.ps1");
+    let invalid_clang = temp.join("missing-clang.exe");
+    let quote_ps = |path: &Path| path.to_string_lossy().replace('\'', "''");
+    fs::write(
+        &powershell,
+        format!(
+            "$ErrorActionPreference = 'Stop'\n$env:TEMP = '{}'\n$env:TMP = '{}'\n& '{}' -ClangPath '{}'\n",
+            quote_ps(&probe_temp),
+            quote_ps(&probe_temp),
+            quote_ps(&worker_script),
+            quote_ps(&invalid_clang),
+        ),
+    )
+    .expect("write isolated invalid-compiler invocation");
+    let invalid_standalone = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(&powershell)
+        .output()
+        .expect("run standalone worker with invalid compiler path");
+    assert!(!invalid_standalone.status.success());
+    assert_eq!(
+        fs::read_dir(&probe_temp).unwrap().count(),
+        0,
+        "invalid compiler path must be rejected before an owned stage is created"
+    );
+
     let fake_repository = temp.join("fake-repository");
     let worker_dir = fake_repository.join("tools/probes/shared-library");
     fs::create_dir_all(&worker_dir).expect("create controlled worker path");
@@ -84,12 +113,15 @@ Set-Content -LiteralPath (Join-Path $StagingPath 'artifact.manifest') -NoNewline
             .filter_map(Result::ok)
             .any(|entry| {
                 entry.file_name().to_string_lossy().starts_with("staging-")
-                    && entry.path().join("worker").is_dir()
+                    && entry.path().join("worker/g2/relink/add.inc").is_file()
             });
         observed_worker
     });
-    assert!(observed_worker, "PowerShell worker did not start");
-    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(
+        observed_worker,
+        "G2 probe did not materialize staged output"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert!(matches!(result, Err(BuildError::Cancelled)));
     assert_prior_generation(&output_root, &previous);
     assert!(verify_relink_dll_generation(&previous).is_ok());
