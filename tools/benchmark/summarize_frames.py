@@ -1,4 +1,4 @@
-"""Summarize one PresentMon v1 capture of a steady gameplay session."""
+"""Summarize one frame-time capture from a steady gameplay session."""
 
 import argparse
 import csv
@@ -42,6 +42,38 @@ def read_intervals(capture):
     return intervals
 
 
+def read_renderer_intervals(capture, start, stop):
+    rows = csv.reader(capture, strict=True)
+    if next(rows, None) != ["frame", "time_s", "frametime_ms"]:
+        raise ValueError("expected an RX_VK_FRAME_LOG CSV")
+
+    previous = None
+    intervals = []
+    for expected_frame, row in enumerate(rows):
+        try:
+            frame, timestamp, interval = int(row[0]), float(row[1]), float(row[2])
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"invalid renderer record at line {rows.line_num}") from error
+        if (
+            len(row) != 3
+            or frame != expected_frame
+            or not math.isfinite(timestamp)
+            or not math.isfinite(interval)
+            or (previous is None and (timestamp != 0 or interval != 0))
+            or (previous is not None and (timestamp < previous or interval <= 0))
+        ):
+            raise ValueError(f"invalid renderer record at line {rows.line_num}")
+        if timestamp > stop:
+            break
+        if previous is not None and previous >= start:
+            intervals.append(interval)
+        previous = timestamp
+
+    if not intervals:
+        raise ValueError("capture must contain at least two presents in the selected window")
+    return intervals
+
+
 def summarize(intervals):
     count = len(intervals)
     span_ms = math.fsum(intervals)
@@ -57,11 +89,21 @@ def summarize(intervals):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("capture", type=Path, help="PresentMon CSV captured with --v1_metrics")
+    parser.add_argument("capture", type=Path, help="PresentMon v1 or RX_VK_FRAME_LOG CSV")
+    parser.add_argument("--renderer-log", action="store_true", help="read RX_VK_FRAME_LOG format")
+    parser.add_argument("--start-seconds", type=float, help="first timestamp of the renderer window")
+    parser.add_argument("--stop-seconds", type=float, help="last timestamp of the renderer window")
     args = parser.parse_args()
+    if args.renderer_log:
+        start, stop = args.start_seconds, args.stop_seconds
+        if start is None or stop is None or not (0 <= start < stop < math.inf):
+            parser.error("renderer logs require finite bounds with 0 <= start < stop")
+    elif args.start_seconds is not None or args.stop_seconds is not None:
+        parser.error("timestamp bounds require --renderer-log")
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as capture:
-            metrics = summarize(read_intervals(capture))
+            intervals = read_renderer_intervals(capture, start, stop) if args.renderer_log else read_intervals(capture)
+            metrics = summarize(intervals)
     except (OSError, ValueError, OverflowError, csv.Error) as error:
         parser.exit(1, f"Capture error: {error}\n")
     for label, value in metrics.items():

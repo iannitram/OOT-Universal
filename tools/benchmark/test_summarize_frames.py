@@ -1,7 +1,7 @@
 import io
 import unittest
 
-from summarize_presentmon import read_intervals, summarize
+from summarize_frames import read_intervals, read_renderer_intervals, summarize
 
 
 HEADER = "Application,ProcessID,SwapChainAddress,MsBetweenPresents\n"
@@ -42,3 +42,16 @@ class PresentMonTests(unittest.TestCase):
             read_intervals(io.StringIO(HEADER + "fixture,123,0x1,0\n"))
         with self.assertRaisesRegex(ValueError, "--v1_metrics"):
             read_intervals(io.StringIO("ProcessID,SwapChainAddress,CPUStartTime\n"))
+
+
+class RendererLogTests(unittest.TestCase):
+    def test_uses_only_intervals_entirely_in_the_timed_window(self):
+        capture = io.StringIO(
+            "frame,time_s,frametime_ms\n0,0,0\n1,1,1000\n2,1.01,10\n3,1.03,20\n4,1.1,70\n"
+        )
+        self.assertEqual(read_renderer_intervals(capture, 1, 1.05), [10, 20])
+
+    def test_rejects_gaps_in_frame_numbers(self):
+        capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n2,0.02,20\n")
+        with self.assertRaisesRegex(ValueError, "invalid renderer record"):
+            read_renderer_intervals(capture, 0, 1)
