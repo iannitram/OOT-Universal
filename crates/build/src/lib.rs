@@ -212,6 +212,9 @@ pub enum BuildError {
     ProbeLaunch(io::Error),
     CompilerFailed { status: Option<i32>, stderr: String },
     ProbeFailed { status: Option<i32>, stderr: String },
+    DllWorkerLaunch(io::Error),
+    DllWorkerFailed { status: Option<i32>, stderr: String },
+    DllVerification(VerifyError),
     UnexpectedOutput(String),
     Publication(io::Error),
 }
@@ -239,6 +242,13 @@ impl std::fmt::Display for BuildError {
             Self::ProbeFailed { status, stderr } => {
                 write!(f, "synthetic executable failed ({status:?}): {stderr}")
             }
+            Self::DllWorkerLaunch(error) => {
+                write!(f, "could not launch ReLink DLL worker: {error}")
+            }
+            Self::DllWorkerFailed { status, stderr } => {
+                write!(f, "ReLink DLL worker failed ({status:?}): {stderr}")
+            }
+            Self::DllVerification(error) => write!(f, "ReLink DLL verification failed: {error}"),
             Self::UnexpectedOutput(output) => write!(f, "unexpected probe output: {output:?}"),
             Self::Publication(error) => write!(f, "could not publish build generation: {error}"),
         }
@@ -253,6 +263,7 @@ impl std::error::Error for BuildError {
             | Self::CompilerOutput(error)
             | Self::InvalidCompilerOutput(error)
             | Self::ProbeLaunch(error)
+            | Self::DllWorkerLaunch(error)
             | Self::Publication(error) => Some(error),
             _ => None,
         }
@@ -265,6 +276,16 @@ pub struct ArtifactRecord {
     pub format_version: u32,
     pub fixture_id: String,
     pub executable_size: u64,
+    pub sha256: String,
+}
+
+/// A verified synthetic ProjectReLink DLL; intentionally distinct from the
+/// executable `ArtifactRecord` v1 format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DllArtifactRecord {
+    pub format_version: u32,
+    pub artifact_id: String,
+    pub dll_size: u64,
     pub sha256: String,
 }
 
@@ -281,6 +302,8 @@ pub enum VerifyError {
     KeyMismatch,
     MalformedKeyReceipt(&'static str),
     KeyManifestMismatch,
+    UnexpectedEntries,
+    InvalidDllManifest(&'static str),
 }
 
 impl std::fmt::Display for VerifyError {
@@ -303,6 +326,8 @@ impl std::fmt::Display for VerifyError {
             Self::KeyManifestMismatch => {
                 write!(f, "key receipt does not bind this artifact manifest")
             }
+            Self::UnexpectedEntries => write!(f, "DLL generation contains unexpected files"),
+            Self::InvalidDllManifest(reason) => write!(f, "invalid DLL manifest: {reason}"),
         }
     }
 }
@@ -486,6 +511,160 @@ where
     F: FnMut() -> bool,
 {
     build(config, None, None, &mut cancelled)
+}
+
+/// Build a synthetic ProjectReLink DLL through the U04 private staging path.
+/// `repository` must be the trusted checkout containing the pinned probe.
+/// The worker output is verified as a DLL artifact (separate from the v1
+/// executable manifest) before the existing same-volume generation rename.
+#[cfg(windows)]
+pub fn build_relink_dll<F>(
+    config: &BuildConfig,
+    repository: &Path,
+    mut cancelled: F,
+) -> Result<PathBuf, BuildError>
+where
+    F: FnMut() -> bool,
+{
+    check_cancelled(&mut cancelled)?;
+    if !config.compiler.is_absolute() || !repository.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "compiler and repository must be absolute paths",
+        )
+        .into());
+    }
+    fs::create_dir_all(&config.output_root)?;
+    let root = config.output_root.canonicalize()?;
+    let repository = repository.canonicalize()?;
+    let worker = repository.join("tools/probes/shared-library/run-windows.ps1");
+    let (staging, generation) = create_staging_dir(&root)?;
+    let outcome = (|| {
+        let stdout_path = staging.join("dll-worker-stdout");
+        let stderr_path = staging.join("dll-worker-stderr");
+        let stdout = fs::File::create(&stdout_path)?;
+        let stderr = fs::File::create(&stderr_path)?;
+        let powershell =
+            std::env::var_os("OOT_BUILD_POWERSHELL").unwrap_or_else(|| "pwsh.exe".into());
+        let mut command = Command::new(powershell);
+        command
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(powershell_compatible_path(&worker))
+            .arg("-Emitter")
+            .arg("relink")
+            .arg("-StagingPath")
+            .arg(powershell_compatible_path(&staging))
+            .arg("-ClangPath")
+            .arg(powershell_compatible_path(&config.compiler))
+            .current_dir(&repository)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        let mut child = spawn_contained(command).map_err(BuildError::DllWorkerLaunch)?;
+        let status = wait_cancellable(&mut child, &mut cancelled)?;
+        let worker_out = fs::read_to_string(&stdout_path)?;
+        let worker_err = fs::read_to_string(&stderr_path)?;
+        fs::remove_file(stdout_path)?;
+        fs::remove_file(stderr_path)?;
+        if !status.success() {
+            return Err(BuildError::DllWorkerFailed {
+                status: status.code(),
+                stderr: format!("{worker_out}{worker_err}"),
+            });
+        }
+        verify_relink_dll_generation(&staging).map_err(BuildError::DllVerification)?;
+        check_cancelled(&mut cancelled)?;
+        fs::rename(&staging, &generation).map_err(BuildError::Publication)?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    outcome.map(|()| generation)
+}
+
+#[cfg(windows)]
+fn powershell_compatible_path(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+}
+
+/// Verify a ProjectReLink synthetic DLL generation and its distinct bounded
+/// manifest. The directory must be trusted and immutable during verification.
+pub fn verify_relink_dll_generation(generation: &Path) -> Result<DllArtifactRecord, VerifyError> {
+    let mut names = fs::read_dir(generation)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    if names
+        != [
+            std::ffi::OsString::from("artifact.manifest"),
+            std::ffi::OsString::from("oot-bridge.dll"),
+        ]
+    {
+        return Err(VerifyError::UnexpectedEntries);
+    }
+    let metadata_file = open_regular_file(&generation.join("artifact.manifest"))?;
+    let metadata = metadata_file.metadata()?;
+    if metadata.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    metadata_file
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    if !bytes.ends_with(b"\n") {
+        return Err(VerifyError::InvalidDllManifest("missing final newline"));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| VerifyError::InvalidDllManifest("manifest is not UTF-8"))?;
+    let lines = text.split_terminator('\n').collect::<Vec<_>>();
+    if lines.len() != 4
+        || lines[0] != "format_version=1"
+        || lines[1] != "artifact_id=oot-build-probe.relink-dll.v1"
+    {
+        return Err(VerifyError::InvalidDllManifest(
+            "manifest fields are invalid",
+        ));
+    }
+    let size = lines[2]
+        .strip_prefix("dll_size=")
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or(VerifyError::InvalidDllManifest("manifest size is invalid"))?;
+    let expected = lines[3]
+        .strip_prefix("sha256=")
+        .ok_or(VerifyError::InvalidDllManifest(
+            "manifest digest is missing",
+        ))?;
+    if expected.len() != 64
+        || !expected
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(VerifyError::InvalidDllManifest(
+            "manifest digest is invalid",
+        ));
+    }
+    let dll = open_regular_file(&generation.join("oot-bridge.dll"))?;
+    let (actual_size, digest) = hash_bounded(dll)?;
+    if actual_size != size {
+        return Err(VerifyError::SizeMismatch {
+            expected: size,
+            actual: actual_size,
+        });
+    }
+    if encode_hex(&digest) != expected {
+        return Err(VerifyError::DigestMismatch);
+    }
+    Ok(DllArtifactRecord {
+        format_version: 1,
+        artifact_id: "oot-build-probe.relink-dll.v1".to_owned(),
+        dll_size: actual_size,
+        sha256: expected.to_owned(),
+    })
 }
 
 /// Build and publish a keyed plain synthetic generation. `compiler` and

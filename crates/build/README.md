@@ -38,4 +38,19 @@ The tests check that compiler exit, a staged executable failure, incorrect outpu
 
 No production game-build CLI is exposed.
 
+On Windows, `build_relink_dll` and the `relink_dll` example run the pinned
+ProjectReLink synthetic DLL probe through the crate's existing private staging
+and same-volume generation publication path. The PowerShell worker writes only
+inside that staging directory; Rust checks an exact two-file allowlist and a
+separate bounded DLL SHA-256 manifest (`artifact_id`, `dll_size`) before
+publication. DLL records use `oot-build-probe.relink-dll.v1` and a separate
+`DllArtifactRecord`, leaving the executable manifest format unchanged. The worker
+process and descendants are contained by the same Windows
+Job Object cancellation path as compiler and executable work. Run from the
+repository root:
+
+```powershell
+cargo +1.100.0 run --locked -p oot-build-probe --example relink_dll -- <absolute-clang.exe> <absolute-repository-root> <output-root>
+```
+
 The compiler must be a host compiler that accepts the fixed options and produces an executable runnable on the current host. This proves only a local synthetic C build and execution. It does not invoke a real game recompiler, consume an `oot-copy` token, build a game library, establish a selected-base interface, or prove mobile toolchain behavior.
