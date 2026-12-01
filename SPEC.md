@@ -24,7 +24,8 @@ The desktop comparison supports [provisional ProjectReLink integration on Window
 |---|---|---|
 | Average frame rate, AMD handheld | | |
 | Average frame rate, RTX 3090 Ti desktop | 59.994 FPS | 59.999 FPS |
-| Crashes or hangs in a 30-minute soak, each device | | |
+| Crashes or hangs in a 30-minute soak, AMD handheld | | |
+| Crashes or hangs in a 30-minute soak, RTX 3090 Ti desktop | No crash or hang | Incomplete. Windows reported low virtual memory during the rerun and the desktop was rebooted. |
 | Platforms the base builds for | Windows only (its README) | Windows and Linux, AppImage (its README) |
 
 Facts from the two READMEs: Relink's README reports Steam Deck and SteamOS as untested; Longshot's README lists a SteamOS freeze in Kokiri Forest and the Great Deku Tree with a workaround (issue #817). Both need Vulkan 1.3 with mesh shaders and a CPU with AVX2.

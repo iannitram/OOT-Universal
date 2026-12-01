@@ -58,6 +58,19 @@ The review queue covers standalone platform infrastructure suitable for syntheti
 
 Reviewed live 2026-11-26: ProjectReLink `main` at `54af18cda249233a9a9aafcddf5dc317cb3fad42`; Longshot `main` at `fa2cc03aa5c2369dea53856d4b11bdb9d0299b3b`. Longshot’s builder and shader-cache validator are coupled to its setup or runtime; none is imported here.
 
+### ProjectReLink recompiler probe inputs
+
+The provisional Windows probe reads these files from ProjectReLink `16cba0845075868d211c63674156fa37401d852e` under `third_party/a64-kit/lift/`. The probe compiles them in a temporary directory and passes the emitted synthetic `ADD` to the DLL callback. The pinned import branch holds the donor source and notices. [Windows decision](docs/adr/0001-provisional-windows-base.md)
+
+| File | Role | License and attribution evidence |
+|---|---|---|
+| `a64emit.cpp` | C++ instruction emitter | GPL-2.0-or-later file notice |
+| `suyu/arm64_to_c.h` | Included AArch64 translation header | GPL-2.0-or-later, suyu Emulator Project. ProjectReLink's `NOTICE.md` traces it to `dougchansan/suyu-v0.0.4` at `89c5e72412b28c788557991a86f471ea3332f62a`. |
+| `a64emit.py` | Python emitter wrapper | a64-kit provenance in `third_party/a64-kit/NOTICE.TOTKPort.md` and the donor's GPL-3.0-or-later notice |
+| `a64_lift.py` | Python lifter used by the G2 synthetic function checks | Same a64-kit provenance and donor notice |
+
+The probe supplies its own loader for the compiled emitter. For a future source import, retain the donor license, the ProjectReLink and a64-kit notices, the Suyu license texts, and the file notices. Record the selected dependency revisions before shipping a build.
+
 ## Earlier notes (kept as written)
 
 The projects doing the same work as this repo: the static recompilations of *The Legend of Zelda: Ocarina of Time* (Switch 2 remake) that run natively on a PC from your own copy. The machine-read list is the `peer:` lines in the `## Peers` section above; this page has the notes. Named by me 2026-11-21 ("link them").

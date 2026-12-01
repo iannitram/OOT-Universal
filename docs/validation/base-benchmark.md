@@ -50,6 +50,8 @@ The timed windows start after initial shader preparation and loading the save. T
 | Average FPS over 60 seconds | 59.994 | 59.999 |
 | 99th-percentile frame time over 60 seconds | 19.467 ms | 20.405 ms |
 | Longest frame time over 60 seconds | 42.319 ms | 37.242 ms |
-| 30-minute Market soak | No crash or hang | First attempt ended cleanly at 14 min 36 s. A full rerun is pending. |
+| 30-minute Market soak | No crash or hang | Incomplete. The first attempt closed at 14 min 36 s. The rerun ended during a Windows low-virtual-memory incident and the desktop was rebooted. |
+
+During the rerun, the Windows Resource Exhaustion Detector twice identified Longshot as the largest virtual-memory consumer, reaching about 30.7 GB at the second event. WSL was also using about 10.6 GB at that event. These are virtual-memory figures. The evidence establishes host memory exhaustion during the run. The cause of Longshot's memory growth remains unverified.
 
 The SteamOS handheld runs are deferred for this pass.
