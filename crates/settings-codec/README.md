@@ -26,3 +26,15 @@ On Windows, `windows_store::load_current_user` and
 file is genuinely absent; malformed data and other I/O failures are returned
 without modifying the file. The matching `save_*` entrypoints create the
 application directory on explicit save and use the atomic file writer.
+
+On Linux, `xdg_path::resolve_current_user` resolves the XDG config root from
+`XDG_CONFIG_HOME`, falling back to `$HOME/.config` when the XDG value is absent,
+empty, or relative. `xdg_path::resolve_config_home` accepts explicit `OsStr`
+inputs for deterministic callers and tests. Both produce
+`<config-root>/oot-universal/settings.json` without filesystem side effects.
+`xdg_store::load_current_user` and `save_current_user` use process environment;
+`load_from_config_home` and `save_to_config_home` accept explicit environment
+values. Loads return defaults only when settings are absent, while malformed
+settings and other I/O errors are preserved. Saves create a missing application
+directory with mode `0700` subject to the umask, preserve existing permissions,
+and use the shared bounded atomic file writer.

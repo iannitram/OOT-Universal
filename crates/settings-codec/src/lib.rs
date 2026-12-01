@@ -9,6 +9,10 @@ pub mod file;
 pub mod windows_path;
 #[cfg(windows)]
 pub mod windows_store;
+#[cfg(target_os = "linux")]
+pub mod xdg_path;
+#[cfg(target_os = "linux")]
+pub mod xdg_store;
 
 /// Maximum accepted encoded settings size, in bytes.
 pub const MAX_SETTINGS_BYTES: usize = 4096;
