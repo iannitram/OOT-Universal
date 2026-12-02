@@ -1,6 +1,6 @@
 use oot_copy::nup::{
-    inspect_nup_main_identity, verify_nup_main_record, NupMetadataError,
-    MAIN_VERIFY_MAX_LOGICAL_BYTES, MAIN_VERIFY_MAX_STORED_BYTES,
+    inspect_nup_exefs_modules, inspect_nup_main_identity, verify_nup_main_record, NupMetadataError,
+    EXEFS_MODULE_MAX_COUNT, MAIN_VERIFY_MAX_LOGICAL_BYTES, MAIN_VERIFY_MAX_STORED_BYTES,
 };
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
@@ -131,6 +131,27 @@ fn main_record_offset() -> usize {
     HEADER + TOC_HEADER + TITLE + 3 * DIR
 }
 
+fn set_file_payload(
+    bytes: &mut Vec<u8>,
+    file_index: usize,
+    stored: &[u8],
+    logical: &[u8],
+    codec: u8,
+) {
+    let payload_offset = bytes.len().next_multiple_of(16);
+    bytes.resize(payload_offset, 0);
+    bytes.extend_from_slice(stored);
+    let row = main_record_offset() + file_index * FILE;
+    put_u64(bytes, row + 8, logical.len() as u64);
+    put_u64(bytes, row + 16, payload_offset as u64);
+    put_u64(bytes, row + 24, stored.len() as u64);
+    bytes[row + 32..row + 64].copy_from_slice(&Sha256::digest(logical));
+    bytes[row + 64] = codec;
+    let physical_size = bytes.len() as u64;
+    put_u64(bytes, 0x40, physical_size);
+    seal(bytes);
+}
+
 #[test]
 fn verifies_exact_raw_main_identity_from_one_toc_snapshot_and_96_header_bytes() {
     let package = fixture(&[b"main"], &nso(0x100), 0);
@@ -144,6 +165,154 @@ fn verifies_exact_raw_main_identity_from_one_toc_snapshot_and_96_header_bytes() 
     assert_eq!(identity.build_id, BUILD);
     assert_eq!(reader.toc_reads, vec![(toc_start, toc_end)]);
     assert_eq!(reader.payload_reads, vec![(payload, payload + 96)]);
+}
+
+#[test]
+fn censuses_direct_raw_modules_and_reads_only_bounded_prefixes() {
+    let package = fixture(&[b"main", b"subsdk1", b"main.npdm"], &nso(0x100), 0);
+    let payload = main_file_offset(&package) as u64;
+    let mut reader = AuditedReader::new(package, payload);
+    let census = inspect_nup_exefs_modules(&mut reader).unwrap();
+    assert_eq!(census.module_count, 2);
+    assert_eq!(census.compressed_module_count, 0);
+    assert!(census.npdm_present);
+    assert_eq!(census.identity.build_id, BUILD);
+    assert_eq!(
+        reader.payload_reads,
+        vec![(payload, payload + 96), (payload, payload + 4)]
+    );
+}
+
+#[test]
+fn rejects_case_collisions_and_staging_names_in_module_set() {
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(
+            &[b"main", b"Foo", b"foo"],
+            &nso(0x100),
+            0
+        ))),
+        Err(NupMetadataError::ExeFsDuplicateName)
+    ));
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(
+            &[b"main", b"other.part"],
+            &nso(0x100),
+            0
+        ))),
+        Err(NupMetadataError::ExeFsInvalidName)
+    ));
+}
+
+#[test]
+fn module_census_requires_one_direct_main_and_treats_npdm_as_optional_metadata() {
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(&[b"other"], &nso(0x100), 0))),
+        Err(NupMetadataError::MissingMain)
+    ));
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(
+            &[b"main", b"MAIN"],
+            &nso(0x100),
+            0
+        ))),
+        Err(NupMetadataError::ExeFsInvalidName)
+    ));
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(
+            &[b"main", b"main"],
+            &nso(0x100),
+            0
+        ))),
+        Err(NupMetadataError::ExeFsDuplicateName)
+    ));
+    let census = inspect_nup_exefs_modules(&mut Cursor::new(fixture(
+        &[b"main", b"subsdk1"],
+        &nso(0x100),
+        0,
+    )))
+    .unwrap();
+    assert!(!census.npdm_present);
+}
+
+#[test]
+fn rejects_wrong_non_main_magic_and_main_build_id() {
+    let main = nso(0x100);
+    let wrong = b"FAILpayload".to_vec();
+    let mut package = fixture(&[b"main", b"other"], &main, 0);
+    set_file_payload(&mut package, 1, &wrong, &wrong, 0);
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(package)),
+        Err(NupMetadataError::InvalidExeFsModuleMagic(found)) if found == *b"FAIL"
+    ));
+
+    let mut wrong_build = nso(0x100);
+    wrong_build[0x40] ^= 1;
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(fixture(&[b"main"], &wrong_build, 0))),
+        Err(NupMetadataError::UnsupportedBuildId(_))
+    ));
+}
+
+#[test]
+fn checks_a_compressed_non_main_module_prefix() {
+    let main = nso(0x100);
+    let other = b"NSO0 authored module prefix".to_vec();
+    let compressed = compress_to_vec(other.as_slice(), CompressionLevel::Fastest);
+    let mut package = fixture(&[b"main", b"subsdk1"], &main, 0);
+    set_file_payload(&mut package, 1, &compressed, &other, 1);
+    let payload = main_file_offset(&package) as u64;
+    let main_end = payload + main.len() as u64;
+    let second_row = main_record_offset() + FILE;
+    let other_start = u64::from_le_bytes(
+        package[second_row + 16..second_row + 24]
+            .try_into()
+            .unwrap(),
+    );
+    let other_end = other_start + compressed.len() as u64;
+    let mut reader = AuditedReader::new(package, payload);
+
+    let census = inspect_nup_exefs_modules(&mut reader).unwrap();
+
+    assert_eq!(census.module_count, 2);
+    assert_eq!(census.compressed_module_count, 1);
+    assert!(reader
+        .payload_reads
+        .iter()
+        .all(|&(start, end)| (start >= payload && end <= main_end)
+            || (start >= other_start && end <= other_end)));
+}
+
+#[test]
+fn rejects_subdirectories_malformed_records_and_module_count_overflow() {
+    let mut subdirectory = fixture(&[b"main"], &nso(0x100), 0);
+    let children = main_record_offset() + FILE;
+    put_u32(&mut subdirectory, children + 4, 2); // ExeFS points at RomFS.
+    seal(&mut subdirectory);
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(subdirectory)),
+        Err(NupMetadataError::ExeFsInvalidName)
+    ));
+
+    let mut malformed = fixture(&[b"main"], &nso(0x100), 0);
+    malformed[main_record_offset() + 65] = 1;
+    seal(&mut malformed);
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut Cursor::new(malformed)),
+        Err(NupMetadataError::ExeFsUnsafeRecord)
+    ));
+
+    let names = (0..=EXEFS_MODULE_MAX_COUNT)
+        .map(|index| format!("module{index}").into_bytes())
+        .collect::<Vec<_>>();
+    let name_refs = names.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let package = fixture(&name_refs, &nso(0x100), 0);
+    let payload = main_file_offset(&package) as u64;
+    let mut reader = AuditedReader::new(package, payload);
+    assert!(matches!(
+        inspect_nup_exefs_modules(&mut reader),
+        Err(NupMetadataError::ExeFsModuleLimit)
+    ));
+    assert!(reader.payload_reads.is_empty());
 }
 
 #[test]
@@ -328,6 +497,22 @@ fn full_compressed_fixture(logical: &[u8]) -> Vec<u8> {
         .copy_from_slice(&Sha256::digest(logical));
     seal(&mut bytes);
     bytes
+}
+
+#[test]
+fn censuses_a_compressed_main_prefix_without_reading_past_its_extent() {
+    let main = nso(256);
+    let package = full_compressed_fixture(&main);
+    let payload = main_file_offset(&package) as u64;
+    let mut reader = AuditedReader::new(package, payload);
+    let census = inspect_nup_exefs_modules(&mut reader).unwrap();
+    assert_eq!(census.module_count, 1);
+    assert_eq!(census.compressed_module_count, 1);
+    assert_eq!(census.identity.build_id, BUILD);
+    assert!(reader
+        .payload_reads
+        .iter()
+        .all(|&(start, end)| start >= payload && end <= payload + 256));
 }
 
 #[test]
