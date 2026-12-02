@@ -177,6 +177,7 @@ mod win32 {
 }
 
 mod cache_key;
+pub mod setup;
 pub use cache_key::{
     compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
     CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
@@ -193,6 +194,13 @@ const KEY_RECEIPT_NAME: &str = "artifact.key";
 const MAX_KEY_RECEIPT_BYTES: usize = 256;
 const MAX_MANIFEST_BYTES: usize = 256;
 const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of published generation directories inspected by lookup.
+///
+/// The root is caller-owned and immutable while lookup runs.  This bound keeps
+/// an accidentally shared or damaged root from turning a cache miss into an
+/// unbounded directory walk.
+pub const MAX_CACHE_LOOKUP_CANDIDATES: usize = 128;
+const MAX_CACHE_LOOKUP_ENTRIES: usize = 1024;
 #[cfg(not(windows))]
 const EXPECTED_OUTPUT: &str = "synthetic-build-ok\n";
 #[cfg(windows)]
@@ -212,6 +220,9 @@ pub enum BuildError {
     ProbeLaunch(io::Error),
     CompilerFailed { status: Option<i32>, stderr: String },
     ProbeFailed { status: Option<i32>, stderr: String },
+    DllWorkerLaunch(io::Error),
+    DllWorkerFailed { status: Option<i32>, stderr: String },
+    DllVerification(VerifyError),
     UnexpectedOutput(String),
     Publication(io::Error),
 }
@@ -239,6 +250,13 @@ impl std::fmt::Display for BuildError {
             Self::ProbeFailed { status, stderr } => {
                 write!(f, "synthetic executable failed ({status:?}): {stderr}")
             }
+            Self::DllWorkerLaunch(error) => {
+                write!(f, "could not launch ReLink DLL worker: {error}")
+            }
+            Self::DllWorkerFailed { status, stderr } => {
+                write!(f, "ReLink DLL worker failed ({status:?}): {stderr}")
+            }
+            Self::DllVerification(error) => write!(f, "ReLink DLL verification failed: {error}"),
             Self::UnexpectedOutput(output) => write!(f, "unexpected probe output: {output:?}"),
             Self::Publication(error) => write!(f, "could not publish build generation: {error}"),
         }
@@ -253,6 +271,7 @@ impl std::error::Error for BuildError {
             | Self::CompilerOutput(error)
             | Self::InvalidCompilerOutput(error)
             | Self::ProbeLaunch(error)
+            | Self::DllWorkerLaunch(error)
             | Self::Publication(error) => Some(error),
             _ => None,
         }
@@ -265,6 +284,16 @@ pub struct ArtifactRecord {
     pub format_version: u32,
     pub fixture_id: String,
     pub executable_size: u64,
+    pub sha256: String,
+}
+
+/// A verified synthetic ProjectReLink DLL; intentionally distinct from the
+/// executable `ArtifactRecord` v1 format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DllArtifactRecord {
+    pub format_version: u32,
+    pub artifact_id: String,
+    pub dll_size: u64,
     pub sha256: String,
 }
 
@@ -281,6 +310,45 @@ pub enum VerifyError {
     KeyMismatch,
     MalformedKeyReceipt(&'static str),
     KeyManifestMismatch,
+    UnexpectedEntries,
+    InvalidDllManifest(&'static str),
+}
+
+/// Failure while enumerating the trusted build root for a cache lookup.
+#[derive(Debug)]
+pub enum CacheLookupError {
+    Io(io::Error),
+    CandidateLimitExceeded,
+    EntryLimitExceeded,
+}
+
+impl std::fmt::Display for CacheLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "cache lookup I/O failed: {error}"),
+            Self::CandidateLimitExceeded => {
+                write!(f, "cache lookup candidate count exceeds the size limit")
+            }
+            Self::EntryLimitExceeded => {
+                f.write_str("cache lookup directory contains too many entries")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CacheLookupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::CandidateLimitExceeded | Self::EntryLimitExceeded => None,
+        }
+    }
+}
+
+impl From<io::Error> for CacheLookupError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 impl std::fmt::Display for VerifyError {
@@ -303,6 +371,8 @@ impl std::fmt::Display for VerifyError {
             Self::KeyManifestMismatch => {
                 write!(f, "key receipt does not bind this artifact manifest")
             }
+            Self::UnexpectedEntries => write!(f, "DLL generation contains unexpected files"),
+            Self::InvalidDllManifest(reason) => write!(f, "invalid DLL manifest: {reason}"),
         }
     }
 }
@@ -340,6 +410,61 @@ pub fn verify_keyed_generation(
         return Err(VerifyError::KeyManifestMismatch);
     }
     Ok(record)
+}
+
+/// Find the first verified generation for `expected_key` in a trusted build
+/// root.
+///
+/// The root must be a private, caller-owned directory that is not modified
+/// concurrently.  Lookup examines only direct regular directories whose names
+/// start with `generation-`; private `staging-*` directories and all other
+/// entries are ignored.  Candidate names are sorted lexicographically, making
+/// selection deterministic when more than one generation verifies. The returned
+/// path is rooted in the canonical build directory, as in staged publication.
+/// Invalid
+/// or nonmatching generations are treated as misses and never returned.  This
+/// function only reads the root: publication and eviction remain the
+/// responsibility of their existing callers.
+pub fn lookup_verified_generation(
+    build_root: &Path,
+    expected_key: CacheKey,
+) -> Result<Option<PathBuf>, CacheLookupError> {
+    let root = match build_root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut candidates = Vec::new();
+    for (index, entry) in fs::read_dir(root)?.enumerate() {
+        if index == MAX_CACHE_LOOKUP_ENTRIES {
+            return Err(CacheLookupError::EntryLimitExceeded);
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().starts_with(b"generation-") || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+        }
+        if candidates.len() == MAX_CACHE_LOOKUP_CANDIDATES {
+            return Err(CacheLookupError::CandidateLimitExceeded);
+        }
+        candidates.push((name, entry.path()));
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, candidate) in candidates {
+        if verify_keyed_generation(&candidate, expected_key).is_ok() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
@@ -486,6 +611,227 @@ where
     F: FnMut() -> bool,
 {
     build(config, None, None, &mut cancelled)
+}
+
+/// Build a synthetic ProjectReLink DLL through the U04 private staging path.
+/// `repository` must be the trusted checkout containing the pinned probe.
+/// The worker output is verified as a DLL artifact (separate from the v1
+/// executable manifest) before the existing same-volume generation rename.
+#[cfg(windows)]
+pub fn build_relink_dll<F>(
+    config: &BuildConfig,
+    repository: &Path,
+    mut cancelled: F,
+) -> Result<PathBuf, BuildError>
+where
+    F: FnMut() -> bool,
+{
+    check_cancelled(&mut cancelled)?;
+    if !config.compiler.is_absolute() || !repository.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "compiler and repository must be absolute paths",
+        )
+        .into());
+    }
+    fs::create_dir_all(&config.output_root)?;
+    let root = config.output_root.canonicalize()?;
+    let repository = repository.canonicalize()?;
+    let worker = repository.join("tools/probes/shared-library/run-windows.ps1");
+    let (staging, generation) = create_staging_dir(&root)?;
+    let outcome = (|| {
+        let stdout_path = staging.join("dll-worker-stdout");
+        let stderr_path = staging.join("dll-worker-stderr");
+        let stdout = fs::File::create(&stdout_path)?;
+        let stderr = fs::File::create(&stderr_path)?;
+        let powershell =
+            std::env::var_os("OOT_BUILD_POWERSHELL").unwrap_or_else(|| "pwsh.exe".into());
+        let worker_path = powershell_compatible_path(&worker)?;
+        let staging_path = powershell_compatible_path(&staging)?;
+        let compiler_path = powershell_compatible_path(&config.compiler)?;
+        let mut command = Command::new(powershell);
+        command
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(worker_path)
+            .arg("-Emitter")
+            .arg("relink")
+            .arg("-StagingPath")
+            .arg(staging_path)
+            .arg("-ClangPath")
+            .arg(compiler_path)
+            .current_dir(&repository)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        let mut child = spawn_contained(command).map_err(BuildError::DllWorkerLaunch)?;
+        let status = wait_cancellable(&mut child, &mut cancelled)?;
+        let worker_out = fs::read_to_string(&stdout_path)?;
+        let worker_err = fs::read_to_string(&stderr_path)?;
+        fs::remove_file(stdout_path)?;
+        fs::remove_file(stderr_path)?;
+        if !status.success() {
+            return Err(BuildError::DllWorkerFailed {
+                status: status.code(),
+                stderr: format!("{worker_out}{worker_err}"),
+            });
+        }
+        verify_relink_dll_generation(&staging).map_err(BuildError::DllVerification)?;
+        check_cancelled(&mut cancelled)?;
+        fs::rename(&staging, &generation).map_err(BuildError::Publication)?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    outcome.map(|()| generation)
+}
+
+#[cfg(windows)]
+fn powershell_compatible_path(path: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let extended_prefix = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if wide.starts_with(&extended_prefix) {
+        let unc_prefix = [
+            b'\\' as u16,
+            b'\\' as u16,
+            b'?' as u16,
+            b'\\' as u16,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            b'\\' as u16,
+        ];
+        if wide.starts_with(&unc_prefix) {
+            let mut normal_unc = vec![b'\\' as u16, b'\\' as u16];
+            normal_unc.extend_from_slice(&wide[unc_prefix.len()..]);
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&normal_unc)));
+        }
+        let drive_path = wide.get(4..7).is_some_and(|tail| {
+            ((b'A' as u16..=b'Z' as u16).contains(&tail[0])
+                || (b'a' as u16..=b'z' as u16).contains(&tail[0]))
+                && tail[1] == b':' as u16
+                && tail[2] == b'\\' as u16
+        });
+        if drive_path {
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(
+                &wide[extended_prefix.len()..],
+            )));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PowerShell DLL worker supports local drive and UNC paths only",
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+#[cfg(all(test, windows))]
+mod powershell_path_tests {
+    use super::powershell_compatible_path;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    #[test]
+    fn extended_unc_and_non_unicode_paths_keep_windows_semantics() {
+        let unc = PathBuf::from(r"\\?\UNC\server\share\repo");
+        assert_eq!(
+            powershell_compatible_path(&unc).unwrap(),
+            PathBuf::from(r"\\server\share\repo")
+        );
+
+        let mut wide = r"\\?\C:\repo\".encode_utf16().collect::<Vec<_>>();
+        wide.push(0xd800);
+        let path = PathBuf::from(OsString::from_wide(&wide));
+        let converted = powershell_compatible_path(&path).unwrap();
+        let expected = PathBuf::from(OsString::from_wide(&wide[4..]));
+        assert_eq!(converted, expected);
+        let volume = PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\repo");
+        assert_eq!(
+            powershell_compatible_path(&volume).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+/// Verify a ProjectReLink synthetic DLL generation and its distinct bounded
+/// manifest. The directory must be trusted and immutable during verification.
+pub fn verify_relink_dll_generation(generation: &Path) -> Result<DllArtifactRecord, VerifyError> {
+    let mut names = fs::read_dir(generation)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    if names
+        != [
+            std::ffi::OsString::from("artifact.manifest"),
+            std::ffi::OsString::from("oot-bridge.dll"),
+        ]
+    {
+        return Err(VerifyError::UnexpectedEntries);
+    }
+    let metadata_file = open_regular_file(&generation.join("artifact.manifest"))?;
+    let metadata = metadata_file.metadata()?;
+    if metadata.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    metadata_file
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    if !bytes.ends_with(b"\n") {
+        return Err(VerifyError::InvalidDllManifest("missing final newline"));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| VerifyError::InvalidDllManifest("manifest is not UTF-8"))?;
+    let lines = text.split_terminator('\n').collect::<Vec<_>>();
+    if lines.len() != 4
+        || lines[0] != "format_version=1"
+        || lines[1] != "artifact_id=oot-build-probe.relink-dll.v1"
+    {
+        return Err(VerifyError::InvalidDllManifest(
+            "manifest fields are invalid",
+        ));
+    }
+    let size = lines[2]
+        .strip_prefix("dll_size=")
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or(VerifyError::InvalidDllManifest("manifest size is invalid"))?;
+    let expected = lines[3]
+        .strip_prefix("sha256=")
+        .ok_or(VerifyError::InvalidDllManifest(
+            "manifest digest is missing",
+        ))?;
+    if expected.len() != 64
+        || !expected
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(VerifyError::InvalidDllManifest(
+            "manifest digest is invalid",
+        ));
+    }
+    let dll = open_regular_file(&generation.join("oot-bridge.dll"))?;
+    let (actual_size, digest) = hash_bounded(dll)?;
+    if actual_size != size {
+        return Err(VerifyError::SizeMismatch {
+            expected: size,
+            actual: actual_size,
+        });
+    }
+    if encode_hex(&digest) != expected {
+        return Err(VerifyError::DigestMismatch);
+    }
+    Ok(DllArtifactRecord {
+        format_version: 1,
+        artifact_id: "oot-build-probe.relink-dll.v1".to_owned(),
+        dll_size: actual_size,
+        sha256: expected.to_owned(),
+    })
 }
 
 /// Build and publish a keyed plain synthetic generation. `compiler` and
@@ -1145,6 +1491,104 @@ mod tests {
             verify_keyed_generation(&temporary.0, key),
             Err(VerifyError::DigestMismatch)
         ));
+    }
+
+    fn keyed_fixture(root: &Path, name: &str, key: CacheKey, bytes: &[u8]) -> PathBuf {
+        let generation = root.join(name);
+        fs::create_dir(&generation).unwrap();
+        let executable = generation.join(binary_name());
+        fs::write(&executable, bytes).unwrap();
+        let digest = write_manifest(&generation, &executable, SYNTHETIC_FIXTURE_ID).unwrap();
+        write_key_receipt(&generation, key, &digest).unwrap();
+        generation
+    }
+
+    #[test]
+    fn lookup_returns_deterministic_verified_hit_and_ignores_staging() {
+        let temporary = TempDir::new();
+        let key = CacheKey::from_bytes([0x63; 32]);
+        let first = keyed_fixture(&temporary.0, "generation-b", key, b"first");
+        let second = keyed_fixture(&temporary.0, "generation-a", key, b"second");
+        let staging = keyed_fixture(&temporary.0, "staging-private", key, b"staged");
+        assert!(verify_keyed_generation(&staging, key).is_ok());
+        keyed_fixture(
+            &temporary.0,
+            "generation-invalid",
+            CacheKey::from_bytes([0x64; 32]),
+            b"bad",
+        );
+        assert_eq!(
+            lookup_verified_generation(&temporary.0, key).unwrap(),
+            Some(second.canonicalize().unwrap())
+        );
+        fs::remove_dir_all(&first).unwrap();
+        fs::remove_dir_all(temporary.0.join("generation-a")).unwrap();
+        assert_eq!(lookup_verified_generation(&temporary.0, key).unwrap(), None);
+        assert!(staging.is_dir());
+    }
+
+    #[test]
+    fn lookup_skips_corrupt_and_nonmatching_generations() {
+        let temporary = TempDir::new();
+        let key = CacheKey::from_bytes([0x65; 32]);
+        let corrupt = keyed_fixture(&temporary.0, "generation-corrupt", key, b"good");
+        fs::write(corrupt.join(binary_name()), b"tampered").unwrap();
+        keyed_fixture(
+            &temporary.0,
+            "generation-other-key",
+            CacheKey::from_bytes([0x66; 32]),
+            b"other",
+        );
+        assert_eq!(lookup_verified_generation(&temporary.0, key).unwrap(), None);
+        assert_eq!(
+            lookup_verified_generation(&temporary.0.join("missing"), key).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn lookup_rejects_an_unbounded_candidate_set() {
+        let temporary = TempDir::new();
+        for index in 0..=MAX_CACHE_LOOKUP_CANDIDATES {
+            fs::create_dir(temporary.0.join(format!("generation-{index:03}"))).unwrap();
+        }
+        assert!(matches!(
+            lookup_verified_generation(&temporary.0, CacheKey::from_bytes([0x67; 32])),
+            Err(CacheLookupError::CandidateLimitExceeded)
+        ));
+    }
+
+    #[test]
+    fn lookup_caps_the_full_directory_scan_even_without_candidates() {
+        let temporary = TempDir::new();
+        for index in 0..=MAX_CACHE_LOOKUP_ENTRIES {
+            fs::write(temporary.0.join(format!("unrelated-{index:04}")), []).unwrap();
+        }
+        assert!(matches!(
+            lookup_verified_generation(&temporary.0, CacheKey::from_bytes([0x68; 32])),
+            Err(CacheLookupError::EntryLimitExceeded)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lookup_skips_junction_to_outside_generation() {
+        let temporary = TempDir::new();
+        let outside = TempDir::new();
+        let key = CacheKey::from_bytes([0x69; 32]);
+        let valid = keyed_fixture(&outside.0, "outside", key, b"authored");
+        let junction = temporary.0.join("generation-junction");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&valid)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mklink /J failed: {output:?}");
+        let result = lookup_verified_generation(&temporary.0, key);
+        fs::remove_dir(&junction).unwrap();
+        assert_eq!(result.unwrap(), None);
+        assert!(verify_keyed_generation(&valid, key).is_ok());
     }
 
     #[cfg(unix)]

@@ -1,16 +1,29 @@
-param([ValidateSet('relink', 'longshot')][string]$Emitter)
+param(
+    [ValidateSet('relink', 'longshot')][string]$Emitter,
+    [string]$StagingPath,
+    [string]$ClangPath
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $rustcVersion = (& rustc --version).Split(' ')[1]
 if ($rustcVersion -ne '1.100.0') { throw "Expected Rust 1.100.0, found $rustcVersion" }
-$clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
-$clang = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
-$clang = (Resolve-Path -LiteralPath $clang).Path
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+if (-not $ClangPath) {
+    $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
+    $ClangPath = if ($clangCommand) { $clangCommand.Source } else { Join-Path $env:ProgramFiles 'LLVM/bin/clang.exe' }
+}
+$clang = (Resolve-Path -LiteralPath $ClangPath).Path
+$ownedStage = -not $StagingPath
+if ($ownedStage) {
+    $StagingPath = Join-Path ([IO.Path]::GetTempPath()) "oot-relink-worker-$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $StagingPath | Out-Null
+}
+$StagingPath = (Resolve-Path -LiteralPath $StagingPath).Path
 $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
-$work = Join-Path $tempRoot ([Guid]::NewGuid().ToString('N'))
+$StagingPath = (Resolve-Path -LiteralPath $StagingPath).Path
+$work = Join-Path $StagingPath 'worker'
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Push-Location $repo
@@ -23,7 +36,7 @@ try {
             $generated = Join-Path $work 'g2'
             New-Item -ItemType Directory -Path $generated | Out-Null
             $clangxx = Join-Path (Split-Path -Parent $clang) 'clang++.exe'
-            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated
+            python -B tools/probes/g2/probe.py --candidate $Emitter --clang $clang --clangxx $clangxx --emit-dir $generated --temp-root $generated
             $callbackFlags = @('-DOOT_RECOMPILED_CALLBACK', '-I', (Join-Path $generated $Emitter))
             Write-Host "Using the pinned $Emitter recompiler for the DLL callback"
         }
@@ -66,10 +79,19 @@ try {
         & $exe $unicodeDll
         if ($LASTEXITCODE -ne 0) { throw "Windows bridge probe failed with exit code $LASTEXITCODE" }
         if ($Emitter) { Write-Host 'PASS: emitted ADD, STR, and LDR exercised the Rust ABI' }
+        $publishedDll = Join-Path $StagingPath 'oot-bridge.dll'
+        Copy-Item -LiteralPath $unicodeDll -Destination $publishedDll
+        $digest = (Get-FileHash -LiteralPath $publishedDll -Algorithm SHA256).Hash.ToLowerInvariant()
+        $size = (Get-Item -LiteralPath $publishedDll).Length
+        Set-Content -LiteralPath (Join-Path $StagingPath 'artifact.manifest') -NoNewline -Encoding ascii `
+            -Value "format_version=1`nartifact_id=oot-build-probe.relink-dll.v1`ndll_size=$size`nsha256=$digest`n"
     } finally { Pop-Location }
 } finally {
     $resolvedWork = Resolve-Path -LiteralPath $work -ErrorAction SilentlyContinue
-    if ($resolvedWork -and (Split-Path -Parent $resolvedWork.Path) -eq $tempRoot) {
+    if ($resolvedWork -and (Split-Path -Parent $resolvedWork.Path) -eq $StagingPath) {
         Remove-Item -LiteralPath $resolvedWork.Path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($ownedStage -and (Test-Path -LiteralPath $StagingPath)) {
+        Remove-Item -LiteralPath $StagingPath -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

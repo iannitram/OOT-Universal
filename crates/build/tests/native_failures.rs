@@ -7,9 +7,10 @@ mod windows_tree;
 
 use oot_build_probe::{
     build_synthetic, build_synthetic_keyed, build_synthetic_snapshot,
-    build_synthetic_snapshot_keyed, compute_cache_key, staged_fixture, verify_generation,
-    verify_keyed_generation, BuildConfig, BuildError, CacheKeyInputs, CompilerIdentity,
-    TargetTriple, VerifyError, COMPILER_OPTIONS, SNAPSHOT_FIXTURE_ID, SYNTHETIC_FIXTURE_ID,
+    build_synthetic_snapshot_keyed, compute_cache_key, lookup_verified_generation, staged_fixture,
+    verify_generation, verify_keyed_generation, BuildConfig, BuildError, CacheKeyInputs,
+    CompilerIdentity, TargetTriple, VerifyError, COMPILER_OPTIONS, SNAPSHOT_FIXTURE_ID,
+    SYNTHETIC_FIXTURE_ID,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -919,6 +920,14 @@ fn native_keyed_generation_publishes_and_verifies_receipt() {
     };
     let plain_key = key_for(None, 1);
     let snapshot_key = key_for(Some(&snapshot), 1);
+    assert_eq!(
+        lookup_verified_generation(&config.output_root, plain_key).unwrap(),
+        Some(plain.clone())
+    );
+    assert_eq!(
+        lookup_verified_generation(&config.output_root, snapshot_key).unwrap(),
+        Some(staged_snapshot.clone())
+    );
     assert_eq!(
         verify_keyed_generation(&plain, plain_key)
             .unwrap()

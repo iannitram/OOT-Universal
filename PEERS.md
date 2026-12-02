@@ -51,6 +51,8 @@ The review queue covers standalone platform infrastructure suitable for syntheti
 | Here | From (repo and commit) | License | Credit |
 |---|---|---|---|
 | `src/lib.rs` frame walker | pixl27/ProjectReLink `tools/dump_check.py`, `check()` at `54af18cda249233a9a9aafcddf5dc317cb3fad42` | GPL-3.0 | ProjectReLink contributors; adapted to Rust with additional header and error checks |
+| `vendor/ruzstd/` | [KillingSpark/zstd-rs `ruzstd` 0.9.1](https://github.com/KillingSpark/zstd-rs/tree/aa145e8757c6982aab6a8336d3bba43d1a4c6fae/ruzstd) | MIT | Vendored with its license and README; local compatibility patch checks decoded block output limits, zero reserved sequence-mode bits, and ordinary history repeat offsets within the frame window while preserving the dictionary exception |
+| `crates/copy/src/nup.rs` metadata preflight | [pixl27/ProjectReLink `nx2/nup.py`](https://github.com/pixl27/ProjectReLink/blob/16cba0845075868d211c63674156fa37401d852e/nx2/nup.py) | GPL-3.0-or-later | ProjectReLink contributors. Rust adaptation of NUP metadata bounds, exact title/update selection, logical record verification, and the NSO header and versioned RomFS table checks from [`nx2/make_game.py`](https://github.com/pixl27/ProjectReLink/blob/16cba0845075868d211c63674156fa37401d852e/nx2/make_game.py). |
 | `desktop_exec::desktop_exec` | [RedTunic `builder/linux/hookshot_builder.py`](https://github.com/spacefarergames/RedTunic/blob/bc199725b73f5c2a1d5c2723978379a511a78e66/builder/linux/hookshot_builder.py) | GPL-3.0-or-later | RedTunic, Longshot and Hookshot contributors. Rust port of XDG Exec quoting with executable-path validation. |
 | `apple_cpu::audit_m1_macros` | [nxnative `dm/ios/tests/test_cpu_target.py`](https://github.com/seedds/nxnative/blob/b2743d11be3bf81f0bb5e0c37ef2b95742151c78/dm/ios/tests/test_cpu_target.py) | MIT | seedds. Rust adaptation of the M1 macro policy with Apple/AArch64 target checks. |
 | `android_pack::decide_pack_step` | [BananaNative `PackPolicy.java`](https://git.eden-emu.dev/moceure/BananaNative/src/commit/ba6094da4407247cba31e546ea7d51a747a11a0a/android/app/src/ondevice/java/dev/nxnative/android/PackPolicy.java) | MIT | BananaNative contributors. Rust power and thermal decision with explicit unknown handling. |
@@ -99,3 +101,5 @@ Each branch carries its peer's full history as fetched from GitHub; nothing is e
 
 - **pixl27/ProjectReLink** is the selected base. [Pinned revision and decision](docs/adr/0001-select-projectrelink.md)
 - **Recomper/Longshot** remains a reference.
+
+The selected base's public build pipeline, file-level notices, host service map, test limits, and next synthetic-to-real-copy acceptance increment are recorded in [the ProjectReLink production boundary inventory](docs/validation/projectrelink-production-boundary.md). That inventory is scoped to the pinned public source; it does not import donor host/runtime code or any game material.

@@ -58,3 +58,11 @@ Hosted Windows CI runs the ProjectReLink mode. Each option requires Python
 and its named import's Git objects. The Longshot option refers to the earlier
 GitHub import. The generated source and DLL live in the probe's temporary
 directory.
+
+For U04, the `oot-build-probe` crate invokes this script as a worker inside its
+existing private staging and generation-publication flow. The worker leaves
+only the checked DLL and its bounded SHA-256 record in the stage; Rust verifies
+both before same-volume promotion. All generated source, emitters, loader
+executables and build scratch are removed first. Cancellation or worker failure
+cleans the stage and preserves earlier generations. This is a synthetic
+ProjectReLink DLL build, not a production game build.

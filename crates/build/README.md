@@ -4,9 +4,11 @@ This crate is an isolated orchestration probe. It compiles only the bundled `fix
 
 `build_synthetic_snapshot(&BuildConfig, &OwnedSyntheticAcceptance, cancelled)` adds a separate synthetic path. It writes the snapshot's already-validated bytes as `fixture/manifest.bin` and `fixture/payload.bin` under the private staging directory, then compiles `fixtures/snapshot.c` with that directory as its current working directory. The C fixture compares every byte against the authored fixture, checks EOF after each expected byte sequence, and emits `synthetic-snapshot-ok` only on success. The two fixture files remain in the published generation for inspection. Its manifest uses fixture ID `oot-build-probe.snapshot-c.v1`; `verify_generation` accepts this ID and the original `oot-build-probe.synthetic-c.v1`. The verifier checks only manifest structure and the executable's size and SHA-256. The compiled snapshot fixture performs the asset readback check before publication.
 
-`compute_cache_key(&CacheKeyInputs)` returns a base-neutral SHA-256 cache key for one synthetic build. It covers the key schema version, the artifact record format version, the fixture ID, every staged fixture file under its fixed relative name with its exact bytes, the target triple, the compiler identity, the fixed `COMPILER_OPTIONS` and an ABI version. `staged_fixture` returns the exact file set the plain and snapshot builds write, and the staged build passes `COMPILER_OPTIONS` itself. `build_synthetic_keyed` and `build_synthetic_snapshot_keyed` opt into a separate bounded `artifact.key` receipt; the v1 `artifact.manifest` stays unchanged. `verify_keyed_generation` uses the same artifact checks as `verify_generation` and requires a strict receipt with the expected key and SHA-256 of the exact manifest bytes. The receipt and manifest are published together by the existing staging-directory rename. An absent, malformed or mismatched receipt, a different key, a mixed receipt/manifest, or a damaged executable fails verification. The generation path is caller-selected; there is no lookup, execution, or eviction.
+`compute_cache_key(&CacheKeyInputs)` returns a base-neutral SHA-256 cache key for one synthetic build. It covers the key schema version, the artifact record format version, the fixture ID, every staged fixture file under its fixed relative name with its exact bytes, the target triple, the compiler identity, the fixed `COMPILER_OPTIONS` and an ABI version. `staged_fixture` returns the exact file set the plain and snapshot builds write, and the staged build passes `COMPILER_OPTIONS` itself. `build_synthetic_keyed` and `build_synthetic_snapshot_keyed` opt into a separate bounded `artifact.key` receipt; the v1 `artifact.manifest` stays unchanged. `verify_keyed_generation` uses the same artifact checks as `verify_generation` and requires a strict receipt with the expected key and SHA-256 of the exact manifest bytes. The receipt and manifest are published together by the existing staging-directory rename. An absent, malformed or mismatched receipt, a different key, a mixed receipt/manifest, or a damaged executable fails verification. The verifier takes a caller-selected generation path.
 
 The caller supplies target, compiler identity and ABI version. These facts are assertions about the trusted compiler/configuration: the build does not attest them or force the compiler target, and the compiler inherits the caller environment and may invoke other tools. Verification assumes a trusted immutable private generation without concurrent writers. The receipt detects accidental artifact/receipt mixing; it is not an authenticity mechanism for untrusted directories and cannot bind ambient compiler environment. Callers must ensure the compiler and its effective configuration match the facts they pass. The key encoding is a domain tag followed by u64 little-endian length-prefixed fields, with a count before each list. `CompilerIdentity::from_version_output` keeps only the first line of `--version` output and drops lines such as `InstalledDir:`. A `/` inside a token is allowed, so a Clang repository URL stays in the identity. Recorded fields reject host-path forms: backslashes, leading `/`, `~`, `./` or `../`, drive letters, `file:` URLs, control characters and `..` segments. Identity tokens are also split on `=` and `,`. Options may use only `[A-Za-z0-9._=+,-]`, so `-I/usr` is rejected.
+
+`lookup_verified_generation` is a read-only lookup in that trusted private root. It considers only direct regular `generation-*` directories, ignores staging and other entries, sorts names lexicographically, and returns the first candidate that passes `verify_keyed_generation` for the expected key. Missing roots, nonmatching generations, and corrupt generations are misses. The lookup caps the scan at 1,024 directory entries and 128 eligible generation directories. The native keyed-generation check exercises lookup using compiled authored fixtures. It does not publish, execute, remove, or evict generations, and callers must not modify the root concurrently.
 
 Cancellation is checked before staging, while the compiler or synthetic executable runs, after each child exits, and before publication. On Windows, each compiler and probe runs inside a Job Object. The build drains the job after direct-child exit or cancellation before it inspects output or removes staging. Other hosts stop and reap the direct child. Compiler diagnostics and probe output are captured in temporary staging files to avoid pipe backpressure.
 
@@ -31,11 +33,33 @@ The Windows packaging smoke runs `./tools/probes/build/package-windows-smoke.ps1
 The job also runs native regression tests that require a compiler, including building a staged snapshot from framed assets. To run these tests, set `OOT_BUILD_TEST_COMPILER` to the absolute path of a compatible host compiler and run:
 
 ```sh
-cargo test --locked -p oot-build-probe --test native_failures --test compressed_snapshot -- --ignored
+cargo test --locked -p oot-build-probe --test native_failures --test compressed_snapshot --test setup -- --ignored
 ```
 
 The tests check that compiler exit, a staged executable failure, incorrect output, and cancellation during or after compilation, during probe execution, or before publication each preserve the prior generation and remove staging. Windows native tests hold staging files open from descendants during compiler exit and during compiler and probe cancellation. The compressed snapshot native test passes the bounded decoded fixture to the normal staging entry point and runs the published executable. Native Windows coverage verifies the record and rejects altered or truncated metadata and executable files. Tests also check that simultaneous successful builds publish two separate runnable generations to one output root. A native cache key test reads the compiler's `--version` and `-dumpmachine` output and checks that the identity and target hold no part of the compiler path and that the key is stable.
 
-No production game-build CLI is exposed.
+Use the setup example with an authored fixture directory, an absolute host compiler path and a private output directory. The fixture directory contains `fixture/manifest.bin` with the exact bytes `oot-synthetic-fixture-v1\n` and `fixture/payload.bin` with bytes `4f 4f 54 00 01 7f 80 ff`.
+
+```text
+cargo run --locked -p oot-build-probe --example setup -- 0400486024DEC000 v131072 e0f3ccfa <fixture-directory> <absolute-compiler-path> <output-directory>
+```
+
+The example reports the transition to the synthetic build and the final state. The runner API also supports cancellation and explicit retry with a new attempt.
+
+
+On Windows, `build_relink_dll` and the `relink_dll` example run the pinned
+ProjectReLink synthetic DLL probe through the crate's existing private staging
+and same-volume generation publication path. The PowerShell worker writes only
+inside that staging directory; Rust checks an exact two-file allowlist and a
+separate bounded DLL SHA-256 manifest (`artifact_id`, `dll_size`) before
+publication. DLL records use `oot-build-probe.relink-dll.v1` and a separate
+`DllArtifactRecord`, leaving the executable manifest format unchanged. The worker
+process and descendants are contained by the same Windows
+Job Object cancellation path as compiler and executable work. Run from the
+repository root:
+
+```powershell
+cargo +1.100.0 run --locked -p oot-build-probe --example relink_dll -- <absolute-clang.exe> <absolute-repository-root> <output-root>
+```
 
 The compiler must be a host compiler that accepts the fixed options and produces an executable runnable on the current host. This proves only a local synthetic C build and execution. It does not invoke a real game recompiler, consume an `oot-copy` token, build a game library, establish a selected-base interface, or prove mobile toolchain behavior.

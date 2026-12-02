@@ -1,0 +1,380 @@
+use super::{
+    copy_prefix, NupMetadataError, StreamedMain, MAIN_VERIFY_BUFFER_BYTES, MAIN_VERIFY_MAX_BLOCKS,
+    MAIN_VERIFY_MAX_WINDOW_BYTES, NSO_HEADER_BYTES,
+};
+use ruzstd::decoding::{errors::FrameDecoderError, BlockDecodingStrategy, FrameDecoder};
+use sha2::{Digest, Sha256};
+use std::io::{self, Chain, Cursor, Read};
+
+pub(super) const MAX_PREFIX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PREFIX_WINDOW: u64 = 64 * 1024 * 1024;
+const MAX_PREFIX_BLOCKS: usize = 1024;
+
+fn decoder_error(error: FrameDecoderError) -> NupMetadataError {
+    match error {
+        FrameDecoderError::WindowSizeTooBig { .. } => {
+            NupMetadataError::MainVerificationLimit("64 MiB decoder window")
+        }
+        other => NupMetadataError::CompressedMain(io::Error::other(other)),
+    }
+}
+
+pub(super) fn read_prefix<const PREFIX: usize>(
+    source: impl Read,
+    stored_size: u64,
+    logical_size: u64,
+    header: &mut [u8; PREFIX],
+    block_limit: usize,
+) -> Result<usize, NupMetadataError> {
+    if logical_size < PREFIX as u64 {
+        return Err(NupMetadataError::ShortCompressedPrefix);
+    }
+    let mut source = source.take(stored_size.min(MAX_PREFIX_INPUT_BYTES));
+    let mut decoder = FrameDecoder::new();
+    decoder.set_max_window_size(MAX_PREFIX_WINDOW);
+    decoder.init(&mut source).map_err(|error| match error {
+        FrameDecoderError::WindowSizeTooBig { .. } => {
+            NupMetadataError::CompressedPrefixLimit("64 MiB decoder window")
+        }
+        _ => NupMetadataError::CompressedPrefix(io::Error::other(error)),
+    })?;
+    let declared_size = decoder.content_size();
+    if declared_size != 0 && declared_size != logical_size {
+        return Err(NupMetadataError::Invalid(
+            "compressed ExeFS frame size disagrees with the file record",
+        ));
+    }
+
+    let mut received = 0;
+    for blocks in 0..block_limit.min(MAX_PREFIX_BLOCKS) {
+        if let Err(error) = decoder.decode_blocks(&mut source, BlockDecodingStrategy::UptoBlocks(1))
+        {
+            if source.limit() == 0 && stored_size > MAX_PREFIX_INPUT_BYTES {
+                return Err(NupMetadataError::CompressedPrefixLimit("16 MiB input"));
+            }
+            return Err(NupMetadataError::CompressedPrefix(io::Error::other(error)));
+        }
+        received += decoder
+            .read(&mut header[received..])
+            .map_err(NupMetadataError::CompressedPrefix)?;
+        if received == header.len() {
+            return Ok(blocks + 1);
+        }
+        if decoder.is_finished() {
+            return Err(NupMetadataError::ShortCompressedPrefix);
+        }
+    }
+    Err(NupMetadataError::CompressedPrefixLimit(
+        "1,024 Zstandard blocks",
+    ))
+}
+
+pub(super) fn read_header(
+    source: impl Read,
+    stored_size: u64,
+    logical_size: u64,
+    header: &mut [u8; NSO_HEADER_BYTES],
+) -> Result<(), NupMetadataError> {
+    match read_prefix(source, stored_size, logical_size, header, MAX_PREFIX_BLOCKS) {
+        Err(NupMetadataError::CompressedPrefix(error)) => {
+            Err(NupMetadataError::CompressedMain(error))
+        }
+        Err(NupMetadataError::ShortCompressedPrefix) => {
+            Err(NupMetadataError::ShortCompressedMainHeader)
+        }
+        Err(NupMetadataError::Invalid(
+            "compressed ExeFS frame size disagrees with the file record",
+        )) => Err(NupMetadataError::Invalid(
+            "compressed main frame size disagrees with the file record",
+        )),
+        result => result.map(|_| ()),
+    }
+}
+
+pub(super) fn verify_main<R: Read>(
+    reader: &mut R,
+    stored_size: u64,
+    logical_size: u64,
+) -> Result<StreamedMain, NupMetadataError> {
+    let mut source = reader.take(stored_size);
+    let mut decoder = FrameDecoder::new();
+    decoder.set_max_window_size(MAIN_VERIFY_MAX_WINDOW_BYTES);
+    decoder.init(&mut source).map_err(decoder_error)?;
+    let declared_size = decoder.content_size();
+    if declared_size != 0 && declared_size != logical_size {
+        return Err(NupMetadataError::MainLogicalSizeMismatch);
+    }
+
+    let mut hasher = Sha256::new();
+    let mut header = [0; NSO_HEADER_BYTES];
+    let mut buffer = [0; MAIN_VERIFY_BUFFER_BYTES];
+    let mut decoded_size = 0u64;
+    loop {
+        let remaining = logical_size.saturating_sub(decoded_size);
+        let request = usize::try_from(remaining.saturating_add(1))
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let count = read_frame_chunk(&mut decoder, &mut source, &mut buffer[..request], None)
+            .map_err(FrameReadError::for_main)?;
+        if count == 0 {
+            break;
+        }
+        let new_size = decoded_size + count as u64;
+        if new_size > logical_size {
+            return Err(NupMetadataError::MainLogicalSizeMismatch);
+        }
+        copy_prefix(&mut header, decoded_size, &buffer[..count]);
+        hasher.update(&buffer[..count]);
+        decoded_size = new_size;
+    }
+
+    if source.limit() != 0 {
+        return Err(NupMetadataError::MainTrailingData);
+    }
+    if decoded_size != logical_size {
+        return Err(NupMetadataError::MainLogicalSizeMismatch);
+    }
+    check_checksum(&decoder).map_err(FrameReadError::for_main)?;
+    Ok(StreamedMain {
+        header,
+        logical_size: decoded_size,
+        sha256: hasher.finalize().into(),
+    })
+}
+
+enum FrameReadError {
+    Decoder(FrameDecoderError),
+    Io(io::Error),
+    BlockLimit,
+    BlockSizeLimit,
+    ChecksumUnavailable,
+    ChecksumMismatch,
+}
+
+impl FrameReadError {
+    fn for_main(self) -> NupMetadataError {
+        match self {
+            Self::Decoder(error) => decoder_error(error),
+            Self::BlockLimit => NupMetadataError::MainVerificationLimit("65,536 Zstandard blocks"),
+            Self::ChecksumMismatch => NupMetadataError::ZstdChecksumMismatch,
+            other => NupMetadataError::CompressedMain(other.into_io()),
+        }
+    }
+
+    fn into_io(self) -> io::Error {
+        match self {
+            Self::Decoder(error) => io::Error::new(io::ErrorKind::InvalidData, error),
+            Self::Io(error) => error,
+            Self::BlockLimit => {
+                io::Error::new(io::ErrorKind::InvalidData, "65,536 Zstandard block limit")
+            }
+            Self::BlockSizeLimit => io::Error::new(
+                io::ErrorKind::InvalidData,
+                "block size exceeds the frame limit",
+            ),
+            Self::ChecksumUnavailable => io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Zstandard checksum unavailable after full decode",
+            ),
+            Self::ChecksumMismatch => {
+                io::Error::new(io::ErrorKind::InvalidData, "Zstandard checksum mismatch")
+            }
+        }
+    }
+}
+
+fn read_frame_chunk(
+    decoder: &mut FrameDecoder,
+    source: &mut impl Read,
+    output: &mut [u8],
+    block_size_limit: Option<u64>,
+) -> Result<usize, FrameReadError> {
+    if output.is_empty() {
+        return Ok(0);
+    }
+    loop {
+        let count = decoder.read(output).map_err(FrameReadError::Io)?;
+        if count != 0 || decoder.is_finished() {
+            return Ok(count);
+        }
+        if decoder.blocks_decoded() >= MAIN_VERIFY_MAX_BLOCKS {
+            return Err(FrameReadError::BlockLimit);
+        }
+        if let Some(limit) = block_size_limit {
+            // The decoder bounds decoded blocks. Check the declared stored
+            // block size against this frame's window before feeding the block.
+            let mut header = [0; 4];
+            source
+                .read_exact(&mut header[..3])
+                .map_err(FrameReadError::Io)?;
+            if u64::from(u32::from_le_bytes(header) >> 3) > limit {
+                return Err(FrameReadError::BlockSizeLimit);
+            }
+            let mut block = Cursor::new(&header[..3]).chain(&mut *source);
+            decoder
+                .decode_blocks(&mut block, BlockDecodingStrategy::UptoBlocks(1))
+                .map_err(FrameReadError::Decoder)?;
+        } else {
+            decoder
+                .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBlocks(1))
+                .map_err(FrameReadError::Decoder)?;
+        }
+    }
+}
+
+fn check_checksum(decoder: &FrameDecoder) -> Result<(), FrameReadError> {
+    if let Some(expected) = decoder.get_checksum_from_data() {
+        let actual = decoder
+            .get_calculated_checksum()
+            .ok_or(FrameReadError::ChecksumUnavailable)?;
+        if actual != expected {
+            return Err(FrameReadError::ChecksumMismatch);
+        }
+    }
+    Ok(())
+}
+
+// The inner decoded table is discarded. This caps decompression work even when
+// the table frame leaves its content size unspecified.
+const TABLE_MAX_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+
+pub(super) struct TableFrame<R> {
+    source: Chain<Cursor<[u8; 6]>, R>,
+    decoder: FrameDecoder,
+    layer: &'static str,
+    expected_size: Option<u64>,
+    size_limit: u64,
+    block_size_limit: u64,
+    decoded: u64,
+}
+
+fn table_error(layer: &str, error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{layer} Zstandard frame: {error}"),
+    )
+}
+
+impl<R: Read> TableFrame<R> {
+    pub(super) fn new(
+        mut input: R,
+        layer: &'static str,
+        size_limit: u64,
+        expected_size: Option<u64>,
+    ) -> io::Result<Self> {
+        let mut prefix = [0; 6];
+        input
+            .read_exact(&mut prefix)
+            .map_err(|e| table_error(layer, e))?;
+        if prefix[..4] != [0x28, 0xb5, 0x2f, 0xfd] || prefix[4] & 0x08 != 0 {
+            return Err(table_error(
+                layer,
+                "invalid standard frame magic or reserved descriptor bit",
+            ));
+        }
+
+        let mut source = Cursor::new(prefix).chain(input);
+        let mut decoder = FrameDecoder::new();
+        decoder.set_max_window_size(MAIN_VERIFY_MAX_WINDOW_BYTES);
+        decoder
+            .init(&mut source)
+            .map_err(|e| table_error(layer, e))?;
+        let declared_size = (prefix[4] & 0xe0 != 0).then(|| decoder.content_size());
+        if let Some(size) = declared_size {
+            if size > size_limit || expected_size.is_some_and(|expected| expected != size) {
+                return Err(table_error(
+                    layer,
+                    "declared content size exceeds the limit or disagrees with the NUP record",
+                ));
+            }
+        }
+        let window = if prefix[4] & 0x20 != 0 {
+            decoder.content_size()
+        } else {
+            let descriptor = u64::from(prefix[5]);
+            let base = 1_u64 << (10 + (descriptor >> 3));
+            base + (base / 8) * (descriptor & 7)
+        };
+        Ok(Self {
+            source,
+            decoder,
+            layer,
+            expected_size: expected_size.or(declared_size),
+            size_limit,
+            block_size_limit: window.min(128 * 1024),
+            decoded: 0,
+        })
+    }
+}
+
+impl<R: Read> Read for TableFrame<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let limit = self.expected_size.unwrap_or(self.size_limit);
+        let request = output.len().min((limit - self.decoded + 1) as usize);
+        let count = read_frame_chunk(
+            &mut self.decoder,
+            &mut self.source,
+            &mut output[..request],
+            Some(self.block_size_limit),
+        )
+        .map_err(|error| table_error(self.layer, error.into_io()))?;
+        if self.decoded + count as u64 > limit {
+            return Err(table_error(
+                self.layer,
+                "decoded content exceeds the expected size or output limit",
+            ));
+        }
+        self.decoded += count as u64;
+        if count == 0 {
+            if self.expected_size.is_some_and(|size| self.decoded != size) {
+                return Err(table_error(
+                    self.layer,
+                    "decoded content does not match the expected size",
+                ));
+            }
+            check_checksum(&self.decoder)
+                .map_err(|error| table_error(self.layer, error.into_io()))?;
+        }
+        Ok(count)
+    }
+}
+
+struct HashedRecord<R> {
+    source: R,
+    hasher: Sha256,
+    length: u64,
+}
+
+impl<R: Read> Read for HashedRecord<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(buffer)?;
+        self.hasher.update(&buffer[..count]);
+        self.length += count as u64;
+        Ok(count)
+    }
+}
+
+pub(super) fn verify_resource_table_inner(
+    source: impl Read,
+) -> Result<(u64, [u8; 32], u64), NupMetadataError> {
+    let mut record = HashedRecord {
+        source,
+        hasher: Sha256::new(),
+        length: 0,
+    };
+    let mut frame = TableFrame::new(&mut record, "inner", TABLE_MAX_DECODED_BYTES, None)
+        .map_err(NupMetadataError::ResourceTableFrame)?;
+    let length =
+        io::copy(&mut frame, &mut io::sink()).map_err(NupMetadataError::ResourceTableFrame)?;
+    if record
+        .read(&mut [0])
+        .map_err(NupMetadataError::ResourceTableFrame)?
+        != 0
+    {
+        return Err(NupMetadataError::ResourceTableInnerTrailingData);
+    }
+    Ok((record.length, record.hasher.finalize().into(), length))
+}

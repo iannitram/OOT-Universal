@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import secrets
 import subprocess
 import sys
@@ -64,10 +65,10 @@ def _validate_success(output: str) -> None:
 
 def _validate_missing_library(output: str, missing_path: str) -> None:
     lines = output.splitlines()
+    expected_prefix = f'dlopen failed: library "{missing_path}" '
     rejected = any(
-        line.startswith("dlopen failed:")
-        and missing_path in line
-        and any(marker in line.lower() for marker in ("not found", "cannot open", "cannot locate"))
+        line.startswith(expected_prefix)
+        and line[len(expected_prefix):].lower().startswith("not found")
         for line in lines
     )
     if not rejected:
@@ -111,7 +112,11 @@ def run_probe(
         call("shell", "uname", "-m"),
     )
 
-    remote_dir = f"/data/local/tmp/oot-shared-library-{token_factory()}"
+    staging_token = token_factory()
+    if not isinstance(staging_token, str) or re.fullmatch(r"[A-Za-z0-9]+", staging_token) is None:
+        raise ProbeError("staging token must contain only ASCII letters and digits")
+
+    remote_dir = f"/data/local/tmp/oot-shared-library-{staging_token}"
     remote_loader = f"{remote_dir}/oot-shared-loader"
     remote_library = f"{remote_dir}/liboot_probe.so"
     missing_library = f"{remote_dir}/liboot_probe_missing.so"
