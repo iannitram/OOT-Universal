@@ -55,6 +55,16 @@ pub struct NupMainVerification {
     pub sha256: [u8; 32],
 }
 
+/// Bounded census of the selected ExeFS module set. Bodies and NPDM contents
+/// are intentionally not retained or interpreted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupExeFsModuleCensus {
+    pub identity: NupMainIdentity,
+    pub module_count: u32,
+    pub compressed_module_count: u32,
+    pub npdm_present: bool,
+}
+
 /// Metadata-only result for the required selected-RomFS resource size table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NupResourceTableMetadata {
@@ -88,6 +98,10 @@ pub const MAIN_VERIFY_BUFFER_BYTES: usize = 64 * 1024;
 pub const RESOURCE_TABLE_VERIFY_MAX_LOGICAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum stored bytes accepted while validating the table record.
 pub const RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum direct ExeFS entries inspected by the module census.
+pub const EXEFS_MODULE_MAX_COUNT: usize = 256;
+/// Maximum stored input admitted to all compressed prefix reads.
+pub const EXEFS_PREFIX_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug)]
 pub enum NupMetadataError {
     Io(io::Error),
@@ -101,8 +115,10 @@ pub enum NupMetadataError {
     UnsupportedCodec { codec: u8 },
     UnsupportedResourceTableCodec { codec: u8 },
     CompressedMain(io::Error),
+    CompressedPrefix(io::Error),
     CompressedPrefixLimit(&'static str),
     MainVerificationLimit(&'static str),
+    ShortCompressedPrefix,
     ShortCompressedMainHeader,
     MainDigestMismatch,
     MainTrailingData,
@@ -117,7 +133,13 @@ pub enum NupMetadataError {
     MissingResourceTable,
     DuplicateResourceTable,
     InvalidNsoMagic([u8; 4]),
+    InvalidExeFsModuleMagic([u8; 4]),
     UnsupportedBuildId([u8; 4]),
+    ExeFsModuleLimit,
+    ExeFsInvalidName,
+    ExeFsDuplicateName,
+    ExeFsUnsafeRecord,
+    ExeFsPrefixLimit,
 }
 
 impl fmt::Display for NupMetadataError {
@@ -141,8 +163,10 @@ impl fmt::Display for NupMetadataError {
                 write!(f, "required resource table uses unsupported NUP codec {codec}")
             }
             Self::CompressedMain(error) => write!(f, "cannot read compressed ExeFS main: {error}"),
-            Self::CompressedPrefixLimit(limit) => write!(f, "compressed ExeFS main header exceeds the {limit} limit"),
+            Self::CompressedPrefix(error) => write!(f, "cannot read compressed ExeFS prefix: {error}"),
+            Self::CompressedPrefixLimit(limit) => write!(f, "compressed ExeFS prefix exceeds the {limit} limit"),
             Self::MainVerificationLimit(limit) => write!(f, "ExeFS main verification exceeds the {limit} limit"),
+            Self::ShortCompressedPrefix => f.write_str("compressed ExeFS module has fewer than the required decoded prefix bytes"),
             Self::ShortCompressedMainHeader => f.write_str("compressed ExeFS main has fewer than 96 decoded header bytes"),
             Self::MainDigestMismatch => f.write_str("ExeFS main SHA-256 does not match its NUP file record"),
             Self::MainTrailingData => f.write_str("selected ExeFS main frame has trailing bytes"),
@@ -161,12 +185,22 @@ impl fmt::Display for NupMetadataError {
                 "selected ExeFS main has invalid NSO magic {:02x}{:02x}{:02x}{:02x}",
                 found[0], found[1], found[2], found[3]
             ),
+            Self::InvalidExeFsModuleMagic(found) => write!(
+                f,
+                "selected ExeFS module has invalid NSO magic {:02x}{:02x}{:02x}{:02x}",
+                found[0], found[1], found[2], found[3]
+            ),
             Self::UnsupportedBuildId(found) => write!(
                 f,
                 "unsupported NSO build ID prefix {:02x}{:02x}{:02x}{:02x}; expected {:02x}{:02x}{:02x}{:02x}",
                 found[0], found[1], found[2], found[3], SUPPORTED_BUILD_ID[0], SUPPORTED_BUILD_ID[1],
                 SUPPORTED_BUILD_ID[2], SUPPORTED_BUILD_ID[3]
             ),
+            Self::ExeFsModuleLimit => write!(f, "selected ExeFS has too many direct entries"),
+            Self::ExeFsInvalidName => write!(f, "selected ExeFS has an unsafe entry name"),
+            Self::ExeFsDuplicateName => write!(f, "selected ExeFS has duplicate entry names"),
+            Self::ExeFsUnsafeRecord => write!(f, "selected ExeFS has an invalid module record"),
+            Self::ExeFsPrefixLimit => write!(f, "selected ExeFS prefix work exceeds the limit"),
         }
     }
 }
@@ -249,9 +283,10 @@ pub fn verify_nup_resource_table<R: Read + Seek>(
 impl std::error::Error for NupMetadataError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) | Self::CompressedMain(error) | Self::ResourceTableFrame(error) => {
-                Some(error)
-            }
+            Self::Io(error)
+            | Self::CompressedMain(error)
+            | Self::CompressedPrefix(error)
+            | Self::ResourceTableFrame(error) => Some(error),
             _ => None,
         }
     }
@@ -355,6 +390,272 @@ pub fn inspect_nup_main_identity<R: Read + Seek>(
         )?;
     }
     verify_nso_identity(selection.update, nso_header)
+}
+
+/// Inspect the selected ExeFS module census and bounded NSO prefixes.
+///
+/// The TOC is checked once and the same reachable ExeFS selection used by the
+/// main verifier is reused. Only direct regular records are considered; module
+/// bodies, and optional `main.npdm` contents, are not read.
+pub fn inspect_nup_exefs_modules<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<NupExeFsModuleCensus, NupMetadataError> {
+    let snapshot = read_checked_toc_snapshot(reader)?;
+    let update = selected_update(&snapshot.toc, &snapshot.layout)?;
+    let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
+    if !tree.reached[update.exefs_directory as usize] {
+        return Err(NupMetadataError::Invalid(
+            "selected ExeFS is not reachable from the title root",
+        ));
+    }
+    let (first, end) = directory_child_range(
+        &snapshot.toc,
+        tree.dirs_start,
+        u64::from(update.exefs_directory),
+        tree.child_count,
+        tree.names.len(),
+    )?;
+    let entry_total =
+        usize::try_from(end - first).map_err(|_| NupMetadataError::ExeFsModuleLimit)?;
+    if entry_total > EXEFS_MODULE_MAX_COUNT {
+        return Err(NupMetadataError::ExeFsModuleLimit);
+    }
+    let mut names = Vec::new();
+    let mut entries = Vec::new();
+    let mut main = None;
+    let mut npdm_present = false;
+    for child_index in first..end {
+        let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("child offset does not fit address space"))?;
+        let child = u64::from(u32_at(&snapshot.toc, child_at));
+        if child < snapshot.layout.directory_count {
+            return Err(NupMetadataError::ExeFsInvalidName);
+        }
+        if child >= snapshot.layout.directory_count + snapshot.layout.file_count {
+            return Err(NupMetadataError::Invalid(
+                "child index is outside directory and file tables",
+            ));
+        }
+        let file_index = child - snapshot.layout.directory_count;
+        let file_at = usize::try_from(tree.files_start + file_index * FILE_BYTES)
+            .map_err(|_| NupMetadataError::Invalid("file offset does not fit address space"))?;
+        let file = &snapshot.toc[file_at..file_at + FILE_BYTES as usize];
+        let name_offset = u32_at(file, 0);
+        let name_len = u32_at(file, 4);
+        check_name_range(name_offset, name_len, tree.names.len())?;
+        let name = &tree.names[name_offset as usize..(name_offset + name_len) as usize];
+        validate_exefs_name(name)?;
+        let folded: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
+        if names.iter().any(|known| known == &folded) {
+            return Err(NupMetadataError::ExeFsDuplicateName);
+        }
+        names.push(folded);
+        let record = MainRecord {
+            logical_size: u64_at(file, 8),
+            offset: u64_at(file, 16),
+            stored_size: u64_at(file, 24),
+            codec: file[64],
+            flags: file[65],
+            reserved: file[66..80].try_into().expect("fixed NUP reserved field"),
+            sha256: file[32..64].try_into().expect("fixed NUP digest field"),
+        };
+        validate_module_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
+        if name == b"main.npdm" {
+            npdm_present = true;
+        }
+        entries.push((name.to_owned(), record));
+    }
+    let module_count = entries
+        .iter()
+        .filter(|(name, _)| name != b"main.npdm")
+        .count();
+    let mut compressed_count = 0u32;
+    let mut stored_prefix_work = 0u64;
+    let mut aggregate_blocks = 0usize;
+    for (name, record) in entries {
+        if name == b"main.npdm" {
+            continue;
+        }
+        let prefix_len = if name == b"main" { NSO_HEADER_BYTES } else { 4 };
+        if record.logical_size < prefix_len as u64 {
+            return Err(NupMetadataError::ExeFsUnsafeRecord);
+        }
+        account_prefix_work(&mut stored_prefix_work, &record, prefix_len)?;
+        if name == b"main" {
+            let mut header = [0; NSO_HEADER_BYTES];
+            reader.seek(SeekFrom::Start(record.offset))?;
+            if record.codec == 0 {
+                reader.take(record.stored_size).read_exact(&mut header)?;
+            } else {
+                let blocks = compressed::read_prefix(
+                    &mut *reader,
+                    record.stored_size,
+                    record.logical_size,
+                    &mut header,
+                    4096usize.saturating_sub(aggregate_blocks),
+                )?;
+                aggregate_blocks = aggregate_blocks
+                    .checked_add(blocks)
+                    .filter(|&count| count <= 4096)
+                    .ok_or(NupMetadataError::ExeFsPrefixLimit)?;
+                compressed_count += 1;
+            }
+            main = Some(verify_nso_identity(update, header)?);
+        } else {
+            let mut magic = [0; 4];
+            reader.seek(SeekFrom::Start(record.offset))?;
+            if record.codec == 0 {
+                reader.take(record.stored_size).read_exact(&mut magic)?;
+            } else {
+                let blocks = compressed::read_prefix(
+                    &mut *reader,
+                    record.stored_size,
+                    record.logical_size,
+                    &mut magic,
+                    4096usize.saturating_sub(aggregate_blocks),
+                )?;
+                aggregate_blocks = aggregate_blocks
+                    .checked_add(blocks)
+                    .filter(|&count| count <= 4096)
+                    .ok_or(NupMetadataError::ExeFsPrefixLimit)?;
+                compressed_count += 1;
+            }
+            if &magic != b"NSO0" {
+                return Err(NupMetadataError::InvalidExeFsModuleMagic(magic));
+            }
+        }
+    }
+    let identity = main.ok_or(NupMetadataError::MissingMain)?;
+    Ok(NupExeFsModuleCensus {
+        identity,
+        module_count: module_count as u32,
+        compressed_module_count: compressed_count,
+        npdm_present,
+    })
+}
+
+fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
+    let folded = name.to_ascii_lowercase();
+    let basename = folded.split(|&byte| byte == b'.').next().unwrap_or(&folded);
+    let reserved = matches!(
+        basename,
+        b"con"
+            | b"prn"
+            | b"aux"
+            | b"nul"
+            | b"com1"
+            | b"com2"
+            | b"com3"
+            | b"com4"
+            | b"com5"
+            | b"com6"
+            | b"com7"
+            | b"com8"
+            | b"com9"
+            | b"lpt1"
+            | b"lpt2"
+            | b"lpt3"
+            | b"lpt4"
+            | b"lpt5"
+            | b"lpt6"
+            | b"lpt7"
+            | b"lpt8"
+            | b"lpt9"
+    );
+    if name.is_empty()
+        || name.len() > 255
+        || name == b"."
+        || name == b".."
+        || name.ends_with(b".")
+        || folded.ends_with(b".part")
+        || name.contains(&b'/')
+        || name.contains(&b'\\')
+        || reserved
+        || ((folded == b"main" || folded == b"main.npdm") && name != folded)
+        || !name.iter().all(
+            |byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'),
+        )
+    {
+        return Err(NupMetadataError::ExeFsInvalidName);
+    }
+    Ok(())
+}
+
+fn validate_module_extent(
+    record: &MainRecord,
+    blob_offset: u64,
+    physical_size: u64,
+) -> Result<(), NupMetadataError> {
+    if record.codec > 1
+        || record.flags != 0
+        || record.reserved.iter().any(|&byte| byte != 0)
+        || record.logical_size == 0
+        || record.stored_size == 0
+        || (record.codec == 0 && record.logical_size != record.stored_size)
+        || record.offset < blob_offset
+        || !record.offset.is_multiple_of(16)
+        || record.offset > physical_size
+        || record.stored_size > physical_size - record.offset
+    {
+        return Err(NupMetadataError::ExeFsUnsafeRecord);
+    }
+    Ok(())
+}
+
+fn account_prefix_work(
+    stored_work: &mut u64,
+    record: &MainRecord,
+    prefix_len: usize,
+) -> Result<(), NupMetadataError> {
+    let input_work = if record.codec == 1 {
+        record.stored_size.min(compressed::MAX_PREFIX_INPUT_BYTES)
+    } else {
+        prefix_len as u64
+    };
+    *stored_work = stored_work
+        .checked_add(input_work)
+        .filter(|&size| size <= EXEFS_PREFIX_MAX_STORED_BYTES)
+        .ok_or(NupMetadataError::ExeFsPrefixLimit)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod exefs_module_tests {
+    use super::{account_prefix_work, MainRecord, NupMetadataError};
+
+    fn record(codec: u8, stored_size: u64) -> MainRecord {
+        MainRecord {
+            logical_size: 1,
+            offset: 0,
+            stored_size,
+            codec,
+            flags: 0,
+            reserved: [0; 14],
+            sha256: [0; 32],
+        }
+    }
+
+    #[test]
+    fn bounds_aggregate_raw_and_compressed_prefix_input_work() {
+        let mut raw_work = 0;
+        account_prefix_work(&mut raw_work, &record(0, 1), 4).unwrap();
+        assert_eq!(raw_work, 4);
+
+        let mut work = 0;
+        for _ in 0..4 {
+            account_prefix_work(
+                &mut work,
+                &record(1, super::EXEFS_PREFIX_MAX_STORED_BYTES),
+                4,
+            )
+            .unwrap();
+        }
+        assert_eq!(work, super::EXEFS_PREFIX_MAX_STORED_BYTES);
+        assert!(matches!(
+            account_prefix_work(&mut work, &record(0, 1), 4),
+            Err(NupMetadataError::ExeFsPrefixLimit)
+        ));
+    }
 }
 
 /// Streams and verifies every logical byte of the selected ExeFS `main`.

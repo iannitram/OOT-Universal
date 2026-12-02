@@ -6,7 +6,7 @@ use ruzstd::decoding::{errors::FrameDecoderError, BlockDecodingStrategy, FrameDe
 use sha2::{Digest, Sha256};
 use std::io::{self, Chain, Cursor, Read};
 
-const MAX_PREFIX_INPUT: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_PREFIX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PREFIX_WINDOW: u64 = 64 * 1024 * 1024;
 const MAX_PREFIX_BLOCKS: usize = 1024;
 
@@ -19,50 +19,76 @@ fn decoder_error(error: FrameDecoderError) -> NupMetadataError {
     }
 }
 
-pub(super) fn read_header(
+pub(super) fn read_prefix<const PREFIX: usize>(
     source: impl Read,
     stored_size: u64,
     logical_size: u64,
-    header: &mut [u8; NSO_HEADER_BYTES],
-) -> Result<(), NupMetadataError> {
-    let mut source = source.take(stored_size.min(MAX_PREFIX_INPUT));
+    header: &mut [u8; PREFIX],
+    block_limit: usize,
+) -> Result<usize, NupMetadataError> {
+    if logical_size < PREFIX as u64 {
+        return Err(NupMetadataError::ShortCompressedPrefix);
+    }
+    let mut source = source.take(stored_size.min(MAX_PREFIX_INPUT_BYTES));
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_PREFIX_WINDOW);
     decoder.init(&mut source).map_err(|error| match error {
         FrameDecoderError::WindowSizeTooBig { .. } => {
             NupMetadataError::CompressedPrefixLimit("64 MiB decoder window")
         }
-        _ => NupMetadataError::CompressedMain(io::Error::other(error)),
+        _ => NupMetadataError::CompressedPrefix(io::Error::other(error)),
     })?;
     let declared_size = decoder.content_size();
     if declared_size != 0 && declared_size != logical_size {
         return Err(NupMetadataError::Invalid(
-            "compressed main frame size disagrees with the file record",
+            "compressed ExeFS frame size disagrees with the file record",
         ));
     }
 
     let mut received = 0;
-    for _ in 0..MAX_PREFIX_BLOCKS {
+    for blocks in 0..block_limit.min(MAX_PREFIX_BLOCKS) {
         if let Err(error) = decoder.decode_blocks(&mut source, BlockDecodingStrategy::UptoBlocks(1))
         {
-            if source.limit() == 0 && stored_size > MAX_PREFIX_INPUT {
+            if source.limit() == 0 && stored_size > MAX_PREFIX_INPUT_BYTES {
                 return Err(NupMetadataError::CompressedPrefixLimit("16 MiB input"));
             }
-            return Err(NupMetadataError::CompressedMain(io::Error::other(error)));
+            return Err(NupMetadataError::CompressedPrefix(io::Error::other(error)));
         }
         received += decoder
             .read(&mut header[received..])
-            .map_err(NupMetadataError::CompressedMain)?;
+            .map_err(NupMetadataError::CompressedPrefix)?;
         if received == header.len() {
-            return Ok(());
+            return Ok(blocks + 1);
         }
         if decoder.is_finished() {
-            return Err(NupMetadataError::ShortCompressedMainHeader);
+            return Err(NupMetadataError::ShortCompressedPrefix);
         }
     }
     Err(NupMetadataError::CompressedPrefixLimit(
         "1,024 Zstandard blocks",
     ))
+}
+
+pub(super) fn read_header(
+    source: impl Read,
+    stored_size: u64,
+    logical_size: u64,
+    header: &mut [u8; NSO_HEADER_BYTES],
+) -> Result<(), NupMetadataError> {
+    match read_prefix(source, stored_size, logical_size, header, MAX_PREFIX_BLOCKS) {
+        Err(NupMetadataError::CompressedPrefix(error)) => {
+            Err(NupMetadataError::CompressedMain(error))
+        }
+        Err(NupMetadataError::ShortCompressedPrefix) => {
+            Err(NupMetadataError::ShortCompressedMainHeader)
+        }
+        Err(NupMetadataError::Invalid(
+            "compressed ExeFS frame size disagrees with the file record",
+        )) => Err(NupMetadataError::Invalid(
+            "compressed main frame size disagrees with the file record",
+        )),
+        result => result.map(|_| ()),
+    }
 }
 
 pub(super) fn verify_main<R: Read>(
