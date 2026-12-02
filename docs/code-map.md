@@ -1,8 +1,8 @@
 # Universal build code map
 
-## Audit baseline — 2026-11-30
+## Audit baseline — 2026-12-02
 
-This inventory describes `main` at [`47c8ba39`](https://github.com/iannitram/OOT-Universal/commit/47c8ba3987de82cdf9bfd2dedff249bda6c730f6). [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin after this baseline. Spec approval remains open.
+This inventory describes `main` at [`3d3120d9`](https://github.com/iannitram/OOT-Universal/commit/3d3120d9d9de599f4585dc603c964c0deca76482), before this documentation refresh. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
 
 ## Workspace inventory
 
