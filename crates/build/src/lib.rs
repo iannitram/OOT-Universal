@@ -194,6 +194,13 @@ const KEY_RECEIPT_NAME: &str = "artifact.key";
 const MAX_KEY_RECEIPT_BYTES: usize = 256;
 const MAX_MANIFEST_BYTES: usize = 256;
 const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of published generation directories inspected by lookup.
+///
+/// The root is caller-owned and immutable while lookup runs.  This bound keeps
+/// an accidentally shared or damaged root from turning a cache miss into an
+/// unbounded directory walk.
+pub const MAX_CACHE_LOOKUP_CANDIDATES: usize = 128;
+const MAX_CACHE_LOOKUP_ENTRIES: usize = 1024;
 #[cfg(not(windows))]
 const EXPECTED_OUTPUT: &str = "synthetic-build-ok\n";
 #[cfg(windows)]
@@ -284,6 +291,43 @@ pub enum VerifyError {
     KeyManifestMismatch,
 }
 
+/// Failure while enumerating the trusted build root for a cache lookup.
+#[derive(Debug)]
+pub enum CacheLookupError {
+    Io(io::Error),
+    CandidateLimitExceeded,
+    EntryLimitExceeded,
+}
+
+impl std::fmt::Display for CacheLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "cache lookup I/O failed: {error}"),
+            Self::CandidateLimitExceeded => {
+                write!(f, "cache lookup candidate count exceeds the size limit")
+            }
+            Self::EntryLimitExceeded => {
+                f.write_str("cache lookup directory contains too many entries")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CacheLookupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::CandidateLimitExceeded | Self::EntryLimitExceeded => None,
+        }
+    }
+}
+
+impl From<io::Error> for CacheLookupError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
 impl std::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -341,6 +385,61 @@ pub fn verify_keyed_generation(
         return Err(VerifyError::KeyManifestMismatch);
     }
     Ok(record)
+}
+
+/// Find the first verified generation for `expected_key` in a trusted build
+/// root.
+///
+/// The root must be a private, caller-owned directory that is not modified
+/// concurrently.  Lookup examines only direct regular directories whose names
+/// start with `generation-`; private `staging-*` directories and all other
+/// entries are ignored.  Candidate names are sorted lexicographically, making
+/// selection deterministic when more than one generation verifies. The returned
+/// path is rooted in the canonical build directory, as in staged publication.
+/// Invalid
+/// or nonmatching generations are treated as misses and never returned.  This
+/// function only reads the root: publication and eviction remain the
+/// responsibility of their existing callers.
+pub fn lookup_verified_generation(
+    build_root: &Path,
+    expected_key: CacheKey,
+) -> Result<Option<PathBuf>, CacheLookupError> {
+    let root = match build_root.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut candidates = Vec::new();
+    for (index, entry) in fs::read_dir(root)?.enumerate() {
+        if index == MAX_CACHE_LOOKUP_ENTRIES {
+            return Err(CacheLookupError::EntryLimitExceeded);
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().starts_with(b"generation-") || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+        }
+        if candidates.len() == MAX_CACHE_LOOKUP_CANDIDATES {
+            return Err(CacheLookupError::CandidateLimitExceeded);
+        }
+        candidates.push((name, entry.path()));
+    }
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    for (_, candidate) in candidates {
+        if verify_keyed_generation(&candidate, expected_key).is_ok() {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
@@ -1146,6 +1245,104 @@ mod tests {
             verify_keyed_generation(&temporary.0, key),
             Err(VerifyError::DigestMismatch)
         ));
+    }
+
+    fn keyed_fixture(root: &Path, name: &str, key: CacheKey, bytes: &[u8]) -> PathBuf {
+        let generation = root.join(name);
+        fs::create_dir(&generation).unwrap();
+        let executable = generation.join(binary_name());
+        fs::write(&executable, bytes).unwrap();
+        let digest = write_manifest(&generation, &executable, SYNTHETIC_FIXTURE_ID).unwrap();
+        write_key_receipt(&generation, key, &digest).unwrap();
+        generation
+    }
+
+    #[test]
+    fn lookup_returns_deterministic_verified_hit_and_ignores_staging() {
+        let temporary = TempDir::new();
+        let key = CacheKey::from_bytes([0x63; 32]);
+        let first = keyed_fixture(&temporary.0, "generation-b", key, b"first");
+        let second = keyed_fixture(&temporary.0, "generation-a", key, b"second");
+        let staging = keyed_fixture(&temporary.0, "staging-private", key, b"staged");
+        assert!(verify_keyed_generation(&staging, key).is_ok());
+        keyed_fixture(
+            &temporary.0,
+            "generation-invalid",
+            CacheKey::from_bytes([0x64; 32]),
+            b"bad",
+        );
+        assert_eq!(
+            lookup_verified_generation(&temporary.0, key).unwrap(),
+            Some(second.canonicalize().unwrap())
+        );
+        fs::remove_dir_all(&first).unwrap();
+        fs::remove_dir_all(temporary.0.join("generation-a")).unwrap();
+        assert_eq!(lookup_verified_generation(&temporary.0, key).unwrap(), None);
+        assert!(staging.is_dir());
+    }
+
+    #[test]
+    fn lookup_skips_corrupt_and_nonmatching_generations() {
+        let temporary = TempDir::new();
+        let key = CacheKey::from_bytes([0x65; 32]);
+        let corrupt = keyed_fixture(&temporary.0, "generation-corrupt", key, b"good");
+        fs::write(corrupt.join(binary_name()), b"tampered").unwrap();
+        keyed_fixture(
+            &temporary.0,
+            "generation-other-key",
+            CacheKey::from_bytes([0x66; 32]),
+            b"other",
+        );
+        assert_eq!(lookup_verified_generation(&temporary.0, key).unwrap(), None);
+        assert_eq!(
+            lookup_verified_generation(&temporary.0.join("missing"), key).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn lookup_rejects_an_unbounded_candidate_set() {
+        let temporary = TempDir::new();
+        for index in 0..=MAX_CACHE_LOOKUP_CANDIDATES {
+            fs::create_dir(temporary.0.join(format!("generation-{index:03}"))).unwrap();
+        }
+        assert!(matches!(
+            lookup_verified_generation(&temporary.0, CacheKey::from_bytes([0x67; 32])),
+            Err(CacheLookupError::CandidateLimitExceeded)
+        ));
+    }
+
+    #[test]
+    fn lookup_caps_the_full_directory_scan_even_without_candidates() {
+        let temporary = TempDir::new();
+        for index in 0..=MAX_CACHE_LOOKUP_ENTRIES {
+            fs::write(temporary.0.join(format!("unrelated-{index:04}")), []).unwrap();
+        }
+        assert!(matches!(
+            lookup_verified_generation(&temporary.0, CacheKey::from_bytes([0x68; 32])),
+            Err(CacheLookupError::EntryLimitExceeded)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lookup_skips_junction_to_outside_generation() {
+        let temporary = TempDir::new();
+        let outside = TempDir::new();
+        let key = CacheKey::from_bytes([0x69; 32]);
+        let valid = keyed_fixture(&outside.0, "outside", key, b"authored");
+        let junction = temporary.0.join("generation-junction");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&valid)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mklink /J failed: {output:?}");
+        let result = lookup_verified_generation(&temporary.0, key);
+        fs::remove_dir(&junction).unwrap();
+        assert_eq!(result.unwrap(), None);
+        assert!(verify_keyed_generation(&valid, key).is_ok());
     }
 
     #[cfg(unix)]

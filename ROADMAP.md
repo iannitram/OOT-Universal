@@ -87,5 +87,5 @@ The playable path still needs real copy inspection, production integration of th
 
 1. Build and publish the authored ReLink DLL via U04 (#111), then inventory the selected toolchain and host interfaces (#112). Track SteamOS validation under [#109](https://github.com/iannitram/OOT-Universal/issues/109).
 2. Run [#72](https://github.com/iannitram/OOT-Universal/issues/72) when an authorized Android ARM64 target is available. Treat APK execution, Adreno readback and app-local compilation as separate checks.
-3. Continue base-independent work where it removes a named gap. The next candidates are verified build-cache selection, a fake-service launcher/session contract, and pinned save-relay and toolkit adapter probes.
+3. [#134](https://github.com/iannitram/OOT-Universal/issues/134) looks up verified synthetic build-cache generations. Automatic reuse and recovery remain open. Continue base-independent work on the launcher/session contract and pinned save-relay and toolkit adapter probes.
 4. After G1 and the relevant feasibility exits, join the real copy gate and staged build to the selected recompiler and Rust ABI. Bring up native graphics and device packaging from that path before recording owner acceptance.
