@@ -13,6 +13,7 @@ mod compressed;
 const HEADER_BYTES: usize = 0x80;
 const TOC_HEADER_BYTES: usize = 0x30;
 const TITLE_BYTES: usize = 0x40;
+const TITLE_PATCH_ID_OFFSET: u64 = 0x800;
 const DIRECTORY_BYTES: u64 = 24;
 const FILE_BYTES: u64 = 80;
 const CHILD_BYTES: u64 = 4;
@@ -24,8 +25,10 @@ const NSO_BUILD_ID_OFFSET: usize = 0x40;
 // through resource_names(path, title) at 16cba0845075868d211c63674156fa37401d852e.
 const ROMFS_TABLE_NAME: &[u8] = b"ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
 
-/// One exact program and update match in the checked NUP table of contents.
+/// One exact supported application/update match in the checked NUP table.
 ///
+/// `program_id` is always the canonical application ID. The NUP may identify
+/// its title row by that ID or by the exact patch title ID associated with it.
 /// This reports metadata only. A supported copy also needs the actual module
 /// build ID, tree and asset validation before anything is installed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -318,12 +321,14 @@ pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, N
     for title_index in 0..layout.title_count {
         toc.read_exact(&mut title)?;
         hash.update(title);
-        let program_id = u64_at(&title, 0);
+        let title_id = u64_at(&title, 0);
         let version = u32_at(&title, 0x14);
-        if program_id == SUPPORTED_PROGRAM_ID && version == SUPPORTED_VERSION {
-            duplicate |= found
-                .replace(parse_update_title(&title, title_index))
-                .is_some();
+        if version == SUPPORTED_VERSION {
+            if let Some(program_id) = canonical_supported_program_id(title_id) {
+                duplicate |= found
+                    .replace(parse_update_title(&title, title_index, program_id))
+                    .is_some();
+            }
         }
     }
 
@@ -856,13 +861,15 @@ fn selected_update(toc: &[u8], layout: &TocLayout) -> Result<NupUpdate, NupMetad
     for title_index in 0..title_count {
         let offset = TOC_HEADER_BYTES + title_index * TITLE_BYTES;
         let title = &toc[offset..offset + TITLE_BYTES];
-        let program_id = u64_at(title, 0);
+        let title_id = u64_at(title, 0);
         let version = u32_at(title, 0x14);
-        if program_id == SUPPORTED_PROGRAM_ID && version == SUPPORTED_VERSION {
-            if found.is_some() {
-                return Err(NupMetadataError::DuplicateUpdate);
+        if version == SUPPORTED_VERSION {
+            if let Some(program_id) = canonical_supported_program_id(title_id) {
+                if found.is_some() {
+                    return Err(NupMetadataError::DuplicateUpdate);
+                }
+                found = Some(parse_update_title(title, title_index as u32, program_id));
             }
-            found = Some(parse_update_title(title, title_index as u32));
         }
     }
     let update = found.ok_or(NupMetadataError::MissingUpdate)?;
@@ -1248,9 +1255,18 @@ fn directory_child_range(
     Ok((first_child, end))
 }
 
-fn parse_update_title(title: &[u8], title_index: u32) -> NupUpdate {
+fn canonical_supported_program_id(title_id: u64) -> Option<u64> {
+    if title_id == SUPPORTED_PROGRAM_ID || title_id == SUPPORTED_PROGRAM_ID + TITLE_PATCH_ID_OFFSET
+    {
+        Some(SUPPORTED_PROGRAM_ID)
+    } else {
+        None
+    }
+}
+
+fn parse_update_title(title: &[u8], title_index: u32, program_id: u64) -> NupUpdate {
     NupUpdate {
-        program_id: u64_at(title, 0),
+        program_id,
         version: u32_at(title, 0x14),
         title_index,
         root_directory: u32_at(title, 0x08),
