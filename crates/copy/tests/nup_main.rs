@@ -1,4 +1,5 @@
 use oot_copy::nup::{inspect_nup_main_identity, NupMetadataError};
+use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
@@ -249,12 +250,12 @@ fn rejects_ambiguous_selected_directory_references() {
 }
 
 #[test]
-fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
+fn validates_raw_extent_and_rejects_short_headers_and_unknown_codec() {
     let mut short = fixture(&[b"main"], &nso(95), 0);
     assert!(matches!(
         inspect_nup_main_identity(&mut Cursor::new(short.clone())),
         Err(NupMetadataError::Invalid(
-            "raw main extent has invalid logical size, stored size or physical bounds"
+            "main extent has invalid logical size, stored size or physical bounds"
         ))
     ));
 
@@ -264,7 +265,7 @@ fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
     assert!(matches!(
         inspect_nup_main_identity(&mut Cursor::new(short)),
         Err(NupMetadataError::Invalid(
-            "raw main extent has invalid logical size, stored size or physical bounds"
+            "main extent has invalid logical size, stored size or physical bounds"
         ))
     ));
 
@@ -274,13 +275,13 @@ fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
     assert!(matches!(
         inspect_nup_main_identity(&mut Cursor::new(size_mismatch)),
         Err(NupMetadataError::Invalid(
-            "raw main extent has invalid logical size, stored size or physical bounds"
+            "main extent has invalid logical size, stored size or physical bounds"
         ))
     ));
 
     assert!(matches!(
-        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"main"], &nso(0x100), 1))),
-        Err(NupMetadataError::UnsupportedCodec { codec: 1 })
+        inspect_nup_main_identity(&mut Cursor::new(fixture(&[b"main"], &nso(0x100), 2))),
+        Err(NupMetadataError::UnsupportedCodec { codec: 2 })
     ));
 
     for metadata_byte in [65, 66] {
@@ -290,7 +291,7 @@ fn validates_raw_extent_and_rejects_short_headers_and_compressed_codec() {
         assert!(matches!(
             inspect_nup_main_identity(&mut Cursor::new(invalid)),
             Err(NupMetadataError::Invalid(
-                "raw main record has unsupported flags or reserved bytes"
+                "main record has unsupported flags or reserved bytes"
             ))
         ));
     }
@@ -309,9 +310,124 @@ fn rejects_toc_digest_mismatch_before_reading_payload() {
     assert!(reader.payload_reads.is_empty());
 }
 
+fn compressed_fixture(frame: &[u8], logical_size: u64) -> Vec<u8> {
+    let mut bytes = fixture(&[b"main"], frame, 1);
+    put_u64(&mut bytes, main_record_offset() + 8, logical_size);
+    seal(&mut bytes);
+    bytes
+}
+
+#[test]
+fn verifies_compressed_main_without_reading_neighboring_payload() {
+    let main = nso(256);
+    let frame = compress_to_vec(main.as_slice(), CompressionLevel::Fastest);
+    let mut bytes = compressed_fixture(&frame, main.len() as u64);
+    let payload_start = main_file_offset(&bytes) as u64;
+    let extent_end = bytes.len() as u64;
+    bytes.extend_from_slice(b"another authored payload");
+    let file_size = bytes.len() as u64;
+    put_u64(&mut bytes, 0x40, file_size);
+    let mut reader = AuditedReader::new(bytes, payload_start);
+    reader.payload_read_limit = extent_end;
+    let identity = inspect_nup_main_identity(&mut reader).unwrap();
+    assert_eq!(identity.build_id, BUILD);
+    assert_eq!(identity.update.program_id, PROGRAM);
+    assert_eq!(identity.update.version, UPDATE);
+    assert!(!reader.payload_reads.is_empty());
+}
+
+#[test]
+fn rejects_wrong_build_from_compressed_main() {
+    let mut main = nso(256);
+    main[0x40] ^= 0xff;
+    let frame = compress_to_vec(main.as_slice(), CompressionLevel::Fastest);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(
+            &frame,
+            main.len() as u64
+        ))),
+        Err(NupMetadataError::UnsupportedBuildId(_))
+    ));
+}
+
+#[test]
+fn rejects_invalid_truncated_and_short_compressed_prefixes() {
+    let main = nso(256);
+    let mut truncated = compress_to_vec(main.as_slice(), CompressionLevel::Fastest);
+    truncated.truncate(truncated.len() / 2);
+    for invalid in [truncated.as_slice(), b"not a Zstandard frame"] {
+        assert!(matches!(
+            inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(
+                invalid,
+                main.len() as u64
+            ))),
+            Err(NupMetadataError::CompressedMain(_))
+        ));
+    }
+    let short = compress_to_vec(nso(80).as_slice(), CompressionLevel::Fastest);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(
+            &short,
+            main.len() as u64
+        ))),
+        Err(NupMetadataError::ShortCompressedMainHeader)
+    ));
+}
+
+#[test]
+fn rejects_compressed_window_and_block_budget_exhaustion() {
+    // Standard frame magic, no content size, 128 MiB window descriptor.
+    let oversized_window = [0x28, 0xb5, 0x2f, 0xfd, 0, 0x88];
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(&oversized_window, 256))),
+        Err(NupMetadataError::CompressedPrefixLimit(
+            "64 MiB decoder window"
+        ))
+    ));
+
+    // The frame advertises a 1 KiB window and never produces a prefix.
+    let mut too_many_blocks = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0];
+    too_many_blocks.extend_from_slice(&[0; 1025 * 3]);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(&too_many_blocks, 256))),
+        Err(NupMetadataError::CompressedPrefixLimit(
+            "1,024 Zstandard blocks"
+        ))
+    ));
+}
+
+#[test]
+fn rejects_compressed_extent_and_declared_size_mismatch() {
+    let main = nso(256);
+    let frame = compress_to_vec(main.as_slice(), CompressionLevel::Fastest);
+    let mut bytes = compressed_fixture(&frame, main.len() as u64);
+    let invalid_length = bytes.len() as u64;
+    put_u64(&mut bytes, main_record_offset() + 24, invalid_length);
+    seal(&mut bytes);
+    let payload_start = main_file_offset(&bytes) as u64;
+    let mut reader = AuditedReader::new(bytes, payload_start);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut reader),
+        Err(NupMetadataError::Invalid(
+            "main extent has invalid logical size, stored size or physical bounds"
+        ))
+    ));
+    assert!(reader.payload_reads.is_empty());
+
+    // A single-segment frame declares 128 bytes in its header.
+    let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 128];
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(compressed_fixture(&frame, 256))),
+        Err(NupMetadataError::Invalid(
+            "compressed main frame size disagrees with the file record"
+        ))
+    ));
+}
+
 struct AuditedReader {
     cursor: Cursor<Vec<u8>>,
     payload_start: u64,
+    payload_read_limit: u64,
     toc_reads: Vec<(u64, u64)>,
     payload_reads: Vec<(u64, u64)>,
 }
@@ -319,6 +435,7 @@ struct AuditedReader {
 impl AuditedReader {
     fn new(bytes: Vec<u8>, payload_start: u64) -> Self {
         Self {
+            payload_read_limit: bytes.len() as u64,
             cursor: Cursor::new(bytes),
             payload_start,
             toc_reads: Vec::new(),
@@ -330,6 +447,9 @@ impl AuditedReader {
 impl Read for AuditedReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let start = self.cursor.position();
+        if start >= self.payload_start {
+            assert!(start + buffer.len() as u64 <= self.payload_read_limit);
+        }
         let count = self.cursor.read(buffer)? as u64;
         let end = start + count;
         if start
