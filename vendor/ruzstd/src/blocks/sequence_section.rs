@@ -127,7 +127,7 @@ impl SequencesHeader {
                     });
                 }
                 self.num_sequences = u32::from(source[0]);
-                self.modes = Some(CompressionModes(source[1]));
+                self.modes = Some(parse_compression_modes(source[1])?);
                 bytes_read += 2;
             }
             128..=254 => {
@@ -146,7 +146,7 @@ impl SequencesHeader {
                             got: source.len(),
                         });
                     }
-                    self.modes = Some(CompressionModes(source[2]));
+                    self.modes = Some(parse_compression_modes(source[2])?);
                     bytes_read += 1;
                 }
             }
@@ -158,11 +158,43 @@ impl SequencesHeader {
                     });
                 }
                 self.num_sequences = u32::from(source[1]) + (u32::from(source[2]) << 8) + 0x7F00;
-                self.modes = Some(CompressionModes(source[3]));
+                self.modes = Some(parse_compression_modes(source[3])?);
                 bytes_read += 4;
             }
         }
 
         Ok(bytes_read)
+    }
+}
+
+fn parse_compression_modes(byte: u8) -> Result<CompressionModes, SequencesHeaderParseError> {
+    let reserved_bits = byte & 0x03;
+    if reserved_bits != 0 {
+        return Err(SequencesHeaderParseError::ReservedModeBits { reserved_bits });
+    }
+    Ok(CompressionModes(byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SequencesHeader, SequencesHeaderParseError};
+
+    #[test]
+    fn rejects_nonzero_reserved_sequence_mode_bits() {
+        for reserved_bits in 1..=3 {
+            let mut header = SequencesHeader::new();
+            let error = header.parse_from_header(&[1, reserved_bits]).unwrap_err();
+            assert!(matches!(
+                error,
+                SequencesHeaderParseError::ReservedModeBits { reserved_bits: bits }
+                    if bits == reserved_bits
+            ));
+        }
+    }
+
+    #[test]
+    fn accepts_zero_reserved_sequence_mode_bits() {
+        let mut header = SequencesHeader::new();
+        assert_eq!(header.parse_from_header(&[1, 0]).unwrap(), 2);
     }
 }

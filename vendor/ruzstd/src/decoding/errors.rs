@@ -400,6 +400,7 @@ impl From<DecompressBlockError> for DecodeBlockContentError {
 pub enum DecodeBufferError {
     NotEnoughBytesInDictionary { got: usize, need: usize },
     OffsetTooBig { offset: usize, buf_len: usize },
+    OffsetExceedsWindow { offset: usize, window_size: usize },
 }
 
 #[cfg(feature = "std")]
@@ -416,6 +417,12 @@ impl core::fmt::Display for DecodeBufferError {
             }
             DecodeBufferError::OffsetTooBig { offset, buf_len } => {
                 write!(f, "offset: {offset} bigger than buffer: {buf_len}",)
+            }
+            DecodeBufferError::OffsetExceedsWindow {
+                offset,
+                window_size,
+            } => {
+                write!(f, "offset: {offset} bigger than window: {window_size}",)
             }
         }
     }
@@ -883,6 +890,7 @@ impl core::fmt::Display for LiteralsSectionType {
 #[non_exhaustive]
 pub enum SequencesHeaderParseError {
     NotEnoughBytes { need_at_least: u8, got: usize },
+    ReservedModeBits { reserved_bits: u8 },
 }
 
 #[cfg(feature = "std")]
@@ -895,6 +903,12 @@ impl core::fmt::Display for SequencesHeaderParseError {
                 write!(
                     f,
                     "source must have at least {need_at_least} bytes to parse header; got {got} bytes",
+                )
+            }
+            SequencesHeaderParseError::ReservedModeBits { reserved_bits } => {
+                write!(
+                    f,
+                    "reserved sequence mode bits must be zero; got {reserved_bits}"
                 )
             }
         }

@@ -61,6 +61,7 @@ impl DecodeBuffer {
 
     pub fn extend_and_fill(&mut self, fill_with: u8, fill_length: usize) {
         self.buffer.extend_and_fill(fill_with, fill_length);
+        self.total_output_counter += fill_length as u64;
     }
 
     pub fn extend_from_reader<R: Read>(
@@ -68,7 +69,9 @@ impl DecodeBuffer {
         read: R,
         fill_length: usize,
     ) -> Result<(), crate::io::Error> {
-        self.buffer.extend_from_reader(read, fill_length)
+        self.buffer.extend_from_reader(read, fill_length)?;
+        self.total_output_counter += fill_length as u64;
+        Ok(())
     }
 
     pub fn push(&mut self, data: &[u8]) {
@@ -80,34 +83,48 @@ impl DecodeBuffer {
         if offset > self.buffer.len() {
             self.repeat_from_dict(offset, match_length)
         } else {
-            let buf_len = self.buffer.len();
-            let start_idx = buf_len - offset;
-            let end_idx = start_idx + match_length;
-
-            self.buffer.reserve(match_length);
-            if end_idx > buf_len {
-                // We need to copy in chunks.
-                self.repeat_in_chunks(offset, match_length, start_idx);
-            } else {
-                // can just copy parts of the existing buffer
-                // SAFETY: Requirements checked:
-                // 1. start_idx + match_length must be <= self.buffer.len()
-                //      We know that:
-                //      1. start_idx = self.buffer.len() - offset
-                //      2. end_idx = start_idx + match_length
-                //      3. end_idx <= self.buffer.len()
-                //      Thus follows: start_idx + match_length <= self.buffer.len()
-                //
-                // 2. explicitly reserved enough memory for the whole match_length
-                unsafe {
-                    self.buffer
-                        .extend_from_within_unchecked(start_idx, match_length)
-                };
+            if offset > self.window_size {
+                return Err(DecodeBufferError::OffsetExceedsWindow {
+                    offset,
+                    window_size: self.window_size,
+                });
             }
-
-            self.total_output_counter += match_length as u64;
-            Ok(())
+            self.repeat_from_buffer(offset, match_length)
         }
+    }
+
+    fn repeat_from_buffer(
+        &mut self,
+        offset: usize,
+        match_length: usize,
+    ) -> Result<(), DecodeBufferError> {
+        let buf_len = self.buffer.len();
+        let start_idx = buf_len - offset;
+        let end_idx = start_idx + match_length;
+
+        self.buffer.reserve(match_length);
+        if end_idx > buf_len {
+            // We need to copy in chunks.
+            self.repeat_in_chunks(offset, match_length, start_idx);
+        } else {
+            // can just copy parts of the existing buffer
+            // SAFETY: Requirements checked:
+            // 1. start_idx + match_length must be <= self.buffer.len()
+            //      We know that:
+            //      1. start_idx = self.buffer.len() - offset
+            //      2. end_idx = start_idx + match_length
+            //      3. end_idx <= self.buffer.len()
+            //      Thus follows: start_idx + match_length <= self.buffer.len()
+            //
+            // 2. explicitly reserved enough memory for the whole match_length
+            unsafe {
+                self.buffer
+                    .extend_from_within_unchecked(start_idx, match_length)
+            };
+        }
+
+        self.total_output_counter += match_length as u64;
+        Ok(())
     }
 
     fn repeat_in_chunks(&mut self, offset: usize, match_length: usize, start_idx: usize) {
@@ -162,12 +179,15 @@ impl DecodeBuffer {
                 self.buffer.extend(dict_slice);
 
                 self.total_output_counter += bytes_from_dict as u64;
-                return self.repeat(self.buffer.len(), match_length - bytes_from_dict);
+                // This continuation is still part of the dictionary-backed match;
+                // its effective distance may exceed the frame window.
+                return self.repeat_from_buffer(self.buffer.len(), match_length - bytes_from_dict);
             } else {
                 let low = self.dict_content.len() - bytes_from_dict;
                 let high = low + match_length;
                 let dict_slice = &self.dict_content[low..high];
                 self.buffer.extend(dict_slice);
+                self.total_output_counter += match_length as u64;
             }
             Ok(())
         } else {
@@ -381,6 +401,72 @@ mod tests {
         assert_eq!(short_writer.buf.len(), repeats * 50);
         decode_buf.drain_to_writer(&mut short_writer).unwrap();
         assert_eq!(short_writer.buf.len(), repeats * 50 + 100);
+    }
+
+    #[test]
+    fn rejects_repeat_offset_beyond_window_after_literals_expand_buffer() {
+        let mut decode_buf = DecodeBuffer::new(4);
+        decode_buf.push(b"abcdefgh");
+
+        let error = decode_buf.repeat(5, 1).unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::decoding::errors::DecodeBufferError::OffsetExceedsWindow {
+                offset: 5,
+                window_size: 4
+            }
+        ));
+        assert_eq!(decode_buf.len(), 8);
+    }
+
+    #[test]
+    fn accepts_dictionary_backed_offsets_larger_than_window() {
+        let mut decode_buf = DecodeBuffer::new(4);
+        decode_buf.dict_content = b"abcdefgh".to_vec();
+
+        decode_buf.repeat(5, 2).unwrap();
+
+        assert_eq!(decode_buf.drain(), b"de");
+    }
+
+    #[test]
+    fn completes_dictionary_backed_match_after_dictionary_bytes() {
+        let mut decode_buf = DecodeBuffer::new(4);
+        decode_buf.dict_content = b"abcdefgh".to_vec();
+        decode_buf.push(b"xy");
+
+        decode_buf.repeat(5, 5).unwrap();
+
+        assert_eq!(decode_buf.drain(), b"xyfghxy");
+    }
+
+    #[test]
+    fn raw_output_expires_dictionary_history_after_window() {
+        let mut decode_buf = DecodeBuffer::new(4);
+        decode_buf.dict_content = b"abcdefgh".to_vec();
+        decode_buf.extend_from_reader(&b"12345"[..], 5).unwrap();
+
+        let error = decode_buf.repeat(6, 1).unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::decoding::errors::DecodeBufferError::OffsetTooBig { .. }
+        ));
+    }
+
+    #[test]
+    fn rle_output_expires_dictionary_history_after_window() {
+        let mut decode_buf = DecodeBuffer::new(4);
+        decode_buf.dict_content = b"abcdefgh".to_vec();
+        decode_buf.extend_and_fill(b'x', 5);
+
+        let error = decode_buf.repeat(6, 1).unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::decoding::errors::DecodeBufferError::OffsetTooBig { .. }
+        ));
     }
 
     #[test]
