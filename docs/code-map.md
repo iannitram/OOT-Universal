@@ -4,6 +4,10 @@
 
 This inventory describes `main` at [`3d3120d9`](https://github.com/iannitram/OOT-Universal/commit/3d3120d9d9de599f4585dc603c964c0deca76482), before this documentation refresh. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
 
+## SteamOS phase evidence — 2026-12-02
+
+The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
+
 ## Workspace inventory
 
 | Location | Entry points | Behavior on the baseline |

@@ -16,6 +16,10 @@ The playable path still needs owner-copy acceptance, production integration of t
 
 **Partial** means a named subset exists. **Planned** means the package has no implementation of its own. **Blocked** means an identified prerequisite prevents delivery. A requirement is complete when its acceptance checks pass. An SDK link, simulator launch and owner-device session are different checks.
 
+## SteamOS phase verification — 2026-12-02
+
+The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) records local locked workspace build/tests, formatting, strict all-features Clippy, nine compiler-dependent native checks and the standalone ABI/shared-library probes. These synthetic checks passed on SteamOS 3.9.5. SteamOS game benchmarking (#109), Android device execution (#115 and #72), signing, owner-copy acceptance and production first boot remain separate open gates.
+
 ## Progress through December 2, 2026
 
 ### Merged on main
