@@ -1,9 +1,8 @@
-//! Pure identity validation for OOT Universal.
+//! Local copy checks for OOT Universal.
 //!
-//! This crate validates the supported program, update version, and build.
-//! [`synthetic`] adds a bounded validator for an authored two-asset fixture;
-//! it is not game metadata inspection, filesystem extraction, or real install
-//! acceptance.
+//! [`validate_identity`] checks a supplied program, update and build ID.
+//! [`nup`] reads title metadata, and [`synthetic`] validates authored assets.
+//! Full copy and installation acceptance require separate build ID and asset checks.
 
 use std::fmt;
 
@@ -155,5 +154,6 @@ mod tests {
     }
 }
 
+pub mod nup;
 pub mod synthetic;
 pub mod zstd_decode;
