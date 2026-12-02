@@ -62,6 +62,7 @@ def main():
     parser.add_argument("--clangxx", default="clang++")
     parser.add_argument("--candidate", choices=REVISIONS, help="exercise only the named pinned import")
     parser.add_argument("--emit-dir", type=Path, help="export generated includes to an existing empty directory")
+    parser.add_argument("--temp-root", type=Path, help="place temporary source and build files under this directory")
     parser.add_argument("--child", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
@@ -71,7 +72,7 @@ def main():
         if not args.emit_dir.is_dir() or any(args.emit_dir.iterdir()):
             parser.error("--emit-dir must be an existing empty directory")
     exports = {}
-    with tempfile.TemporaryDirectory(prefix="oot-g2-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="oot-g2-", dir=args.temp_root) as tmp:
         root = Path(tmp)
         for name, revision in REVISIONS.items():
             if args.candidate is not None and name != args.candidate:
