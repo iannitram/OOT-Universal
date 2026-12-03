@@ -61,7 +61,7 @@ system's DejaVu Sans regular and bold fonts at
 fixture setup failure, not a silent pass.
 
 The fixture also compile-time checks the Win32 values of `FW_HEAVY` and
-`VK_SCROLL`, documented by Microsoft's [font-weight](https://learn.microsoft.com/en-us/windows/win32/api/tom/nf-tom-itextfont-getweight)
+`VK_SCROLL`, documented by Microsoft's [font-weight](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createfonta)
 and [virtual-key code](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
 references. This does not add a Linux Scroll Lock input mapping; physical Scroll Lock input
 acceptance remains unverified.
