@@ -96,6 +96,29 @@ pub(super) fn verify_main<R: Read>(
     stored_size: u64,
     logical_size: u64,
 ) -> Result<StreamedMain, NupMetadataError> {
+    verify_main_with_block_limit(
+        reader,
+        stored_size,
+        logical_size,
+        MAIN_VERIFY_MAX_BLOCKS,
+        "65,536 Zstandard blocks",
+    )
+}
+
+/// Verifies one complete frame with a caller-supplied maximum block count.
+/// Existing main and resource-table callers keep their established limit.
+pub(super) fn verify_main_with_block_limit<R: Read>(
+    reader: &mut R,
+    stored_size: u64,
+    logical_size: u64,
+    block_limit: usize,
+    block_limit_description: &'static str,
+) -> Result<StreamedMain, NupMetadataError> {
+    if block_limit == 0 {
+        return Err(NupMetadataError::MainVerificationLimit(
+            "aggregate Zstandard block budget",
+        ));
+    }
     let mut source = reader.take(stored_size);
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAIN_VERIFY_MAX_WINDOW_BYTES);
@@ -114,8 +137,15 @@ pub(super) fn verify_main<R: Read>(
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
             .min(buffer.len());
-        let count = read_frame_chunk(&mut decoder, &mut source, &mut buffer[..request], None)
-            .map_err(FrameReadError::for_main)?;
+        let count = read_frame_chunk(
+            &mut decoder,
+            &mut source,
+            &mut buffer[..request],
+            None,
+            block_limit.min(MAIN_VERIFY_MAX_BLOCKS),
+            block_limit_description,
+        )
+        .map_err(FrameReadError::for_main)?;
         if count == 0 {
             break;
         }
@@ -139,13 +169,14 @@ pub(super) fn verify_main<R: Read>(
         header,
         logical_size: decoded_size,
         sha256: hasher.finalize().into(),
+        blocks: decoder.blocks_decoded(),
     })
 }
 
 enum FrameReadError {
     Decoder(FrameDecoderError),
     Io(io::Error),
-    BlockLimit,
+    BlockLimit(&'static str),
     BlockSizeLimit,
     ChecksumUnavailable,
     ChecksumMismatch,
@@ -155,7 +186,7 @@ impl FrameReadError {
     fn for_main(self) -> NupMetadataError {
         match self {
             Self::Decoder(error) => decoder_error(error),
-            Self::BlockLimit => NupMetadataError::MainVerificationLimit("65,536 Zstandard blocks"),
+            Self::BlockLimit(description) => NupMetadataError::MainVerificationLimit(description),
             Self::ChecksumMismatch => NupMetadataError::ZstdChecksumMismatch,
             other => NupMetadataError::CompressedMain(other.into_io()),
         }
@@ -165,8 +196,8 @@ impl FrameReadError {
         match self {
             Self::Decoder(error) => io::Error::new(io::ErrorKind::InvalidData, error),
             Self::Io(error) => error,
-            Self::BlockLimit => {
-                io::Error::new(io::ErrorKind::InvalidData, "65,536 Zstandard block limit")
+            Self::BlockLimit(description) => {
+                io::Error::new(io::ErrorKind::InvalidData, description)
             }
             Self::BlockSizeLimit => io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -188,6 +219,8 @@ fn read_frame_chunk(
     source: &mut impl Read,
     output: &mut [u8],
     block_size_limit: Option<u64>,
+    block_limit: usize,
+    block_limit_description: &'static str,
 ) -> Result<usize, FrameReadError> {
     if output.is_empty() {
         return Ok(0);
@@ -197,8 +230,8 @@ fn read_frame_chunk(
         if count != 0 || decoder.is_finished() {
             return Ok(count);
         }
-        if decoder.blocks_decoded() >= MAIN_VERIFY_MAX_BLOCKS {
-            return Err(FrameReadError::BlockLimit);
+        if decoder.blocks_decoded() >= block_limit {
+            return Err(FrameReadError::BlockLimit(block_limit_description));
         }
         if let Some(limit) = block_size_limit {
             // The decoder bounds decoded blocks. Check the declared stored
@@ -319,6 +352,8 @@ impl<R: Read> Read for TableFrame<R> {
             &mut self.source,
             &mut output[..request],
             Some(self.block_size_limit),
+            MAIN_VERIFY_MAX_BLOCKS,
+            "65,536 Zstandard block limit",
         )
         .map_err(|error| table_error(self.layer, error.into_io()))?;
         if self.decoded + count as u64 > limit {
