@@ -10,7 +10,8 @@ from tools.probes.android import run_android_storage as harness
 
 class FakeDevice:
     def __init__(self, *, installed=False, package=harness.PACKAGE, result="PASS", bad_cleanup=False,
-                 stale_process=False, ambiguous_install=False, fail_install=False):
+                 stale_process=False, ambiguous_install=False, fail_install=False,
+                 install_output="Performing Streamed Install\nSuccess\n"):
         self.installed = installed
         self.package = package
         self.result = result
@@ -18,6 +19,7 @@ class FakeDevice:
         self.stale_process = stale_process
         self.ambiguous_install = ambiguous_install
         self.fail_install = fail_install
+        self.install_output = install_output
         self.commands = []
         self.nonce = None
         self.launched = False
@@ -43,7 +45,7 @@ class FakeDevice:
                 elif self.ambiguous_install:
                     out = "Success\nextra output\n"
                 else:
-                    out = "Success\n"
+                    out = self.install_output
             elif args[:6] == ["shell", "am", "start", "--user", "10", "-W"]:
                 self.launched = True; self.nonce = args[args.index("--es") + 2]; out = "Status: ok\n"
             elif args == ["shell", "pidof", harness.PACKAGE]:
@@ -111,6 +113,11 @@ class RunAndroidStorageTests(unittest.TestCase):
         self.assertEqual(launch[launch.index("-n") + 1], harness.COMPONENT)
         self.assertRegex(device.nonce, r"^[0-9a-f]{32}$")
         self.assertTrue(any("uninstall" in command for command in device.commands))
+
+    def test_nonstreamed_success_also_cleans_owned_fixture(self):
+        device = FakeDevice(install_output="Success\n")
+        self.run_with(device)
+        self.assertFalse(device.installed)
 
     def test_refused_or_ambiguous_install_is_never_uninstalled(self):
         for device, message in ((FakeDevice(ambiguous_install=True), "install result was ambiguous"),

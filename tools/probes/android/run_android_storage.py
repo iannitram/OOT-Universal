@@ -93,7 +93,7 @@ def run_probe(
     primary_error: ProbeError | None = None
     try:
         installed = call("install", "-R", "--user", user, str(apk), timeout=45)
-        if installed.splitlines() != ["Success"]:
+        if installed.splitlines() not in (["Success"], ["Performing Streamed Install", "Success"]):
             raise ProbeError("install result was ambiguous; fixture ownership was not assumed")
         owned = True
         nonce = secrets.token_hex(16)
