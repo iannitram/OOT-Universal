@@ -139,6 +139,7 @@ pub(super) fn verify_main<R: Read>(
         header,
         logical_size: decoded_size,
         sha256: hasher.finalize().into(),
+        blocks: decoder.blocks_decoded(),
     })
 }
 
