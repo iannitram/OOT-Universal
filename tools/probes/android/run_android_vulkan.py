@@ -52,8 +52,13 @@ def _validate_hardware_device(output: str, probe: str) -> None:
     device_lines = [line for line in output.splitlines() if line.startswith("Vulkan device: ")]
     if len(device_lines) != 1:
         raise ProbeError(f"{probe} probe did not report exactly one selected Vulkan device")
-    fields = device_lines[0].split()
-    if not any(field in {"type=integrated", "type=discrete"} for field in fields):
+    # The device name is free text; only the final reported type/API suffix
+    # is authoritative, even if the name itself contains "type=" tokens.
+    _, separator, suffix = device_lines[0].rpartition(" type=")
+    fields = suffix.split()
+    if (not separator or len(fields) < 2
+            or fields[0] not in {"integrated", "discrete"}
+            or not fields[1].startswith("API=")):
         raise ProbeError(f"{probe} probe did not select a physical integrated or discrete GPU")
 
 

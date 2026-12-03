@@ -97,6 +97,8 @@ class AndroidVulkanRunnerTests(unittest.TestCase):
     def test_rejects_nonphysical_or_unreported_vulkan_device(self):
         for line in (
             "Vulkan device: CPU implementation type=cpu API=1.1.0",
+            "Vulkan device: Mock type=integrated type=cpu API=1.1.0",
+            "Vulkan device: Mock type=discrete type=virtual API=1.1.0",
             "Vulkan device: Remote implementation type=virtual API=1.1.0",
             "",
         ):
