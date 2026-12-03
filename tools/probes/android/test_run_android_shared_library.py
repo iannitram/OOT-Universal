@@ -52,6 +52,8 @@ class FakeAdb:
                 stdout = self.missing_stdout
                 if self.missing_diagnostic == "expected":
                     stderr = f'dlopen failed: library "{args[2]}" not found\n'
+                elif self.missing_diagnostic == "repeated-prefix":
+                    stderr = f'dlopen failed: dlopen failed: library "{args[2]}" not found\n'
                 elif self.missing_diagnostic == "unrelated-dependency":
                     stderr = (
                         'dlopen failed: library "libother.so" not found: '
@@ -143,6 +145,20 @@ class AndroidSharedLibraryRunnerTests(unittest.TestCase):
                     self.run_with(device)
                 self.assertTrue(any(entry[0][3:6] == ["shell", "rm", "-rf"]
                                     for entry in device.commands))
+
+    def test_accepts_repeated_dlopen_prefix_for_exact_requested_operand(self):
+        device = FakeAdb(missing_diagnostic="repeated-prefix")
+        self.run_with(device)
+        loader_runs = [entry[0][3:] for entry in device.commands
+                       if len(entry[0][3:]) == 3 and entry[0][3] == "shell"
+                       and entry[0][4].endswith("oot-shared-loader")]
+        self.assertEqual(len(loader_runs), 2)
+        self.assertEqual(
+            loader_runs[1][2],
+            "/data/local/tmp/oot-shared-library-testtoken/liboot_probe_missing.so",
+        )
+        self.assertTrue(any(entry[0][3:6] == ["shell", "rm", "-rf"]
+                            for entry in device.commands))
 
     def test_rejects_unsafe_staging_token_before_mutation(self):
         device = FakeAdb()

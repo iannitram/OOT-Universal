@@ -66,11 +66,16 @@ def _validate_success(output: str) -> None:
 def _validate_missing_library(output: str, missing_path: str) -> None:
     lines = output.splitlines()
     expected_prefix = f'dlopen failed: library "{missing_path}" '
-    rejected = any(
-        line.startswith(expected_prefix)
-        and line[len(expected_prefix):].lower().startswith("not found")
-        for line in lines
-    )
+    rejected = False
+    for line in lines:
+        # Android may wrap the linker diagnostic in another "dlopen failed:"
+        # prefix. Remove only repeated wrappers before checking the exact path.
+        while line.startswith("dlopen failed: dlopen failed:"):
+            line = line[len("dlopen failed: "):]
+        if (line.startswith(expected_prefix)
+                and line[len(expected_prefix):].lower().startswith("not found")):
+            rejected = True
+            break
     if not rejected:
         raise ProbeError("loader did not reject the missing library through dlopen")
 
