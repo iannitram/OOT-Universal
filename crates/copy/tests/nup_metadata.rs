@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 const PROGRAM: u64 = 0x0400_4860_24de_c000;
+const PATCH_PROGRAM: u64 = PROGRAM + 0x800;
 const UPDATE: u32 = 131_072;
 const HEADER: usize = 0x80;
 const TOC_HEADER: usize = 0x30;
@@ -110,20 +111,55 @@ fn selects_exact_update_and_never_reads_past_toc() {
 }
 
 #[test]
+fn selects_exact_patch_title_and_returns_canonical_application_id() {
+    let bytes = fixture(&[(PROGRAM, 0), (PATCH_PROGRAM, UPDATE)]);
+    let toc_size = u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap());
+    let mut reader = MetadataOnly {
+        file_len: bytes.len() as u64,
+        cursor: Cursor::new(bytes),
+        last_readable: HEADER as u64 + toc_size,
+    };
+    assert_eq!(
+        inspect_nup_update(&mut reader).unwrap(),
+        NupUpdate {
+            program_id: PROGRAM,
+            version: UPDATE,
+            title_index: 1,
+            root_directory: 0,
+            exefs_directory: 1,
+            romfs_directory: 2,
+        }
+    );
+    assert_eq!(reader.cursor.position(), reader.last_readable);
+}
+
+#[test]
 fn rejects_missing_and_ambiguous_identity() {
-    for titles in [[(PROGRAM, UPDATE - 1)], [(PROGRAM + 1, UPDATE)]] {
+    for titles in [
+        [(PROGRAM, UPDATE - 1)],
+        [(PROGRAM + 1, UPDATE)],
+        [(PATCH_PROGRAM - 1, UPDATE)],
+        [(PATCH_PROGRAM + 1, UPDATE)],
+        [(PROGRAM + 0x1000, UPDATE)],
+        [(PROGRAM + 0x1800, UPDATE)],
+        [(PATCH_PROGRAM, UPDATE - 1)],
+    ] {
         assert!(matches!(
             inspect_nup_update(&mut Cursor::new(fixture(&titles))),
             Err(NupMetadataError::MissingUpdate)
         ));
     }
-    assert!(matches!(
-        inspect_nup_update(&mut Cursor::new(fixture(&[
-            (PROGRAM, UPDATE),
-            (PROGRAM, UPDATE)
-        ]))),
-        Err(NupMetadataError::DuplicateUpdate)
-    ));
+    for titles in [
+        [(PROGRAM, UPDATE), (PROGRAM, UPDATE)],
+        [(PATCH_PROGRAM, UPDATE), (PATCH_PROGRAM, UPDATE)],
+        [(PROGRAM, UPDATE), (PATCH_PROGRAM, UPDATE)],
+        [(PATCH_PROGRAM, UPDATE), (PROGRAM, UPDATE)],
+    ] {
+        assert!(matches!(
+            inspect_nup_update(&mut Cursor::new(fixture(&titles))),
+            Err(NupMetadataError::DuplicateUpdate)
+        ));
+    }
 }
 
 #[test]

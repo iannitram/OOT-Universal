@@ -38,6 +38,10 @@ The playable path still needs owner-copy acceptance, production integration of t
 
 Automatically triggered PR checks, including successful or canceled non-Windows checks, are recorded as out of scope for this Windows phase and are not used as Windows acceptance evidence.
 
+## NUP title identity correction
+
+[#148](https://github.com/iannitram/OOT-Universal/issues/148) distinguishes the supported application from its exact patch title ID using [pinned public source evidence](docs/validation/nup-patch-title.md). The canonical program, exact update and NSO build gate remain enforced. Metadata selection does not establish owner-copy acceptance or a runnable SteamOS build.
+
 ## Decisions and feasibility gates
 
 | Gate | Verified to date | Exit evidence still needed |
