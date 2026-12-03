@@ -58,7 +58,7 @@ The frame walker and selected platform helpers adapt peer code. The [import ledg
 
 ## Native SteamOS portability probe
 
-The [scoped public-source patch and authored GDI fixture](../tools/probes/steamos/README.md) for [#150](https://github.com/iannitram/OOT-Universal/issues/150) add explicit math includes and POSIX rectangular region clipping for the selected source pin. The helper verifies four donor hashes and staged patch results before mutation. The fixture checks fill/text pixel clipping, copied region ownership, reset, invalid tagged handles and bounds. It is validation tooling; production runtime integration and game/device acceptance remain open.
+The [scoped public-source patch and authored GDI fixture](../tools/probes/steamos/README.md) for [#150](https://github.com/iannitram/OOT-Universal/issues/150) add explicit math includes and POSIX rectangular region clipping for the selected source pin. The helper verifies four donor hashes and staged patch results before mutation. The fixture checks fill/text pixel clipping, copied region ownership, reset, invalid tagged handles and bounds. The [native build record](validation/steamos-native-build.md) separately records the successful patched compilation, ELF/linkage verification and cleanup. It is validation tooling; production runtime integration and game/device acceptance remain open.
 
 ## Hosted verification
 

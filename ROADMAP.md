@@ -40,7 +40,7 @@ Automatically triggered PR checks, including successful or canceled non-Windows 
 
 ## Native SteamOS portability increment
 
-[#150](https://github.com/iannitram/OOT-Universal/issues/150) addresses the selected public source's native renderer compile failures with a [four-file patch and authored GDI probe](tools/probes/steamos/README.md). The unmodified pinned build failed after 2294.2 seconds. The patch preserves actual rectangle clipping and records affected-file provenance; its native validation and full build results are recorded in the associated PR. A patched build is separate evidence from an unmodified-pin build and does not establish gameplay, performance, full owner-copy acceptance or production first boot.
+[#150](https://github.com/iannitram/OOT-Universal/issues/150) addresses the selected public source's native renderer compile failures with a [four-file patch and authored GDI probe](tools/probes/steamos/README.md). The unmodified pinned build failed after 2294.2 seconds. The patch preserves actual rectangle clipping and records affected-file provenance; its [native validation and full build record](docs/validation/steamos-native-build.md) reports a successful 2886.5-second patched build, verified native ELF/linkage and completed safe temporary-space cleanup. A patched build is separate evidence from an unmodified-pin build and does not establish gameplay, performance, full owner-copy acceptance or production first boot.
 
 ## Decisions and feasibility gates
 
