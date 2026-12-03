@@ -1,7 +1,10 @@
 //! Runnable synthetic setup flow joining authored copy acceptance, build, and
 //! the toolkit-independent setup progress contract.
 
-use crate::{build_synthetic_snapshot, BuildConfig, BuildError};
+use crate::{
+    build_synthetic_snapshot, build_synthetic_snapshot_keyed, BuildConfig, BuildError,
+    CompilerIdentity, TargetTriple,
+};
 use oot_contracts::{
     setup_progress::{RetryError, SetupEvent, SetupFailure, SetupProgress, SetupStage, SetupState},
     CopyIdentity,
@@ -73,12 +76,74 @@ impl SetupRunner {
         identity: &CopyIdentity,
         fixture_root: &Path,
         build: &BuildConfig,
-        mut cancelled: F,
-        mut observe: O,
+        cancelled: F,
+        observe: O,
     ) -> Result<SetupResult, SetupError>
     where
         F: FnMut() -> bool,
         O: FnMut(SetupState),
+    {
+        self.run_with(
+            identity,
+            fixture_root,
+            cancelled,
+            observe,
+            |accepted, cancelled| build_synthetic_snapshot(build, accepted, cancelled),
+        )
+    }
+
+    /// Validates the authored fixture directory before any build output is
+    /// created, then reuses a verified keyed generation or builds and verifies
+    /// a new one while reporting each state change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_keyed<F, O>(
+        &mut self,
+        identity: &CopyIdentity,
+        fixture_root: &Path,
+        build: &BuildConfig,
+        target: &TargetTriple,
+        compiler: &CompilerIdentity,
+        abi_version: u32,
+        cancelled: F,
+        observe: O,
+    ) -> Result<SetupResult, SetupError>
+    where
+        F: FnMut() -> bool,
+        O: FnMut(SetupState),
+    {
+        self.run_with(
+            identity,
+            fixture_root,
+            cancelled,
+            observe,
+            |accepted, cancelled| {
+                build_synthetic_snapshot_keyed(
+                    build,
+                    accepted,
+                    target,
+                    compiler,
+                    abi_version,
+                    cancelled,
+                )
+            },
+        )
+    }
+
+    fn run_with<F, O, B>(
+        &mut self,
+        identity: &CopyIdentity,
+        fixture_root: &Path,
+        mut cancelled: F,
+        mut observe: O,
+        build_step: B,
+    ) -> Result<SetupResult, SetupError>
+    where
+        F: FnMut() -> bool,
+        O: FnMut(SetupState),
+        B: FnOnce(
+            &oot_copy::synthetic::OwnedSyntheticAcceptance,
+            &mut F,
+        ) -> Result<PathBuf, BuildError>,
     {
         let (attempt, stage) = match self.progress.state() {
             SetupState::InProgress { attempt, stage } => (attempt, stage),
@@ -116,7 +181,7 @@ impl SetupRunner {
             return Err(SetupError::Build(BuildError::Cancelled));
         }
 
-        let generation = match build_synthetic_snapshot(build, &accepted, &mut cancelled) {
+        let generation = match build_step(&accepted, &mut cancelled) {
             Ok(generation) => generation,
             Err(BuildError::Cancelled) => {
                 self.progress.apply(SetupEvent::Cancelled {

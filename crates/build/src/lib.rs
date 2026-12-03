@@ -225,6 +225,7 @@ pub enum BuildError {
     DllVerification(VerifyError),
     UnexpectedOutput(String),
     Publication(io::Error),
+    CacheLookup(CacheLookupError),
 }
 
 impl std::fmt::Display for BuildError {
@@ -259,6 +260,7 @@ impl std::fmt::Display for BuildError {
             Self::DllVerification(error) => write!(f, "ReLink DLL verification failed: {error}"),
             Self::UnexpectedOutput(output) => write!(f, "unexpected probe output: {output:?}"),
             Self::Publication(error) => write!(f, "could not publish build generation: {error}"),
+            Self::CacheLookup(error) => write!(f, "cache lookup failed: {error}"),
         }
     }
 }
@@ -273,6 +275,7 @@ impl std::error::Error for BuildError {
             | Self::ProbeLaunch(error)
             | Self::DllWorkerLaunch(error)
             | Self::Publication(error) => Some(error),
+            Self::CacheLookup(error) => Some(error),
             _ => None,
         }
     }
@@ -636,18 +639,19 @@ where
     }
     fs::create_dir_all(&config.output_root)?;
     let root = config.output_root.canonicalize()?;
+    cleanup_stale_staging_dirs(&root)?;
     let repository = repository.canonicalize()?;
     let worker = repository.join("tools/probes/shared-library/run-windows.ps1");
     let (staging, generation) = create_staging_dir(&root)?;
     let outcome = (|| {
-        let stdout_path = staging.join("dll-worker-stdout");
-        let stderr_path = staging.join("dll-worker-stderr");
+        let stdout_path = staging.path().join("dll-worker-stdout");
+        let stderr_path = staging.path().join("dll-worker-stderr");
         let stdout = fs::File::create(&stdout_path)?;
         let stderr = fs::File::create(&stderr_path)?;
         let powershell =
             std::env::var_os("OOT_BUILD_POWERSHELL").unwrap_or_else(|| "pwsh.exe".into());
         let worker_path = powershell_compatible_path(&worker)?;
-        let staging_path = powershell_compatible_path(&staging)?;
+        let staging_path = powershell_compatible_path(staging.path())?;
         let compiler_path = powershell_compatible_path(&config.compiler)?;
         let mut command = Command::new(powershell);
         command
@@ -675,13 +679,13 @@ where
                 stderr: format!("{worker_out}{worker_err}"),
             });
         }
-        verify_relink_dll_generation(&staging).map_err(BuildError::DllVerification)?;
+        verify_relink_dll_generation(staging.path()).map_err(BuildError::DllVerification)?;
         check_cancelled(&mut cancelled)?;
-        fs::rename(&staging, &generation).map_err(BuildError::Publication)?;
+        fs::rename(staging.path(), &generation).map_err(BuildError::Publication)?;
         Ok(())
     })();
     if outcome.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(staging.path());
     }
     outcome.map(|()| generation)
 }
@@ -834,9 +838,14 @@ pub fn verify_relink_dll_generation(generation: &Path) -> Result<DllArtifactReco
     })
 }
 
-/// Build and publish a keyed plain synthetic generation. `compiler` and
-/// `target` are caller assertions about the trusted compiler/configuration;
-/// this function neither attests them nor constrains inherited environment.
+/// Reuse an existing verified keyed generation if present, or build and publish
+/// a new keyed plain synthetic generation. `compiler` and `target` are caller
+/// assertions about the trusted compiler/configuration; this function neither
+/// attests them nor constrains inherited environment.
+///
+/// Stale `staging-*` directories in `output_root` are cleaned before lookup,
+/// corrupt or nonmatching generations are skipped so a fresh build recovers
+/// cleanly, and build failures or cancellations preserve existing generations.
 pub fn build_synthetic_keyed<F>(
     config: &BuildConfig,
     target: &TargetTriple,
@@ -868,7 +877,9 @@ where
     build(config, Some(snapshot), None, &mut cancelled)
 }
 
-/// Snapshot counterpart to `build_synthetic_keyed`; caller-supplied compiler
+/// Snapshot counterpart to `build_synthetic_keyed`: reuses an existing verified
+/// keyed generation or builds and publishes a new one, cleaning stale staging
+/// directories and recovering from corrupt candidates. Caller-supplied compiler
 /// facts remain assertions and are not programmatically attested.
 pub fn build_synthetic_snapshot_keyed<F>(
     config: &BuildConfig,
@@ -922,12 +933,22 @@ where
     }
     fs::create_dir_all(&config.output_root)?;
     let root = config.output_root.canonicalize()?;
+    cleanup_stale_staging_dirs(&root)?;
+    if let Some(key) = key {
+        if let Some(existing) =
+            lookup_verified_generation(&root, key).map_err(BuildError::CacheLookup)?
+        {
+            check_cancelled(cancelled)?;
+            return Ok(existing);
+        }
+    }
+    check_cancelled(cancelled)?;
     let (staging, generation) = create_staging_dir(&root)?;
-    let outcome = build_in_staging(config, &staging, snapshot, key, cancelled)
+    let outcome = build_in_staging(config, staging.path(), snapshot, key, cancelled)
         .and_then(|()| check_cancelled(cancelled))
-        .and_then(|()| fs::rename(&staging, &generation).map_err(BuildError::Publication));
+        .and_then(|()| fs::rename(staging.path(), &generation).map_err(BuildError::Publication));
     if outcome.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(staging.path());
     }
     outcome.map(|()| generation)
 }
@@ -1299,12 +1320,75 @@ fn check_cancelled<F: FnMut() -> bool>(cancelled: &mut F) -> Result<(), BuildErr
     }
 }
 
-fn create_staging_dir(root: &Path) -> Result<(PathBuf, PathBuf), BuildError> {
+static ACTIVE_STAGING: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+struct StagingGuard {
+    path: PathBuf,
+}
+
+impl StagingGuard {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let mut active = ACTIVE_STAGING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        active.remove(&self.path);
+    }
+}
+
+fn cleanup_stale_staging_dirs(root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"staging-")
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+        }
+        let path = entry.path();
+        let is_active = ACTIVE_STAGING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&path);
+        if !is_active {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    Ok(())
+}
+
+fn create_staging_dir(root: &Path) -> Result<(StagingGuard, PathBuf), BuildError> {
     for _ in 0..100 {
         let id = next_id();
         let staging = root.join(format!("staging-{id}"));
         let generation = root.join(format!("generation-{id}"));
-        match create_private_dir(&staging) {
+        {
+            let mut active = ACTIVE_STAGING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !active.insert(staging.clone()) {
+                continue;
+            }
+        }
+        let guard = StagingGuard { path: staging };
+        match create_private_dir(guard.path()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
@@ -1314,11 +1398,11 @@ fn create_staging_dir(root: &Path) -> Result<(PathBuf, PathBuf), BuildError> {
         // A previous process may already have promoted the same ID.
         match fs::symlink_metadata(&generation) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((staging, generation));
+                return Ok((guard, generation));
             }
-            Ok(_) => fs::remove_dir(&staging)?,
+            Ok(_) => fs::remove_dir(guard.path())?,
             Err(error) => {
-                let _ = fs::remove_dir(&staging);
+                let _ = fs::remove_dir(guard.path());
                 return Err(BuildError::Publication(error));
             }
         }
@@ -1661,5 +1745,182 @@ mod tests {
         );
         assert_eq!(generation_count(&temp.0), 1);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    fn test_target_and_compiler() -> (TargetTriple, CompilerIdentity) {
+        (
+            TargetTriple::new("x86_64-unknown-linux-gnu").unwrap(),
+            CompilerIdentity::new("test-cc 1.0.0").unwrap(),
+        )
+    }
+
+    #[test]
+    fn keyed_build_reuses_verified_generation_without_invoking_compiler() {
+        let temp = TempDir::new();
+        let (target, compiler) = test_target_and_compiler();
+        let key = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let existing = keyed_fixture(&temp.0, "generation-existing", key, b"cached-probe");
+        let config = BuildConfig {
+            compiler: temp.0.join("must-not-invoke-compiler"),
+            output_root: temp.0.clone(),
+        };
+        let reused = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(reused, existing.canonicalize().unwrap());
+        assert_eq!(generation_count(&temp.0), 1);
+    }
+
+    #[test]
+    fn keyed_build_skips_corrupt_candidate_and_reuses_valid_one() {
+        let temp = TempDir::new();
+        let (target, compiler) = test_target_and_compiler();
+        let key = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let corrupt = keyed_fixture(&temp.0, "generation-a-corrupt", key, b"good");
+        fs::write(corrupt.join(binary_name()), b"tampered").unwrap();
+        let valid = keyed_fixture(&temp.0, "generation-b-valid", key, b"valid-probe");
+        let config = BuildConfig {
+            compiler: temp.0.join("must-not-invoke-compiler"),
+            output_root: temp.0.clone(),
+        };
+        let reused = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(reused, valid.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn keyed_build_cleans_stale_staging_dirs_and_preserves_generations() {
+        let temp = TempDir::new();
+        let (target, compiler) = test_target_and_compiler();
+        let key = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let valid = keyed_fixture(&temp.0, "generation-valid", key, b"valid-probe");
+        let other_key = key_for_fixture(None, &target, &compiler, 2).unwrap();
+        let other = keyed_fixture(&temp.0, "generation-other", other_key, b"other-probe");
+        let stale = temp.0.join("staging-stale-crash");
+        fs::create_dir(&stale).unwrap();
+        fs::write(stale.join("leftover.txt"), b"partial").unwrap();
+
+        let config = BuildConfig {
+            compiler: temp.0.join("must-not-invoke-compiler"),
+            output_root: temp.0.clone(),
+        };
+        let reused = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(reused, valid.canonicalize().unwrap());
+        assert!(!stale.exists(), "stale staging directory should be removed");
+        assert!(valid.is_dir());
+        assert!(other.is_dir());
+        assert_eq!(generation_count(&temp.0), 2);
+    }
+
+    #[test]
+    fn keyed_build_cancellation_preserves_last_good_generation() {
+        let temp = TempDir::new();
+        let (target, compiler) = test_target_and_compiler();
+        let key1 = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let valid = keyed_fixture(&temp.0, "generation-valid", key1, b"valid-probe");
+        let config = BuildConfig {
+            compiler: temp.0.join("unused-compiler"),
+            output_root: temp.0.clone(),
+        };
+        // Cancel on cache miss (abi_version 2) during staging.
+        let mut checks = 0;
+        let result = build_synthetic_keyed(&config, &target, &compiler, 2, || {
+            checks += 1;
+            checks == 2
+        });
+        assert!(matches!(result, Err(BuildError::Cancelled)));
+        assert!(verify_keyed_generation(&valid, key1).is_ok());
+        assert_eq!(generation_count(&temp.0), 1);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    fn write_mock_compiler(dir: &Path, count_file: &Path, succeed: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join("mock-cc.sh");
+        let body = if succeed {
+            format!(
+                "#!/bin/sh\nset -eu\nprintf x >> '{}'\ncat > probe <<'EOF'\n#!/bin/sh\nprintf 'synthetic-build-ok\\n'\nEOF\nchmod 0755 probe\n",
+                count_file.display()
+            )
+        } else {
+            format!(
+                "#!/bin/sh\nprintf x >> '{}'\necho 'mock compiler error' >&2\nexit 1\n",
+                count_file.display()
+            )
+        };
+        fs::write(&script_path, body).unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        script_path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keyed_build_recovers_from_corrupt_cache_by_rebuilding() {
+        let temp = TempDir::new();
+        let out_root = temp.0.join("out");
+        let count_file = temp.0.join("invocations");
+        let compiler_path = write_mock_compiler(&temp.0, &count_file, true);
+        let (target, compiler) = test_target_and_compiler();
+        let key = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let config = BuildConfig {
+            compiler: compiler_path,
+            output_root: out_root.clone(),
+        };
+
+        let gen1 = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(fs::read(&count_file).unwrap().len(), 1);
+        assert!(verify_keyed_generation(&gen1, key).is_ok());
+
+        // Cache hit does not invoke the compiler.
+        let hit1 = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(hit1, gen1);
+        assert_eq!(fs::read(&count_file).unwrap().len(), 1);
+
+        // Tamper with the cached executable and leave a stale staging directory.
+        fs::write(gen1.join(binary_name()), b"corrupted").unwrap();
+        assert!(verify_keyed_generation(&gen1, key).is_err());
+        let stale = out_root.join("staging-leftover");
+        fs::create_dir(&stale).unwrap();
+
+        // Corrupt candidate is skipped, stale staging is cleaned, and build recovers cleanly.
+        let gen2 = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_ne!(gen2, gen1);
+        assert_eq!(fs::read(&count_file).unwrap().len(), 2);
+        assert!(verify_keyed_generation(&gen2, key).is_ok());
+        assert!(!stale.exists());
+
+        // Subsequent build reuses the recovered generation without invoking the compiler.
+        let hit2 = build_synthetic_keyed(&config, &target, &compiler, 1, || false).unwrap();
+        assert_eq!(hit2, gen2);
+        assert_eq!(fs::read(&count_file).unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keyed_build_preserves_last_good_generation_when_recovery_build_fails() {
+        let temp = TempDir::new();
+        let out_root = temp.0.join("out");
+        let count_file = temp.0.join("invocations");
+        let good_compiler = write_mock_compiler(&temp.0, &count_file, true);
+        let (target, compiler) = test_target_and_compiler();
+        let key1 = key_for_fixture(None, &target, &compiler, 1).unwrap();
+        let good_config = BuildConfig {
+            compiler: good_compiler,
+            output_root: out_root.clone(),
+        };
+        let last_good =
+            build_synthetic_keyed(&good_config, &target, &compiler, 1, || false).unwrap();
+
+        let bad_dir = temp.0.join("bad-cc");
+        fs::create_dir(&bad_dir).unwrap();
+        let bad_compiler = write_mock_compiler(&bad_dir, &count_file, false);
+        let bad_config = BuildConfig {
+            compiler: bad_compiler,
+            output_root: out_root.clone(),
+        };
+        let err = build_synthetic_keyed(&bad_config, &target, &compiler, 2, || false).unwrap_err();
+        assert!(matches!(err, BuildError::CompilerFailed { .. }));
+        assert!(verify_keyed_generation(&last_good, key1).is_ok());
+        assert_eq!(generation_count(&out_root), 1);
+        assert_eq!(fs::read_dir(&out_root).unwrap().count(), 1);
     }
 }
