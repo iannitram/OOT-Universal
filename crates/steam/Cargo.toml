@@ -1,0 +1,8 @@
+[package]
+name = "oot-steam"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Bounded Steam shortcuts.vdf and grid artwork registration helpers"
+
+[dependencies]
