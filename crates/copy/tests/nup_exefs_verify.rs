@@ -141,6 +141,47 @@ fn standard_entries(codecs: &[u8]) -> Vec<Entry<'static>> {
     entries
 }
 
+fn many_block_frame(header: [u8; 96], block_count: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut logical = header.to_vec();
+    let tail_blocks = block_count - 1;
+    logical.resize(logical.len() + tail_blocks, 0);
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0];
+    frame.extend_from_slice(&[0, 3, 0]); // one raw, non-final block of 96 header bytes
+    frame.extend_from_slice(&header);
+    for index in 0..tail_blocks {
+        frame.extend_from_slice(if index + 1 == tail_blocks {
+            &[0x0b, 0, 0]
+        } else {
+            &[0x0a, 0, 0]
+        });
+        frame.push(0);
+    }
+    (logical, frame)
+}
+
+fn replace_with_frames(mut package: Vec<u8>, logical_and_frames: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let blob = get64(&package, 0x38) as usize;
+    package.truncate(blob);
+    let files = HEADER + TOC_HEADER + TITLE + 3 * DIR;
+    for (index, (logical, frame)) in logical_and_frames.iter().enumerate() {
+        while !package.len().is_multiple_of(16) {
+            package.push(0);
+        }
+        let offset = package.len() as u64;
+        package.extend_from_slice(frame);
+        let at = files + index * FILE;
+        put64(&mut package, at + 8, logical.len() as u64);
+        put64(&mut package, at + 16, offset);
+        put64(&mut package, at + 24, frame.len() as u64);
+        package[at + 32..at + 64].copy_from_slice(&Sha256::digest(logical));
+        package[at + 64] = 1;
+    }
+    let size = package.len() as u64;
+    put64(&mut package, 0x40, size);
+    seal(&mut package);
+    package
+}
+
 struct GuardedReader {
     bytes: Vec<u8>,
     pos: u64,
@@ -379,6 +420,47 @@ fn refuses_per_record_byte_budget_before_any_payload_read() {
         Err(NupMetadataError::MainVerificationLimit(_))
     ));
     assert_eq!(reader.toc_reads, get64(&reader.bytes, 16));
+}
+
+#[test]
+fn enforces_aggregate_zstandard_block_budget_before_the_next_block_header() {
+    let per_record_blocks = oot_copy::nup::EXEFS_VERIFY_MAX_BLOCKS / 3 + 1;
+    let mut entries = standard_entries(&[0, 0, 0]);
+    let mut logicals = Vec::new();
+    let mut frames = Vec::new();
+    for entry in &entries {
+        let mut header = [0; 96];
+        header[..4].copy_from_slice(b"NSO0");
+        if entry.name == b"main" {
+            header[0x40..0x44].copy_from_slice(&BUILD);
+        } else {
+            header[0x40..0x44].copy_from_slice(&[1, 2, 3, 4]);
+        }
+        let (logical, frame) = many_block_frame(header, per_record_blocks);
+        logicals.push(logical);
+        frames.push(frame);
+    }
+    for (entry, logical) in entries.iter_mut().zip(&logicals) {
+        entry.logical = logical.clone();
+    }
+    let (base, _) = fixture(&entries);
+    let pairs: Vec<_> = logicals
+        .iter()
+        .zip(&frames)
+        .map(|(logical, frame)| (logical.as_slice(), frame.as_slice()))
+        .collect();
+    let package = replace_with_frames(base, &pairs);
+    let files = HEADER + TOC_HEADER + TITLE + 3 * DIR;
+    let third_frame = get64(&package, files + 2 * FILE + 16);
+    let blocks_allowed = oot_copy::nup::EXEFS_VERIFY_MAX_BLOCKS - 2 * per_record_blocks;
+    let next_block_header = third_frame + 6 + 3 + 96 + (blocks_allowed as u64 - 1) * 4;
+    let mut reader = GuardedReader::new(package, vec![(next_block_header, next_block_header + 3)]);
+    assert!(matches!(
+        verify_nup_exefs(&mut reader),
+        Err(NupMetadataError::MainVerificationLimit(
+            "131,072 aggregate Zstandard blocks"
+        ))
+    ));
 }
 
 #[test]
