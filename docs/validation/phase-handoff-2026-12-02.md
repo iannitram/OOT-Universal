@@ -1,5 +1,9 @@
 # SteamOS and Android phase handoff — refreshed 2026-12-03
 
+**Superseded checkpoint:** The owner resumed on 2026-12-03. Android loader and
+NativeActivity physical synthetic checks now pass; SteamOS runtime remains open.
+Read the [resumed handoff](phase-handoff-2026-12-03.md) for current status.
+
 ## State at handoff
 
 The owner resumed native compilation and requested temporary-space cleanup.

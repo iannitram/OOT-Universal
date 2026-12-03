@@ -18,7 +18,7 @@ The playable path still needs owner-copy acceptance, production integration of t
 
 ## SteamOS phase verification — 2026-12-02
 
-The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) records local locked workspace build/tests, formatting, strict all-features Clippy, nine compiler-dependent native checks and the standalone ABI/shared-library probes. These synthetic checks passed on SteamOS 3.9.5. The [latest handoff](docs/validation/phase-handoff-2026-12-02.md) records the unmodified native compile failure, successful patched full build and ELF/linkage review, completed guarded cleanup, partial physical Android loader result and PR #149 copy-selector fix. These branch changes are not merged into audited main. SteamOS runtime acceptance (#109), complete Android loader acceptance (#115), NativeActivity execution (#72), signing, owner-copy acceptance and production first boot remain separate open gates.
+The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) records local locked workspace build/tests, formatting, strict all-features Clippy, nine compiler-dependent native checks and the standalone ABI/shared-library probes. These synthetic checks passed on SteamOS 3.9.5. The [historical paused handoff](docs/validation/phase-handoff-2026-12-02.md) records the unmodified native compile failure, successful patched full build and ELF/linkage review, completed guarded cleanup, partial physical Android loader result and PR #149 copy-selector fix. These branch changes are not merged into audited main. At that pause, SteamOS runtime, Android loader and NativeActivity acceptance were open. The resumed checkpoint below records the two completed synthetic Android device gates; SteamOS runtime, signing, owner-copy acceptance and production first boot remain open.
 
 ## Progress through December 2, 2026
 
@@ -37,12 +37,33 @@ The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) rec
 | Work | Current evidence | Still owed |
 | --- | --- | --- |
 | U01 / G1 SteamOS base benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109): isolated native toolchain probe passed on the ROG Flow Z13. The pinned base build reached compilation and was stopped at the owner pause after 292.7 seconds. The owner explicitly resumed it; attempt 3 finished after 2294.2 seconds with native renderer compilation errors. [#151](https://github.com/iannitram/OOT-Universal/pull/151) carries #150's reviewed four-file portability patch; renderer and full native compilation passed, with independently reviewed ELF and SDK/host linkage. Guarded cleanup reclaimed 10.8 GiB; approximately 104.7 GiB remained free. | Separately establish launch, matched samples and 30-minute soaks on each required handheld. No FPS or runtime acceptance yet; spec approval remains separate. |
-| U12 Android loader | [#118](https://github.com/iannitram/OOT-Universal/pull/118): 28 SteamOS mocked checks passed. On the confirmed physical Samsung SM-X840 (ARM64, API 37), positive loading passed, missing-library exit 1 was observed and cleanup verified; the verifier rejected the doubled diagnostic prefix. #115 is size:hard. | Fix only the diagnostic parsing while preserving exact requested-path and exit-code checks; add an authored regression, obtain Sol review/re-review and rerun bounded device acceptance. [#72](https://github.com/iannitram/OOT-Universal/issues/72) remains unrun. |
+| U12 Android loader | [#118](https://github.com/iannitram/OOT-Universal/pull/118): the parser fix, 29 mocked checks and physical positive/negative ARM64 run now pass; staging cleanup independently verified. | Pending merge. [#72](https://github.com/iannitram/OOT-Universal/issues/72) physical synthetic NativeActivity also passes. App-local compilation and signing remain separate. |
 | U03 copy acceptance | The merged checks inspect bounded metadata, the complete selected `main` record, one selected RomFS frame and NSO0 prefixes for direct ExeFS modules. The table schema/entries and non-main module bodies are not checked. | Verify complete module bodies and the rest of the required asset set. Private owner-copy acceptance and production first boot remain separate. |
 
 Automatically triggered PR checks, including successful or canceled non-Windows checks, are recorded as out of scope for the prior Windows phase and are not used as Windows acceptance evidence.
 
 Active branch progress: [#149](https://github.com/iannitram/OOT-Universal/pull/149) fixes exact application/patch title selection (#148), with 36 focused tests, workspace checks and final independent Sol approval. Owner-input metadata, NSO identity, selected-main integrity and required resource-table checks passed on that branch. Full asset acceptance and production first boot remain open. [#147](https://github.com/iannitram/OOT-Universal/pull/147) carries this handoff; [#118](https://github.com/iannitram/OOT-Universal/pull/118) carries the Android runner. No PR was merged in this phase.
+
+## Resumed SteamOS/Android checkpoint — 2026-12-03
+
+Fresh main remains `066a98bc`; no PR was merged. Five Luna issue lanes and
+independent Sol reviews continued the existing queue. This section supersedes
+the paused device status above while preserving the roadmap hierarchy and gates.
+
+| Issue | Verified increment | Integration / remaining gate |
+| --- | --- | --- |
+| #148 / #149 | Revalidated 36 focused NUP tests, locked workspace build/tests, formatting and strict all-feature Clippy on SteamOS; no regression or code change. | Exact selector scope complete, pending merge; full copy acceptance separate. |
+| #150 / #151 | Fresh pinned public donor and four-file patch hash/probe revalidated with strict synthetic GDI checks; no change. Retained native compilation/linkage evidence was inspected, without rebuilding. | Patch scope complete, pending merge; game launch and runtime acceptance remain open. |
+| #115 / #118 | Narrow repeated-prefix parser regression fixed; 29 mocked Android checks passed. Reconfirmed physical SM-X840 ARM64 API 37 passed positive and negative bounded loader execution, with independent staging cleanup verification. | Synthetic loader scope complete, pending merge; app-local compilation and signing separate. |
+| #72 | Fresh synthetic APK packaging, nine verifier tests and physical NativeActivity C/Rust completion passed; uninstall independently verified. | Authored APK execution gate complete; no game/Adreno/app-local compilation acceptance. |
+| #109 / #147 | Public startup interface and retained build provenance inspected; no launch or capture performed. | Await approved isolated save/scene, matched conditions and verified Longshot install before startup, samples and soaks. |
+
+See the [resumed handoff](docs/validation/phase-handoff-2026-12-03.md) for
+commands, independent review and head-specific hosted status. Unmerged work is
+not integrated into main. Spec approval, patched native compilation/linkage,
+SteamOS runtime/benchmark, Android loader, NativeActivity, app-local compilation,
+signing, full owner-copy acceptance and production first boot remain individually
+tracked gates. Only the named synthetic Android device gates passed here.
 
 ## Decisions and feasibility gates
 
@@ -52,7 +73,7 @@ Active branch progress: [#149](https://github.com/iannitram/OOT-Universal/pull/1
 | G2 ARM64 recompiler output | Both pinned candidate emitters and lifters pass authored instruction, branch and call cases on hosted Windows x86-64 and macOS ARM64. Both instruction fixture variants link against Android and iOS SDKs. The selected ProjectReLink emitter also passes the Windows DLL ABI bridge. | Audit guest address mapping, threading/TLS and instruction coverage needed by the selected base. Prove mobile execution for the relevant emitted code. |
 | G3 Rust ABI/runtime contract | The standalone C/Rust driver checks versioned calls, callbacks and bounded scratch access. A separate Linux and Windows loader calls the Rust probe through a function table. On Windows, the ProjectReLink-emitted fixture exercises ADD, STR and LDR through that table. | Trace the required host calls within the mapped service families. Record production calling conventions, ownership and shutdown contracts. |
 | G4 Native graphics path | Compute and offscreen draw pass on hosted Linux Lavapipe and an Apple Paravirtual device. Android ARM64 Vulkan probes link and have a runner tested with mocked ADB for an explicit hardware target. | Run Android hardware readback on an authorized target. Validate physical GPU capabilities, shader and resource requirements, presentation and recoverable device or surface loss. |
-| G5 Per-device build and signing | Hosted CI packages a test-signed Android ARM64 NativeActivity APK and launches an ad hoc signed ABI app in an ARM64 iOS Simulator. Separate device SDK link checks pass. | Finish the authorized Android ARM64 APK launch in [#72](https://github.com/iannitram/OOT-Universal/issues/72). Prove an app-accessible Android compiler and loader. Confirm the Mac/iOS build boundary in M6, then prove physical iPhone/iPad provisioning, cable install and re-sign after expiry. |
+| G5 Per-device build and signing | Hosted CI packages a test-signed Android ARM64 NativeActivity APK and launches an ad hoc signed ABI app in an ARM64 iOS Simulator. Separate device SDK link checks pass. The authorized physical Android ARM64 synthetic APK launch also passed under [#72](https://github.com/iannitram/OOT-Universal/issues/72), with independently verified uninstall. | Prove an app-accessible Android compiler and loader. Confirm the Mac/iOS build boundary in M6, then prove physical iPhone/iPad provisioning, cable install and re-sign after expiry. |
 | G6 Shared integrations and UI | Pure focus, setup and relay decision models are available for adapter tests. The [save-relay contract audit](docs/validation/save-relay-launcher-contract.md) and [Slint candidate audit](docs/validation/slint-controller-candidate.md) record the pinned interfaces and licenses. | Select a toolkit and test desktop and mobile focus with candidate controller backends. Record the choice in an ADR. |
 
 [ADR convention](docs/adr/README.md) and [ProjectReLink selection](docs/adr/0001-select-projectrelink.md).
@@ -116,6 +137,6 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 ## What to do next
 
 1. Verify complete selected ExeFS module bodies and extend the RomFS asset gate before private owner-copy acceptance. Use the [pinned source inventory](docs/validation/projectrelink-production-boundary.md#applicable-tests-and-the-next-increment) and Windows staged DLL evidence from [#119](https://github.com/iannitram/OOT-Universal/pull/119). Track SteamOS validation under [#109](https://github.com/iannitram/OOT-Universal/issues/109).
-2. Run [#72](https://github.com/iannitram/OOT-Universal/issues/72) when an authorized Android ARM64 target is available. Treat APK execution, Adreno readback and app-local compilation as separate checks.
+2. Record the completed physical synthetic run for [#72](https://github.com/iannitram/OOT-Universal/issues/72); proceed to separately scoped device gates. Treat APK execution, Adreno readback and app-local compilation as separate checks.
 3. Continue U04 automatic reuse/recovery and U09 live save-relay/runtime wiring after the named device and production prerequisites are met.
 4. After G1 and the relevant feasibility exits, join the real copy gate and staged build to the selected recompiler and Rust ABI. Bring up native graphics and device packaging from that path before recording owner acceptance.

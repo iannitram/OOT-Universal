@@ -77,7 +77,7 @@ The Rust workflow runs on pull requests and pushes to `main`. The other workflow
 | [Software Vulkan](../.github/workflows/vulkan-compute.yml) | [Vulkan probes](../tools/probes/vulkan/README.md), [Android Vulkan link](../tools/probes/android/build-android-vulkan.sh) | Linux Lavapipe verifies compute and offscreen draw readback. Also cross-links both probes for Android ARM64 and runs mocked ADB tests. [Hosted run](https://github.com/iannitram/OOT-Universal/actions/runs/46511134037) |
 | [Native Metal](../.github/workflows/metal-compute.yml) | [Metal probe](../tools/probes/metal/README.md) | Links on macOS ARM64 and verifies compute and offscreen draw readback on a hosted Apple Paravirtual device. The harness reports when a Metal device is unavailable. [Hosted run](https://github.com/iannitram/OOT-Universal/actions/runs/46153024992) |
 
-The [Android ABI verifier](../tools/probes/android/run_android_abi.py) targets an explicit ARM64 ADB device and checks a fresh completion marker from the launched NativeActivity process. The [Android Vulkan verifier](../tools/probes/android/run_android_vulkan.py) stages both probes on an explicit target and requires hardware-mode readback. The hosted checks exercise the verifier logic with mocks. Actual ARM64 APK execution, Adreno readback and app-local compilation remain separate, open checks.
+The [Android ABI verifier](../tools/probes/android/run_android_abi.py) targets an explicit ARM64 ADB device and checks a fresh completion marker from the launched NativeActivity process. The [Android Vulkan verifier](../tools/probes/android/run_android_vulkan.py) stages both probes on an explicit target and requires hardware-mode readback. The hosted checks exercise the verifier logic with mocks. Actual physical ARM64 synthetic APK execution passed in the resumed evidence below. Adreno readback and app-local compilation remain separate, open checks.
 
 The Windows ZIP, Android APK and iOS Simulator archive are validation artifacts. Each contains only authored fixture outputs and the metadata needed to verify or run them. Owner-device play, signing, update recovery and release auditing remain open.
 
@@ -107,3 +107,20 @@ The following locations are planning sketches and do not exist at the audit SHA.
 5. **Exit and update.** Flush and snapshot saves, push or record pending sync, and release resources. Back up before updates, handle migration and rollback, and account for mobile suspension separately from a clean exit.
 
 When a PR moves one of these responsibilities into the codebase, update the inventory, the roadmap status and the exact evidence together. Keep synthetic, SDK link, simulator and owner-device checks distinct.
+
+## Resumed device evidence — 2026-12-03
+
+Main remains `066a98bc`; the increments below remain separately reviewable.
+The existing inventory and proposed production layout are preserved.
+
+| Location / PR | Entry point and verified boundary |
+| --- | --- |
+| #118 `tools/probes/android/run_android_shared_library.py` | Exact requested missing-library diagnostic now accepts repeated literal Android wrappers. 29 mocked checks and the API 24 ARM64 link pass; physical SM-X840 API 37 positive/negative shell-loader execution and independent staging cleanup pass. See PR #118's `docs/validation/android-loader-device-2026-12-03.md`. |
+| #72 `tools/probes/android/run_android_abi.py` and `tools/probes/abi/package_android_apk.sh` | Existing verifier and fresh synthetic APK pass nine tests, packaging/16 KiB checks, nonce/PID-matched physical ARM64 NativeActivity completion and independently verified uninstall. See `docs/validation/android-nativeactivity-device-2026-12-03.md` on its separate evidence PR. |
+| #149 exact NUP title policy | Both selectors, canonical identity, ambiguity/read-budget and downstream build gates revalidated with 36 focused tests and locked SteamOS workspace checks; no new code. |
+| #151 native portability patch/probe | Fresh pinned public donor, exact patch SHA and synthetic rectangular clipping revalidated; retained native ELF/linkage evidence inspected. No rebuild or runtime acceptance. |
+| #147 benchmark tools | No new code. Startup supports an explicit fresh isolated user directory; approved save/scene, matched settings and verified Longshot reference remain prerequisites for launch/capture. |
+
+[Resumed handoff](validation/phase-handoff-2026-12-03.md). Android shell loader,
+NativeActivity, app-local compilation, signing, owner-copy acceptance and production
+first boot are separate. Hosted checks do not substitute for these device results.
