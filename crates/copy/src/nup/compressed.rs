@@ -1,6 +1,7 @@
 use super::{
-    copy_prefix, NupMetadataError, StreamedMain, MAIN_VERIFY_BUFFER_BYTES, MAIN_VERIFY_MAX_BLOCKS,
-    MAIN_VERIFY_MAX_WINDOW_BYTES, NSO_HEADER_BYTES,
+    copy_prefix, resource_table, NupMetadataError, ResourceTableContentsSummary, StreamedMain,
+    MAIN_VERIFY_BUFFER_BYTES, MAIN_VERIFY_MAX_BLOCKS, MAIN_VERIFY_MAX_WINDOW_BYTES,
+    NSO_HEADER_BYTES, RESOURCE_TABLE_CONTENT_MAX_BYTES,
 };
 use ruzstd::decoding::{errors::FrameDecoderError, BlockDecodingStrategy, FrameDecoder};
 use sha2::{Digest, Sha256};
@@ -338,6 +339,10 @@ impl<R: Read> TableFrame<R> {
             decoded: 0,
         })
     }
+
+    pub(super) fn expected_size(&self) -> Option<u64> {
+        self.expected_size
+    }
 }
 
 impl<R: Read> Read for TableFrame<R> {
@@ -392,18 +397,20 @@ impl<R: Read> Read for HashedRecord<R> {
     }
 }
 
-pub(super) fn verify_resource_table_inner(
-    source: impl Read,
-) -> Result<(u64, [u8; 32], u64), NupMetadataError> {
+fn verify_resource_table_frame<R: Read, T>(
+    source: R,
+    size_limit: u64,
+    consume: impl FnOnce(&mut TableFrame<&mut HashedRecord<R>>) -> Result<T, NupMetadataError>,
+) -> Result<(u64, [u8; 32], T), NupMetadataError> {
     let mut record = HashedRecord {
         source,
         hasher: Sha256::new(),
         length: 0,
     };
-    let mut frame = TableFrame::new(&mut record, "inner", TABLE_MAX_DECODED_BYTES, None)
+    let mut frame = TableFrame::new(&mut record, "inner", size_limit, None)
         .map_err(NupMetadataError::ResourceTableFrame)?;
-    let length =
-        io::copy(&mut frame, &mut io::sink()).map_err(NupMetadataError::ResourceTableFrame)?;
+    let result = consume(&mut frame)?;
+    drop(frame);
     if record
         .read(&mut [0])
         .map_err(NupMetadataError::ResourceTableFrame)?
@@ -411,5 +418,28 @@ pub(super) fn verify_resource_table_inner(
     {
         return Err(NupMetadataError::ResourceTableInnerTrailingData);
     }
-    Ok((record.length, record.hasher.finalize().into(), length))
+    Ok((record.length, record.hasher.finalize().into(), result))
+}
+
+pub(super) fn verify_resource_table_inner(
+    source: impl Read,
+) -> Result<(u64, [u8; 32], u64), NupMetadataError> {
+    verify_resource_table_frame(source, TABLE_MAX_DECODED_BYTES, |frame| {
+        io::copy(frame, &mut io::sink()).map_err(NupMetadataError::ResourceTableFrame)
+    })
+}
+
+pub(super) fn verify_resource_table_inner_contents(
+    source: impl Read,
+    required: Vec<resource_table::RequiredAsset<'_>>,
+) -> Result<(u64, [u8; 32], ResourceTableContentsSummary), NupMetadataError> {
+    verify_resource_table_frame(source, RESOURCE_TABLE_CONTENT_MAX_BYTES, |frame| {
+        let declared = frame.expected_size();
+        resource_table::verify_stream(
+            frame,
+            declared,
+            required,
+            NupMetadataError::ResourceTableFrame,
+        )
+    })
 }
