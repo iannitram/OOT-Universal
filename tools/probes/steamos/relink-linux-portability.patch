@@ -1,0 +1,164 @@
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -12,6 +12,7 @@
+ #include <iterator>
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <memory>
+ #include <cstdio>
+ #include <cstring>
+--- a/gpu/vk/vk_main.cpp
++++ b/gpu/vk/vk_main.cpp
+@@ -6,6 +6,7 @@
+
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <cstdarg>
+ #include <cstdlib>
+ #include <cstdio>
+--- a/host/posix/windows.h
++++ b/host/posix/windows.h
+@@ -47,7 +47,7 @@
+ typedef unsigned short USHORT;
+ typedef char CHAR;
+ typedef wchar_t WCHAR;
+-typedef void *HANDLE, *HMODULE, *HINSTANCE, *HWND, *HDC, *HGDIOBJ, *HBITMAP, *HFONT, *HBRUSH, *HICON, *HCURSOR, *HKEY;
++typedef void *HANDLE, *HMODULE, *HINSTANCE, *HWND, *HDC, *HGDIOBJ, *HBITMAP, *HFONT, *HBRUSH, *HRGN, *HICON, *HCURSOR, *HKEY;
+ typedef void *PVOID, *LPVOID;
+ typedef const void *LPCVOID;
+ typedef char *LPSTR;
+@@ -84,6 +84,9 @@
+ #define LOWORD(l) ((WORD)((uintptr_t)(l) & 0xffff))
+ #define HIWORD(l) ((WORD)(((uintptr_t)(l) >> 16) & 0xffff))
+ #define RGB(r, g, b) ((COLORREF)(((BYTE)(r) | ((WORD)((BYTE)(g)) << 8)) | (((DWORD)(BYTE)(b)) << 16)))
++#define GetRValue(rgb) ((BYTE)(rgb))
++#define GetGValue(rgb) ((BYTE)(((WORD)(rgb)) >> 8))
++#define GetBValue(rgb) ((BYTE)((rgb) >> 16))
+ #define UNREFERENCED_PARAMETER(x) ((void)(x))
+ #define __declspec(x) RELINK_DECLSPEC_##x
+ #define RELINK_DECLSPEC_dllexport __attribute__((visibility("default")))
+@@ -482,6 +485,7 @@
+ #define VK_CONTROL 0x11
+ #define VK_MENU 0x12
+ #define VK_PAUSE 0x13
++#define VK_SCROLL 0x91
+ #define VK_CAPITAL 0x14
+ #define VK_ESCAPE 0x1B
+ #define VK_SPACE 0x20
+@@ -565,6 +569,10 @@
+ #define DIB_RGB_COLORS 0
+ #define TRANSPARENT 1
+ #define OPAQUE 2
++#define ERROR 0
++#define NULLREGION 1
++#define SIMPLEREGION 2
++#define COMPLEXREGION 3
+ #define TA_LEFT 0
+ #define TA_RIGHT 2
+ #define TA_CENTER 6
+@@ -575,6 +583,7 @@
+ #define FW_MEDIUM 500
+ #define FW_SEMIBOLD 600
+ #define FW_BOLD 700
++#define FW_HEAVY 900
+ #define DEFAULT_CHARSET 1
+ #define OUT_DEFAULT_PRECIS 0
+ #define CLIP_DEFAULT_PRECIS 0
+@@ -598,6 +607,8 @@
+ HBITMAP CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT usage, void **bits, HANDLE section, DWORD offset);
+ HGDIOBJ SelectObject(HDC dc, HGDIOBJ obj);
+ BOOL DeleteObject(HGDIOBJ obj);
++HRGN CreateRectRgn(int left, int top, int right, int bottom);
++int SelectClipRgn(HDC dc, HRGN region);
+ BOOL GdiFlush(void);
+ HFONT CreateFontA(int height, int width, int escapement, int orientation, int weight, DWORD italic, DWORD underline,
+                   DWORD strikeout, DWORD charset, DWORD out_precision, DWORD clip_precision, DWORD quality, DWORD pitch,
+--- a/host/posix/gdi_posix.c
++++ b/host/posix/gdi_posix.c
+@@ -10,12 +10,13 @@
+ #define STBTT_STATIC
+ #include "stb_truetype.h"
+
+-enum { G_DC = 0x47444301, G_BITMAP, G_FONT, G_BRUSH };
++enum { G_DC = 0x47444301, G_BITMAP, G_FONT, G_BRUSH, G_REGION };
+ typedef struct { int type; } GObj;
+ typedef struct { GObj o; int w, h; uint32_t *bits; } GBitmap;
+ typedef struct { GObj o; int px, bold, aa; } GFont;
+ typedef struct { GObj o; COLORREF c; } GBrush;
+-typedef struct { GObj o; GBitmap *bmp; GFont *font; COLORREF text; UINT align; int bk; } GDc;
++typedef struct { GObj o; RECT rect; } GRegion;
++typedef struct { GObj o; GBitmap *bmp; GFont *font; COLORREF text; UINT align; int bk, clip_set; RECT clip; } GDc;
+
+ /* ---- the fonts: regular and bold, loaded once ---- */
+ typedef struct { unsigned char *data; stbtt_fontinfo info; int ok; } Face;
+@@ -120,6 +121,29 @@
+     free(obj);
+     return TRUE;
+ }
++HRGN CreateRectRgn(int left, int top, int right, int bottom) {
++    GRegion *region = (GRegion *)calloc(1, sizeof *region);
++    if (!region) return NULL;
++    region->o.type = G_REGION;
++    region->rect.left = left < right ? left : right;
++    region->rect.top = top < bottom ? top : bottom;
++    region->rect.right = left < right ? right : left;
++    region->rect.bottom = top < bottom ? bottom : top;
++    return region;
++}
++int SelectClipRgn(HDC hdc, HRGN hrgn) {
++    GDc *dc = (GDc *)hdc;
++    if (!dc || dc->o.type != G_DC) return ERROR;
++    if (!hrgn) {
++        dc->clip_set = 0;
++        return SIMPLEREGION;
++    }
++    GObj *obj = (GObj *)hrgn;
++    if (obj->type != G_REGION) return ERROR;
++    dc->clip = ((GRegion *)hrgn)->rect;
++    dc->clip_set = 1;
++    return dc->clip.left < dc->clip.right && dc->clip.top < dc->clip.bottom ? SIMPLEREGION : NULLREGION;
++}
+ BOOL GdiFlush(void) { return TRUE; }
+ HFONT CreateFontA(int height, int width, int escapement, int orientation, int weight, DWORD italic, DWORD underline,
+                   DWORD strikeout, DWORD charset, DWORD out_precision, DWORD clip_precision, DWORD quality, DWORD pitch,
+@@ -139,12 +163,25 @@
+     return b;
+ }
+ static uint32_t bgrx(COLORREF c) { return (uint32_t)(c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF); }
++static int clip_bounds(const GDc *dc, const RECT *rect, int *x0, int *y0, int *x1, int *y1) {
++    *x0 = rect->left < 0 ? 0 : rect->left;
++    *y0 = rect->top < 0 ? 0 : rect->top;
++    *x1 = rect->right > dc->bmp->w ? dc->bmp->w : rect->right;
++    *y1 = rect->bottom > dc->bmp->h ? dc->bmp->h : rect->bottom;
++    if (dc->clip_set) {
++        if (*x0 < dc->clip.left) *x0 = dc->clip.left;
++        if (*y0 < dc->clip.top) *y0 = dc->clip.top;
++        if (*x1 > dc->clip.right) *x1 = dc->clip.right;
++        if (*y1 > dc->clip.bottom) *y1 = dc->clip.bottom;
++    }
++    return *x0 < *x1 && *y0 < *y1;
++}
+ int FillRect(HDC hdc, const RECT *r, HBRUSH hb) {
+     GDc *d = (GDc *)hdc;
+     if (!d || !d->bmp || !hb) return 0;
+     const uint32_t px = bgrx(((GBrush *)hb)->c);
+-    const int x0 = r->left < 0 ? 0 : r->left, y0 = r->top < 0 ? 0 : r->top;
+-    const int x1 = r->right > d->bmp->w ? d->bmp->w : r->right, y1 = r->bottom > d->bmp->h ? d->bmp->h : r->bottom;
++    int x0, y0, x1, y1;
++    if (!clip_bounds(d, r, &x0, &y0, &x1, &y1)) return 1;
+     for (int y = y0; y < y1; y++)
+         for (int x = x0; x < x1; x++) d->bmp->bits[(size_t)y * d->bmp->w + x] = px;
+     return 1;
+@@ -222,7 +259,9 @@
+                 if (py < 0 || py >= d->bmp->h) continue;
+                 for (int xx = 0; xx < gw; xx++) {
+                     const int px = ox + xx;
+-                    if (px < 0 || px >= d->bmp->w) continue;
++                    if (px < 0 || px >= d->bmp->w ||
++                        (d->clip_set && (px < d->clip.left || px >= d->clip.right || py < d->clip.top || py >= d->clip.bottom)))
++                        continue;
+                     unsigned a = g[yy * gw + xx];
+                     if (!aa) a = a >= 128 ? 255 : 0;
+                     if (!a) continue;

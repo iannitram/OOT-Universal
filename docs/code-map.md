@@ -56,6 +56,10 @@ The [Slint controller candidate audit](validation/slint-controller-candidate.md)
 
 The frame walker and selected platform helpers adapt peer code. The [import ledger](../PEERS.md#imported-code) records the original source, version and license. Complete Relink and Longshot trees remain on the import branches. G2 materializes pinned emitter and lifter sources temporarily for authored probes. The [ProjectReLink source ledger](../PEERS.md#projectrelink-recompiler-probe-inputs) records the files and licenses. The [production boundary inventory](validation/projectrelink-production-boundary.md) records the pinned build entry points, applicable upstream checks, notice evidence and host service families. The [benchmark summarizer](../tools/benchmark/summarize_frames.py) reads PresentMon v1 CSV or a selected renderer frame-log window. The [benchmark procedure](validation/base-benchmark.md#windows-desktop-evidence) records Windows results and the remaining SteamOS gate.
 
+## Native SteamOS portability probe
+
+The [scoped public-source patch and authored GDI fixture](../tools/probes/steamos/README.md) for [#150](https://github.com/iannitram/OOT-Universal/issues/150) add explicit math includes and POSIX rectangular region clipping for the selected source pin. The helper verifies four donor hashes and staged patch results before mutation. The fixture checks fill/text pixel clipping, copied region ownership, reset, invalid tagged handles and bounds. The [native build record](validation/steamos-native-build.md) separately records the successful patched compilation, ELF/linkage verification and cleanup. It is validation tooling; production runtime integration and game/device acceptance remain open.
+
 ## Hosted verification
 
 The Rust workflow runs on pull requests and pushes to `main`. The other workflows below filter pull requests and pushes by relevant files. Their linked runs establish the listed checks on their recorded commits.

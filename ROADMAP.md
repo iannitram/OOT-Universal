@@ -38,6 +38,10 @@ The playable path still needs owner-copy acceptance, production integration of t
 
 Automatically triggered PR checks, including successful or canceled non-Windows checks, are recorded as out of scope for this Windows phase and are not used as Windows acceptance evidence.
 
+## Native SteamOS portability increment
+
+[#150](https://github.com/iannitram/OOT-Universal/issues/150) addresses the selected public source's native renderer compile failures with a [four-file patch and authored GDI probe](tools/probes/steamos/README.md). The unmodified pinned build failed after 2294.2 seconds. The patch preserves actual rectangle clipping and records affected-file provenance; its [native validation and full build record](docs/validation/steamos-native-build.md) reports a successful 2886.5-second patched build, verified native ELF/linkage and completed safe temporary-space cleanup. A patched build is separate evidence from an unmodified-pin build and does not establish gameplay, performance, full owner-copy acceptance or production first boot.
+
 ## NUP title identity correction
 
 [#148](https://github.com/iannitram/OOT-Universal/issues/148) distinguishes the supported application from its exact patch title ID using [pinned public source evidence](docs/validation/nup-patch-title.md). The canonical program, exact update and NSO build gate remain enforced. Metadata selection does not establish owner-copy acceptance or a runnable SteamOS build.
