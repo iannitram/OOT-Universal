@@ -46,18 +46,20 @@ repository root with `./tools/probes/shared-library/run-windows.ps1`. The
 script falls back to the LLVM installation under `Program Files` when
 `clang.exe` is not on `PATH`; hosted Windows CI runs the same script.
 
-Pass `-Emitter relink` or `-Emitter longshot` to run the same Windows DLL
-scenario with a callback emitted from a synthetic AArch64 `ADD` instruction.
-The [G2 probe](../g2/README.md) supplies the C translation of that instruction
-from the named pinned import. The DLL passes the callback to Rust through the
-versioned table, Rust invokes it, and the loader verifies the result. The
-emitted `STR` and `LDR` use Rust-owned scratch memory through the same table.
-The DLL checks that offset 56 round-trips eight little-endian bytes and that
-offset 57 is rejected for both operations without changing those bytes.
-Hosted Windows CI runs the ProjectReLink mode. Each option requires Python
-and its named import's Git objects. The Longshot option refers to the earlier
-GitHub import. The generated source and DLL live in the probe's temporary
-directory.
+Pass `--emitter relink` (or `--emitter longshot`) to `run-linux.sh` on Linux x86-64,
+or `-Emitter relink` (or `-Emitter longshot`) to `run-windows.ps1` on Windows x86-64,
+to run the same shared-library scenario with a callback emitted from a synthetic
+AArch64 `ADD` instruction. The [G2 probe](../g2/README.md) supplies the C
+translation of that instruction from the named pinned import. The shared library
+passes the callback to Rust through the versioned table, Rust invokes it, and
+the loader verifies the result. The emitted `STR` and `LDR` use Rust-owned
+scratch memory through the same table. The shared library checks that offset 56
+round-trips eight little-endian bytes and that offset 57 is rejected for both
+operations without changing those bytes. Hosted Windows CI runs the ProjectReLink
+mode. Each option requires Python, Clang/Clang++, and its named import's Git
+objects. The Longshot option refers to the earlier GitHub import. The generated
+source and shared library live in the probe's temporary directory and are
+removed on exit.
 
 For U04, the `oot-build-probe` crate invokes this script as a worker inside its
 existing private staging and generation-publication flow. The worker leaves
