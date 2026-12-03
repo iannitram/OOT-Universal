@@ -48,6 +48,20 @@ def _validate_result(output: str, expected: str, probe: str) -> None:
         raise ProbeError(f"{probe} probe did not publish the required readback result")
 
 
+def _validate_hardware_device(output: str, probe: str) -> None:
+    device_lines = [line for line in output.splitlines() if line.startswith("Vulkan device: ")]
+    if len(device_lines) != 1:
+        raise ProbeError(f"{probe} probe did not report exactly one selected Vulkan device")
+    # The device name is free text; only the final reported type/API suffix
+    # is authoritative, even if the name itself contains "type=" tokens.
+    _, separator, suffix = device_lines[0].rpartition(" type=")
+    fields = suffix.split()
+    if (not separator or len(fields) < 2
+            or fields[0] not in {"integrated", "discrete"}
+            or not fields[1].startswith("API=")):
+        raise ProbeError(f"{probe} probe did not select a physical integrated or discrete GPU")
+
+
 def run_probes(
     compute: Path,
     draw: Path,
@@ -103,8 +117,10 @@ def run_probes(
             call("push", str(local.resolve()), remote_files[key])
         call("shell", "chmod", "700", remote_files["compute"], remote_files["draw"])
         compute_output = call("shell", remote_files["compute"], "--hardware", remote_files["compute_shader"])
+        _validate_hardware_device(compute_output, "compute")
         _validate_result(compute_output, COMPUTE_RESULT, "compute")
         draw_output = call("shell", remote_files["draw"], "--hardware", remote_files["vertex_shader"], remote_files["fragment_shader"])
+        _validate_hardware_device(draw_output, "draw")
         _validate_result(draw_output, DRAW_RESULT, "draw")
     except ProbeError as exc:
         probe_error = exc
