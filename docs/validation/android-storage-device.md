@@ -57,17 +57,14 @@ JNI error sequencing, hard-coded packaging paths and a realistic streamed-ADB
 success mismatch. All were fixed with focused required regression checks and
 final independent readiness re-review before mutation. Sol independently matched
 actual APK/ELF hashes and per-command device evidence after execution. Agent
-review does not imply a formal GitHub review submission.
+review does not imply a formal GitHub review submission. Commit `1aa13ddf` added
+`tools/probes/android-storage/.gitignore` (`/target/`) without changing probe,
+packaging, or runner code from `0f282204`; host workspace and standalone
+`--all-features` Clippy/test checks were re-verified on `1aa13ddf`, followed by
+final independent Neon text re-review.
 
 This completes authored Context-to-Rust storage wiring and settings execution.
 It is separate from app-local compiler availability, native build execution,
 signing acceptance, graphics, game execution and full owner-copy acceptance.
 No private paths/identifiers or raw logs/captures entered Git/CI; no
 Windows/macOS/iOS job was manually started or retried. No PR merged.
-
-## Owner pause checkpoint
-
-The owner requested pause before final documentation review and publication.
-Code readiness and physical evidence have final independent Sol approval;
-this evidence note is a pushed checkpoint and still needs final text review.
-Do not restart tests, builds or device operations until the owner resumes.
