@@ -146,11 +146,13 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 Five further lanes: physical Mali Vulkan #153/#157 and synthetic Android G2
 #154/#158 pass with final independent review; complete ExeFS streaming #155/#160
 passes authored/locked checks and final code review, stacked on unmerged #149;
-real Context-to-Rust storage #156/draft #161 passes physical execution but final
-text review and explicit all-features confirmation remain. All are unmerged.
+real Context-to-Rust storage #156/#161 (`6f01cdfd`) passes physical execution,
+strict `--all-features` Clippy/tests and final Neon text review (marked ready
+for review). All are unmerged.
 
-Actual Z13 startup and controllable Link house now exist under #109. The owner
-reported fairy-light strobing and slowdown; #159 blocks correct rendering.
-The serial-replay diagnostic was stopped at the owner's pause. No cause/fix,
-matched gameplay sample or30-minute soak is accepted. [Exact paused handoff](docs/validation/critical-path-paused-2026-12-03.md).
-Do not restart tests, builds or device work until explicitly resumed.
+Actual Z13 startup and controllable Link house now exist under #109. Under #159,
+matched warm parallel vs serial (`RX_VK_PARALLEL=0`) diagnostics ruled out
+parallel replay as the sole/primary cause of the fairy illumination strobe;
+a bounded `RX_VK_WAIT_GPU=0` check had 0 dropouts in 24 rapid frames (not yet
+proved fixed; needs longer/owner confirmation). No fix, matched gameplay sample
+or 30-minute soak is accepted. [Resumed critical-path handoff](docs/validation/critical-path-paused-2026-12-03.md).

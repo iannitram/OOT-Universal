@@ -2,8 +2,8 @@
 
 **STOP: owner explicitly requested pause and all work pushed.** Runtime and
 verification stopped immediately; no test, build, install or device operation
-may resume from this handoff alone. This document checkpoints unfinished work;
-its final independent text review was interrupted by the pause.
+may resume from this handoff alone. This document checkpoints the paused handoff and subsequent resumed
+critical-path verification; it has undergone independent Neon text review.
 
 ## Live integration state
 
@@ -15,10 +15,10 @@ Prior [resumed handoff](phase-handoff-2026-12-03.md) remains the preceding recor
 
 | Lane | Pushed checkpoint | Review and remaining scope |
 | --- | --- | --- |
-| #153 physical Vulkan | [#157](https://github.com/iannitram/OOT-Universal/pull/157), `58795faf` | Code, physical evidence and note approved. Mali-G1-Ultra MC12 integrated Vulkan1.3.305; compute/draw readbacks pass,0.64s, cleanup independently verified. Nine mocks. Adreno, presentation and game rendering remain open. |
-| #154 emitted instructions | [#158](https://github.com/iannitram/OOT-Universal/pull/158), `3b4acfe8` | Code, physical evidence and note approved. Two distinct executions pass rc0/empty stdout/stderr,0.21s, cleanup independently verified. Eight mocks. Two pinned emitters produced byte-identical binaries; host-only lifter tests are not Android lifter execution. |
+| #153 physical Vulkan | [#157](https://github.com/iannitram/OOT-Universal/pull/157), `58795faf` | Code, physical evidence and note approved. Mali-G1-Ultra MC12 integrated Vulkan 1.3.305; compute/draw readbacks pass, 0.64s, cleanup independently verified. Nine mocks. Adreno, presentation and game rendering remain open. |
+| #154 emitted instructions | [#158](https://github.com/iannitram/OOT-Universal/pull/158), `3b4acfe8` | Code, physical evidence and note approved. Two distinct executions pass rc0/empty stdout/stderr, 0.21s, cleanup independently verified. Eight mocks. Two pinned emitters produced byte-identical binaries; host-only lifter tests are not Android lifter execution. |
 | #155 complete ExeFS bodies | [#160](https://github.com/iannitram/OOT-Universal/pull/160), `606832a9` | Final code approved. Targets the unmerged #149 selector branch, not main. Eight independent new tests plus locked workspace build/tests/fmt/strict all-feature Clippy pass. Actual aggregate block enforcement and disjoint/guarded NPDM extents fixed after review. No owner input read; full RomFS/NPDM/owner-copy acceptance remains open. |
-| #156 Context storage | Draft [#161](https://github.com/iannitram/OOT-Universal/pull/161), `f73f651f`; code `0f282204` | Code readiness and physical evidence approved. Real Context paths feed Rust settings/build-root helpers; defaults/save/load and suffix/sibling checks pass,4.60s, uninstall independently verified. Three Rust/nine mock tests. Final evidence-note text review and explicit all-features Clippy confirmation remain. Does not compile locally on Android. |
+| #156 Context storage | [#161](https://github.com/iannitram/OOT-Universal/pull/161), `6f01cdfd` (code `0f282204`, housekeep `1aa13ddf`) | Ready for review (unmerged). Real Context paths feed Rust settings/build-root helpers; defaults/save/load and suffix/sibling checks pass, 4.60s, uninstall independently verified. Three Rust/nine mock tests. Resumed verification passed `cargo fmt --check`, locked workspace + standalone `--all-features` Clippy/tests, and final independent Neon text re-review. Does not compile locally on Android. |
 | #109 Z13 runtime | [#147](https://github.com/iannitram/OOT-Universal/pull/147), this handoff | Actual native startup/New Game/controllable Link house observed. Correct rendering blocked by [#159](https://github.com/iannitram/OOT-Universal/issues/159), below. No matched gameplay samples or completed soak. |
 
 All Android runs reconfirmed only the previously authorized physical SM-X840,
@@ -79,21 +79,59 @@ Public-source research:
 2. Finish #161 evidence-note text review and explicit strict all-feature command
    confirmation; do not re-run device acceptance merely to repeat it without a
    reason. The code and actual physical evidence already passed final Sol review.
-3. Under #159, use the retained new test autosave, identical camera, Turbo,
-   warm caches and exact controls. Compare default parallel replay with serial,
-   retaining clips/counters privately. Establish repeatable strobe behavior,
-   a defensible metric or owner observation before claiming a cause or fix.
-   Record serial as a diagnostic configuration, not the unmodified default.
+3. Under #159, warm up cold runtime/Mesa shader caches first (cleared during
+   post-pause cleanup), then use the retained new test autosave, identical
+   camera, Turbo and exact controls. Compare default parallel replay with
+   serial, retaining clips/counters privately. Establish repeatable strobe
+   behavior, a defensible metric or owner observation before claiming a cause or
+   fix. Record serial as a diagnostic configuration, not the unmodified default.
 4. Only after a justified public-source fix: exact-pin patch/provenance, required
-   authored regression, independent Sol review/fixes/final re-review and applicable
+   authored regression, independent Neon review/fixes/final re-review and applicable
    local build. Then recheck the same visual scene and slowdown. Do not mask the
    defect by equating frame count with correct output.
-5. Complete two matched60s gameplay windows and a separate30-minute soak when
+5. Complete two matched 60s gameplay windows and a separate 30-minute soak when
    correct scene/settings/capture prerequisites exist. Longshot comparison,
    Adreno, app-local compiler, production signing, full owner-copy and production
    first boot remain separate. Spec approval stays open.
 
 Private installed outputs, toolchain, raw evidence, diagnostic wrappers, fresh
-test state and logs remain local. The earlier native object scratch was reclaimed;
-a rebuild is cold. Pushed code/evidence is distinct from those private artifacts.
-No new tests/builds or device/runtime operations were started after the pause.
+test state and logs remain local. Post-pause cleanup removed inactive runtime
+program/pipeline/compute/prepared caches, Mesa shader caches and scoped Cargo
+targets, and earlier native object scratch was reclaimed, so runtime caches
+start cold (requiring warm-up) and any native rebuild is cold. Pushed
+code/evidence is distinct from those private artifacts.
+
+## Resumed critical-path update — 2026-12-03
+
+After explicit owner resume (using Hydrogen builders/researchers and
+independent Neon reviewers; no PRs merged, no Windows/macOS/iOS jobs
+started/retried, no Android device mutated):
+
+- **PR #161 (`critical/android-storage-device` @ `6f01cdfd`):** Verified
+  `cargo fmt --check`, locked workspace + standalone `tools/probes/android-storage`
+  `--all-targets --all-features` Clippy (`-D warnings`) and tests (210 workspace
+  passed / 9 ignored; 3 standalone passed), 9 mocked Python runner tests, Ruff,
+  `bash -n` and `git diff --check`. Removed pause checkpoint from
+  `docs/validation/android-storage-device.md` and recorded `1aa13ddf`; Neon
+  approved `6f01cdfd` on final re-review and PR #161 was marked ready for review.
+- **Issue #159 (Z13 SteamOS runtime diagnostics, Turbo `performance`):**
+  1. Completed a bounded 300s cold-cache warm-up before matched comparisons.
+  2. Matched warm default parallel vs serial (`RX_VK_PARALLEL=0`) in stationary
+     Link's house: `RX_VK_PARALLEL=0` still reproduced the 1-frame fairy ambient
+     illumination dropout (12 rapid frames, frame `06->07->08`: full-window
+     YAVG `36.93 -> 35.12 -> 37.39`, localized fairy/Link YAVG `53.10 -> 50.59 -> 55.64`;
+     `120-148s` `60.000` avg FPS, `P99 19.499 ms`, longest `20.629 ms` vs default
+     parallel `59.999` avg FPS, `P99 20.026 ms`, longest `42.119 ms`, with a
+     `413.231 ms` spike in `90-145s`). Independent Neon review concluded:
+     **parallel replay (`par_threads`) is ruled out as the sole/primary cause**.
+  3. Bounded Neon-approved `RX_VK_WAIT_GPU=0` check (because `amd_igpu()` at
+     `gpu/vk/vk_texture.cpp:492-502` checks `VK_DRIVER_ID_AMD_PROPRIETARY` and
+     excludes `VK_DRIVER_ID_MESA_RADV`, dropping RADV out of the AMD iGPU
+     `RX_VK_WAIT_GPU=0` default at `gpu/vk/vk_replay.cpp:3619-3629`): 0 dropouts
+     observed across 24 rapid frames (`full_yavg` `36.78..37.38`, stdev `0.176`;
+     `fairy_yavg` `52.35..55.28`, stdev `0.834`), at ~`58.35-58.51` avg FPS
+     (`P99 20.30-20.67 ms`, longest `30.892 ms`). Status: **unobserved in a
+     bounded 24-frame check, not yet proved fixed**; longer/owner confirmation
+     is needed before proposing a patch, and any future fix should scope
+     specifically to `RX_VK_WAIT_GPU` on RADV iGPUs rather than broadening
+     `amd_igpu()` (which also gates `astc_on_cpu()` and GPU unswizzle).
