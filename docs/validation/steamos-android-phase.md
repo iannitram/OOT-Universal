@@ -56,7 +56,7 @@ provided local game inputs and confirmed the connected tablet. The latest
 [phase handoff](phase-handoff-2026-12-02.md) records the actual device result,
 interrupted native build, PR heads and next steps. No task build or subagent was
 still running at the earlier pause check. The owner subsequently explicitly
-resumed native compilation; the reviewed patched full build is now running.
+resumed native compilation; the reviewed patched full build passed in 2886.5 seconds, followed by successful ELF/SDK/host linkage review and guarded cleanup. Work is paused after publishing these records.
 
 ## Separate acceptance gates
 

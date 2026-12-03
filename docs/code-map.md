@@ -6,7 +6,7 @@ This inventory rechecks `main` at [`066a98bc`](https://github.com/iannitram/OOT-
 
 ## SteamOS phase evidence — 2026-12-02
 
-The [current phase handoff](validation/phase-handoff-2026-12-02.md) separates audited main from active PRs, records partial physical Android execution, the unmodified native failure, passing patched renderer link and active patched full build, and lists safe continuation steps. The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
+The [current phase handoff](validation/phase-handoff-2026-12-02.md) separates audited main from active PRs, records partial physical Android execution, the unmodified native failure, successful patched full build and ELF/linkage review, completed guarded cleanup, and lists safe continuation steps. The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
 
 ## Workspace inventory
 

@@ -2,20 +2,15 @@
 
 ## State at handoff
 
-The owner paused device/build work. The subsequent request was to let any
-already-running work finish and update the records; no task build or subagent
-was still running. No build, device run or fix was restarted during the pause.
-The owner subsequently explicitly resumed native compilation and requested
-temporary-space cleanup after it finishes. Attempt 3 finished after 2294.2
-seconds with native renderer compile errors. The new reviewed patched full
-build is running; check the private status record before starting another.
-The public renderer needs explicit math declarations and missing POSIX GDI
-region/color interfaces. [#151](https://github.com/iannitram/OOT-Universal/pull/151)
-carries #150's narrow credited patch and authored clipping checks, approved
-after independent Sol review and final re-review.
-The donor discarded failed-build object caches, so no prior incremental
-object cache remains. Future development attempts retain build files until
-completion and cleanup. Android parser/device work has not resumed.
+The owner resumed native compilation and requested temporary-space cleanup.
+The reviewed patched build completed successfully: exit 0 in 2886.5 seconds,
+all 653 units processed. Both installed x86-64 ELF artifacts passed SDK and
+host linkage checks and independent Sol evidence review. No runtime launched.
+Cleanup reclaimed 10.8 GiB net; approximately 104.7 GiB was free afterward.
+Installed output, owner input, source, toolchain and private evidence remain;
+rebuildable scratch was removed, so the next build will be cold.
+Android parser/device work has not resumed. The owner requested a pause after
+these final records are published; do not start further work from this handoff.
 
 Main remains `066a98bcbd04c0b1ec356f9c8ad8900c92de4404`. The selected base is
 ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`, also
@@ -24,10 +19,10 @@ Spec approval is still open. No PR was merged during this phase.
 
 | Work | Published checkpoint before this documentation update | State |
 | --- | --- | --- |
-| #109 / #147 | `phase/steamos-benchmark`, `1bdc174e35a706764d3c54bcbd75da86e4e5a5cc` | SteamOS synthetic evidence passed; unmodified native attempt 3 failed. #150 tracks reviewed portability repairs; no launch/FPS/soak. This PR carries the refreshed roadmap and handoff. |
+| #109 / #147 | `phase/steamos-benchmark`, `4c5a2730c9fa90e6ab7e312d555f258c8a265657` | SteamOS synthetic evidence passed; unmodified native attempt 3 failed, then #150’s patched native build and ELF/linkage checks passed; no launch/FPS/soak. This PR carries the refreshed roadmap and handoff. |
 | #115 / #118 | `iannitram/u12-loader-runner`, `49953452d363aea7f43b3f2016147fcf3388bfc8` | Reconciled runner and 28 mocked tests passed; actual tablet diagnostic exposed an unimplemented parser fix. #115 remains open, in-progress, size:hard. |
 | #148 / #149 | `phase/nup-patch-title`, `b4ea48574846a56e67854e1c23fcf78b5239b50e` | Exact application/patch selector fix complete for its issue scope; 36 focused tests and final Sol re-review passed. Full copy acceptance remains open. |
-| #150 / #151 | `phase/steamos-native-portability`, `54d5db44` | Four-file patch, synthetic probe and final Sol review passed. Patched renderer-only compile/link passed; full native build is running. |
+| #150 / #151 | `phase/steamos-native-portability`, `54d5db44` | Four-file patch, synthetic probe and final Sol review passed. Patched renderer and full native compile/link passed; independent Sol approved ELF/linkage evidence. #150 scope complete, pending PR merge; #109 runtime remains open. |
 | #72 | No new claim or implementation | NativeActivity APK execution remains unrun. |
 
 ## SteamOS workspace and input checks
@@ -94,15 +89,20 @@ failed after 125.0 seconds on two further missing constants. After the reviewed
 extension, renderer-only compilation/linkage passed in 6.6 seconds using
 retained objects. The public patch SHA-256 is
 `786095049d8edadee7a54108d58f7db7f254fb0600bf9700c0ee12a5d433f809`.
-The full patched native build is running with two workers, a 3,600-second bound,
-network unshared and `RELINK_KEEP_BUILD_FILES=1`. Patched-source evidence remains
-separate from the unmodified-pin failure. No completed full ELF/linkage audit,
-launch, frame sample or soak exists at this checkpoint.
-The source `--check --nup` extracts ExeFS and is not a read-only preflight.
+The full patched native build exited 0 in 2886.5 seconds, processing all 653
+units. All 1,146 public tracked source files matched the selected pin plus the
+four reviewed patched hashes. Both installed artifacts are ELF64 little-endian
+x86-64: `relink` is a PIE (`ET_DYN`) with executable permission; `relink_vk.so`
+is a shared object (`ET_DYN`). Installed bytes matched compiled outputs before
+scratch removal. `readelf -h -d` passed and all dependencies resolved with
+`ldd` in both SDK and SteamOS host environments. Final independent Sol evidence
+review approved compilation/linkage. See the
+[complete native record on PR #151](https://github.com/iannitram/OOT-Universal/blob/phase/steamos-native-portability/docs/validation/steamos-native-build.md)
+for exact commands, patch identity, tool deployments and cleanup conditions.
+Patched-source evidence remains separate from the unmodified-pin failure.
+No launch, frame sample or soak exists. The source `--check --nup` extracts
+ExeFS and is not a read-only preflight.
 
-Luna completed the source/dependency audit. Sol's initial scope review confirmed
-the native route and acceptance limits; final native-build evidence review was
-interrupted by the pause. Do not call the native build finally reviewed.
 Longshot's Linux reference binary checksum could not be verified because its
 asset CDN returned 404; no latest binary was substituted.
 
@@ -130,19 +130,29 @@ this unresolved device finding. #115 therefore stays open and size:hard.
 
 ## Record review
 
-Independent Sol review identified stale pause/resume wording in these records.
-The lead corrected it, and final Sol re-review approved the checkpoint
-documentation with no findings. This review covers record accuracy; the full
-native build and its final ELF/linkage evidence are still pending.
+Independent Sol reviewed the source patch, fixes and final re-review, then
+approved the completed native compilation/linkage evidence. Final record review
+is recorded on the corresponding PRs. Documentation review does not establish
+runtime acceptance.
+
+## Completed cleanup
+
+After build and ELF verification, guarded cleanup removed 25 inactive owned
+untracked Cargo targets, ccache data, task work/downloads and three owned public
+probe temporary directories. Net free-space increase was 10.8 GiB; final free
+space was approximately 104.7 GiB. Owner inputs, source checkouts, installed
+output, toolchains and private logs/provenance were preserved. Post-cleanup
+host linkage still passed. The next source rebuild will be cold.
 
 ## Hosted checks and independent gates
 
-At the refreshed pre-update heads, #118 had eleven successful hosted checks.
-#147 had successful Ubuntu/Windows/macOS workspace and Android cross-check jobs,
-with both iOS jobs cancelled. #149 reported no checks. These are snapshots and
-must be refreshed on the final heads. No Windows/macOS/iOS jobs were manually
-started or retried; automatically triggered jobs are out of scope and are not
-SteamOS or Android device acceptance evidence.
+Before the final documentation commits, #118 had eleven successful checks;
+#149 and #151 each had six successful checks. #147 had successful Ubuntu and
+Windows workspace and Android/iOS-device cross jobs, with macOS workspace and
+iOS-simulator jobs cancelled. Final-head snapshots are recorded in PR notes.
+No Windows/macOS/iOS jobs were manually started or retried; automatically
+triggered jobs are out of scope and are not SteamOS or Android device
+acceptance evidence.
 
 Spec approval, SteamOS runtime acceptance, complete Android loader execution,
 NativeActivity execution, Android app-local compilation, signing, full
@@ -154,12 +164,9 @@ owner-copy acceptance and production first boot all remain separate open gates.
    GLOSSARY.md, PEERS.md and every ADR. Refresh main, issue claims/comments,
    PR heads/bases/reviews/checks and remote branches. Preserve these checkpoints;
    do not reuse an unrelated stale worktree or duplicate #109/#115/#148.
-2. Finish the current #150/#151 patched full compilation before launching another
-   build. Inspect the private status record and preserve the two-worker limit,
-   exact source pin plus reviewed patch, isolated dependencies and read-only
-   owner input. Verify completed ELF/DT_NEEDED linkage and obtain final Sol
-   evidence review. Then reclaim safe rebuildable scratch/caches, checking
-   ownership, active use and final free space. No cleanup has occurred yet.
+2. Native compilation, ELF/linkage review and safe cleanup are complete. Keep
+   the installed native output and private evidence. Do not rebuild or launch
+   while paused. Any future rebuild must account for reclaimed object caches.
 3. Continue #115 only when Android work resumes. Give Luna only the runner and
    authored tests in a fresh worktree. Handle the observed repeated prefix
    narrowly while requiring the exact missing path, exit 1 and empty stdout;
