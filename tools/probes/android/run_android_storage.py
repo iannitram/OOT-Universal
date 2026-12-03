@@ -90,10 +90,11 @@ def run_probe(
 
     owned = False
     passed = False
+    primary_error: ProbeError | None = None
     try:
-        installed = call("install", "--user", user, str(apk), timeout=45)
-        if "Success" not in installed.splitlines():
-            raise ProbeError("install did not confirm success")
+        installed = call("install", "-R", "--user", user, str(apk), timeout=45)
+        if installed.splitlines() != ["Success"]:
+            raise ProbeError("install result was ambiguous; fixture ownership was not assumed")
         owned = True
         nonce = secrets.token_hex(16)
         launch = call("shell", "am", "start", "--user", user, "-W", "-n", COMPONENT,
@@ -123,14 +124,23 @@ def run_probe(
             sleep(min(.4, max(0.0, deadline - monotonic())))
         if not passed:
             raise ProbeError("timed out waiting for exact PID and nonce result")
+    except ProbeError as exc:
+        primary_error = exc
     finally:
         if owned:
-            removed = _run([adb, "-s", serial, "shell", "pm", "uninstall", "--user", user, PACKAGE], 20, runner)
-            if "Success" not in removed.splitlines():
-                raise ProbeError("owned fixture uninstall failed")
-            remaining = _run([adb, "-s", serial, "shell", "pm", "list", "packages", "--user", user, "-u", PACKAGE], 10, runner)
-            if f"package:{PACKAGE}" in remaining.splitlines():
-                raise ProbeError("owned fixture cleanup verification failed")
+            try:
+                removed = _run([adb, "-s", serial, "shell", "pm", "uninstall", "--user", user, PACKAGE], 20, runner)
+                if removed.splitlines() != ["Success"]:
+                    raise ProbeError("owned fixture uninstall failed")
+                remaining = _run([adb, "-s", serial, "shell", "pm", "list", "packages", "--user", user, "-u", PACKAGE], 10, runner)
+                if f"package:{PACKAGE}" in remaining.splitlines():
+                    raise ProbeError("owned fixture cleanup verification failed")
+            except ProbeError as cleanup_error:
+                if primary_error is None:
+                    raise
+                print(f"cleanup also failed: {cleanup_error}", file=sys.stderr)
+    if primary_error is not None:
+        raise primary_error
     print(f"PASS: storage probe completed and package cleanup verified; APK SHA-256 {digest}")
 
 
