@@ -5,11 +5,23 @@
 
 pub mod continue_session;
 mod copy;
+pub mod launch_config;
 pub mod launcher_focus;
+pub mod launcher_pages;
 mod settings;
 pub mod setup_progress;
 mod target;
 
 pub use copy::{CopyIdentity, CopyIdentityError};
+pub use launch_config::{
+    LaunchConfigError, LaunchFlag, LaunchFrameCap, LaunchResolution, LaunchUpscaler,
+    RuntimeLaunchConfig,
+};
+pub use launcher_pages::{
+    AboutAction, AboutEffect, AboutError, AboutFocus, AboutSummary, AboutViewModel,
+    AttributionEntry, LauncherPage, LicenseInfo, PageNavAction, PageSwitcher, SaveBackupSummary,
+    SaveSlotSummary, SaveSyncFailure, SaveSyncStatus, SavesAction, SavesEffect, SavesFocus,
+    SavesViewModel,
+};
 pub use settings::{FrameCap, Resolution, Settings, SettingsError, Upscaler};
 pub use target::{Architecture, TargetFamily, TargetPlatform, TargetProfile, TargetProfileError};
