@@ -145,6 +145,7 @@ pub enum PostExitOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RetryOutcome {
     NothingPending,
+    DeferredDirtySession,
     StillOffline,
     AlreadySynced {
         baseline: Option<String>,
@@ -460,6 +461,9 @@ impl SaveRelaySession {
         if !self.state.pending_push {
             return Ok(RetryOutcome::NothingPending);
         }
+        if self.state.dirty_session {
+            return Ok(RetryOutcome::DeferredDirtySession);
+        }
         self.validate_scope()?;
 
         let local = backend
@@ -660,7 +664,10 @@ fn scan_forbidden_entries<E>(
     entries_seen: &mut usize,
 ) -> Result<(), SessionError<E>> {
     if depth > limits.max_depth {
-        return Ok(());
+        return Err(SessionError::Backup(BackupError::LimitExceeded {
+            what: "max_depth",
+            path: dir.display().to_string(),
+        }));
     }
     let read_dir = fs::read_dir(dir).map_err(BackupError::Io)?;
     for entry in read_dir {

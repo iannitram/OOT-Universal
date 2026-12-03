@@ -1,8 +1,8 @@
 use oot_saves::relay_decision::{RelayAction, Side};
 use oot_saves::{
-    BackupLimits, ConflictResolution, ForbiddenCategory, PostExitOutcome, PreLaunchOutcome,
-    RelayBackend, RelaySessionState, RemoteState, ResolutionOutcome, RetryOutcome,
-    SaveRelaySession, SessionError, TransferResult,
+    BackupError, BackupLimits, ConflictResolution, ForbiddenCategory, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, ResolutionOutcome,
+    RetryOutcome, SaveRelaySession, SessionError, TransferResult,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -516,4 +516,65 @@ fn rejects_caches_keys_game_libraries_and_reserved_relay_files() {
         assert_eq!(backend.pull_calls, 0);
         assert_eq!(backend.push_calls, 0);
     }
+}
+
+#[test]
+fn retry_pending_push_is_gated_while_dirty_session_is_true() {
+    let tree = Tree::new();
+    let save_dir = tree.dir("saves");
+    let backup_root = tree.dir("backups");
+    fs::write(save_dir.join("slot1.sav"), b"crashed-or-active").unwrap();
+
+    let mut backend = FakeBackend::new(true);
+    backend.local_rev = Some("l2".into());
+    backend.remote_rev = Some("v1".into());
+
+    let mut session = SaveRelaySession::with_state(
+        save_dir,
+        backup_root,
+        BackupLimits::default(),
+        RelaySessionState {
+            baseline: Some("v1".into()),
+            pending_push: true,
+            dirty_session: true,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        session.retry_pending_push(&mut backend).unwrap(),
+        RetryOutcome::DeferredDirtySession
+    );
+    assert_eq!(backend.push_calls, 0);
+    assert!(session.state().dirty_session);
+    assert!(session.state().pending_push);
+}
+
+#[test]
+fn rejects_deeply_nested_directory_beyond_max_depth() {
+    let tree = Tree::new();
+    let save_dir = tree.dir("saves");
+    let backup_root = tree.dir("backups");
+    let nested = save_dir.join("d1").join("d2");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("shader_cache"), b"hidden").unwrap();
+
+    let limits = BackupLimits {
+        max_depth: 1,
+        ..BackupLimits::default()
+    };
+    let mut backend = FakeBackend::new(true);
+    backend.local_rev = Some("l1".into());
+
+    let mut session = SaveRelaySession::new(save_dir, backup_root, limits).unwrap();
+    let err = session.pre_launch(&mut backend).unwrap_err();
+    assert!(matches!(
+        err,
+        SessionError::Backup(BackupError::LimitExceeded {
+            what: "max_depth",
+            ..
+        })
+    ));
+    assert_eq!(backend.pull_calls, 0);
+    assert_eq!(backend.push_calls, 0);
 }

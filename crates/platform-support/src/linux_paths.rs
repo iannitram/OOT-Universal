@@ -120,38 +120,40 @@ mod tests {
     #[test]
     fn uses_xdg_data_home_when_set() {
         let resolved = resolve_linux_save_root(
-            Some(OsStr::new("/home/deck/.var/app/org.oot/data")),
-            Some(OsStr::new("/home/deck")),
+            Some(OsStr::new("/home/example/.var/app/org.oot/data")),
+            Some(OsStr::new("/home/example")),
         )
         .unwrap();
         assert_eq!(
             resolved,
-            PathBuf::from("/home/deck/.var/app/org.oot/data/oot-universal/saves")
+            PathBuf::from("/home/example/.var/app/org.oot/data/oot-universal/saves")
         );
     }
 
     #[test]
     fn falls_back_to_home_local_share_when_xdg_unset_or_empty() {
-        let unset = resolve_linux_save_root(None, Some(OsStr::new("/home/deck"))).unwrap();
+        let unset = resolve_linux_save_root(None, Some(OsStr::new("/home/example"))).unwrap();
         assert_eq!(
             unset,
-            PathBuf::from("/home/deck/.local/share/oot-universal/saves")
+            PathBuf::from("/home/example/.local/share/oot-universal/saves")
         );
 
         let empty_xdg =
-            resolve_linux_save_root(Some(OsStr::new("")), Some(OsStr::new("/home/deck"))).unwrap();
+            resolve_linux_save_root(Some(OsStr::new("")), Some(OsStr::new("/home/example")))
+                .unwrap();
         assert_eq!(
             empty_xdg,
-            PathBuf::from("/home/deck/.local/share/oot-universal/saves")
+            PathBuf::from("/home/example/.local/share/oot-universal/saves")
         );
     }
 
     #[test]
     fn normalizes_trailing_slashes() {
-        let resolved = resolve_linux_save_root(Some(OsStr::new("/home/deck/data/")), None).unwrap();
+        let resolved =
+            resolve_linux_save_root(Some(OsStr::new("/home/example/data/")), None).unwrap();
         assert_eq!(
             resolved,
-            PathBuf::from("/home/deck/data/oot-universal/saves")
+            PathBuf::from("/home/example/data/oot-universal/saves")
         );
     }
 
@@ -175,7 +177,7 @@ mod tests {
     fn rejects_relative_paths_without_falling_back_to_home() {
         for rel in ["local/share", "./data", "../data", "."] {
             assert_eq!(
-                resolve_linux_save_root(Some(OsStr::new(rel)), Some(OsStr::new("/home/deck"))),
+                resolve_linux_save_root(Some(OsStr::new(rel)), Some(OsStr::new("/home/example"))),
                 Err(LinuxSavePathError::RelativeRoot),
                 "expected RelativeRoot for {rel}"
             );
@@ -189,9 +191,9 @@ mod tests {
 
     #[test]
     fn rejects_traversal_in_xdg_or_home() {
-        for bad in ["/home/deck/../other", "/home/deck/..", "/.."] {
+        for bad in ["/home/example/../other", "/home/example/..", "/.."] {
             assert_eq!(
-                resolve_linux_save_root(Some(OsStr::new(bad)), Some(OsStr::new("/home/deck"))),
+                resolve_linux_save_root(Some(OsStr::new(bad)), Some(OsStr::new("/home/example"))),
                 Err(LinuxSavePathError::Traversal),
                 "expected Traversal for {bad}"
             );
@@ -207,7 +209,7 @@ mod tests {
     fn rejects_filesystem_root() {
         for root in ["/", "//"] {
             assert_eq!(
-                resolve_linux_save_root(Some(OsStr::new(root)), Some(OsStr::new("/home/deck"))),
+                resolve_linux_save_root(Some(OsStr::new(root)), Some(OsStr::new("/home/example"))),
                 Err(LinuxSavePathError::FilesystemRoot)
             );
             assert_eq!(
@@ -222,9 +224,9 @@ mod tests {
     fn rejects_non_utf8_and_nul_bytes() {
         use std::os::unix::ffi::OsStrExt;
 
-        let non_utf8 = OsStr::from_bytes(b"/home/deck\xff/data");
+        let non_utf8 = OsStr::from_bytes(b"/home/example\xff/data");
         assert_eq!(
-            resolve_linux_save_root(Some(non_utf8), Some(OsStr::new("/home/deck"))),
+            resolve_linux_save_root(Some(non_utf8), Some(OsStr::new("/home/example"))),
             Err(LinuxSavePathError::NonUtf8)
         );
         assert_eq!(
@@ -232,9 +234,9 @@ mod tests {
             Err(LinuxSavePathError::NonUtf8)
         );
 
-        let with_nul = OsStr::from_bytes(b"/home/deck\0/data");
+        let with_nul = OsStr::from_bytes(b"/home/example\0/data");
         assert_eq!(
-            resolve_linux_save_root(Some(with_nul), Some(OsStr::new("/home/deck"))),
+            resolve_linux_save_root(Some(with_nul), Some(OsStr::new("/home/example"))),
             Err(LinuxSavePathError::NulByte)
         );
         assert_eq!(
