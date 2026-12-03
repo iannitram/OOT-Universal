@@ -16,6 +16,10 @@ if [[ ! -x "$clang" || ! -x "$readelf" ]]; then
 fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+output_dir="$repo_root/target/android-arm64-g2"
+mkdir -p "$output_dir"
+rm -f "$output_dir/relink" "$output_dir/longshot"
+mkdir "$tmp/output"
 mkdir "$tmp/includes"
 python3 "$repo_root/tools/probes/g2/probe.py" --emit-dir "$tmp/includes"
 for candidate in relink longshot; do
@@ -28,5 +32,8 @@ for candidate in relink longshot; do
   grep -Eq 'Machine:[[:space:]]+AArch64' <<<"$header"
   program_headers="$("$readelf" --program-headers "$executable")"
   grep -F '[Requesting program interpreter: /system/bin/linker64]' <<<"$program_headers"
+  install -m 700 "$executable" "$tmp/output/$candidate"
   echo "$candidate: Android ARM64 API 24 fixture linked and verified"
 done
+install -m 700 "$tmp/output/relink" "$output_dir/relink"
+install -m 700 "$tmp/output/longshot" "$output_dir/longshot"
