@@ -1,0 +1,14 @@
+[package]
+name = "oot-android-storage-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+oot-contracts = { path = "../../../crates/contracts" }
+oot-platform-support = { path = "../../../crates/platform-support" }
+oot-settings-codec = { path = "../../../crates/settings-codec" }

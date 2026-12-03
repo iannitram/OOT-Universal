@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 const PROGRAM: u64 = 0x0400_4860_24de_c000;
+const PATCH_PROGRAM: u64 = PROGRAM + 0x800;
 const UPDATE: u32 = 131_072;
 const BUILD: [u8; 4] = [0xe0, 0xf3, 0xcc, 0xfa];
 const HEADER: usize = 0x80;
@@ -24,9 +25,18 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 }
 
 fn fixture(names: &[&[u8]], main_bytes: &[u8], codec: u8) -> Vec<u8> {
+    fixture_with_titles(&[(PROGRAM, UPDATE)], names, main_bytes, codec)
+}
+
+fn fixture_with_titles(
+    titles: &[(u64, u32)],
+    names: &[&[u8]],
+    main_bytes: &[u8],
+    codec: u8,
+) -> Vec<u8> {
     let dirs_count = 3usize;
     let children_count = 1 + names.len();
-    let dirs_start = TOC_HEADER + TITLE;
+    let dirs_start = TOC_HEADER + TITLE * titles.len();
     let files_start = dirs_start + dirs_count * DIR;
     let children_start = files_start + names.len() * FILE;
     let names_start = children_start + children_count * 4;
@@ -57,18 +67,20 @@ fn fixture(names: &[&[u8]], main_bytes: &[u8], codec: u8) -> Vec<u8> {
 
     let toc = HEADER;
     bytes[toc..toc + 4].copy_from_slice(b"TOC\x01");
-    put_u32(&mut bytes, toc + 4, 1);
+    put_u32(&mut bytes, toc + 4, titles.len() as u32);
     put_u64(&mut bytes, toc + 8, dirs_count as u64);
     put_u64(&mut bytes, toc + 16, names.len() as u64);
     put_u64(&mut bytes, toc + 24, names_start as u64);
     put_u64(&mut bytes, toc + 32, all_names.len() as u64);
 
-    let title = toc + TOC_HEADER;
-    put_u64(&mut bytes, title, PROGRAM);
-    put_u32(&mut bytes, title + 8, 0);
-    put_u32(&mut bytes, title + 12, 1);
-    put_u32(&mut bytes, title + 16, 2);
-    put_u32(&mut bytes, title + 20, UPDATE);
+    for (index, &(title_id, version)) in titles.iter().enumerate() {
+        let title = toc + TOC_HEADER + index * TITLE;
+        put_u64(&mut bytes, title, title_id);
+        put_u32(&mut bytes, title + 8, 0);
+        put_u32(&mut bytes, title + 12, 1);
+        put_u32(&mut bytes, title + 16, 2);
+        put_u32(&mut bytes, title + 20, version);
+    }
 
     for (index, (name, name_len)) in dir_offsets.iter().zip([4usize, 5, 5]).enumerate() {
         let at = toc + dirs_start + index * DIR;
@@ -123,6 +135,11 @@ fn seal(bytes: &mut [u8]) {
     bytes[0x18..0x38].copy_from_slice(&digest);
 }
 
+fn set_first_title_id(bytes: &mut [u8], title_id: u64) {
+    put_u64(bytes, HEADER + TOC_HEADER, title_id);
+    seal(bytes);
+}
+
 fn main_file_offset(bytes: &[u8]) -> usize {
     u64::from_le_bytes(bytes[0x38..0x40].try_into().unwrap()) as usize
 }
@@ -165,6 +182,80 @@ fn verifies_exact_raw_main_identity_from_one_toc_snapshot_and_96_header_bytes() 
     assert_eq!(identity.build_id, BUILD);
     assert_eq!(reader.toc_reads, vec![(toc_start, toc_end)]);
     assert_eq!(reader.payload_reads, vec![(payload, payload + 96)]);
+}
+
+#[test]
+fn selects_exact_patch_title_and_returns_canonical_application_id() {
+    let main = nso(0x100);
+    let mut package = fixture(&[b"main"], &main, 0);
+    set_first_title_id(&mut package, PATCH_PROGRAM);
+
+    let toc_start = HEADER as u64;
+    let toc_end = toc_start + u64::from_le_bytes(package[0x10..0x18].try_into().unwrap());
+    let payload = main_file_offset(&package) as u64;
+    let mut reader = AuditedReader::new(package, payload);
+    let identity = inspect_nup_main_identity(&mut reader).unwrap();
+    assert_eq!(identity.update.program_id, PROGRAM);
+    assert_eq!(identity.update.version, UPDATE);
+    assert_eq!(identity.update.title_index, 0);
+    assert_eq!(identity.build_id, BUILD);
+    assert_eq!(reader.toc_reads, vec![(toc_start, toc_end)]);
+    assert_eq!(reader.payload_reads, vec![(payload, payload + 96)]);
+
+    let mut census_package = fixture(&[b"main"], &main, 0);
+    set_first_title_id(&mut census_package, PATCH_PROGRAM);
+    let census = inspect_nup_exefs_modules(&mut Cursor::new(census_package)).unwrap();
+    assert_eq!(census.identity.update.program_id, PROGRAM);
+    assert_eq!(census.identity.update.version, UPDATE);
+    assert_eq!(census.identity.build_id, BUILD);
+}
+
+#[test]
+fn rejects_wrong_related_ids_and_ambiguous_application_patch_matches() {
+    let main = nso(0x100);
+    for title_id in [
+        PROGRAM + 1,
+        PATCH_PROGRAM - 1,
+        PATCH_PROGRAM + 1,
+        PROGRAM + 0x1000,
+        PROGRAM + 0x1800,
+    ] {
+        let mut package = fixture(&[b"main"], &main, 0);
+        set_first_title_id(&mut package, title_id);
+        assert!(matches!(
+            inspect_nup_main_identity(&mut Cursor::new(package)),
+            Err(NupMetadataError::MissingUpdate)
+        ));
+    }
+
+    let wrong_version = fixture_with_titles(&[(PATCH_PROGRAM, UPDATE - 1)], &[b"main"], &main, 0);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(wrong_version)),
+        Err(NupMetadataError::MissingUpdate)
+    ));
+
+    let duplicate_titles = [
+        [(PROGRAM, UPDATE), (PROGRAM, UPDATE)],
+        [(PATCH_PROGRAM, UPDATE), (PATCH_PROGRAM, UPDATE)],
+        [(PROGRAM, UPDATE), (PATCH_PROGRAM, UPDATE)],
+        [(PATCH_PROGRAM, UPDATE), (PROGRAM, UPDATE)],
+    ];
+    for titles in duplicate_titles {
+        let package = fixture_with_titles(&titles, &[b"main"], &main, 0);
+        assert!(matches!(
+            inspect_nup_main_identity(&mut Cursor::new(package)),
+            Err(NupMetadataError::DuplicateUpdate)
+        ));
+    }
+
+    let mut wrong_build_main = main;
+    wrong_build_main[0x40] ^= 1;
+    let mut wrong_build_package = fixture(&[b"main"], &wrong_build_main, 0);
+    set_first_title_id(&mut wrong_build_package, PATCH_PROGRAM);
+    assert!(matches!(
+        inspect_nup_main_identity(&mut Cursor::new(wrong_build_package)),
+        Err(NupMetadataError::UnsupportedBuildId(_))
+    ));
 }
 
 #[test]

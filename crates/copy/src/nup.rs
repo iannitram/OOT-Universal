@@ -13,6 +13,7 @@ mod compressed;
 const HEADER_BYTES: usize = 0x80;
 const TOC_HEADER_BYTES: usize = 0x30;
 const TITLE_BYTES: usize = 0x40;
+const TITLE_PATCH_ID_OFFSET: u64 = 0x800;
 const DIRECTORY_BYTES: u64 = 24;
 const FILE_BYTES: u64 = 80;
 const CHILD_BYTES: u64 = 4;
@@ -24,8 +25,10 @@ const NSO_BUILD_ID_OFFSET: usize = 0x40;
 // through resource_names(path, title) at 16cba0845075868d211c63674156fa37401d852e.
 const ROMFS_TABLE_NAME: &[u8] = b"ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
 
-/// One exact program and update match in the checked NUP table of contents.
+/// One exact supported application/update match in the checked NUP table.
 ///
+/// `program_id` is always the canonical application ID. The NUP may identify
+/// its title row by that ID or by the exact patch title ID associated with it.
 /// This reports metadata only. A supported copy also needs the actual module
 /// build ID, tree and asset validation before anything is installed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +68,18 @@ pub struct NupExeFsModuleCensus {
     pub npdm_present: bool,
 }
 
+/// Bounded whole-body integrity summary for selected ExeFS NSO records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupExeFsVerification {
+    pub identity: NupMainIdentity,
+    pub module_count: u32,
+    pub compressed_module_count: u32,
+    pub stored_bytes: u64,
+    pub logical_bytes: u64,
+    pub npdm_present: bool,
+    pub npdm_validated: bool,
+}
+
 /// Metadata-only result for the required selected-RomFS resource size table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NupResourceTableMetadata {
@@ -102,6 +117,16 @@ pub const RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
 pub const EXEFS_MODULE_MAX_COUNT: usize = 256;
 /// Maximum stored input admitted to all compressed prefix reads.
 pub const EXEFS_PREFIX_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
+/// Per-module stored bytes admitted by complete ExeFS verification.
+pub const EXEFS_VERIFY_MAX_STORED_BYTES: u64 = MAIN_VERIFY_MAX_STORED_BYTES;
+/// Per-module logical bytes admitted by complete ExeFS verification.
+pub const EXEFS_VERIFY_MAX_LOGICAL_BYTES: u64 = MAIN_VERIFY_MAX_LOGICAL_BYTES;
+/// Aggregate stored bytes admitted by complete ExeFS verification.
+pub const EXEFS_VERIFY_MAX_AGGREGATE_STORED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Aggregate logical bytes admitted by complete ExeFS verification.
+pub const EXEFS_VERIFY_MAX_AGGREGATE_LOGICAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Aggregate Zstandard block work admitted by complete ExeFS verification.
+pub const EXEFS_VERIFY_MAX_BLOCKS: usize = 131_072;
 #[derive(Debug)]
 pub enum NupMetadataError {
     Io(io::Error),
@@ -318,12 +343,14 @@ pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, N
     for title_index in 0..layout.title_count {
         toc.read_exact(&mut title)?;
         hash.update(title);
-        let program_id = u64_at(&title, 0);
+        let title_id = u64_at(&title, 0);
         let version = u32_at(&title, 0x14);
-        if program_id == SUPPORTED_PROGRAM_ID && version == SUPPORTED_VERSION {
-            duplicate |= found
-                .replace(parse_update_title(&title, title_index))
-                .is_some();
+        if version == SUPPORTED_VERSION {
+            if let Some(program_id) = canonical_supported_program_id(title_id) {
+                duplicate |= found
+                    .replace(parse_update_title(&title, title_index, program_id))
+                    .is_some();
+            }
         }
     }
 
@@ -532,6 +559,182 @@ pub fn inspect_nup_exefs_modules<R: Read + Seek>(
         compressed_module_count: compressed_count,
         npdm_present,
     })
+}
+
+/// Streams every selected direct NSO body under per-record and aggregate work limits.
+/// Byte budgets are checked from the TOC before any payload read. Zstandard block
+/// work is bounded as blocks are requested, before each next block header is read.
+/// `main.npdm` is recognized and its extent checked, but its payload is never read.
+/// Existing `Main*` integrity errors also describe a failing selected non-main
+/// module; their names remain for compatibility with the main-only verifier.
+pub fn verify_nup_exefs<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<NupExeFsVerification, NupMetadataError> {
+    let snapshot = read_checked_toc_snapshot(reader)?;
+    let update = selected_update(&snapshot.toc, &snapshot.layout)?;
+    let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
+    if !tree.reached[update.exefs_directory as usize] {
+        return Err(NupMetadataError::Invalid(
+            "selected ExeFS is not reachable from the title root",
+        ));
+    }
+    let (first, end) = directory_child_range(
+        &snapshot.toc,
+        tree.dirs_start,
+        u64::from(update.exefs_directory),
+        tree.child_count,
+        tree.names.len(),
+    )?;
+    let count = usize::try_from(end - first).map_err(|_| NupMetadataError::ExeFsModuleLimit)?;
+    if count > EXEFS_MODULE_MAX_COUNT {
+        return Err(NupMetadataError::ExeFsModuleLimit);
+    }
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut modules = Vec::new();
+    let mut extents = Vec::new();
+    let mut npdm = false;
+    for child_index in first..end {
+        let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
+            .map_err(|_| NupMetadataError::ExeFsInvalidName)?;
+        let child = u64::from(u32_at(&snapshot.toc, child_at));
+        if child < snapshot.layout.directory_count
+            || child >= snapshot.layout.directory_count + snapshot.layout.file_count
+        {
+            return Err(NupMetadataError::ExeFsInvalidName);
+        }
+        let file_index = child - snapshot.layout.directory_count;
+        let file_at = usize::try_from(tree.files_start + file_index * FILE_BYTES)
+            .map_err(|_| NupMetadataError::ExeFsInvalidName)?;
+        let file = &snapshot.toc[file_at..file_at + FILE_BYTES as usize];
+        let no = u32_at(file, 0);
+        let nl = u32_at(file, 4);
+        check_name_range(no, nl, tree.names.len())?;
+        let name = &tree.names[no as usize..(no + nl) as usize];
+        validate_exefs_name(name)?;
+        let folded: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
+        if names.iter().any(|known| known == &folded) {
+            return Err(NupMetadataError::ExeFsDuplicateName);
+        }
+        names.push(folded);
+        let record = MainRecord {
+            logical_size: u64_at(file, 8),
+            offset: u64_at(file, 16),
+            stored_size: u64_at(file, 24),
+            codec: file[64],
+            flags: file[65],
+            reserved: file[66..80]
+                .try_into()
+                .expect("fixed NUP file reserved field"),
+            sha256: file[32..64]
+                .try_into()
+                .expect("fixed NUP file SHA-256 field"),
+        };
+        validate_module_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
+        let extent_end = record
+            .offset
+            .checked_add(record.stored_size)
+            .ok_or(NupMetadataError::ExeFsUnsafeRecord)?;
+        extents.push((record.offset, extent_end));
+        if name == b"main.npdm" {
+            npdm = true;
+            continue;
+        }
+        if record.stored_size > EXEFS_VERIFY_MAX_STORED_BYTES
+            || record.logical_size > EXEFS_VERIFY_MAX_LOGICAL_BYTES
+        {
+            return Err(NupMetadataError::MainVerificationLimit(
+                "1 GiB per ExeFS module",
+            ));
+        }
+        modules.push((name.to_vec(), record));
+    }
+    extents.sort_unstable_by_key(|extent| extent.0);
+    if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(NupMetadataError::ExeFsUnsafeRecord);
+    }
+    let mut stored = 0u64;
+    let mut logical = 0u64;
+    for (_, record) in &modules {
+        stored = stored
+            .checked_add(record.stored_size)
+            .filter(|&v| v <= EXEFS_VERIFY_MAX_AGGREGATE_STORED_BYTES)
+            .ok_or(NupMetadataError::MainVerificationLimit(
+                "2 GiB aggregate stored input",
+            ))?;
+        logical = logical
+            .checked_add(record.logical_size)
+            .filter(|&v| v <= EXEFS_VERIFY_MAX_AGGREGATE_LOGICAL_BYTES)
+            .ok_or(NupMetadataError::MainVerificationLimit(
+                "2 GiB aggregate decoded output",
+            ))?;
+    }
+    let main_position = modules
+        .iter()
+        .position(|(name, _)| name == b"main")
+        .ok_or(NupMetadataError::MissingMain)?;
+    modules.swap(0, main_position);
+    let main = modules[0].1;
+    validate_verification_limits(&main)?;
+    validate_main_extent(&main, snapshot.blob_offset, snapshot.physical_size)?;
+    let mut identity = None;
+    let mut compressed_count = 0u32;
+    let mut blocks = 0usize;
+    for (name, record) in modules {
+        reader.seek(SeekFrom::Start(record.offset))?;
+        let result = if record.codec == 0 {
+            stream_raw_main(reader, &record)?
+        } else {
+            let remaining = EXEFS_VERIFY_MAX_BLOCKS.checked_sub(blocks).ok_or(
+                NupMetadataError::MainVerificationLimit("131,072 aggregate Zstandard blocks"),
+            )?;
+            let result = compressed::verify_main_with_block_limit(
+                &mut *reader,
+                record.stored_size,
+                record.logical_size,
+                remaining,
+                "131,072 aggregate Zstandard blocks",
+            )?;
+            blocks = blocks
+                .checked_add(result.blocks)
+                .filter(|&v| v <= EXEFS_VERIFY_MAX_BLOCKS)
+                .ok_or(NupMetadataError::MainVerificationLimit(
+                    "131,072 aggregate Zstandard blocks",
+                ))?;
+            if result.blocks > remaining {
+                return Err(NupMetadataError::MainVerificationLimit(
+                    "131,072 aggregate Zstandard blocks",
+                ));
+            }
+            compressed_count += 1;
+            result
+        };
+        if result.logical_size != record.logical_size {
+            return Err(NupMetadataError::MainLogicalSizeMismatch);
+        }
+        if result.sha256 != record.sha256 {
+            return Err(NupMetadataError::MainDigestMismatch);
+        }
+        if name == b"main" {
+            identity = Some(verify_nso_identity(update, result.header)?);
+        } else if &result.header[..4] != b"NSO0" {
+            return Err(NupMetadataError::InvalidExeFsModuleMagic(
+                result.header[..4].try_into().expect("NSO magic"),
+            ));
+        }
+    }
+    Ok(NupExeFsVerification {
+        identity: identity.ok_or(NupMetadataError::MissingMain)?,
+        module_count: modules_count_excluding_npdm(count, npdm)?,
+        compressed_module_count: compressed_count,
+        stored_bytes: stored,
+        logical_bytes: logical,
+        npdm_present: npdm,
+        npdm_validated: false,
+    })
+}
+
+fn modules_count_excluding_npdm(count: usize, npdm: bool) -> Result<u32, NupMetadataError> {
+    u32::try_from(count - usize::from(npdm)).map_err(|_| NupMetadataError::ExeFsModuleLimit)
 }
 
 fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
@@ -778,6 +981,7 @@ pub(super) struct StreamedMain {
     pub header: [u8; NSO_HEADER_BYTES],
     pub logical_size: u64,
     pub sha256: [u8; 32],
+    pub blocks: usize,
 }
 
 fn validate_verification_limits(record: &MainRecord) -> Result<(), NupMetadataError> {
@@ -827,6 +1031,7 @@ fn stream_raw_main<R: Read>(
         header,
         logical_size,
         sha256: hasher.finalize().into(),
+        blocks: 0,
     })
 }
 
@@ -856,13 +1061,15 @@ fn selected_update(toc: &[u8], layout: &TocLayout) -> Result<NupUpdate, NupMetad
     for title_index in 0..title_count {
         let offset = TOC_HEADER_BYTES + title_index * TITLE_BYTES;
         let title = &toc[offset..offset + TITLE_BYTES];
-        let program_id = u64_at(title, 0);
+        let title_id = u64_at(title, 0);
         let version = u32_at(title, 0x14);
-        if program_id == SUPPORTED_PROGRAM_ID && version == SUPPORTED_VERSION {
-            if found.is_some() {
-                return Err(NupMetadataError::DuplicateUpdate);
+        if version == SUPPORTED_VERSION {
+            if let Some(program_id) = canonical_supported_program_id(title_id) {
+                if found.is_some() {
+                    return Err(NupMetadataError::DuplicateUpdate);
+                }
+                found = Some(parse_update_title(title, title_index as u32, program_id));
             }
-            found = Some(parse_update_title(title, title_index as u32));
         }
     }
     let update = found.ok_or(NupMetadataError::MissingUpdate)?;
@@ -1248,9 +1455,18 @@ fn directory_child_range(
     Ok((first_child, end))
 }
 
-fn parse_update_title(title: &[u8], title_index: u32) -> NupUpdate {
+fn canonical_supported_program_id(title_id: u64) -> Option<u64> {
+    if title_id == SUPPORTED_PROGRAM_ID || title_id == SUPPORTED_PROGRAM_ID + TITLE_PATCH_ID_OFFSET
+    {
+        Some(SUPPORTED_PROGRAM_ID)
+    } else {
+        None
+    }
+}
+
+fn parse_update_title(title: &[u8], title_index: u32, program_id: u64) -> NupUpdate {
     NupUpdate {
-        program_id: u64_at(title, 0),
+        program_id,
         version: u32_at(title, 0x14),
         title_index,
         root_directory: u32_at(title, 0x08),
