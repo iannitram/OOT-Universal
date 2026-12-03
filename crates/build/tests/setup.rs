@@ -1,6 +1,6 @@
 use oot_build_probe::{
     setup::{SetupError, SetupRunner},
-    BuildConfig,
+    BuildConfig, CompilerIdentity, TargetTriple,
 };
 use oot_contracts::{
     setup_progress::{SetupFailure, SetupStage, SetupState},
@@ -189,4 +189,106 @@ fn native_setup_reaches_ready_after_ordered_verification_and_build() {
     );
     assert_eq!(runner.state(), states[1]);
     assert!(result.generation.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_runner_keyed_reuses_verified_generation_and_recovers_from_corruption() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = Temp::new();
+    let fixture = temp.fixture();
+    let out_root = temp.0.join("build-output");
+    let count_file = temp.0.join("invocations");
+    let mock_cc = temp.0.join("mock-cc.sh");
+    fs::write(
+        &mock_cc,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf x >> '{}'\ncat > probe <<'EOF'\n#!/bin/sh\nprintf 'synthetic-snapshot-ok\\n'\nEOF\nchmod 0755 probe\n",
+            count_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_cc, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let target = TargetTriple::new("x86_64-unknown-linux-gnu").unwrap();
+    let compiler = CompilerIdentity::new("test-cc 1.0.0").unwrap();
+    let build_cfg = BuildConfig {
+        compiler: mock_cc,
+        output_root: out_root.clone(),
+    };
+
+    let mut runner1 = SetupRunner::new();
+    let res1 = runner1
+        .run_keyed(
+            &identity(),
+            &fixture,
+            &build_cfg,
+            &target,
+            &compiler,
+            1,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(fs::read(&count_file).unwrap().len(), 1);
+
+    // Second run with a nonexistent compiler reuses the verified generation.
+    let mut runner2 = SetupRunner::new();
+    let res2 = runner2
+        .run_keyed(
+            &identity(),
+            &fixture,
+            &BuildConfig {
+                compiler: temp.0.join("must-not-run"),
+                output_root: out_root.clone(),
+            },
+            &target,
+            &compiler,
+            1,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(res2.generation, res1.generation);
+    assert_eq!(fs::read(&count_file).unwrap().len(), 1);
+
+    // Corrupt the cached generation and add stale staging; recovery rebuilds cleanly.
+    fs::write(res1.generation.join("probe"), b"tampered").unwrap();
+    let stale = out_root.join("staging-stale");
+    fs::create_dir(&stale).unwrap();
+    let mut runner3 = SetupRunner::new();
+    let res3 = runner3
+        .run_keyed(
+            &identity(),
+            &fixture,
+            &build_cfg,
+            &target,
+            &compiler,
+            1,
+            || false,
+            |_| {},
+        )
+        .unwrap();
+    assert_ne!(res3.generation, res1.generation);
+    assert_eq!(fs::read(&count_file).unwrap().len(), 2);
+    assert!(!stale.exists());
+
+    // Failure on a new ABI version preserves the last good generation.
+    let mut runner4 = SetupRunner::new();
+    let err = runner4.run_keyed(
+        &identity(),
+        &fixture,
+        &BuildConfig {
+            compiler: temp.0.join("missing-compiler"),
+            output_root: out_root.clone(),
+        },
+        &target,
+        &compiler,
+        2,
+        || false,
+        |_| {},
+    );
+    assert!(matches!(err, Err(SetupError::Build(_))));
+    assert!(res3.generation.is_dir());
 }

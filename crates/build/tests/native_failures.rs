@@ -947,3 +947,73 @@ fn native_keyed_generation_publishes_and_verifies_receipt() {
         ));
     }
 }
+
+#[test]
+#[ignore = "requires OOT_BUILD_TEST_COMPILER; explicitly invoked native reuse and recovery smoke"]
+fn native_keyed_reuse_corrupt_recovery_and_stale_staging_cleanup() {
+    let compiler = native_compiler();
+    let query = |arg: &str| {
+        let output = Command::new(&compiler)
+            .arg(arg)
+            .output()
+            .expect("query compiler");
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let identity = CompilerIdentity::from_version_output(&query("--version")).unwrap();
+    let target = TargetTriple::from_dumpmachine_output(&query("-dumpmachine")).unwrap();
+    let temp = TempDir::new();
+    let out_root = temp.0.join("out");
+    let config = BuildConfig {
+        compiler: compiler.clone(),
+        output_root: out_root.clone(),
+    };
+    let no_compiler = BuildConfig {
+        compiler: temp.0.join("must-not-invoke-compiler"),
+        output_root: out_root.clone(),
+    };
+
+    // Plain keyed build, reuse, corrupt recovery, and stale staging cleanup.
+    let plain1 = build_synthetic_keyed(&config, &target, &identity, 1, || false).unwrap();
+    let plain_hit = build_synthetic_keyed(&no_compiler, &target, &identity, 1, || false).unwrap();
+    assert_eq!(plain_hit, plain1);
+
+    let stale = out_root.join("staging-stale");
+    fs::create_dir(&stale).unwrap();
+    fs::write(plain1.join(PROBE_NAME), b"tampered").unwrap();
+    let plain2 = build_synthetic_keyed(&config, &target, &identity, 1, || false).unwrap();
+    assert_ne!(plain2, plain1);
+    assert!(!stale.exists());
+    assert_probe_output(&plain2.join(PROBE_NAME));
+    assert_eq!(
+        build_synthetic_keyed(&no_compiler, &target, &identity, 1, || false).unwrap(),
+        plain2
+    );
+
+    // Snapshot keyed build, reuse, and corrupt recovery.
+    let snapshot = owned_snapshot();
+    let snap1 = build_synthetic_snapshot_keyed(&config, &snapshot, &target, &identity, 1, || false)
+        .unwrap();
+    assert_eq!(
+        build_synthetic_snapshot_keyed(&no_compiler, &snapshot, &target, &identity, 1, || false)
+            .unwrap(),
+        snap1
+    );
+    fs::write(snap1.join(PROBE_NAME), b"tampered").unwrap();
+    let snap2 = build_synthetic_snapshot_keyed(&config, &snapshot, &target, &identity, 1, || false)
+        .unwrap();
+    assert_ne!(snap2, snap1);
+    let snap_out = Command::new(snap2.join(PROBE_NAME))
+        .current_dir(&snap2)
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&snap_out.stdout),
+        if cfg!(windows) {
+            "synthetic-snapshot-ok\r\n"
+        } else {
+            "synthetic-snapshot-ok\n"
+        }
+    );
+}
