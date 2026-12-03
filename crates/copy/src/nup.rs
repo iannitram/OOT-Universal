@@ -562,7 +562,11 @@ pub fn inspect_nup_exefs_modules<R: Read + Seek>(
 }
 
 /// Streams every selected direct NSO body under per-record and aggregate work limits.
+/// Byte budgets are checked from the TOC before any payload read. Zstandard block
+/// work is bounded as blocks are requested, before each next block header is read.
 /// `main.npdm` is recognized and its extent checked, but its payload is never read.
+/// Existing `Main*` integrity errors also describe a failing selected non-main
+/// module; their names remain for compatibility with the main-only verifier.
 pub fn verify_nup_exefs<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupExeFsVerification, NupMetadataError> {
@@ -587,6 +591,7 @@ pub fn verify_nup_exefs<R: Read + Seek>(
     }
     let mut names: Vec<Vec<u8>> = Vec::new();
     let mut modules = Vec::new();
+    let mut extents = Vec::new();
     let mut npdm = false;
     for child_index in first..end {
         let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
@@ -625,6 +630,11 @@ pub fn verify_nup_exefs<R: Read + Seek>(
                 .expect("fixed NUP file SHA-256 field"),
         };
         validate_module_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
+        let extent_end = record
+            .offset
+            .checked_add(record.stored_size)
+            .ok_or(NupMetadataError::ExeFsUnsafeRecord)?;
+        extents.push((record.offset, extent_end));
         if name == b"main.npdm" {
             npdm = true;
             continue;
@@ -637,6 +647,10 @@ pub fn verify_nup_exefs<R: Read + Seek>(
             ));
         }
         modules.push((name.to_vec(), record));
+    }
+    extents.sort_unstable_by_key(|extent| extent.0);
+    if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(NupMetadataError::ExeFsUnsafeRecord);
     }
     let mut stored = 0u64;
     let mut logical = 0u64;
@@ -654,16 +668,6 @@ pub fn verify_nup_exefs<R: Read + Seek>(
                 "2 GiB aggregate decoded output",
             ))?;
     }
-    let compressed_records = modules
-        .iter()
-        .filter(|(_, record)| record.codec == 1)
-        .count();
-    let block_budget = compressed_records
-        .checked_mul(MAIN_VERIFY_MAX_BLOCKS)
-        .filter(|&v| v <= EXEFS_VERIFY_MAX_BLOCKS)
-        .ok_or(NupMetadataError::MainVerificationLimit(
-            "131,072 aggregate Zstandard blocks",
-        ))?;
     let main_position = modules
         .iter()
         .position(|(name, _)| name == b"main")
@@ -683,8 +687,13 @@ pub fn verify_nup_exefs<R: Read + Seek>(
             let remaining = EXEFS_VERIFY_MAX_BLOCKS.checked_sub(blocks).ok_or(
                 NupMetadataError::MainVerificationLimit("131,072 aggregate Zstandard blocks"),
             )?;
-            let result =
-                compressed::verify_main(&mut *reader, record.stored_size, record.logical_size)?;
+            let result = compressed::verify_main_with_block_limit(
+                &mut *reader,
+                record.stored_size,
+                record.logical_size,
+                remaining,
+                "131,072 aggregate Zstandard blocks",
+            )?;
             blocks = blocks
                 .checked_add(result.blocks)
                 .filter(|&v| v <= EXEFS_VERIFY_MAX_BLOCKS)
@@ -713,7 +722,6 @@ pub fn verify_nup_exefs<R: Read + Seek>(
             ));
         }
     }
-    debug_assert!(blocks <= block_budget);
     Ok(NupExeFsVerification {
         identity: identity.ok_or(NupMetadataError::MissingMain)?,
         module_count: modules_count_excluding_npdm(count, npdm)?,
