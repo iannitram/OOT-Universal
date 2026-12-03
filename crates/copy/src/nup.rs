@@ -9,6 +9,13 @@ use std::fmt;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 mod compressed;
+mod resource_table;
+
+pub use resource_table::{
+    crc32_ieee, verify_resource_table_contents, ResourceTableContentsSummary,
+    RESOURCE_TABLE_CONTENT_MAX_BYTES, RESOURCE_TABLE_FORMAT_VERSION, RESOURCE_TABLE_HEADER_BYTES,
+    RESOURCE_TABLE_MAX_ENTRIES, RESOURCE_TABLE_MAX_ENTRY_BODY_BYTES, RESOURCE_TABLE_MAX_PATH_BYTES,
+};
 
 const HEADER_BYTES: usize = 0x80;
 const TOC_HEADER_BYTES: usize = 0x30;
@@ -99,6 +106,18 @@ pub struct NupResourceTableVerification {
     pub inner_logical_size: u64,
 }
 
+/// Full integrity and decoded-content verification result for the selected
+/// RomFS resource-size table record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupResourceTableContentsVerification {
+    pub update: NupUpdate,
+    pub logical_size: u64,
+    pub stored_size: u64,
+    pub sha256: [u8; 32],
+    pub inner_logical_size: u64,
+    pub contents: ResourceTableContentsSummary,
+}
+
 /// Maximum stored bytes accepted by full selected-main verification (1 GiB).
 pub const MAIN_VERIFY_MAX_STORED_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum decoded bytes accepted by full selected-main verification (1 GiB).
@@ -155,6 +174,13 @@ pub enum NupMetadataError {
     ResourceTableOuterTrailingData,
     ResourceTableInnerTrailingData,
     ResourceTableFrame(io::Error),
+    ResourceTableInvalidHeader(&'static str),
+    UnsupportedResourceTableVersion { version: u32 },
+    ResourceTableContentLimit(&'static str),
+    ResourceTableInvalidEntry(&'static str),
+    ResourceTableInvalidPath,
+    ResourceTableDuplicateEntry,
+    MissingRequiredResourceAsset,
     MissingResourceTable,
     DuplicateResourceTable,
     InvalidNsoMagic([u8; 4]),
@@ -203,6 +229,17 @@ impl fmt::Display for NupMetadataError {
             Self::ResourceTableOuterTrailingData => f.write_str("RomFS resource table outer frame does not consume the selected stored extent"),
             Self::ResourceTableInnerTrailingData => f.write_str("RomFS resource table has trailing data after its inner frame"),
             Self::ResourceTableFrame(error) => write!(f, "cannot verify RomFS resource table: {error}"),
+            Self::ResourceTableInvalidHeader(reason) => write!(f, "invalid RomFS resource table header: {reason}"),
+            Self::UnsupportedResourceTableVersion { version } => {
+                write!(f, "unsupported RomFS resource table version {version}")
+            }
+            Self::ResourceTableContentLimit(limit) => {
+                write!(f, "RomFS resource table contents exceed the {limit} limit")
+            }
+            Self::ResourceTableInvalidEntry(reason) => write!(f, "invalid RomFS resource table entry: {reason}"),
+            Self::ResourceTableInvalidPath => f.write_str("RomFS resource table contains an unsafe entry path"),
+            Self::ResourceTableDuplicateEntry => f.write_str("RomFS resource table contains duplicate entries"),
+            Self::MissingRequiredResourceAsset => f.write_str("RomFS resource table is missing a required asset"),
             Self::MissingResourceTable => f.write_str("selected RomFS has no required resource size table"),
             Self::DuplicateResourceTable => f.write_str("selected RomFS has ambiguous required resource size table metadata"),
             Self::InvalidNsoMagic(found) => write!(
@@ -261,6 +298,45 @@ pub fn inspect_nup_resource_table<R: Read + Seek>(
 pub fn verify_nup_resource_table<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupResourceTableVerification, NupMetadataError> {
+    let (update, record, digest, inner_logical_size) =
+        verify_selected_resource_table_with(reader, |source| {
+            compressed::verify_resource_table_inner(source)
+        })?;
+    Ok(NupResourceTableVerification {
+        update,
+        logical_size: record.logical_size,
+        stored_size: record.stored_size,
+        sha256: digest,
+        inner_logical_size,
+    })
+}
+
+/// Verifies the selected RomFS table record, its nested `.zs` payload, and
+/// its decompressed `RESTBL` contents, bounds, path safety, uniqueness, and
+/// required-asset presence.
+pub fn verify_nup_resource_table_contents<R: Read + Seek>(
+    reader: &mut R,
+    required_assets: &[&str],
+) -> Result<NupResourceTableContentsVerification, NupMetadataError> {
+    let required = resource_table::prepare_required_assets(required_assets)?;
+    let (update, record, digest, contents) =
+        verify_selected_resource_table_with(reader, |source| {
+            compressed::verify_resource_table_inner_contents(source, required)
+        })?;
+    Ok(NupResourceTableContentsVerification {
+        update,
+        logical_size: record.logical_size,
+        stored_size: record.stored_size,
+        sha256: digest,
+        inner_logical_size: contents.decoded_bytes,
+        contents,
+    })
+}
+
+fn verify_selected_resource_table_with<R: Read + Seek, T>(
+    reader: &mut R,
+    verify_inner: impl FnOnce(&mut dyn Read) -> Result<(u64, [u8; 32], T), NupMetadataError>,
+) -> Result<(NupUpdate, ResourceTableRecord, [u8; 32], T), NupMetadataError> {
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
     let record = resolve_resource_table(&snapshot.toc, &snapshot.layout, update)?;
@@ -275,8 +351,8 @@ pub fn verify_nup_resource_table<R: Read + Seek>(
     }
     reader.seek(SeekFrom::Start(record.offset))?;
     let mut extent = reader.take(record.stored_size);
-    let (logical_size, digest, inner_logical_size) = if record.codec == 0 {
-        compressed::verify_resource_table_inner(&mut extent)?
+    let (logical_size, digest, inner_result) = if record.codec == 0 {
+        verify_inner(&mut extent)?
     } else {
         let mut outer = compressed::TableFrame::new(
             &mut extent,
@@ -285,7 +361,7 @@ pub fn verify_nup_resource_table<R: Read + Seek>(
             Some(record.logical_size),
         )
         .map_err(NupMetadataError::ResourceTableFrame)?;
-        compressed::verify_resource_table_inner(&mut outer)?
+        verify_inner(&mut outer)?
     };
     if extent.limit() != 0 {
         return Err(NupMetadataError::ResourceTableOuterTrailingData);
@@ -296,13 +372,7 @@ pub fn verify_nup_resource_table<R: Read + Seek>(
     if digest != record.sha256 {
         return Err(NupMetadataError::ResourceTableDigestMismatch);
     }
-    Ok(NupResourceTableVerification {
-        update,
-        logical_size: record.logical_size,
-        stored_size: record.stored_size,
-        sha256: digest,
-        inner_logical_size,
-    })
+    Ok((update, record, digest, inner_result))
 }
 
 impl std::error::Error for NupMetadataError {
@@ -737,11 +807,9 @@ fn modules_count_excluding_npdm(count: usize, npdm: bool) -> Result<u32, NupMeta
     u32::try_from(count - usize::from(npdm)).map_err(|_| NupMetadataError::ExeFsModuleLimit)
 }
 
-fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
-    let folded = name.to_ascii_lowercase();
-    let basename = folded.split(|&byte| byte == b'.').next().unwrap_or(&folded);
-    let reserved = matches!(
-        basename,
+pub(super) fn is_windows_reserved_stem(stem: &[u8]) -> bool {
+    matches!(
+        stem,
         b"con"
             | b"prn"
             | b"aux"
@@ -764,7 +832,13 @@ fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
             | b"lpt7"
             | b"lpt8"
             | b"lpt9"
-    );
+    )
+}
+
+fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
+    let folded = name.to_ascii_lowercase();
+    let basename = folded.split(|&byte| byte == b'.').next().unwrap_or(&folded);
+    let reserved = is_windows_reserved_stem(basename);
     if name.is_empty()
         || name.len() > 255
         || name == b"."
