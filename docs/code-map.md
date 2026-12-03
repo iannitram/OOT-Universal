@@ -2,11 +2,11 @@
 
 ## Audit baseline — 2026-12-02
 
-This inventory describes `main` at [`3d3120d9`](https://github.com/iannitram/OOT-Universal/commit/3d3120d9d9de599f4585dc603c964c0deca76482), before this documentation refresh. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
+This inventory rechecks `main` at [`066a98bc`](https://github.com/iannitram/OOT-Universal/commit/066a98bcbd04c0b1ec356f9c8ad8900c92de4404). Active PR progress in the phase handoff is separate from the unmodified main baseline. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
 
 ## SteamOS phase evidence — 2026-12-02
 
-The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
+The [current phase handoff](validation/phase-handoff-2026-12-02.md) separates audited main from active PRs, records partial physical Android execution, the unmodified native failure, passing patched renderer link and active patched full build, and lists safe continuation steps. The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
 
 ## Workspace inventory
 

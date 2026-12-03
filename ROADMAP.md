@@ -2,7 +2,7 @@
 
 ## Audited position — 2026-12-02
 
-This audit covers `main` at [`3d3120d9`](https://github.com/iannitram/OOT-Universal/commit/3d3120d9d9de599f4585dc603c964c0deca76482), before this roadmap refresh. The project is in **Spec**. The owner selected ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`. Longshot remains a reference. Spec approval and SteamOS validation are open. See [SPEC.md](SPEC.md), [PIPELINE.md](PIPELINE.md) and [PEERS.md](PEERS.md).
+This phase rechecked `main` at [`066a98bc`](https://github.com/iannitram/OOT-Universal/commit/066a98bcbd04c0b1ec356f9c8ad8900c92de4404). Active PR progress below is separate from that unmodified main baseline. The project is in **Spec**. The owner selected ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`. Longshot remains a reference. Spec approval and SteamOS validation are open. See [SPEC.md](SPEC.md), [PIPELINE.md](PIPELINE.md) and [PEERS.md](PEERS.md).
 
 **The repository has a tested synthetic foundation.** Seven Rust workspace packages cover frame preflight, shared contracts, copy checks, staged builds, platform helpers, settings persistence and save backup. The workspace also has pure models for save-relay decisions and launcher focus and setup. Standalone probes exercise parts of translation, the C/Rust ABI, native toolchains, graphics and packaging. The [code map](docs/code-map.md) lists the source and evidence.
 
@@ -10,15 +10,15 @@ The playable path still needs owner-copy acceptance, production integration of t
 
 | Evidence | At this baseline |
 | --- | --- |
-| Windows Rust workspace | On Windows x86-64 with Rust/Cargo 1.100.0 and LLVM 23.1.5, the current Windows phase passed workspace all-targets build, workspace tests, formatting and strict all-features Clippy. PR [#144](https://github.com/iannitram/OOT-Universal/pull/144) records the selected ExeFS census check. |
+| Windows Rust workspace | On Windows x86-64 with Rust/Cargo 1.100.0 and LLVM 23.1.5, the prior Windows phase passed workspace all-targets build, workspace tests, formatting and strict all-features Clippy. PR [#144](https://github.com/iannitram/OOT-Universal/pull/144) records the selected ExeFS census check. |
 | Windows native ReLink | On Windows with Clang 23.1.5, the native DLL regression passed and the staged worker preserved prior verified output on failure and cancellation. See [#119](https://github.com/iannitram/OOT-Universal/pull/119). |
-| Automatically triggered hosted checks | Checks attached to these PRs are recorded in GitHub but are outside this Windows phase. Linux, macOS, iOS and Android hosted results are not Windows acceptance evidence; no such checks were manually started or retried here. |
+| Automatically triggered hosted checks | Checks attached to these PRs are recorded in GitHub but are outside the prior Windows phase. Linux, macOS, iOS and Android hosted results are not Windows acceptance evidence; no such checks were manually started or retried here. |
 
 **Partial** means a named subset exists. **Planned** means the package has no implementation of its own. **Blocked** means an identified prerequisite prevents delivery. A requirement is complete when its acceptance checks pass. An SDK link, simulator launch and owner-device session are different checks.
 
 ## SteamOS phase verification — 2026-12-02
 
-The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) records local locked workspace build/tests, formatting, strict all-features Clippy, nine compiler-dependent native checks and the standalone ABI/shared-library probes. These synthetic checks passed on SteamOS 3.9.5. SteamOS game benchmarking (#109), Android device execution (#115 and #72), signing, owner-copy acceptance and production first boot remain separate open gates.
+The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) records local locked workspace build/tests, formatting, strict all-features Clippy, nine compiler-dependent native checks and the standalone ABI/shared-library probes. These synthetic checks passed on SteamOS 3.9.5. The [latest handoff](docs/validation/phase-handoff-2026-12-02.md) records the unmodified native compile failure, passing patched renderer link, current patched full build, partial physical Android loader result and PR #149 copy-selector fix. These branch changes are not merged into audited main. SteamOS runtime acceptance (#109), complete Android loader acceptance (#115), NativeActivity execution (#72), signing, owner-copy acceptance and production first boot remain separate open gates.
 
 ## Progress through December 2, 2026
 
@@ -36,11 +36,13 @@ The [fresh SteamOS phase evidence](docs/validation/steamos-android-phase.md) rec
 
 | Work | Current evidence | Still owed |
 | --- | --- | --- |
-| U01 / G1 SteamOS base benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109) is explicitly gated on owner handheld access. The Windows benchmark and source inventory do not establish SteamOS behavior. | Run the benchmark on the authorized owner handhelds and record the environment and result. Spec approval remains a separate owner action. |
-| U12 Android loader | [#118](https://github.com/iannitram/OOT-Universal/pull/118) records 24 Windows mocked ADB tests and Ruff/diff checks. | #115 still needs positive and negative loader execution on an authorized ARM64 Android device or emulator. NativeActivity execution remains tracked by [#72](https://github.com/iannitram/OOT-Universal/issues/72). |
+| U01 / G1 SteamOS base benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109): isolated native toolchain probe passed on the ROG Flow Z13. The pinned base build reached compilation and was stopped at the owner pause after 292.7 seconds. The owner explicitly resumed it; attempt 3 finished after 2294.2 seconds with native renderer compilation errors. [#151](https://github.com/iannitram/OOT-Universal/pull/151) carries #150's reviewed four-file portability patch; the renderer-only build passed and the patched full native build is running. | Finish the current patched build, verify ELF/linkage, then separately establish launch, matched samples and 30-minute soaks on each required handheld. No FPS or runtime acceptance yet; spec approval remains separate. |
+| U12 Android loader | [#118](https://github.com/iannitram/OOT-Universal/pull/118): 28 SteamOS mocked checks passed. On the confirmed physical Samsung SM-X840 (ARM64, API 37), positive loading passed, missing-library exit 1 was observed and cleanup verified; the verifier rejected the doubled diagnostic prefix. #115 is size:hard. | Fix only the diagnostic parsing while preserving exact requested-path and exit-code checks; add an authored regression, obtain Sol review/re-review and rerun bounded device acceptance. [#72](https://github.com/iannitram/OOT-Universal/issues/72) remains unrun. |
 | U03 copy acceptance | The merged checks inspect bounded metadata, the complete selected `main` record, one selected RomFS frame and NSO0 prefixes for direct ExeFS modules. The table schema/entries and non-main module bodies are not checked. | Verify complete module bodies and the rest of the required asset set. Private owner-copy acceptance and production first boot remain separate. |
 
-Automatically triggered PR checks, including successful or canceled non-Windows checks, are recorded as out of scope for this Windows phase and are not used as Windows acceptance evidence.
+Automatically triggered PR checks, including successful or canceled non-Windows checks, are recorded as out of scope for the prior Windows phase and are not used as Windows acceptance evidence.
+
+Active branch progress: [#149](https://github.com/iannitram/OOT-Universal/pull/149) fixes exact application/patch title selection (#148), with 36 focused tests, workspace checks and final independent Sol approval. Owner-input metadata, NSO identity, selected-main integrity and required resource-table checks passed on that branch. Full asset acceptance and production first boot remain open. [#147](https://github.com/iannitram/OOT-Universal/pull/147) carries this handoff; [#118](https://github.com/iannitram/OOT-Universal/pull/118) carries the Android runner. No PR was merged in this phase.
 
 ## Decisions and feasibility gates
 

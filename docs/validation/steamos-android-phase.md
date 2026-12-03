@@ -49,23 +49,32 @@ not establish a playable runtime, handheld frame rate, controller/audio behavior
 Game Mode integration or owner-copy acceptance. No Windows, macOS or iOS jobs
 were started or retried. Automatically triggered hosted jobs remain out of scope.
 
+## Current checkpoint after device execution and owner pause
+
+The initial preparation results above are historical. The owner subsequently
+provided local game inputs and confirmed the connected tablet. The latest
+[phase handoff](phase-handoff-2026-12-02.md) records the actual device result,
+interrupted native build, PR heads and next steps. No task build or subagent was
+still running at the earlier pause check. The owner subsequently explicitly
+resumed native compilation; the reviewed patched full build is now running.
+
 ## Separate acceptance gates
 
 | Gate | Status and evidence still required |
 | --- | --- |
 | Spec approval | Open; SPEC.md still says not yet. |
 | SteamOS runtime acceptance | Open under #109; requires owner-selected candidate installs, isolated save, matched conditions, frame samples and a separate 30-minute soak. See [benchmark procedure](base-benchmark.md#steamos-owner-device-evidence). |
-| Android loader execution | Open under #115 / #118; target confirmation is pending. Read-only enumeration found one physical Samsung SM-X840, arm64-v8a, API 37. No serial or private identifier is recorded here. No device mutations or Android builds ran in this preparation pass. |
+| Android loader execution | Open under #115 / #118. The owner-confirmed physical Samsung SM-X840, arm64-v8a, API 37 passed the positive synthetic check; the missing library returned exit 1 with empty stdout, but the verifier rejected the doubled diagnostic prefix. Owned staging cleanup was independently verified. The parser fix and complete successful bounded rerun remain owed. |
 | Android NativeActivity execution | Open under #72; requires separate authorized APK launch and cleanup evidence. |
 | Android app-local compilation | Open; host NDK linkage or loader execution does not establish it. |
 | Signing | Open; synthetic test signing is not owner or production signing acceptance. |
-| Owner-copy acceptance | Open; private inputs were not accessed during this pass. |
+| Owner-copy acceptance | Open. Read-only metadata, NSO build identity, selected-main integrity and required resource-table checks passed on the #149 branch. Other module bodies and the remaining required assets are not accepted. |
 | Production first boot | Open; synthetic fixtures do not establish it. |
 
 ## Continuation
 
 Continue the existing #109 and #115 claims; do not duplicate them. Recheck issue
-comments and PR heads before device work or publishing more changes. Confirm the
-connected target with the owner before mutations and use the documented bounded,
+comments and PR heads before device work or publishing more changes. Reconfirm the
+connected target identity before any later mutations and use the documented bounded,
 explicit-target runner. Keep raw captures, game inputs, saves, keys and generated
 game outputs outside Git and CI. Publish only the permitted conditions and summary.
