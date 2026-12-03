@@ -2,7 +2,11 @@
 
 ## Audit baseline — 2026-12-02
 
-This inventory describes `main` at [`3d3120d9`](https://github.com/iannitram/OOT-Universal/commit/3d3120d9d9de599f4585dc603c964c0deca76482), before this documentation refresh. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
+This inventory rechecks `main` at [`066a98bc`](https://github.com/iannitram/OOT-Universal/commit/066a98bcbd04c0b1ec356f9c8ad8900c92de4404). Active PR progress in the phase handoff is separate from the unmodified main baseline. [ROADMAP.md](../ROADMAP.md) tracks gates and delivery. [PEERS.md](../PEERS.md) records donor revisions and file-level credit. The [ProjectReLink decision](adr/0001-select-projectrelink.md) records the selected source pin. Spec approval remains open.
+
+## SteamOS phase evidence — 2026-12-02
+
+The [current phase handoff](validation/phase-handoff-2026-12-02.md) separates audited main from active PRs, records partial physical Android execution, the unmodified native failure, successful patched full build and ELF/linkage review, completed guarded cleanup, and lists safe continuation steps. The [local phase record](validation/steamos-android-phase.md) identifies the fresh main revision and exact commands for the SteamOS workspace and synthetic native probes. It records Android target type, ABI and API without a serial, and keeps device execution, signing, owner-copy acceptance and production first boot open.
 
 ## Workspace inventory
 
@@ -77,7 +81,7 @@ The Rust workflow runs on pull requests and pushes to `main`. The other workflow
 | [Software Vulkan](../.github/workflows/vulkan-compute.yml) | [Vulkan probes](../tools/probes/vulkan/README.md), [Android Vulkan link](../tools/probes/android/build-android-vulkan.sh) | Linux Lavapipe verifies compute and offscreen draw readback. Also cross-links both probes for Android ARM64 and runs mocked ADB tests. [Hosted run](https://github.com/iannitram/OOT-Universal/actions/runs/46511134037) |
 | [Native Metal](../.github/workflows/metal-compute.yml) | [Metal probe](../tools/probes/metal/README.md) | Links on macOS ARM64 and verifies compute and offscreen draw readback on a hosted Apple Paravirtual device. The harness reports when a Metal device is unavailable. [Hosted run](https://github.com/iannitram/OOT-Universal/actions/runs/46153024992) |
 
-The [Android ABI verifier](../tools/probes/android/run_android_abi.py) targets an explicit ARM64 ADB device and checks a fresh completion marker from the launched NativeActivity process. The [Android Vulkan verifier](../tools/probes/android/run_android_vulkan.py) stages both probes on an explicit target and requires hardware-mode readback. The [Android shared-library runner](../tools/probes/android/run_android_shared_library.py) requires an explicit ARM64 ADB target, stages the NDK-linked fixtures in a fresh directory, and checks exact success and missing-library rejection. Hosted verifier checks use mocks. The [SteamOS preparation record](validation/android-loader-phase.md) separates mocked runner verification from the pending authorized-device execution. Android shared-library runtime evidence remains open. Actual ARM64 APK execution, Adreno readback and app-local compilation remain separate, open checks.
+The [Android ABI verifier](../tools/probes/android/run_android_abi.py) targets an explicit ARM64 ADB device and checks a fresh completion marker from the launched NativeActivity process. The [Android Vulkan verifier](../tools/probes/android/run_android_vulkan.py) stages both probes on an explicit target and requires hardware-mode readback. The [Android shared-library runner](../tools/probes/android/run_android_shared_library.py) requires an explicit ARM64 ADB target, stages the NDK-linked fixtures in a fresh directory, and checks exact success and missing-library rejection. The hosted checks exercise the verifier logic with mocks. Actual physical ARM64 synthetic APK execution and shared-library loader execution passed in the resumed evidence below. Adreno readback and app-local compilation remain separate, open checks.
 
 The Windows ZIP, Android APK and iOS Simulator archive are validation artifacts. Each contains only authored fixture outputs and the metadata needed to verify or run them. Owner-device play, signing, update recovery and release auditing remain open.
 
@@ -107,3 +111,34 @@ The following locations are planning sketches and do not exist at the audit SHA.
 5. **Exit and update.** Flush and snapshot saves, push or record pending sync, and release resources. Back up before updates, handle migration and rollback, and account for mobile suspension separately from a clean exit.
 
 When a PR moves one of these responsibilities into the codebase, update the inventory, the roadmap status and the exact evidence together. Keep synthetic, SDK link, simulator and owner-device checks distinct.
+
+## Resumed device evidence — 2026-12-03
+
+Main remains `066a98bc`; the increments below remain separately reviewable.
+The existing inventory and proposed production layout are preserved.
+
+| Location / PR | Entry point and verified boundary |
+| --- | --- |
+| #118 `tools/probes/android/run_android_shared_library.py` | Exact requested missing-library diagnostic now accepts repeated literal Android wrappers. 29 mocked checks and the API 24 ARM64 link pass; physical SM-X840 API 37 positive/negative shell-loader execution and independent staging cleanup pass. See PR #118's `docs/validation/android-loader-device-2026-12-03.md`. |
+| #72 `tools/probes/android/run_android_abi.py` and `tools/probes/abi/package_android_apk.sh` | Existing verifier and fresh synthetic APK pass nine tests, packaging/16 KiB checks, nonce/PID-matched physical ARM64 NativeActivity completion and independently verified uninstall. See `docs/validation/android-nativeactivity-device-2026-12-03.md` on its separate evidence PR. |
+| #149 exact NUP title policy | Both selectors, canonical identity, ambiguity/read-budget and downstream build gates revalidated with 36 focused tests and locked SteamOS workspace checks; no new code. |
+| #151 native portability patch/probe | Fresh pinned public donor, exact patch SHA and synthetic rectangular clipping revalidated; retained native ELF/linkage evidence inspected. No rebuild or runtime acceptance. |
+| #147 benchmark tools | No new code. Startup supports an explicit fresh isolated user directory; approved save/scene, matched settings and verified Longshot reference remain prerequisites for launch/capture. |
+
+[Resumed handoff](validation/phase-handoff-2026-12-03.md). Android shell loader,
+NativeActivity, app-local compilation, signing, owner-copy acceptance and production
+first boot are separate. Hosted checks do not substitute for these device results.
+
+## Critical-path increment at owner pause — 2026-12-03
+
+| Unmerged location | Actual boundary |
+| --- | --- |
+| #157 Android Vulkan runner | Requires authoritative physical GPU type per probe; physical Mali compute/offscreen draw and cleanup pass. Adreno/presentation remain open. |
+| #158 Android G2 exporter/runner | Retains verified authored fixture executables, explicit-target bounded rc0/empty-output runs and cleanup. Both physical invocations pass; binaries are byte-identical. |
+| #160 `verify_nup_exefs`, example and dedicated tests | One checked TOC; complete selected raw/Zstd module hashing/size/checksum/extent, byte preflight and actual block budgets; NPDM/unrelated bytes guarded unread. Depends on #149; no owner-input acceptance. |
+| #161 standalone Android storage fixture | Checked JNI Context paths to existing Rust settings/build-root helpers, isolated nonce ownership and physical round-trip/uninstall pass. Compiler/signing remain separate; final note review pending. |
+| #109 / #159 native runtime | Z13 title/New Game/Link house observed; fairy illumination strobe/slowdown unresolved. Serial diagnostic interrupted; no completed benchmark/soak or rendering acceptance. |
+
+[Owner-paused handoff](validation/critical-path-paused-2026-12-03.md) records
+heads, review corrections, local-only evidence and exact resume gates. No
+production crate boundaries or original roadmap milestone IDs were changed.

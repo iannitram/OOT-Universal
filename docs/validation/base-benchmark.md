@@ -54,4 +54,39 @@ The timed windows start after initial shader preparation and loading the save. T
 
 During the rerun, the Windows Resource Exhaustion Detector twice identified Longshot as the largest virtual-memory consumer, reaching about 30.7 GB at the second event. WSL was also using about 10.6 GB at that event. These are virtual-memory figures. The evidence establishes host memory exhaustion during the run. The cause of Longshot's memory growth remains unverified.
 
-The SteamOS handheld runs are deferred for this pass.
+## SteamOS owner-device evidence
+
+SteamOS results are pending. The source tree and Windows measurements do not establish that either candidate launches or performs correctly on an owner handheld. Do not start a run until the owner has supplied the inputs below and selected the local candidate installations. Keep all executable paths, game data, saves and captures on the device or another private location; publish only the redacted environment, revisions, summaries and outcomes.
+
+### Inputs needed from the owner
+
+- Which authorized handheld(s) to include in this pass, and confirmation that each has the selected ProjectReLink build and the Longshot reference installed at the intended revisions. Record actual executable revisions; do not infer them from a label or an old package.
+- The approved local launch method for each candidate and an isolated test save already at the same scene. Do not copy or modify the owner's source save.
+- The capture destination outside the repository and confirmation that the candidate supports `RX_VK_FRAME_LOG` on the installed build. Keep a separate file per run. If the logger is unavailable, agree on one equivalent capture method for both candidates before measuring; do not compare unlike tools.
+- The matched settings to use and record: game render resolution, output resolution, display refresh rate, frame cap, current power profile, upscaling/frame-generation/frame-pacing state, and controller/input route. Do not change system power or display settings as part of this procedure.
+
+### Bounded run plan
+
+Run the following for each owner-authorized device and each candidate, in alternating candidate order. Use the same scene, save, route, window/display mode and matched settings. Warm shader caches before measurement. Capture two 60-second windows per candidate after warm-up, with the same start and stop offsets and capture method. If a run is interrupted, discard it and repeat only that run. Do not extend the timed sample or soak to investigate unrelated problems.
+
+For the renderer log, set `CAPTURE` to the private output file, then export it as `RX_VK_FRAME_LOG` before starting the candidate through its owner-approved launch method. Keep the chosen local path out of notes and artifacts:
+
+```sh
+export RX_VK_FRAME_LOG="$CAPTURE"
+```
+
+After the run, summarize the same 60-second window for each capture. Use offsets relative to the first present in that capture, and verify `Observed span (s)` is approximately 60 before accepting the result:
+
+```sh
+python tools/benchmark/summarize_frames.py --renderer-log --start-seconds 90 --stop-seconds 150 "$CAPTURE"
+```
+
+The offsets above are an example only: choose the identical post-warm-up interval for both candidates and confirm the capture includes the full interval. Report each run's average FPS, p99 frame time, longest frame time and observed span; retain both summaries rather than averaging away an outlier. Then perform one separate 30-minute gameplay soak per candidate and device, recording elapsed time and any crash or hang. Stop at 30 minutes or on a crash/hang. Keep raw frame logs, saves, logs containing local paths, and build outputs out of GitHub, CI and the repository.
+
+### Evidence to record
+
+Record the device model without a personal device name or serial, SteamOS version, GPU/driver and Vulkan details available from the system, display refresh rate, render/output resolutions, current power profile, cap and disabled/enabled graphics features, candidate name and verified source revision, capture tool/method and version, scene/route description, both sample summaries with observed spans, and the soak duration/outcome. Leave FPS blank for a candidate that does not start; record the startup outcome and error category without private paths. A missing candidate, mismatched settings, incomplete capture, missing provenance, or unrun soak is incomplete evidence, not a pass. Summarizer unit tests prove only CSV handling and are not device evidence.
+
+### Preparation status — 2026-12-02
+
+The summary unit suite passes (6 tests), and configured `ruff check tools/benchmark` passes. Owner-selected local inputs are available. The current SteamOS host is the ROG Flow Z13 with Radeon 8060S; its isolated compiler/linker probe passed. The selected native base build was interrupted at the owner pause after 292.7 seconds; its resumed unmodified attempt failed after 2294.2 seconds. PR #151 carries the reviewed portability patch; its full native build and ELF/SDK/host linkage passed, with final independent Sol approval. The compiled installation is retained after guarded scratch cleanup. No candidate launch, FPS sample or soak was completed. The isolated save/scene, verified Longshot reference installation, runtime startup, capture destination and matched run conditions still need to be established before measurement. Both handheld acceptance gates remain open. See the [current handoff](phase-handoff-2026-12-02.md) for exact source/tooling conditions and next steps.

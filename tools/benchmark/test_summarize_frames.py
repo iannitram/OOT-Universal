@@ -3,7 +3,6 @@ import unittest
 
 from summarize_frames import read_intervals, read_renderer_intervals, summarize
 
-
 HEADER = "Application,ProcessID,SwapChainAddress,MsBetweenPresents\n"
 
 
