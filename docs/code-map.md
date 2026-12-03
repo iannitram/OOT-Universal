@@ -124,3 +124,17 @@ The existing inventory and proposed production layout are preserved.
 [Resumed handoff](validation/phase-handoff-2026-12-03.md). Android shell loader,
 NativeActivity, app-local compilation, signing, owner-copy acceptance and production
 first boot are separate. Hosted checks do not substitute for these device results.
+
+## Critical-path increment at owner pause — 2026-12-03
+
+| Unmerged location | Actual boundary |
+| --- | --- |
+| #157 Android Vulkan runner | Requires authoritative physical GPU type per probe; physical Mali compute/offscreen draw and cleanup pass. Adreno/presentation remain open. |
+| #158 Android G2 exporter/runner | Retains verified authored fixture executables, explicit-target bounded rc0/empty-output runs and cleanup. Both physical invocations pass; binaries are byte-identical. |
+| #160 `verify_nup_exefs`, example and dedicated tests | One checked TOC; complete selected raw/Zstd module hashing/size/checksum/extent, byte preflight and actual block budgets; NPDM/unrelated bytes guarded unread. Depends on #149; no owner-input acceptance. |
+| #161 standalone Android storage fixture | Checked JNI Context paths to existing Rust settings/build-root helpers, isolated nonce ownership and physical round-trip/uninstall pass. Compiler/signing remain separate; final note review pending. |
+| #109 / #159 native runtime | Z13 title/New Game/Link house observed; fairy illumination strobe/slowdown unresolved. Serial diagnostic interrupted; no completed benchmark/soak or rendering acceptance. |
+
+[Owner-paused handoff](validation/critical-path-paused-2026-12-03.md) records
+heads, review corrections, local-only evidence and exact resume gates. No
+production crate boundaries or original roadmap milestone IDs were changed.

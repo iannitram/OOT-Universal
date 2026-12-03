@@ -140,3 +140,17 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 2. Record the completed physical synthetic run for [#72](https://github.com/iannitram/OOT-Universal/issues/72); proceed to separately scoped device gates. Treat APK execution, Adreno readback and app-local compilation as separate checks.
 3. Continue U04 automatic reuse/recovery and U09 live save-relay/runtime wiring after the named device and production prerequisites are met.
 4. After G1 and the relevant feasibility exits, join the real copy gate and staged build to the selected recompiler and Rust ABI. Bring up native graphics and device packaging from that path before recording owner acceptance.
+
+## Owner-paused critical-path checkpoint — 2026-12-03
+
+Five further lanes: physical Mali Vulkan #153/#157 and synthetic Android G2
+#154/#158 pass with final independent review; complete ExeFS streaming #155/#160
+passes authored/locked checks and final code review, stacked on unmerged #149;
+real Context-to-Rust storage #156/draft #161 passes physical execution but final
+text review and explicit all-features confirmation remain. All are unmerged.
+
+Actual Z13 startup and controllable Link house now exist under #109. The owner
+reported fairy-light strobing and slowdown; #159 blocks correct rendering.
+The serial-replay diagnostic was stopped at the owner's pause. No cause/fix,
+matched gameplay sample or30-minute soak is accepted. [Exact paused handoff](docs/validation/critical-path-paused-2026-12-03.md).
+Do not restart tests, builds or device work until explicitly resumed.
