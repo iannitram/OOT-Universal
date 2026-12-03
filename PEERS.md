@@ -103,3 +103,19 @@ Each branch carries its peer's full history as fetched from GitHub; nothing is e
 - **Recomper/Longshot** remains a reference.
 
 The selected base's public build pipeline, file-level notices, host service map, test limits, and next synthetic-to-real-copy acceptance increment are recorded in [the ProjectReLink production boundary inventory](docs/validation/projectrelink-production-boundary.md). That inventory is scoped to the pinned public source; it does not import donor host/runtime code or any game material.
+
+## Scoped native SteamOS portability patch
+
+[Issue #150](https://github.com/iannitram/OOT-Universal/issues/150) carries a
+[validation-only patch and synthetic probe](tools/probes/steamos/README.md)
+against selected ProjectReLink `16cba0845075868d211c63674156fa37401d852e`.
+The patch context derives from that GPL-3.0 licensed public source; retain the
+ProjectReLink contributors' credit, donor notices and license. Its four affected
+files are `gpu/vk/vk_draw.cpp`, `gpu/vk/vk_main.cpp`,
+`host/posix/windows.h` and `host/posix/gdi_posix.c`.
+The clipping delta and fixture are authored here; no Wine implementation is
+copied. The helper records before/after hashes for the affected donor files.
+This does not import a production runtime or change the selected base.
+Patched native build evidence must be identified separately from the
+unmodified pinned-source failure. Private copy inputs, generated game code
+and raw captures remain outside this patch/probe and Git/CI.
