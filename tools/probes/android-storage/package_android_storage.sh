@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+cd "$root"
+ndk="${ANDROID_NDK_HOME:-/home/deck/Android/android-ndk-r30}"
+sdk="${ANDROID_SDK_ROOT:-/home/deck/Android/sdk}"
+jdk="${JAVA_HOME:-/home/deck/.local/opt/jdk-21.0.13+9}"
+export JAVA_HOME="$jdk" PATH="$jdk/bin:$PATH"
+tc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+clang="$tc/aarch64-linux-android24-clang"; readelf="$(command -v readelf)"; nm="$tc/llvm-nm"
+bt="$sdk/build-tools/$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n1)"
+jar="$(find "$sdk/platforms" -mindepth 2 -maxdepth 2 -name android.jar -printf '%p\n' | sort -V | tail -n1)"
+for f in "$clang" "$readelf" "$nm" "$bt/aapt2" "$bt/zipalign" "$bt/apksigner" "$jar"; do [[ -x "$f" || -f "$f" ]] || { echo "Missing Android tool: $f" >&2; exit 2; }; done
+out="$root/target/android-storage"; mkdir -p "$out"; apk="$out/OotStorageProbe.apk"
+[[ ! -e "$apk" && ! -L "$apk" ]] || { echo "Refusing to replace existing APK: $apk" >&2; exit 1; }
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/oot-android-storage.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+cargo +1.100.0 build --locked --manifest-path tools/probes/android-storage/Cargo.toml --release --target aarch64-linux-android --target-dir "$tmp/target"
+"$clang" -std=c11 -Wall -Wextra -Werror -fPIC -c tools/probes/android-storage/android/NativeActivity.c -o "$tmp/activity.o"
+"$clang" -shared -Wl,--no-undefined -Wl,-z,relro,-z,now -Wl,-z,max-page-size=16384,-z,common-page-size=16384 tools/probes/android-storage/android/NativeActivity.c "$tmp/target/aarch64-linux-android/release/liboot_android_storage_probe.a" -llog -lunwind -lm -lc -o "$tmp/liboot_storage_probe.so"
+elf_header="$("$readelf" -h "$tmp/liboot_storage_probe.so")"
+grep -E 'Class:[[:space:]]+ELF64' <<<"$elf_header" >/dev/null
+grep -E 'Type:[[:space:]]+DYN' <<<"$elf_header" >/dev/null
+grep -E 'Machine:[[:space:]]+AArch64' <<<"$elf_header" >/dev/null
+while IFS= read -r align; do [[ "$align" =~ ^0x[[:xdigit:]]+$ ]] && ((align >= 16384)) || { echo "ELF LOAD alignment is below 16 KiB: $align" >&2; exit 1; }; done < <("$readelf" -lW "$tmp/liboot_storage_probe.so" | awk '$1 == "LOAD" { print $NF }')
+"$nm" -D --defined-only "$tmp/liboot_storage_probe.so" | grep -E '[[:space:]]ANativeActivity_onCreate$' >/dev/null
+mkdir -p "$tmp/apk/lib/arm64-v8a"; cp "$tmp/liboot_storage_probe.so" "$tmp/apk/lib/arm64-v8a/"
+"$bt/aapt2" link -o "$tmp/unsigned.apk" -I "$jar" --manifest tools/probes/android-storage/android/AndroidManifest.xml
+(cd "$tmp/apk" && zip -0 -q "$tmp/unsigned.apk" lib/arm64-v8a/liboot_storage_probe.so)
+"$bt/zipalign" -P 16 -f 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
+store="$(openssl rand -hex 24)"; key="$(openssl rand -hex 24)"
+keytool -genkeypair -noprompt -keystore "$tmp/test.jks" -storetype JKS -storepass "$store" -keypass "$key" -alias synthetic -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Synthetic Storage Probe, O=Local Test, C=ZZ' >/dev/null 2>&1
+"$bt/apksigner" sign --ks "$tmp/test.jks" --ks-key-alias synthetic --ks-pass "pass:$store" --key-pass "pass:$key" --out "$tmp/signed.apk" "$tmp/aligned.apk"
+"$bt/apksigner" verify --verbose --print-certs "$tmp/signed.apk"; "$bt/zipalign" -c -P 16 -v 4 "$tmp/signed.apk"
+badging="$("$bt/aapt2" dump badging "$tmp/signed.apk")"
+grep -Fq "package: name='dev.ootuniversal.storageprobe'" <<<"$badging"
+grep -Fxq "native-code: 'arm64-v8a'" <<<"$badging"
+sha256sum "$tmp/liboot_storage_probe.so" "$tmp/signed.apk"
+xmltree="$("$bt/aapt2" dump xmltree "$tmp/signed.apk" --file AndroidManifest.xml)"
+grep -F 'package="dev.ootuniversal.storageprobe"' <<<"$xmltree" >/dev/null
+grep -F 'android.app.NativeActivity' <<<"$xmltree" >/dev/null
+grep -F 'oot_storage_probe' <<<"$xmltree" >/dev/null
+unzip -p "$tmp/signed.apk" lib/arm64-v8a/liboot_storage_probe.so | cmp - "$tmp/liboot_storage_probe.so"
+install -m 0644 "$tmp/signed.apk" "$apk"
+echo "PASS: ARM64 ELF, manifest, package identity, alignment and temporary test signature verified; no device execution performed."
+echo "Built $apk"
