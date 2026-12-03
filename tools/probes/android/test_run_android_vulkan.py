@@ -12,12 +12,14 @@ from tools.probes.android import run_android_vulkan as harness
 class FakeAdb:
     def __init__(self, *, state="device", abilist="arm64-v8a", machine="aarch64",
                  compute_result=harness.COMPUTE_RESULT, draw_result=harness.DRAW_RESULT,
+                 device_line="Vulkan device: Mock GPU type=integrated API=1.1.0",
                  fail_push=False, fail_cleanup=False):
         self.state = state
         self.abilist = abilist
         self.machine = machine
         self.compute_result = compute_result
         self.draw_result = draw_result
+        self.device_line = device_line
         self.fail_push = fail_push
         self.fail_cleanup = fail_cleanup
         self.commands = []
@@ -44,7 +46,7 @@ class FakeAdb:
         if len(args) >= 2 and args[0] == "shell" and args[1].startswith("/data/local/tmp/oot-vulkan-testtoken/"):
             output = self.compute_result if any(item.endswith("/compute.spv") for item in args) else self.draw_result
             return subprocess.CompletedProcess(
-                command, 0, "Vulkan device: Mock GPU type=integrated API=1.1.0\n" + output + "\n", "",
+                command, 0, self.device_line + "\n" + output + "\n", "",
             )
         raise AssertionError(f"unexpected command: {command}")
 
@@ -91,6 +93,18 @@ class AndroidVulkanRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(harness.ProbeError, "draw probe"):
             self.run_with(device)
         self.assertTrue(any("rm -rf /data/local/tmp/oot-vulkan-testtoken" in " ".join(command) for command in device.commands))
+
+    def test_rejects_nonphysical_or_unreported_vulkan_device(self):
+        for line in (
+            "Vulkan device: CPU implementation type=cpu API=1.1.0",
+            "Vulkan device: Remote implementation type=virtual API=1.1.0",
+            "",
+        ):
+            with self.subTest(line=line):
+                device = FakeAdb(device_line=line)
+                with self.assertRaisesRegex(harness.ProbeError, "selected Vulkan device|physical integrated or discrete GPU"):
+                    self.run_with(device)
+                self.assertTrue(any(command[3:5] == ["shell", "rm"] for command in device.commands))
 
     def test_push_failure_cleans_staging(self):
         device = FakeAdb(fail_push=True)
