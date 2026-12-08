@@ -229,6 +229,9 @@ pub enum BuildError {
     DllVerification(VerifyError),
     SharedLibraryWorkerLaunch(io::Error),
     SharedLibraryWorkerFailed { status: Option<i32>, stderr: String },
+    SharedLibraryWorkerTimeout,
+    SharedLibraryWorkerDrain(io::Error),
+    SharedLibraryDiagnostics(io::Error),
     SharedLibraryVerification(VerifyError),
     UnexpectedOutput(String),
     Publication(io::Error),
@@ -271,6 +274,16 @@ impl std::fmt::Display for BuildError {
             Self::SharedLibraryWorkerFailed { status, stderr } => {
                 write!(f, "ReLink SO worker failed ({status:?}): {stderr}")
             }
+            Self::SharedLibraryWorkerTimeout => {
+                write!(f, "ReLink SO worker exceeded its time limit")
+            }
+            Self::SharedLibraryWorkerDrain(error) => {
+                write!(f, "could not drain ReLink SO worker descendants: {error}")
+            }
+            Self::SharedLibraryDiagnostics(error) => write!(
+                f,
+                "could not collect bounded ReLink SO worker diagnostics: {error}"
+            ),
             Self::SharedLibraryVerification(error) => {
                 write!(f, "ReLink SO verification failed: {error}")
             }
@@ -291,6 +304,8 @@ impl std::error::Error for BuildError {
             | Self::ProbeLaunch(error)
             | Self::DllWorkerLaunch(error)
             | Self::SharedLibraryWorkerLaunch(error)
+            | Self::SharedLibraryWorkerDrain(error)
+            | Self::SharedLibraryDiagnostics(error)
             | Self::Publication(error) => Some(error),
             Self::CacheLookup(error) => Some(error),
             _ => None,
@@ -955,25 +970,7 @@ pub(crate) fn verify_relink_so_generation_inner(
             "manifest digest is invalid",
         ));
     }
-    let mut header_file = open_regular_file(&generation.join("oot-bridge.so"))?;
-    let mut header = [0_u8; 24];
-    header_file.read_exact(&mut header)?;
-    if &header[..4] != b"\x7fELF" {
-        return Err(VerifyError::InvalidSharedLibrary("ELF magic is missing"));
-    }
-    if header[4] != 2 || header[5] != 1 || header[6] != 1 {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "expected 64-bit little-endian ELF",
-        ));
-    }
-    if u16::from_le_bytes([header[16], header[17]]) != 3
-        || u16::from_le_bytes([header[18], header[19]]) != 62
-        || u32::from_le_bytes([header[20], header[21], header[22], header[23]]) != 1
-    {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "expected x86-64 shared-object identity",
-        ));
-    }
+    validate_linux_shared_object(&generation.join("oot-bridge.so"))?;
     let library = open_regular_file(&generation.join("oot-bridge.so"))?;
     let (actual_size, digest) = hash_bounded(library)?;
     if actual_size != size {
@@ -991,6 +988,133 @@ pub(crate) fn verify_relink_so_generation_inner(
         library_size: actual_size,
         sha256: expected.to_owned(),
     })
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
+    use std::io::Seek;
+
+    const ELF_HEADER_SIZE: usize = 64;
+    const ELF_PROGRAM_HEADER_SIZE: u16 = 56;
+    const MAX_PROGRAM_HEADERS: u16 = 128;
+    const PT_LOAD: u32 = 1;
+    const PT_DYNAMIC: u32 = 2;
+    const PT_INTERP: u32 = 3;
+
+    let mut file = open_regular_file(path)?;
+    let file_size = file.metadata()?.len();
+    let mut header = [0_u8; ELF_HEADER_SIZE];
+    file.read_exact(&mut header)?;
+    if &header[..4] != b"\x7fELF" {
+        return Err(VerifyError::InvalidSharedLibrary("ELF magic is missing"));
+    }
+    if header[4] != 2 || header[5] != 1 || header[6] != 1 {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "expected 64-bit little-endian ELF",
+        ));
+    }
+    if u16::from_le_bytes([header[16], header[17]]) != 3
+        || u16::from_le_bytes([header[18], header[19]]) != 62
+        || u32::from_le_bytes([header[20], header[21], header[22], header[23]]) != 1
+    {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "expected x86-64 shared-object identity",
+        ));
+    }
+    if u16::from_le_bytes([header[52], header[53]]) as usize != ELF_HEADER_SIZE {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "ELF header size is incomplete",
+        ));
+    }
+    let program_header_size = u16::from_le_bytes([header[54], header[55]]);
+    let program_header_count = u16::from_le_bytes([header[56], header[57]]);
+    let program_header_offset = u64::from_le_bytes([
+        header[32], header[33], header[34], header[35], header[36], header[37], header[38],
+        header[39],
+    ]);
+    if program_header_size != ELF_PROGRAM_HEADER_SIZE
+        || program_header_count == 0
+        || program_header_count > MAX_PROGRAM_HEADERS
+        || program_header_offset < ELF_HEADER_SIZE as u64
+    {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "program-header table shape is invalid",
+        ));
+    }
+    let table_bytes = u64::from(program_header_size)
+        .checked_mul(u64::from(program_header_count))
+        .ok_or(VerifyError::InvalidSharedLibrary(
+            "program-header table size overflow",
+        ))?;
+    let table_end =
+        program_header_offset
+            .checked_add(table_bytes)
+            .ok_or(VerifyError::InvalidSharedLibrary(
+                "program-header table extent overflow",
+            ))?;
+    if table_end > file_size {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "program-header table is truncated",
+        ));
+    }
+    file.seek(std::io::SeekFrom::Start(program_header_offset))?;
+    let mut table = vec![0_u8; table_bytes as usize];
+    file.read_exact(&mut table)?;
+    let mut has_load = false;
+    let mut has_dynamic = false;
+    for program_header in table.as_chunks::<56>().0 {
+        let kind = u32::from_le_bytes([
+            program_header[0],
+            program_header[1],
+            program_header[2],
+            program_header[3],
+        ]);
+        let file_offset = u64::from_le_bytes(program_header[8..16].try_into().map_err(|_| {
+            VerifyError::InvalidSharedLibrary("program-header file offset is truncated")
+        })?);
+        let segment_file_size =
+            u64::from_le_bytes(program_header[32..40].try_into().map_err(|_| {
+                VerifyError::InvalidSharedLibrary("program-header file size is truncated")
+            })?);
+        let segment_memory_size =
+            u64::from_le_bytes(program_header[40..48].try_into().map_err(|_| {
+                VerifyError::InvalidSharedLibrary("program-header memory size is truncated")
+            })?);
+        let segment_end =
+            file_offset
+                .checked_add(segment_file_size)
+                .ok_or(VerifyError::InvalidSharedLibrary(
+                    "program segment extent overflow",
+                ))?;
+        if kind != 0 && segment_end > file_size {
+            return Err(VerifyError::InvalidSharedLibrary(
+                "program segment extent is truncated",
+            ));
+        }
+        match kind {
+            PT_LOAD => {
+                if segment_memory_size < segment_file_size {
+                    return Err(VerifyError::InvalidSharedLibrary(
+                        "load segment memory extent is smaller than file extent",
+                    ));
+                }
+                has_load = true;
+            }
+            PT_DYNAMIC => has_dynamic = true,
+            PT_INTERP => {
+                return Err(VerifyError::InvalidSharedLibrary(
+                    "executable interpreter segment is not a shared library",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !has_load || !has_dynamic {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "shared-object load or dynamic segment is missing",
+        ));
+    }
+    Ok(())
 }
 
 /// Reuse an existing verified keyed generation if present, or build and publish
@@ -1446,12 +1570,8 @@ mod linux_process {
         const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
         let deadline = std::time::Instant::now() + DEADLINE;
         loop {
-            if unsafe { kill(-pgid, 0) } != 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(3) {
-                    return Ok(());
-                }
-                return Err(error);
+            if !has_live_members(pgid)? {
+                return Ok(());
             }
             if std::time::Instant::now() >= deadline {
                 return Err(io::Error::new(
@@ -1461,6 +1581,49 @@ mod linux_process {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    fn has_live_members(pgid: i32) -> io::Result<bool> {
+        const MAX_PROC_ENTRIES: usize = 131_072;
+        for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
+            if index == MAX_PROC_ENTRIES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "proc entry count exceeds worker-drain bound",
+                ));
+            }
+            let entry = entry?;
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error),
+            };
+            let Some((_, fields)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = fields.split_whitespace();
+            let state = fields.next().unwrap_or_default();
+            let _parent = fields.next();
+            let group = fields.next().and_then(|value| value.parse::<i32>().ok());
+            if group == Some(pgid) && state != "Z" && state != "X" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -1522,26 +1685,78 @@ fn wait_cancellable<F: FnMut() -> bool>(
     child: &mut RunningChild,
     cancelled: &mut F,
 ) -> Result<std::process::ExitStatus, BuildError> {
+    wait_cancellable_inner(child, cancelled, None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn wait_cancellable_with_timeout<F: FnMut() -> bool>(
+    child: &mut RunningChild,
+    cancelled: &mut F,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus, BuildError> {
+    wait_cancellable_inner(child, cancelled, Some(timeout))
+}
+
+fn wait_cancellable_inner<F: FnMut() -> bool>(
+    child: &mut RunningChild,
+    cancelled: &mut F,
+    timeout: Option<Duration>,
+) -> Result<std::process::ExitStatus, BuildError> {
+    let deadline = timeout.map(|duration| std::time::Instant::now() + duration);
     loop {
-        if let Some(status) = child.child.try_wait()? {
+        let status = match child.child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                #[cfg(target_os = "linux")]
+                if child.process_group.is_some() {
+                    child
+                        .terminate()
+                        .map_err(BuildError::SharedLibraryWorkerDrain)?;
+                }
+                return Err(BuildError::Io(error));
+            }
+        };
+        if let Some(status) = status {
             // The direct process may have exited while descendants still own
             // staged files or inherited diagnostic handles.
             #[cfg(windows)]
             child.drain_job()?;
             #[cfg(target_os = "linux")]
             if let Some(group) = child.process_group {
-                linux_process::kill_group(group)?;
-                linux_process::drain_group(group)?;
+                linux_process::kill_group(group).map_err(BuildError::SharedLibraryWorkerDrain)?;
+                linux_process::drain_group(group).map_err(BuildError::SharedLibraryWorkerDrain)?;
             }
             check_cancelled(cancelled)?;
             return Ok(status);
         }
         if cancelled() {
-            child.terminate()?;
+            child
+                .terminate()
+                .map_err(|error| termination_error(child, error))?;
             return Err(BuildError::Cancelled);
+        }
+        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            child
+                .terminate()
+                .map_err(BuildError::SharedLibraryWorkerDrain)?;
+            return Err(BuildError::SharedLibraryWorkerTimeout);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(target_os = "linux")]
+fn termination_error(child: &RunningChild, error: io::Error) -> BuildError {
+    if child.process_group.is_some() {
+        BuildError::SharedLibraryWorkerDrain(error)
+    } else {
+        BuildError::Io(error)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn termination_error(_child: &RunningChild, error: io::Error) -> BuildError {
+    BuildError::Io(error)
 }
 
 fn check_cancelled<F: FnMut() -> bool>(cancelled: &mut F) -> Result<(), BuildError> {

@@ -41,6 +41,10 @@ if [[ -n "$worker_compiler" ]]; then
   [[ "$worker_compiler" = /* && "$worker_repository" = /* && "$worker_stage" = /* ]] || { echo "worker paths must be absolute" >&2; exit 2; }
   [[ -f "$worker_compiler" && ! -L "$worker_compiler" && -x "$worker_compiler" ]] || { echo "compiler must be an executable regular file" >&2; exit 2; }
   [[ -d "$worker_repository" && -d "$worker_stage" ]] || { echo "repository and stage must be existing directories" >&2; exit 2; }
+  worker_tmp="$worker_stage/worker-tmp"
+  [[ "${TMPDIR:-}" == "$worker_tmp" && -d "$worker_tmp" && ! -L "$worker_tmp" ]] || { echo "worker scratch must stay inside its owned stage" >&2; exit 2; }
+  export CARGO_HOME="$worker_tmp/cargo-home"
+  mkdir -m 700 "$CARGO_HOME"
   emitter="relink"
   export CC="$worker_compiler"
   export CLANG="$worker_compiler"
@@ -115,7 +119,7 @@ if [[ "$worker_mode" -eq 1 ]]; then
   for entry in "$worker_stage"/*; do
     [[ -e "$entry" ]] || continue
     name="$(basename "$entry")"
-    [[ "$name" == "so-worker-stdout" || "$name" == "so-worker-stderr" ]] || { echo "worker stage contains unexpected input" >&2; exit 1; }
+    [[ "$name" == "worker-tmp" ]] || { echo "worker stage contains unexpected input" >&2; exit 1; }
   done
   size="$(stat -c '%s' "$work_dir/liboot_probe.so")"
   [[ "$size" -gt 0 && "$size" -le 67108864 ]] || { echo "shared library size is out of bounds" >&2; exit 1; }

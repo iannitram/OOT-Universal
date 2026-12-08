@@ -3,8 +3,10 @@
 use oot_build_probe::{
     build_relink_so, verify_relink_so_generation, BuildConfig, BuildError, VerifyError,
 };
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct TempDir(PathBuf);
@@ -66,6 +68,9 @@ fn native_emitted_generation_verification_tamper_failure_cancellation_and_cleanu
         compiler: compiler(),
         output_root: output.clone(),
     };
+    let independently_owned_stage = output.join("staging-independent");
+    fs::create_dir_all(&independently_owned_stage).unwrap();
+    fs::write(independently_owned_stage.join("owner-marker"), b"leave me").unwrap();
     let relative_output = BuildConfig {
         compiler: config.compiler.clone(),
         output_root: PathBuf::from("relative-output"),
@@ -150,6 +155,80 @@ fn native_emitted_generation_verification_tamper_failure_cancellation_and_cleanu
         Err(VerifyError::InvalidSharedLibraryManifest(_))
     ));
 
+    let original = fs::read(previous.join("oot-bridge.so")).unwrap();
+    let phoff = u64::from_le_bytes(original[32..40].try_into().unwrap()) as usize;
+    let phentsize = u16::from_le_bytes(original[54..56].try_into().unwrap()) as usize;
+    let phnum = u16::from_le_bytes(original[56..58].try_into().unwrap()) as usize;
+    fs::write(
+        damaged.join("oot-bridge.so"),
+        &original[..phoff + phentsize * phnum - 1],
+    )
+    .unwrap();
+    write_so_manifest(&damaged);
+    assert!(
+        matches!(
+            verify_relink_so_generation(&damaged),
+            Err(VerifyError::InvalidSharedLibrary(_))
+        ),
+        "a truncated ELF remains rejected after its digest is recomputed"
+    );
+
+    let pie_source = temp.0.join("pie.c");
+    let pie_path = temp.0.join("pie");
+    fs::write(&pie_source, "int main(void) { return 0; }\n").unwrap();
+    let pie = Command::new(&config.compiler)
+        .args(["-fPIE", "-pie"])
+        .arg(&pie_source)
+        .arg("-o")
+        .arg(&pie_path)
+        .output()
+        .expect("compile host PIE fixture");
+    assert!(
+        pie.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pie.stderr)
+    );
+    fs::copy(pie_path, damaged.join("oot-bridge.so")).unwrap();
+    write_so_manifest(&damaged);
+    assert!(
+        matches!(
+            verify_relink_so_generation(&damaged),
+            Err(VerifyError::InvalidSharedLibrary(_))
+        ),
+        "ET_DYN PIE with PT_INTERP is rejected"
+    );
+
+    let repository = repo();
+    let mut saw_actual_worker_scratch = false;
+    let actual_cancellation = build_relink_so(&config, &repository, || {
+        saw_actual_worker_scratch = fs::read_dir(&output)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let scratch = entry.path().join("worker-tmp");
+                fs::read_dir(scratch)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .any(|temp| {
+                        temp.file_name()
+                            .to_string_lossy()
+                            .starts_with("oot-shared-library.")
+                            && temp.path().join("target").is_dir()
+                    })
+            });
+        saw_actual_worker_scratch
+    });
+    assert!(
+        saw_actual_worker_scratch,
+        "real worker emitter scratch was observed"
+    );
+    assert!(matches!(actual_cancellation, Err(BuildError::Cancelled)));
+    assert_prior(&output, &previous);
+
     let outside_pid = temp.0.join("descendant.pid");
     fs::write(&worker, format!("#!/bin/sh\nsleep 60 &\necho $! > '{}'\necho $! > \"$4/descendant.pid\"\nwhile :; do sleep 1; done\n", outside_pid.display())).unwrap();
     let started = std::time::Instant::now();
@@ -199,10 +278,35 @@ fn assert_prior(root: &Path, previous: &Path) {
         .map(|e| e.unwrap().path())
         .collect::<Vec<_>>();
     entries.sort();
+    entries.retain(|path| {
+        path.file_name()
+            .is_none_or(|name| name != "staging-independent")
+    });
     assert_eq!(
         entries,
         vec![previous.to_path_buf()],
-        "failed/cancelled stage is removed and last good remains"
+        "owned staging is removed and last good remains"
+    );
+    assert_eq!(
+        fs::read(root.join("staging-independent/owner-marker")).unwrap(),
+        b"leave me",
+        "foreign staging survives"
     );
     assert!(verify_relink_so_generation(previous).is_ok());
+}
+
+fn write_so_manifest(directory: &Path) {
+    let bytes = fs::read(directory.join("oot-bridge.so")).unwrap();
+    let digest = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    fs::write(
+        directory.join("artifact.manifest"),
+        format!(
+            "format_version=1\nartifact_id=oot-build-probe.relink-so.v1\nlibrary_size={}\nsha256={digest}\n",
+            bytes.len()
+        ),
+    )
+    .unwrap();
 }
