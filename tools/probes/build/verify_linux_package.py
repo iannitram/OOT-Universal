@@ -127,6 +127,8 @@ def verify_bytes(data: bytes) -> dict[str, bytes]:
     if not match:
         raise PackageError("manifest does not match the exact v1 format")
     executable = members[PROBE_NAME]
+    if not executable:
+        raise PackageError("probe must not be empty")
     expected_size = int(match.group(1))
     if len(executable) != expected_size:
         raise PackageError("executable size does not match manifest")
@@ -137,7 +139,7 @@ def verify_bytes(data: bytes) -> dict[str, bytes]:
 
 def verify_file(path: Path) -> dict[str, bytes]:
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags)
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):

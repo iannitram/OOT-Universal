@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -11,10 +14,20 @@ from pathlib import Path
 
 try:
     from . import package_linux_smoke as packager
-    from .verify_linux_package import MAX_ARCHIVE, PackageError, verify_bytes
+    from .verify_linux_package import (
+        MAX_ARCHIVE,
+        PackageError,
+        verify_bytes,
+        verify_file,
+    )
 except ImportError:  # Direct unittest invocation from this directory.
     import package_linux_smoke as packager
-    from verify_linux_package import MAX_ARCHIVE, PackageError, verify_bytes
+    from verify_linux_package import (
+        MAX_ARCHIVE,
+        PackageError,
+        verify_bytes,
+        verify_file,
+    )
 
 
 PROBE = b"synthetic test executable bytes\n"
@@ -104,6 +117,27 @@ class VerifierTests(unittest.TestCase):
         damaged[1024] ^= 1
         self.assert_rejected(bytes(damaged))
 
+    def test_rejects_empty_probe_even_with_matching_manifest(self) -> None:
+        empty_manifest = (
+            "format_version=1\nfixture_id=oot-build-probe.synthetic-c.v1\n"
+            f"executable_size=0\nsha256={hashlib.sha256(b'').hexdigest()}\n"
+        ).encode()
+        self.assert_rejected(make_tar([regular("artifact.manifest", empty_manifest), regular("probe", b"")]))
+
+    def test_fifo_refusal_is_nonblocking(self) -> None:
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFO creation is unavailable")
+        with tempfile.TemporaryDirectory() as temp:
+            fifo = Path(temp) / "package.fifo"
+            os.mkfifo(fifo)
+            verifier = Path(packager.__file__).with_name("verify_linux_package.py")
+            result = subprocess.run(
+                [sys.executable, "-B", str(verifier), str(fifo)],
+                check=False, capture_output=True, timeout=2,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"regular file", result.stderr)
+
     def test_refusal_does_not_create_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             scratch = Path(temp) / "scratch"
@@ -173,6 +207,16 @@ class PublicationTests(unittest.TestCase):
     def test_archive_bytes_are_deterministic(self) -> None:
         members = {"artifact.manifest": MANIFEST, "probe": PROBE}
         self.assertEqual(packager._tar_bytes(members), packager._tar_bytes(members))
+
+    def test_private_extraction_uses_members_returned_from_archive_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            archive_path = Path(temp) / "package.tar"
+            archive_path.write_bytes(packager._tar_bytes({"artifact.manifest": MANIFEST, "probe": PROBE}))
+            verified_members = verify_file(archive_path)
+            extracted = Path(temp) / "extracted"
+            packager._extract_verified_members(extracted, verified_members)
+            self.assertEqual((extracted / "artifact.manifest").read_bytes(), verified_members["artifact.manifest"])
+            self.assertEqual((extracted / "probe").read_bytes(), verified_members["probe"])
 
     def test_failed_build_cleans_private_workspace_and_publishes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

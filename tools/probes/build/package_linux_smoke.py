@@ -14,9 +14,9 @@ import tempfile
 from pathlib import Path
 
 try:
-    from .verify_linux_package import PackageError, verify_bytes, verify_file
+    from .verify_linux_package import PackageError, verify_file
 except ImportError:  # Direct script invocation from this directory.
-    from verify_linux_package import PackageError, verify_bytes, verify_file
+    from verify_linux_package import PackageError, verify_file
 
 ROOT = Path(__file__).resolve().parents[3]
 ALLOWED = ("artifact.manifest", "probe")
@@ -80,6 +80,16 @@ def _publish_new(output: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _extract_verified_members(extracted: Path, members: dict[str, bytes]) -> None:
+    extracted.mkdir(mode=0o700)
+    for name, payload in members.items():
+        destination = extracted / name
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        fd = os.open(destination, flags, 0o644 if name == "artifact.manifest" else 0o755)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+
+
 def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> None:
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
@@ -112,20 +122,16 @@ def package(output: Path, *, clang: str | None = None) -> Path:
         )
         members = _regular_allowlist(generation)
         archive_data = _tar_bytes(members)
-        # The standalone verifier treats these bytes as data and never executes probe.
-        verify_bytes(archive_data)
         archive_path = scratch / "package.tar"
         archive_path.write_bytes(archive_data)
-        verify_file(archive_path)
+        # Read back the serialized archive through the same non-executing verifier
+        # used for caller-supplied packages. Bind it to the local build before run.
+        verified_members = verify_file(archive_path)
+        if verified_members != members:
+            raise RuntimeError("serialized package differs from the locally verified generation")
 
         extracted = scratch / "private-extraction"
-        extracted.mkdir(mode=0o700)
-        for name, payload in members.items():
-            destination = extracted / name
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            fd = os.open(destination, flags, 0o644 if name == "artifact.manifest" else 0o755)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(payload)
+        _extract_verified_members(extracted, verified_members)
         _run(
             ["cargo", "+1.100.0", "run", "--locked", "--manifest-path",
              "crates/build/Cargo.toml", "--example", "verify", "--", str(extracted)],
