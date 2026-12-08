@@ -161,5 +161,13 @@ The issue-only branches are stacked on CI correction PR #189, not merged into
 main. PR #191 adds `crates/build/src/relink_so.rs`, a native fixture regression
 suite and Linux worker mode; PR #190 adds `crates/saves/src/session_store.rs`
 and `PersistedSaveRelaySession` with strict state encoding and persistence before
-launch outcomes. Their APIs remain proposals pending independent final review.
+launch outcomes. PR #192 adds `tools/probes/build/package_linux_smoke.py`,
+`verify_linux_package.py` and `test_linux_package.py`: physical USTAR validation,
+strict manifest/digest checks and no-clobber publication for a locally authored
+fixture. The standalone verifier never executes supplied archives.
+PR #193 adds `crates/copy/src/nup/romfs_assets.rs`,
+`verify_nup_romfs_assets` and dedicated guarded-reader fixtures. It streams
+complete requested raw/Zstd records with count/byte/block/window limits,
+returning only counts and byte totals; it does not prove NSO build ID or complete
+copy acceptance. These APIs remain proposals pending independent final review.
 See the audit handoff for exact heads and source-vs-device evidence boundaries.

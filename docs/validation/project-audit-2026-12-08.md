@@ -159,6 +159,30 @@ fixed and final re-review recorded. The lead updates this handoff with final PR
 heads and dependencies. #184 repairs the inherited matrix failure before merge
 readiness can be assessed for branches inheriting it. No PR will be merged here.
 
+## Build PR review checkpoints
+
+Every implementation PR depends on #189 (`dec8/ci-imports`); they are not on
+main. The source review gate is distinct from queued hosted checks.
+
+| Issue / PR | Head at checkpoint | Source evidence and review |
+| --- | --- | --- |
+| #184 / #189 | `c361450f4ccc3c210ba9606e197714c097c96058` | Narrow cfg import repair; four locked gates and Sol pass; automatic Windows tests/Clippy/native checks pass. |
+| #185 / #193 | `1b082a5d5392ccc104cbd90afcc647c7e6b116a1` | Nine guarded RomFS regressions and four locked gates pass. Sol requested unrelated-parent path matching and multiply linked file-row corrections; fixes/re-review in progress. |
+| #186 / #191 | `78476cde7d56f383533756f408f077a312bc1d44` | Explicit emitted native suite and locked gates pass. Sol requested owned scratch/staging isolation, worker bounds/drain and stronger non-executing ELF identity checks; fixes/re-review in progress. |
+| #187 / #190 | `e18f7653ec987d484782990d9d1d33bb6f30a075` | Strict codec, ancestor alias and poisoned wrapper recovery fixes passed final Sol review; nine focused tests independently pass. Four locked gates pass. |
+| #188 / #192 | `44e6030ab410e1a6da04b202cfd0dfe801837164` | Twelve archive tests, Ruff and real fixture packaging/verification pass. Sol requested nonblocking regular-file input refusal, extraction from verified archive bytes and empty-probe rejection; fixes/re-review in progress. |
+
+#190 persists dirty state before returning a launch outcome and latches errors;
+backend or store failure requires reopening to recover. Existing records are
+republished/synced before the wrapper becomes usable. A directory-sync error
+after rename explicitly reports published-but-uncertain durability; no rollback
+of remote transfers is claimed. Callers must serialize operations on the same
+save/state pair; this fixture wrapper is not a real relay transport or a
+cross-process locking implementation.
+
+Cleanup reclaimed approximately 2.3 GiB from completed peer/CI Cargo output.
+Tracked source and pushed branches remain; active build outputs were preserved.
+
 ## Cold-start continuation
 
 1. Read this handoff, `AGENTS.md`, `ROADMAP.md`, `docs/code-map.md`, `PEERS.md`
