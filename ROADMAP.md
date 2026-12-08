@@ -55,6 +55,24 @@ findings are fixed and final re-review is required. No merge authorization is
 implied. Import only useful isolated licensed public code; retain exact donors
 and keep selected-base changes separate from validation-tool adaptations.
 
+### Proposed build increments, not merged on main
+
+All build PRs use #189 (`dec8/ci-imports`) as their shared dependency. The cfg
+fix has passed independent Sol source review and automatic Windows tests and
+Clippy. Remaining PRs require their own final Sol review and head-specific checks.
+
+| Issue | PR / source boundary |
+| --- | --- |
+| #184 | [#189](https://github.com/iannitram/OOT-Universal/pull/189): cfg-specific imports only. |
+| #185 | Bounded requested RomFS payload verifier; implementation and authored fixtures in progress. |
+| #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; native fixture suite passed. |
+| #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper using fake backend tests. |
+| #188 | Linux authored archive packaging/verifier in progress; no owner Steam-profile acceptance. |
+
+The [handoff](docs/validation/project-audit-2026-12-08.md) records exact heads,
+review findings and remaining acceptance. These proposals do not change the
+main inventory or complete production U03/U04/U08/U10 gates.
+
 ## Decisions and feasibility gates
 
 | Gate | Verified to date | Exit evidence still needed |

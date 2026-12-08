@@ -26,8 +26,8 @@ production Rust-runtime proof or correct rendering acceptance.
 
 #159 latest evidence supersedes the original serial hypothesis: serial replay
 still reproduced the illumination dropout. A short `RX_VK_WAIT_GPU=0` run did
-not reproduce it in24 frames, which is insufficient to prove a fix. Follow-up
-quiet-host60+ frame confirmation, then only a narrowly justified wait-GPU policy
+not reproduce it in 24 frames, which is insufficient to prove a fix. Follow-up
+quiet-host 60+ frame confirmation, then only a narrowly justified wait-GPU policy
 change or FAST_SYNC diagnostic, remains owed. Do not broadly change amd_igpu():
 it also gates ASTC and unswizzle choices. #169 profiles software matrix fallback
 and CPU/GPU APU contention separately. #109 still requires correct rendering,
@@ -92,7 +92,9 @@ are used only by Unix-gated tests. Exact recorded job:
 https://github.com/iannitram/OOT-Universal/actions/runs/47214195840/job/144639222883
 No Windows/macOS/iOS job was manually started or retried. This is a source
 configuration failure, not billing infrastructure and not device acceptance.
-A narrow cfg import correction belongs in its own next-wave issue/PR.
+The narrow correction is proposed in issue #184 / PR #189; its automatic
+Windows tests, strict Clippy and native build checks now pass. Main itself
+remains unchanged until the owner authorizes integration.
 
 ## Peer PR wave first
 
@@ -104,23 +106,27 @@ A narrow cfg import correction belongs in its own next-wave issue/PR.
 
 Builders create their own focused PRs. A justified evidence-only PR is preferable
 to copying unsuitable coupled code; it is not an imported feature. All three source review gates completed before the five build lanes started:
-- #180 `483056ff`: evidence-only; selected-pin overlaps already covered by the
+- #180 `d73192f2`: evidence-only; selected-pin overlaps already covered by the
   portability patch. Upstream mirror-budget fix depends on newer code. Sol
   required exact overlap classification and removal of an unrelated sync claim;
   both corrected and final source re-review passed.
-- #182 `a60e12d6`: evidence-only Linux audit. Desktop quoting unchanged; Steam
+- #182 `f4fce563`: evidence-only Linux audit. Desktop quoting unchanged; Steam
   helpers already merged. RedTunic clean extracted-package validation is a useful
   pattern for #188, not a copied coupled AppImage implementation. Sol passed.
-- #183 `d3d4ddf8`: opt-in `PackLifecycleDecision` / `decide_with_lifecycle`
+- #183 `9e4ac4f6`: opt-in `PackLifecycleDecision` / `decide_with_lifecycle`
   proposal adapted from MIT BananaNative; existing decide API unchanged. Game
   active pause, critical/emergency/shutdown protection and severe-hold/override
   are explicit; Rust unknown-reading policy intentionally differs from donor.
   Sol required privacy/provenance precision and boundary assertions; all fixed
   and final source re-review passed. Not integrated into main.
 
-Hosted status remains separate: the peers inherit main's known Windows Clippy
-failure; previous test steps passed. Final checks can be pending. No source pass
-is a merge authorization or a claim that all checks are green.
+Hosted status remains separate. All peer PRs and this documentation PR are now
+stacked on #189 (`dec8/ci-imports`, `c361450f`), which narrowly corrects main's
+Windows Clippy failure. Their rebased issue-only binary diffs were verified byte
+identical to the previously reviewed diffs. Automatic Windows, Ubuntu and Android
+checks pass at these rebased heads; Apple jobs remain queued at this snapshot.
+No job was manually retried. No source pass is merge authorization or a claim
+that every required check is green.
 
 ## Next five issue allocations
 
@@ -152,3 +158,36 @@ provenance, relevant test evidence and head-specific checks; findings must be
 fixed and final re-review recorded. The lead updates this handoff with final PR
 heads and dependencies. #184 repairs the inherited matrix failure before merge
 readiness can be assessed for branches inheriting it. No PR will be merged here.
+
+## Cold-start continuation
+
+1. Read this handoff, `AGENTS.md`, `ROADMAP.md`, `docs/code-map.md`, `PEERS.md`
+   and the referenced issue before changing code. Refresh main and every PR's
+   exact head/base/review/check state. Do not infer integration from source
+   approval or from a branch existing remotely.
+2. Owner integration order is #189 first, then independent peer/build PRs after
+   retargeting to main and refreshing checks. The documentation PR #181 follows
+   the same dependency. No PR was merged during this work. Preserve focused
+   issue-only diffs and review any new commits after the recorded head.
+3. The selected source pin remains v0.7.9.2. Do not bulk import the 259-commit
+   upstream delta. Review #180/#182 for rejected/overlapping candidates and
+   #183 for the isolated proposed Android adaptation and license evidence.
+4. Correct rendering (#159), GPU profiling (#169) and comparable benchmarks
+   (#109) remain separate open runtime work. Latest issue comments and this
+   audit supersede the earlier paused handoff's initial serial hypothesis.
+   Before a new diagnostic, use quiet host load below 1.5, performance profile,
+   warmed caches and the same Link-house camera; verify Wayland capture before
+   interpreting pixels. Compare a longer default/control sample with
+   `RX_VK_WAIT_GPU=0` (60+ rapid frames); a short non-reproduction is insufficient.
+   Only if justified, propose a narrow RADV wait policy fix and review it before
+   rebuilding/rechecking. If dropout persists, `RX_VK_FAST_SYNC=0` is the next
+   documented diagnostic, not a proved fix. Do not broadly change `amd_igpu()`.
+5. Keep physical Android Mali evidence separate from Adreno/presentation and
+   app-local compiler acceptance. All new build-wave evidence is authored
+   synthetic fixture work, not owner-copy validation, runtime/playthrough,
+   actual relay transport, real Steam/Game Mode or release/signing acceptance.
+6. Reproduce scoped source checks with the locked workspace build/test, format
+   and strict all-features Clippy commands above, plus each PR's explicit
+   fixture/native/archive regressions. Ten baseline ignored compiler-gated
+   tests remain distinct from explicitly executed new native suites. Do not
+   manually start/retry Windows/macOS/iOS jobs under this wave's scope.

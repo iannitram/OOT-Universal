@@ -139,13 +139,13 @@ behavior on our devices. Lead reconciles accepted provenance after Sol review.
 
 ### Reviewed proposals, not integrated imports
 
-- #180 `483056ff` source-review pass: 259 upstream commits from selected pin to
+- #180 `d73192f2` source-review pass: 259 upstream commits from selected pin to
   `54c76d55`; Linux fixes overlap existing guarded patch or require newer code.
   No new donor code and no selected-base upgrade.
-- #182 `a60e12d6` source-review pass: RedTunic head `46978c75` (72 commits since
+- #182 `f4fce563` source-review pass: RedTunic head `46978c75` (72 commits since
   recorded donor) and maintained Longshot `484c3385f35ccf4b29eb4913795e0689eadc596a`.
   No new quoting import; its clean-package check pattern informs #188.
-- #183 `d3d4ddf8` source-review pass: proposed opt-in Android lifecycle adapter
+- #183 `9e4ac4f6` source-review pass: proposed opt-in Android lifecycle adapter
   from MIT BananaNative PackPolicy changes `100f810d712b6d45ca1aa7a13cc2fcb4fbef950a`
   and `c3170e450464f62c8452e27fd6c21915000fef9c`, branch snapshot
   `64159838d676097e3f5b982d75edf06f3013ce79`. Existing legacy API/policy retained;
