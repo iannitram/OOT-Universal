@@ -64,10 +64,10 @@ Clippy. Remaining PRs require their own final Sol review and head-specific check
 | Issue | PR / source boundary |
 | --- | --- |
 | #184 | [#189](https://github.com/iannitram/OOT-Universal/pull/189): cfg-specific imports only. |
-| #185 | Bounded requested RomFS payload verifier; implementation and authored fixtures in progress. |
+| #185 | [#193](https://github.com/iannitram/OOT-Universal/pull/193): bounded requested RomFS payload verifier; nine focused regressions and locked workspace gates passed, Sol review pending. |
 | #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; native fixture suite passed. |
 | #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper using fake backend tests. |
-| #188 | Linux authored archive packaging/verifier in progress; no owner Steam-profile acceptance. |
+| #188 | [#192](https://github.com/iannitram/OOT-Universal/pull/192): Linux authored archive packaging/verifier; actual fixture packaging passed, independent Sol review pending. |
 
 The [handoff](docs/validation/project-audit-2026-12-08.md) records exact heads,
 review findings and remaining acceptance. These proposals do not change the
