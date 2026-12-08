@@ -1,6 +1,6 @@
 use oot_build_probe::{
     setup::{SetupError, SetupRunner},
-    BuildConfig, CompilerIdentity, TargetTriple,
+    BuildConfig,
 };
 use oot_contracts::{
     setup_progress::{SetupFailure, SetupStage, SetupState},
@@ -194,6 +194,7 @@ fn native_setup_reaches_ready_after_ordered_verification_and_build() {
 #[cfg(unix)]
 #[test]
 fn setup_runner_keyed_reuses_verified_generation_and_recovers_from_corruption() {
+    use oot_build_probe::{CompilerIdentity, TargetTriple};
     use std::os::unix::fs::PermissionsExt;
 
     let temp = Temp::new();
