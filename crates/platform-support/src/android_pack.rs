@@ -123,7 +123,9 @@ impl AndroidPackReadings {
     /// status waits for cooldown and cannot be overridden. A prior thermal hold
     /// continues at severe unless `allow_severe_override` is true. An unheld
     /// severe reading keeps the existing one-worker behavior; low battery
-    /// retains the existing rule.
+    /// retains the existing rule. Missing or out-of-range framework values are
+    /// treated as unknown exactly as by [`Self::decide`]; they do not preserve
+    /// a thermal hold on their own.
     pub fn decide_with_lifecycle(
         self,
         game_running: bool,
@@ -338,6 +340,18 @@ mod tests {
         assert_eq!(
             severe.decide_with_lifecycle(false, true, true, 8),
             PackLifecycleDecision::Run { workers: 1 }
+        );
+        for status in [5, 6] {
+            assert_eq!(
+                readings(Some(90), Some(100), Some(4), Some(status))
+                    .decide_with_lifecycle(false, true, true, 8),
+                PackLifecycleDecision::WaitForCooldown
+            );
+        }
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), Some(99))
+                .decide_with_lifecycle(false, true, false, 8),
+            PackLifecycleDecision::Run { workers: 8 }
         );
     }
 
