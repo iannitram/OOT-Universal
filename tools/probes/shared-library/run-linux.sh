@@ -2,8 +2,16 @@
 set -euo pipefail
 
 emitter=""
+worker_compiler=""
+worker_repository=""
+worker_stage=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --worker)
+      if [[ $# -ne 4 ]]; then echo "usage: $0 --worker <absolute-clang> <absolute-repository> <absolute-stage>" >&2; exit 2; fi
+      worker_compiler="$2"; worker_repository="$3"; worker_stage="$4"
+      shift 4
+      ;;
     --emitter)
       if [[ $# -lt 2 || -z "$2" ]]; then
         echo "missing value for --emitter (expected: relink or longshot)" >&2
@@ -17,7 +25,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "usage: $0 [--emitter relink|longshot]"
+      echo "usage: $0 [--emitter relink|longshot] | --worker <absolute-clang> <absolute-repository> <absolute-stage>"
       exit 0
       ;;
     *)
@@ -27,13 +35,31 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+worker_mode=0
+if [[ -n "$worker_compiler" ]]; then
+  worker_mode=1
+  [[ "$worker_compiler" = /* && "$worker_repository" = /* && "$worker_stage" = /* ]] || { echo "worker paths must be absolute" >&2; exit 2; }
+  [[ -f "$worker_compiler" && ! -L "$worker_compiler" && -x "$worker_compiler" ]] || { echo "compiler must be an executable regular file" >&2; exit 2; }
+  [[ -d "$worker_repository" && -d "$worker_stage" ]] || { echo "repository and stage must be existing directories" >&2; exit 2; }
+  emitter="relink"
+  export CC="$worker_compiler"
+  export CLANG="$worker_compiler"
+  clangxx="$(dirname "$worker_compiler")/clang++"
+  [[ -x "$clangxx" && ! -L "$clangxx" ]] || { echo "matching clang++ is required beside the explicit clang compiler" >&2; exit 2; }
+  export CLANGXX="$clangxx"
+  cd "$worker_repository"
+  repo_root="$worker_repository"
+fi
+
 if [[ -n "$emitter" && "$emitter" != "relink" && "$emitter" != "longshot" ]]; then
   echo "unsupported emitter '${emitter}' (expected: relink or longshot)" >&2
   exit 1
 fi
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-cd "$repo_root"
+if [[ "$worker_mode" -eq 0 ]]; then
+  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+  cd "$repo_root"
+fi
 probe_dir="$repo_root/tools/probes/shared-library"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/oot-shared-library.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
@@ -84,4 +110,16 @@ fi
 "$work_dir/oot-shared-bridge-loader" "$work_dir/liboot_probe.so"
 if [[ -n "$emitter" ]]; then
   echo "PASS: emitted ADD, STR, and LDR exercised the Rust ABI"
+fi
+if [[ "$worker_mode" -eq 1 ]]; then
+  for entry in "$worker_stage"/*; do
+    [[ -e "$entry" ]] || continue
+    name="$(basename "$entry")"
+    [[ "$name" == "so-worker-stdout" || "$name" == "so-worker-stderr" ]] || { echo "worker stage contains unexpected input" >&2; exit 1; }
+  done
+  size="$(stat -c '%s' "$work_dir/liboot_probe.so")"
+  [[ "$size" -gt 0 && "$size" -le 67108864 ]] || { echo "shared library size is out of bounds" >&2; exit 1; }
+  digest="$(sha256sum "$work_dir/liboot_probe.so" | cut -d ' ' -f1)"
+  install -m 0644 "$work_dir/liboot_probe.so" "$worker_stage/oot-bridge.so"
+  printf 'format_version=1\nartifact_id=oot-build-probe.relink-so.v1\nlibrary_size=%s\nsha256=%s\n' "$size" "$digest" > "$worker_stage/artifact.manifest"
 fi

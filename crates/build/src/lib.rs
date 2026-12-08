@@ -177,12 +177,16 @@ mod win32 {
 }
 
 mod cache_key;
+#[cfg(target_os = "linux")]
+mod relink_so;
 pub mod setup;
 pub use cache_key::{
     compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
     CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
     CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS,
 };
+#[cfg(target_os = "linux")]
+pub use relink_so::{build_relink_so, verify_relink_so_generation};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const FIXTURE: &str = include_str!("../fixtures/synthetic.c");
@@ -223,6 +227,9 @@ pub enum BuildError {
     DllWorkerLaunch(io::Error),
     DllWorkerFailed { status: Option<i32>, stderr: String },
     DllVerification(VerifyError),
+    SharedLibraryWorkerLaunch(io::Error),
+    SharedLibraryWorkerFailed { status: Option<i32>, stderr: String },
+    SharedLibraryVerification(VerifyError),
     UnexpectedOutput(String),
     Publication(io::Error),
     CacheLookup(CacheLookupError),
@@ -258,6 +265,15 @@ impl std::fmt::Display for BuildError {
                 write!(f, "ReLink DLL worker failed ({status:?}): {stderr}")
             }
             Self::DllVerification(error) => write!(f, "ReLink DLL verification failed: {error}"),
+            Self::SharedLibraryWorkerLaunch(error) => {
+                write!(f, "could not launch ReLink SO worker: {error}")
+            }
+            Self::SharedLibraryWorkerFailed { status, stderr } => {
+                write!(f, "ReLink SO worker failed ({status:?}): {stderr}")
+            }
+            Self::SharedLibraryVerification(error) => {
+                write!(f, "ReLink SO verification failed: {error}")
+            }
             Self::UnexpectedOutput(output) => write!(f, "unexpected probe output: {output:?}"),
             Self::Publication(error) => write!(f, "could not publish build generation: {error}"),
             Self::CacheLookup(error) => write!(f, "cache lookup failed: {error}"),
@@ -274,6 +290,7 @@ impl std::error::Error for BuildError {
             | Self::InvalidCompilerOutput(error)
             | Self::ProbeLaunch(error)
             | Self::DllWorkerLaunch(error)
+            | Self::SharedLibraryWorkerLaunch(error)
             | Self::Publication(error) => Some(error),
             Self::CacheLookup(error) => Some(error),
             _ => None,
@@ -300,6 +317,16 @@ pub struct DllArtifactRecord {
     pub sha256: String,
 }
 
+/// Verified emitted ProjectReLink synthetic Linux shared library.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedLibraryArtifactRecord {
+    pub format_version: u32,
+    pub artifact_id: String,
+    pub library_size: u64,
+    pub sha256: String,
+}
+
 /// Failure while validating a generation's bounded artifact record and executable.
 #[derive(Debug)]
 pub enum VerifyError {
@@ -307,7 +334,10 @@ pub enum VerifyError {
     MetadataTooLarge,
     MalformedMetadata(&'static str),
     FixtureMismatch,
-    SizeMismatch { expected: u64, actual: u64 },
+    SizeMismatch {
+        expected: u64,
+        actual: u64,
+    },
     DigestMismatch,
     KeyReceiptMissing,
     KeyMismatch,
@@ -315,6 +345,12 @@ pub enum VerifyError {
     KeyManifestMismatch,
     UnexpectedEntries,
     InvalidDllManifest(&'static str),
+    #[cfg(target_os = "linux")]
+    UnexpectedSharedLibraryEntries,
+    #[cfg(target_os = "linux")]
+    InvalidSharedLibraryManifest(&'static str),
+    #[cfg(target_os = "linux")]
+    InvalidSharedLibrary(&'static str),
 }
 
 /// Failure while enumerating the trusted build root for a cache lookup.
@@ -376,6 +412,18 @@ impl std::fmt::Display for VerifyError {
             }
             Self::UnexpectedEntries => write!(f, "DLL generation contains unexpected files"),
             Self::InvalidDllManifest(reason) => write!(f, "invalid DLL manifest: {reason}"),
+            #[cfg(target_os = "linux")]
+            Self::UnexpectedSharedLibraryEntries => {
+                write!(f, "shared-library generation contains unexpected files")
+            }
+            #[cfg(target_os = "linux")]
+            Self::InvalidSharedLibraryManifest(reason) => {
+                write!(f, "invalid shared-library manifest: {reason}")
+            }
+            #[cfg(target_os = "linux")]
+            Self::InvalidSharedLibrary(reason) => {
+                write!(f, "invalid Linux shared library: {reason}")
+            }
         }
     }
 }
@@ -838,6 +886,113 @@ pub fn verify_relink_dll_generation(generation: &Path) -> Result<DllArtifactReco
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_relink_so_generation_inner(
+    generation: &Path,
+) -> Result<SharedLibraryArtifactRecord, VerifyError> {
+    let mut names = Vec::with_capacity(2);
+    for entry in fs::read_dir(generation)? {
+        if names.len() == 2 {
+            return Err(VerifyError::UnexpectedSharedLibraryEntries);
+        }
+        names.push(entry?.file_name());
+    }
+    names.sort();
+    if names
+        != [
+            std::ffi::OsString::from("artifact.manifest"),
+            std::ffi::OsString::from("oot-bridge.so"),
+        ]
+    {
+        return Err(VerifyError::UnexpectedSharedLibraryEntries);
+    }
+    let metadata_file = open_regular_file(&generation.join("artifact.manifest"))?;
+    let metadata = metadata_file.metadata()?;
+    if metadata.len() > MAX_MANIFEST_BYTES as u64 {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    metadata_file
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(VerifyError::MetadataTooLarge);
+    }
+    if !bytes.ends_with(b"\n") {
+        return Err(VerifyError::InvalidSharedLibraryManifest(
+            "missing final newline",
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| VerifyError::InvalidSharedLibraryManifest("manifest is not UTF-8"))?;
+    let lines = text.split_terminator('\n').collect::<Vec<_>>();
+    if lines.len() != 4
+        || lines[0] != "format_version=1"
+        || lines[1] != "artifact_id=oot-build-probe.relink-so.v1"
+    {
+        return Err(VerifyError::InvalidSharedLibraryManifest(
+            "manifest fields are invalid",
+        ));
+    }
+    let size = lines[2]
+        .strip_prefix("library_size=")
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or(VerifyError::InvalidSharedLibraryManifest(
+            "manifest size is invalid",
+        ))?;
+    let expected =
+        lines[3]
+            .strip_prefix("sha256=")
+            .ok_or(VerifyError::InvalidSharedLibraryManifest(
+                "manifest digest is missing",
+            ))?;
+    if expected.len() != 64
+        || !expected
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(VerifyError::InvalidSharedLibraryManifest(
+            "manifest digest is invalid",
+        ));
+    }
+    let mut header_file = open_regular_file(&generation.join("oot-bridge.so"))?;
+    let mut header = [0_u8; 24];
+    header_file.read_exact(&mut header)?;
+    if &header[..4] != b"\x7fELF" {
+        return Err(VerifyError::InvalidSharedLibrary("ELF magic is missing"));
+    }
+    if header[4] != 2 || header[5] != 1 || header[6] != 1 {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "expected 64-bit little-endian ELF",
+        ));
+    }
+    if u16::from_le_bytes([header[16], header[17]]) != 3
+        || u16::from_le_bytes([header[18], header[19]]) != 62
+        || u32::from_le_bytes([header[20], header[21], header[22], header[23]]) != 1
+    {
+        return Err(VerifyError::InvalidSharedLibrary(
+            "expected x86-64 shared-object identity",
+        ));
+    }
+    let library = open_regular_file(&generation.join("oot-bridge.so"))?;
+    let (actual_size, digest) = hash_bounded(library)?;
+    if actual_size != size {
+        return Err(VerifyError::SizeMismatch {
+            expected: size,
+            actual: actual_size,
+        });
+    }
+    if encode_hex(&digest) != expected {
+        return Err(VerifyError::DigestMismatch);
+    }
+    Ok(SharedLibraryArtifactRecord {
+        format_version: 1,
+        artifact_id: "oot-build-probe.relink-so.v1".to_owned(),
+        library_size: actual_size,
+        sha256: expected.to_owned(),
+    })
+}
+
 /// Reuse an existing verified keyed generation if present, or build and publish
 /// a new keyed plain synthetic generation. `compiler` and `target` are caller
 /// assertions about the trusted compiler/configuration; this function neither
@@ -1237,6 +1392,8 @@ struct RunningChild {
     child: Child,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(target_os = "linux")]
+    process_group: Option<i32>,
 }
 
 #[cfg(windows)]
@@ -1246,9 +1403,65 @@ fn spawn_contained(command: Command) -> io::Result<RunningChild> {
 
 #[cfg(not(windows))]
 fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
+    let child = command.spawn()?;
     Ok(RunningChild {
-        child: command.spawn()?,
+        #[cfg(target_os = "linux")]
+        process_group: None,
+        child,
     })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<RunningChild> {
+    use std::os::unix::process::CommandExt;
+    // Only the SO worker opts into a private process group; other Linux probe
+    // cancellation retains its existing direct-child behavior.
+    command.process_group(0);
+    let child = command.spawn()?;
+    Ok(RunningChild {
+        process_group: Some(child.id() as i32),
+        child,
+    })
+}
+
+#[cfg(target_os = "linux")]
+mod linux_process {
+    use std::io;
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    pub fn kill_group(pgid: i32) -> io::Result<()> {
+        const SIGKILL: i32 = 9;
+        if unsafe { kill(-pgid, SIGKILL) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(3) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+    pub fn drain_group(pgid: i32) -> io::Result<()> {
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + DEADLINE;
+        loop {
+            if unsafe { kill(-pgid, 0) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(3) {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Linux worker process group did not drain",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
 }
 
 impl RunningChild {
@@ -1269,6 +1482,16 @@ impl RunningChild {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(target_os = "linux")]
+            if let Some(group) = self.process_group {
+                linux_process::kill_group(group)?;
+            } else if let Err(error) = self.child.kill() {
+                return match self.child.try_wait()? {
+                    Some(_) => Ok(()),
+                    None => Err(error),
+                };
+            }
+            #[cfg(not(target_os = "linux"))]
             if let Err(error) = self.child.kill() {
                 return match self.child.try_wait()? {
                     Some(_) => Ok(()),
@@ -1276,6 +1499,10 @@ impl RunningChild {
                 };
             }
             self.child.wait()?;
+            #[cfg(target_os = "linux")]
+            if let Some(group) = self.process_group {
+                linux_process::drain_group(group)?;
+            }
             Ok(())
         }
     }
@@ -1301,6 +1528,11 @@ fn wait_cancellable<F: FnMut() -> bool>(
             // staged files or inherited diagnostic handles.
             #[cfg(windows)]
             child.drain_job()?;
+            #[cfg(target_os = "linux")]
+            if let Some(group) = child.process_group {
+                linux_process::kill_group(group)?;
+                linux_process::drain_group(group)?;
+            }
             check_cancelled(cancelled)?;
             return Ok(status);
         }
