@@ -119,3 +119,20 @@ This does not import a production runtime or change the selected base.
 Patched native build evidence must be identified separately from the
 unmodified pinned-source failure. Private copy inputs, generated game code
 and raw captures remain outside this patch/probe and Git/CI.
+
+## December 8, 2026 audit and peer wave
+
+Selected source stays `16cba0845075868d211c63674156fa37401d852e` (v0.7.9.2).
+The live upstream tag and local `origin/import/relink` both match it. Upstream
+main was `54c76d55c8182a9eaca0db82a12c438842236038` at this audit; it is not
+our selected or validated runtime. RedTunic main was
+`46978c757c500b62a690ab05d2485915472bc27a`. Older star counts, platform surveys
+and donor heads above are historical snapshots rather than current recommendations.
+
+Issues #177 (ProjectReLink), #178 (Linux peers) and #179 (Android lifecycle)
+review missing commits and reusable public tooling before the next build wave.
+Their issue-scoped PRs carry exact proposed donor, license, file/function and
+verification evidence. Only a reviewed and integrated adaptation belongs in the
+import ledger; an evidence-only finding or an open PR is not an import. Do not
+advance the base pin, copy coupled runtime/game code or claim donor release
+behavior on our devices. Lead reconciles accepted provenance after Sol review.
