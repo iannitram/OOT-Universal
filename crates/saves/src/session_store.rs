@@ -23,6 +23,12 @@ pub const MAX_SESSION_STORE_BYTES: usize = 4096;
 pub const MAX_REVISION_BYTES: usize = 256;
 const CREATE_ATTEMPTS: usize = 128;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const STORED_FIELDS: &[&str] = &[
+    "schema_version",
+    "baseline",
+    "pending_push",
+    "dirty_session",
+];
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -66,6 +72,7 @@ pub enum CodecError {
     Json(serde_json::Error),
     UnsupportedVersion(u32),
     RevisionTooLong,
+    InvalidRecord,
 }
 
 impl fmt::Display for CodecError {
@@ -79,19 +86,106 @@ impl fmt::Display for CodecError {
             Self::RevisionTooLong => {
                 write!(f, "session revision exceeds {MAX_REVISION_BYTES} bytes")
             }
+            Self::InvalidRecord => write!(f, "session state must be a JSON object"),
         }
     }
 }
 
 impl std::error::Error for CodecError {}
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StoredState {
     schema_version: u32,
     baseline: Option<String>,
     pending_push: bool,
     dirty_session: bool,
+}
+
+struct StoredStateInput {
+    schema_version: u32,
+    baseline: Option<String>,
+    pending_push: bool,
+    dirty_session: bool,
+}
+
+impl<'de> Deserialize<'de> for StoredStateInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StateVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for StateVisitor {
+            type Value = StoredStateInput;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a session state JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut schema_version = None;
+                let mut baseline = None;
+                let mut saw_baseline = false;
+                let mut pending_push = None;
+                let mut dirty_session = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "schema_version" => {
+                            if schema_version.is_some() {
+                                return Err(serde::de::Error::duplicate_field("schema_version"));
+                            }
+                            schema_version = Some(map.next_value()?);
+                        }
+                        "baseline" => {
+                            if saw_baseline {
+                                return Err(serde::de::Error::duplicate_field("baseline"));
+                            }
+                            saw_baseline = true;
+                            baseline = Some(map.next_value::<Option<String>>()?);
+                        }
+                        "pending_push" => {
+                            if pending_push.is_some() {
+                                return Err(serde::de::Error::duplicate_field("pending_push"));
+                            }
+                            pending_push = Some(map.next_value()?);
+                        }
+                        "dirty_session" => {
+                            if dirty_session.is_some() {
+                                return Err(serde::de::Error::duplicate_field("dirty_session"));
+                            }
+                            dirty_session = Some(map.next_value()?);
+                        }
+                        _ => return Err(serde::de::Error::unknown_field(&key, STORED_FIELDS)),
+                    }
+                }
+                Ok(StoredStateInput {
+                    schema_version: schema_version
+                        .ok_or_else(|| serde::de::Error::missing_field("schema_version"))?,
+                    baseline: if saw_baseline {
+                        baseline.ok_or_else(|| serde::de::Error::missing_field("baseline"))?
+                    } else {
+                        return Err(serde::de::Error::missing_field("baseline"));
+                    },
+                    pending_push: pending_push
+                        .ok_or_else(|| serde::de::Error::missing_field("pending_push"))?,
+                    dirty_session: dirty_session
+                        .ok_or_else(|| serde::de::Error::missing_field("dirty_session"))?,
+                })
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                Err(serde::de::Error::invalid_type(
+                    serde::de::Unexpected::Seq,
+                    &"a session state JSON object",
+                ))
+            }
+        }
+
+        deserializer.deserialize_map(StateVisitor)
+    }
 }
 
 /// Encode the versioned JSON representation, with all bounds checked first.
@@ -120,7 +214,11 @@ pub fn decode(bytes: &[u8]) -> Result<RelaySessionState, CodecError> {
             limit: MAX_SESSION_STORE_BYTES,
         });
     }
-    let stored: StoredState = serde_json::from_slice(bytes).map_err(CodecError::Json)?;
+    let shape: serde_json::Value = serde_json::from_slice(bytes).map_err(CodecError::Json)?;
+    if !shape.is_object() {
+        return Err(CodecError::InvalidRecord);
+    }
+    let stored: StoredStateInput = serde_json::from_slice(bytes).map_err(CodecError::Json)?;
     if stored.schema_version != SESSION_SCHEMA_VERSION {
         return Err(CodecError::UnsupportedVersion(stored.schema_version));
     }
@@ -277,16 +375,20 @@ fn create_temporary(parent: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBu
 }
 
 /// Owns the existing lifecycle and persists each successful state transition.
-/// A pre-launch write failure returns an error instead of a launch outcome.
+/// Any backend or persistence error poisons this instance: its in-memory state
+/// may differ from durable state, and no later lifecycle operation may run.
+/// Drop it and reopen from disk to resume conservative recovery.
 pub struct PersistedSaveRelaySession {
     inner: SaveRelaySession,
     state_path: PathBuf,
+    recovery_required: bool,
 }
 
 #[derive(Debug)]
 pub enum PersistedSessionError<E = std::convert::Infallible> {
     Session(SessionError<E>),
     Store(StoreError),
+    RecoveryRequired,
 }
 
 impl<E: fmt::Debug> fmt::Display for PersistedSessionError<E> {
@@ -294,6 +396,10 @@ impl<E: fmt::Debug> fmt::Display for PersistedSessionError<E> {
         match self {
             Self::Session(error) => error.fmt(f),
             Self::Store(error) => error.fmt(f),
+            Self::RecoveryRequired => write!(
+                f,
+                "session state is uncertain; discard this instance and reopen from durable state"
+            ),
         }
     }
 }
@@ -310,26 +416,52 @@ impl PersistedSaveRelaySession {
         limits: BackupLimits,
     ) -> Result<Self, StoreError> {
         validate_separate_path(&save_dir, &state_path)?;
+        let existing_record = match fs::symlink_metadata(&state_path) {
+            Ok(metadata) => {
+                require_regular(&metadata)?;
+                true
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                ensure_missing_leaf(&state_path)?;
+                false
+            }
+            Err(error) => return Err(StoreError::Io(error)),
+        };
         let state = read(&state_path)?;
         let inner = SaveRelaySession::with_state(save_dir, backup_root, limits, state)
             .map_err(|error| StoreError::Io(io::Error::new(io::ErrorKind::InvalidInput, error)))?;
-        Ok(Self { inner, state_path })
+        // Reopening a poisoned instance is the explicit recovery barrier. If a
+        // previous rename was visible but its directory sync failed, publish
+        // the record observed now and require a successful sync before the new
+        // wrapper can run. A genuinely missing record stays write-free.
+        if existing_record {
+            write_atomic(&state_path, inner.state())?;
+        }
+        Ok(Self {
+            inner,
+            state_path,
+            recovery_required: false,
+        })
     }
 
+    /// Current in-memory lifecycle state. If [`recovery_required`](Self::recovery_required)
+    /// is true, the state may differ from the durable record and must not be used
+    /// to authorize further lifecycle work.
     pub fn state(&self) -> &RelaySessionState {
         self.inner.state()
+    }
+
+    pub fn recovery_required(&self) -> bool {
+        self.recovery_required
     }
 
     pub fn pre_launch<B: RelayBackend>(
         &mut self,
         backend: &mut B,
     ) -> Result<PreLaunchOutcome, PersistedSessionError<B::Error>> {
-        let outcome = self
-            .inner
-            .pre_launch(backend)
-            .map_err(PersistedSessionError::Session)?;
-        self.persist().map_err(PersistedSessionError::Store)?;
-        Ok(outcome)
+        self.ensure_healthy()?;
+        let outcome = self.inner.pre_launch(backend);
+        self.finish_transition(outcome)
     }
 
     pub fn finish_session<B: RelayBackend>(
@@ -337,24 +469,18 @@ impl PersistedSaveRelaySession {
         backend: &mut B,
         exit_clean: bool,
     ) -> Result<PostExitOutcome, PersistedSessionError<B::Error>> {
-        let outcome = self
-            .inner
-            .finish_session(backend, exit_clean)
-            .map_err(PersistedSessionError::Session)?;
-        self.persist().map_err(PersistedSessionError::Store)?;
-        Ok(outcome)
+        self.ensure_healthy()?;
+        let outcome = self.inner.finish_session(backend, exit_clean);
+        self.finish_transition(outcome)
     }
 
     pub fn retry_pending_push<B: RelayBackend>(
         &mut self,
         backend: &mut B,
     ) -> Result<RetryOutcome, PersistedSessionError<B::Error>> {
-        let outcome = self
-            .inner
-            .retry_pending_push(backend)
-            .map_err(PersistedSessionError::Session)?;
-        self.persist().map_err(PersistedSessionError::Store)?;
-        Ok(outcome)
+        self.ensure_healthy()?;
+        let outcome = self.inner.retry_pending_push(backend);
+        self.finish_transition(outcome)
     }
 
     pub fn resolve_conflict<B: RelayBackend>(
@@ -362,12 +488,35 @@ impl PersistedSaveRelaySession {
         backend: &mut B,
         resolution: crate::ConflictResolution,
     ) -> Result<ResolutionOutcome, PersistedSessionError<B::Error>> {
-        let outcome = self
-            .inner
-            .resolve_conflict(backend, resolution)
-            .map_err(PersistedSessionError::Session)?;
-        self.persist().map_err(PersistedSessionError::Store)?;
-        Ok(outcome)
+        self.ensure_healthy()?;
+        let outcome = self.inner.resolve_conflict(backend, resolution);
+        self.finish_transition(outcome)
+    }
+
+    fn ensure_healthy<E>(&self) -> Result<(), PersistedSessionError<E>> {
+        if self.recovery_required {
+            Err(PersistedSessionError::RecoveryRequired)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn finish_transition<T, E>(
+        &mut self,
+        outcome: Result<T, SessionError<E>>,
+    ) -> Result<T, PersistedSessionError<E>> {
+        let value = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                self.recovery_required = true;
+                return Err(PersistedSessionError::Session(error));
+            }
+        };
+        if let Err(error) = self.persist() {
+            self.recovery_required = true;
+            return Err(PersistedSessionError::Store(error));
+        }
+        Ok(value)
     }
 
     fn persist(&self) -> Result<(), StoreError> {
@@ -396,9 +545,6 @@ fn validate_separate_path(save_dir: &Path, state_path: &Path) -> Result<(), Stor
 }
 
 fn normalize_for_compare(path: &Path) -> Result<PathBuf, StoreError> {
-    if path.exists() {
-        return fs::canonicalize(path).map_err(StoreError::Io);
-    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -414,7 +560,30 @@ fn normalize_for_compare(path: &Path) -> Result<PathBuf, StoreError> {
             other => normalized.push(other.as_os_str()),
         }
     }
-    Ok(normalized)
+    let mut probe = normalized.clone();
+    let mut missing_suffix = Vec::new();
+    loop {
+        match fs::symlink_metadata(&probe) {
+            Ok(_) => {
+                let mut resolved = fs::canonicalize(&probe)?;
+                for component in missing_suffix.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let name = probe
+                    .file_name()
+                    .ok_or(StoreError::InvalidPath("path has no existing ancestor"))?
+                    .to_os_string();
+                missing_suffix.push(name);
+                if !probe.pop() {
+                    return Err(StoreError::InvalidPath("path has no existing ancestor"));
+                }
+            }
+            Err(error) => return Err(StoreError::Io(error)),
+        }
+    }
 }
 
 #[cfg(test)]

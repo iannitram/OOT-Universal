@@ -43,6 +43,8 @@ struct FakeBackend {
     remote: Option<String>,
     pushes: usize,
     pulls: usize,
+    remote_observations: usize,
+    fail_remote_observation: bool,
     files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -54,6 +56,10 @@ impl RelayBackend for FakeBackend {
     }
 
     fn observe_remote(&mut self) -> Result<RemoteState, Self::Error> {
+        self.remote_observations += 1;
+        if self.fail_remote_observation {
+            return Err("remote observation failed");
+        }
         Ok(RemoteState {
             online: self.online,
             revision: self.remote.clone(),
@@ -104,6 +110,10 @@ fn codec_enforces_bounds_schema_and_strict_fields() {
     assert!(oot_saves::decode_session_state(duplicate).is_err());
     let missing = br#"{"schema_version":1,"baseline":null,"pending_push":false}"#;
     assert!(oot_saves::decode_session_state(missing).is_err());
+    let missing_baseline = br#"{"schema_version":1,"pending_push":false,"dirty_session":false}"#;
+    assert!(oot_saves::decode_session_state(missing_baseline).is_err());
+    let positional = br#"[1,null,false,false]"#;
+    assert!(oot_saves::decode_session_state(positional).is_err());
     let unknown = br#"{"schema_version":1,"baseline":null,"pending_push":false,"dirty_session":false,"future":true}"#;
     assert!(oot_saves::decode_session_state(unknown).is_err());
     let unsupported =
@@ -136,6 +146,15 @@ fn missing_corrupt_and_symlink_states_fail_closed_without_reset_or_writes() {
     );
     assert!(!missing.exists());
     assert!(!tree.path("absent").exists());
+    let opened_missing = PersistedSaveRelaySession::open(
+        tree.path("fresh-saves"),
+        tree.path("fresh-backups"),
+        tree.path("fresh-state.json"),
+        BackupLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(opened_missing.state(), &RelaySessionState::default());
+    assert!(!tree.path("fresh-state.json").exists());
 
     let corrupt = tree.path("corrupt.json");
     fs::write(&corrupt, b"not json").unwrap();
@@ -170,6 +189,29 @@ fn persisted_store_rejects_path_inside_actual_save_root() {
     );
     assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
     assert!(!save_dir.join(".relay-state.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn persisted_store_rejects_overlap_through_symlink_ancestor_and_missing_suffix() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new();
+    let real = tree.path("real");
+    fs::create_dir(&real).unwrap();
+    let alias = tree.path("alias");
+    symlink(&real, &alias).unwrap();
+    let save_dir = alias.join("future-save");
+    let state_path = real.join("future-save");
+
+    let result = PersistedSaveRelaySession::open(
+        save_dir,
+        tree.path("backups"),
+        state_path.clone(),
+        BackupLimits::default(),
+    );
+    assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
+    assert!(!state_path.exists());
 }
 
 #[test]
@@ -238,8 +280,77 @@ fn persistence_failure_prevents_launch_outcome() {
     let result = session.pre_launch(&mut backend);
     assert!(matches!(result, Err(PersistedSessionError::Store(_))));
     assert!(session.state().dirty_session);
+    assert!(session.recovery_required());
     assert!(fs::symlink_metadata(&state_path)
         .unwrap()
         .file_type()
         .is_dir());
+    let observations_before_retry = backend.remote_observations;
+    assert!(matches!(
+        session.pre_launch(&mut backend),
+        Err(PersistedSessionError::RecoveryRequired)
+    ));
+    assert_eq!(backend.remote_observations, observations_before_retry);
+}
+
+#[test]
+fn backend_error_after_clean_exit_poison_instance_and_reopens_dirty() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend {
+        online: true,
+        ..FakeBackend::default()
+    };
+    let mut session = open(&tree, &mut backend);
+    session.pre_launch(&mut backend).unwrap();
+    assert!(session.state().dirty_session);
+
+    backend.fail_remote_observation = true;
+    assert!(matches!(
+        session.finish_session(&mut backend, true),
+        Err(PersistedSessionError::Session(_))
+    ));
+    assert!(!session.state().dirty_session);
+    assert!(session.recovery_required());
+
+    backend.fail_remote_observation = false;
+    let calls_before_retry = backend.remote_observations;
+    assert!(matches!(
+        session.pre_launch(&mut backend),
+        Err(PersistedSessionError::RecoveryRequired)
+    ));
+    assert_eq!(backend.remote_observations, calls_before_retry);
+
+    drop(session);
+    let reopened = open(&tree, &mut backend);
+    assert!(reopened.state().dirty_session);
+}
+
+#[test]
+fn post_transfer_store_failure_blocks_replay_in_same_instance() {
+    let tree = Tree::new();
+    let state_path = tree.path("relay-state.json");
+    let mut backend = FakeBackend {
+        online: true,
+        ..FakeBackend::default()
+    };
+    let mut session = open(&tree, &mut backend);
+    session.pre_launch(&mut backend).unwrap();
+
+    fs::remove_file(&state_path).unwrap();
+    fs::create_dir(&state_path).unwrap();
+    backend.local = Some("local-revision".into());
+    assert!(matches!(
+        session.finish_session(&mut backend, true),
+        Err(PersistedSessionError::Store(_))
+    ));
+    assert_eq!(backend.pushes, 1);
+    assert!(session.recovery_required());
+
+    let observations_before_retry = backend.remote_observations;
+    assert!(matches!(
+        session.retry_pending_push(&mut backend),
+        Err(PersistedSessionError::RecoveryRequired)
+    ));
+    assert_eq!(backend.pushes, 1);
+    assert_eq!(backend.remote_observations, observations_before_retry);
 }

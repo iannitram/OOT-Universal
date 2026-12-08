@@ -34,14 +34,35 @@ state file outside the actual save directory and open the lifecycle through
 prelaunch state is written and synced. Missing state starts at defaults without
 creating files. Invalid or unreadable state fails closed.
 
+If any lifecycle/backend operation or state publication fails, the live wrapper
+is poisoned. It returns the original error, then refuses every later lifecycle
+operation so changed in-memory state cannot skip crash recovery or replay a
+completed transfer. Drop that instance and reopen from the state file. Opening
+an existing record republishes and syncs the record it read before returning a
+usable wrapper; if this durability confirmation fails, opening fails closed.
+Opening a missing record leaves it missing. After reopening, the relay backend
+must observe its current revisions through the normal lifecycle before a new
+transfer is chosen; this does not roll back remote side effects.
+
 Publication writes an exclusive sibling temporary, syncs it, then renames it
 over the state file. On Unix the parent directory is synced after rename. A
 failure before rename leaves the previous file intact and cleans up the
 temporary. A failure syncing the parent after rename is reported as
 `PublishedButDirectorySyncFailed`: the new file is visible, but a power loss
 may restore the old name or lose the new name. A successful return confirms
-file and directory sync through the OS, not protection against hardware or
-filesystem violations of sync guarantees.
+file and directory sync through the OS on Unix. On other platforms the file is
+synced before rename, but this implementation does not sync the parent
+directory, so successful return cannot confirm rename durability across power
+loss. No sync call protects against hardware or filesystem violations of its
+reported guarantees.
+
+If a previous process encountered a parent-sync error, reopening reads
+whichever record is visible and republishes it with a required successful file
+and directory sync. Until that succeeds, no launch or further operation is
+authorized. A backend transfer that completed before publication failed is not
+undone; the reopened lifecycle reconciles against newly observed local and
+remote revisions, while the durable dirty/pending record preserves
+conservative recovery.
 
 The backend remains caller supplied; this module adds no transport,
 credentials, game metadata, platform save-root discovery or device validation.
