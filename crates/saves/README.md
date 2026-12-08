@@ -25,4 +25,23 @@ file <length> <sha256 lowercase hex> <relative/path>
 
 Paths use `/`, are sorted byte-wise with parent directories listed first, and the entry count must match exactly.
 
-Not covered: save-relay, per-platform save roots, sync, conflicts, progress extraction and session lifecycle. Portable `std` APIs do not sync parent directories, so a power loss may lose the last rename.
+## Durable relay session state
+
+`session_store` persists the existing relay baseline, pending-push flag and
+dirty-session flag as bounded, schema-versioned JSON. Callers select a trusted
+state file outside the actual save directory and open the lifecycle through
+`PersistedSaveRelaySession`; a launch outcome is returned only after its dirty
+prelaunch state is written and synced. Missing state starts at defaults without
+creating files. Invalid or unreadable state fails closed.
+
+Publication writes an exclusive sibling temporary, syncs it, then renames it
+over the state file. On Unix the parent directory is synced after rename. A
+failure before rename leaves the previous file intact and cleans up the
+temporary. A failure syncing the parent after rename is reported as
+`PublishedButDirectorySyncFailed`: the new file is visible, but a power loss
+may restore the old name or lose the new name. A successful return confirms
+file and directory sync through the OS, not protection against hardware or
+filesystem violations of sync guarantees.
+
+The backend remains caller supplied; this module adds no transport,
+credentials, game metadata, platform save-root discovery or device validation.

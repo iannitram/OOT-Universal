@@ -50,7 +50,9 @@ pub trait RelayBackend {
     fn push(&mut self, save_dir: &Path) -> Result<TransferResult, Self::Error>;
 }
 
-/// Durable session state tracked across launches.
+/// Durable session state tracked across launches. `session_store::PersistedSaveRelaySession`
+/// owns this value across restarts and persists pre-launch dirty state before
+/// exposing a launch outcome.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelaySessionState {
     /// Last agreed revision observed on both sides.
