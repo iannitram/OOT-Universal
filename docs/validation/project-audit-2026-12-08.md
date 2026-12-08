@@ -103,20 +103,52 @@ A narrow cfg import correction belongs in its own next-wave issue/PR.
 | #179 BananaNative/droidplay lifecycle | android_pack.rs and peer-android record | Preserve policy contract, separate compiler/Adreno gates, exact provenance and Sol review. |
 
 Builders create their own focused PRs. A justified evidence-only PR is preferable
-to copying unsuitable coupled code; it is not an imported feature. Final peer
-heads/outcomes will be reconciled here after review before new builds begin.
+to copying unsuitable coupled code; it is not an imported feature. All three source review gates completed before the five build lanes started:
+- #180 `483056ff`: evidence-only; selected-pin overlaps already covered by the
+  portability patch. Upstream mirror-budget fix depends on newer code. Sol
+  required exact overlap classification and removal of an unrelated sync claim;
+  both corrected and final source re-review passed.
+- #182 `a60e12d6`: evidence-only Linux audit. Desktop quoting unchanged; Steam
+  helpers already merged. RedTunic clean extracted-package validation is a useful
+  pattern for #188, not a copied coupled AppImage implementation. Sol passed.
+- #183 `d3d4ddf8`: opt-in `PackLifecycleDecision` / `decide_with_lifecycle`
+  proposal adapted from MIT BananaNative; existing decide API unchanged. Game
+  active pause, critical/emergency/shutdown protection and severe-hold/override
+  are explicit; Rust unknown-reading policy intentionally differs from donor.
+  Sol required privacy/provenance precision and boundary assertions; all fixed
+  and final source re-review passed. Not integrated into main.
 
-## Next five implementation candidates
+Hosted status remains separate: the peers inherit main's known Windows Clippy
+failure; previous test steps passed. Final checks can be pending. No source pass
+is a merge authorization or a claim that all checks are green.
 
-After peer review, recheck claims and avoid duplicating accepted peer code:
-1. U00 cfg-specific build-test import correction for known main Clippy failure.
-2. U03 bounded requested RomFS payload verification, beyond RESTBL presence.
-3. U04 Linux emitted synthetic SO staging/verification/publication, preserving Windows API.
-4. U08 bounded durable relay session-state persistence for restart/crash safety.
-5. U10 standalone Linux synthetic archive allowlist/verification and packaging.
+## Next five issue allocations
+
+After the peer source reviews passed, these five fresh, claimed issue lanes were allocated; none duplicates the peer adaptation:
+1. [#184](https://github.com/iannitram/OOT-Universal/issues/184) U00 cfg-specific build-test import correction for known main Clippy failure.
+2. [#185](https://github.com/iannitram/OOT-Universal/issues/185) U03 bounded requested RomFS payload verification, beyond RESTBL presence.
+3. [#186](https://github.com/iannitram/OOT-Universal/issues/186) U04 Linux emitted synthetic SO staging/verification/publication, preserving Windows API.
+4. [#187](https://github.com/iannitram/OOT-Universal/issues/187) U08 bounded durable relay session-state persistence for restart/crash safety.
+5. [#188](https://github.com/iannitram/OOT-Universal/issues/188) U10 standalone Linux synthetic archive allowlist/verification and packaging.
 
 Each gets one issue, explicit file ownership, required focused regressions,
 locked SteamOS checks, a separate fresh worktree and PR, and independent Sol
 review/fixes/final re-review. Lead owns shared maps, dependency order, provenance
 and handoff. No unapproved live game/Steam/profile or Android mutations are
 needed for these code increments; no production acceptance is inferred.
+
+## Build-wave ownership and review order
+
+| Issue | Exclusive implementation files | Gate |
+| --- | --- | --- |
+| #184 | build/tests/setup.rs | Narrow cfg repair, no new tests or lint suppression; Sol source review and automatic head-specific CI. |
+| #185 | copy/nup.rs, romfs_assets module, bounded decoder only if needed, new tests/example | Exact selected namespace, request/byte/block budgets and guarded full-record verification; Sol review. |
+| #186 | build SO module/tests/example, minimal lib wiring, Linux shared-library worker | Actual authored native bridge + failure/cancellation/descendant tests; Windows behavior untouched. |
+| #187 | saves session store/wrapper/tests/lib/Cargo, root Cargo.lock exclusively | Durable state before launch outcome, restart/failure tests and strict codec; fake backend only. |
+| #188 | new Linux package/verifier/tests and optional Ubuntu-only workflow | Strict archive allowlist and byte checks, never execute a supplied archive, real locally built synthetic smoke. |
+
+Luna builds in waves within concurrency limits. Sol reviews actual PR diffs,
+provenance, relevant test evidence and head-specific checks; findings must be
+fixed and final re-review recorded. The lead updates this handoff with final PR
+heads and dependencies. #184 repairs the inherited matrix failure before merge
+readiness can be assessed for branches inheriting it. No PR will be merged here.

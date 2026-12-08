@@ -127,7 +127,7 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 
 ## What to do next
 
-1. Finish the upstream/peer PR wave and independent Sol reviews before the five implementation builds.
-2. Correct cfg-specific test imports, then advance bounded RomFS payload verification, Linux emitted-SO staging, durable relay state and Linux synthetic packaging in separate issues/PRs. Final allocation follows peer findings.
+1. Peer source reviews passed for #180/#182/#183; all remain unmerged and hosted status is separate. Proceed with the five allocated Luna issues and Sol PR reviews.
+2. Correct cfg-specific test imports, then advance bounded RomFS payload verification, Linux emitted-SO staging, durable relay state and Linux synthetic packaging in separate issues/PRs. Allocated issues are #184 (cfg imports), #185 (RomFS bytes), #186 (Linux SO generation), #187 (durable state) and #188 (Linux archive), after the three peer source reviews passed.
 3. Keep #159 correctness, #169 profiling and #109 matched benchmarking separate; do not run host builds during device measurements.
 4. Join accepted copy bytes, selected recompiler, Rust ABI/runtime and native graphics only after their actual dependencies; never promote synthetic/device-subset evidence to full owner acceptance.

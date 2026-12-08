@@ -136,3 +136,22 @@ verification evidence. Only a reviewed and integrated adaptation belongs in the
 import ledger; an evidence-only finding or an open PR is not an import. Do not
 advance the base pin, copy coupled runtime/game code or claim donor release
 behavior on our devices. Lead reconciles accepted provenance after Sol review.
+
+### Reviewed proposals, not integrated imports
+
+- #180 `483056ff` source-review pass: 259 upstream commits from selected pin to
+  `54c76d55`; Linux fixes overlap existing guarded patch or require newer code.
+  No new donor code and no selected-base upgrade.
+- #182 `a60e12d6` source-review pass: RedTunic head `46978c75` (72 commits since
+  recorded donor) and maintained Longshot `484c3385f35ccf4b29eb4913795e0689eadc596a`.
+  No new quoting import; its clean-package check pattern informs #188.
+- #183 `d3d4ddf8` source-review pass: proposed opt-in Android lifecycle adapter
+  from MIT BananaNative PackPolicy changes `100f810d712b6d45ca1aa7a13cc2fcb4fbef950a`
+  and `c3170e450464f62c8452e27fd6c21915000fef9c`, branch snapshot
+  `64159838d676097e3f5b982d75edf06f3013ce79`. Existing legacy API/policy retained;
+  unknown/invalid reading handling intentionally follows our existing Rust policy.
+  Donor MIT license is already retained under platform-support/licenses. This
+  remains an unmerged proposal; root import ledger above describes main only.
+
+Independent Sol review corrections and exact scope are in each PR and audit note.
+Hosted readiness and integration remain separate from source approval.
