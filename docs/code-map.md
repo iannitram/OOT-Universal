@@ -149,10 +149,17 @@ No production `crates/runtime`, Rust render backends, launcher UI or imported
 production recompiler subset exists at this audit SHA. [#169](https://github.com/iannitram/OOT-Universal/issues/169)
 profiles performance separately from correctness and #109 benchmarking.
 
-## Next implementation locations after peer review
+## Proposed build PR locations after peer review
 
 Allocated issue locations: #184 cfg-specific build-test imports; #185 requested RomFS
 payload streaming in copy; #186 Linux emitted-SO generation staging in build; #187 durable
 relay session-state store in saves; #188 Linux synthetic archive package/verifier in
 tools/probes/build. These are proposals until their own issue code/checks land.
 Lead owns shared map edits; builders have non-overlapping issue file ownership.
+
+The issue-only branches are stacked on CI correction PR #189, not merged into
+main. PR #191 adds `crates/build/src/relink_so.rs`, a native fixture regression
+suite and Linux worker mode; PR #190 adds `crates/saves/src/session_store.rs`
+and `PersistedSaveRelaySession` with strict state encoding and persistence before
+launch outcomes. Their APIs remain proposals pending independent final review.
+See the audit handoff for exact heads and source-vs-device evidence boundaries.
