@@ -10,11 +10,19 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 mod compressed;
 mod resource_table;
+mod romfs_assets;
 
 pub use resource_table::{
     crc32_ieee, verify_resource_table_contents, ResourceTableContentsSummary,
     RESOURCE_TABLE_CONTENT_MAX_BYTES, RESOURCE_TABLE_FORMAT_VERSION, RESOURCE_TABLE_HEADER_BYTES,
     RESOURCE_TABLE_MAX_ENTRIES, RESOURCE_TABLE_MAX_ENTRY_BODY_BYTES, RESOURCE_TABLE_MAX_PATH_BYTES,
+};
+pub use romfs_assets::{
+    verify_nup_romfs_assets, NupRomFsAssetsVerification, ROMFS_ASSETS_MAX_AGGREGATE_LOGICAL_BYTES,
+    ROMFS_ASSETS_MAX_AGGREGATE_STORED_BYTES, ROMFS_ASSETS_MAX_BLOCKS, ROMFS_ASSETS_MAX_COUNT,
+    ROMFS_ASSETS_MAX_LOGICAL_BYTES, ROMFS_ASSETS_MAX_PATH_BYTES, ROMFS_ASSETS_MAX_STORED_BYTES,
+    ROMFS_ASSETS_MAX_TOTAL_PATH_BYTES, ROMFS_ASSETS_MAX_WINDOW_BYTES, ROMFS_ASSET_MAX_BLOCKS,
+    ROMFS_ASSET_MAX_WINDOW_BYTES,
 };
 
 const HEADER_BYTES: usize = 0x80;
@@ -191,6 +199,16 @@ pub enum NupMetadataError {
     ExeFsDuplicateName,
     ExeFsUnsafeRecord,
     ExeFsPrefixLimit,
+    RomFsAssetLimit(&'static str),
+    RomFsAssetInvalidPath,
+    RomFsAssetDuplicateRequest,
+    RomFsAssetPathCollision,
+    RomFsAssetMissing,
+    RomFsAssetAmbiguous,
+    RomFsAssetUnsafeRecord,
+    RomFsAssetSizeMismatch,
+    RomFsAssetDigestMismatch,
+    RomFsAssetFrame(io::Error),
 }
 
 impl fmt::Display for NupMetadataError {
@@ -263,6 +281,16 @@ impl fmt::Display for NupMetadataError {
             Self::ExeFsDuplicateName => write!(f, "selected ExeFS has duplicate entry names"),
             Self::ExeFsUnsafeRecord => write!(f, "selected ExeFS has an invalid module record"),
             Self::ExeFsPrefixLimit => write!(f, "selected ExeFS prefix work exceeds the limit"),
+            Self::RomFsAssetLimit(limit) => write!(f, "requested RomFS assets exceed the {limit} limit"),
+            Self::RomFsAssetInvalidPath => f.write_str("requested RomFS asset path is not a portable relative path"),
+            Self::RomFsAssetDuplicateRequest => f.write_str("requested RomFS asset paths contain a duplicate"),
+            Self::RomFsAssetPathCollision => f.write_str("requested RomFS asset paths collide on a portable filesystem"),
+            Self::RomFsAssetMissing => f.write_str("requested RomFS asset is missing from the selected title"),
+            Self::RomFsAssetAmbiguous => f.write_str("requested RomFS asset path is ambiguous in the selected title"),
+            Self::RomFsAssetUnsafeRecord => f.write_str("requested RomFS asset record has invalid metadata or extent"),
+            Self::RomFsAssetSizeMismatch => f.write_str("requested RomFS asset size does not match its NUP record"),
+            Self::RomFsAssetDigestMismatch => f.write_str("requested RomFS asset SHA-256 does not match its NUP record"),
+            Self::RomFsAssetFrame(error) => write!(f, "cannot verify requested RomFS asset frame: {error}"),
         }
     }
 }
