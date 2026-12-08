@@ -4,7 +4,7 @@
 
 Audited main: `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. This inventory
 compares actual tracked source with the roadmap; earlier December2–3 handoffs
-are historical. All earlier peer/build PRs through #175 are merged; no open PR
+are historical. Earlier wave increments through #175 are merged (#160 was superseded by #162); no open PR
 existed at audit start. [Roadmap](../ROADMAP.md), [base/provenance](../PEERS.md)
 and [audit handoff](validation/project-audit-2026-12-08.md) preserve separate gates.
 The selected ProjectReLink tag still matches the ADR pin. Spec approval stays open.
@@ -50,7 +50,7 @@ The selected ProjectReLink tag still matches the ADR pin. Spec approval stays op
 | Location | Entry points | Behavior on the baseline |
 | --- | --- | --- |
 | [Complete selected ExeFS](../crates/copy/src/nup.rs), [tests](../crates/copy/tests/nup_exefs_verify.rs), [example](../crates/copy/examples/verify_nup_exefs.rs) | `verify_nup_exefs` | One checked TOC/tree; full raw/Zstd NSO SHA/size/checksum/extent validation, byte and actual block budgets, disjoint selected extents; main identity exact, other NSO0 only; NPDM stays unread/unvalidated. No full owner-copy acceptance. |
-| [RESTBL contents](../crates/copy/src/nup/resource_table.rs), [NUP entry](../crates/copy/src/nup.rs), [tests](../crates/copy/tests/nup_resource_table_contents.rs) | `verify_resource_table_contents`, `verify_nup_resource_table_contents`, `crc32_ieee` | Bounded header/CRC/name-entry validation and required path presence. Does not read or authenticate the required asset payloads. |
+| [RESTBL contents](../crates/copy/src/nup/resource_table.rs), [NUP entry](../crates/copy/src/nup.rs), [tests](../crates/copy/tests/nup_resource_table_contents.rs) | `verify_resource_table_contents`, `verify_nup_resource_table_contents`, `crc32_ieee` | Bounded header/path CRC-32/name-entry validation and required path presence. Does not read or authenticate the required asset payloads. |
 | [Relay lifecycle](../crates/saves/src/session.rs), [tests](../crates/saves/tests/session_lifecycle.rs) | `SaveRelaySession`, `RelayBackend`, `RelaySessionState` | Backup-protected pre-launch and clean-exit/conflict/offline/crash state transitions against supplied backend. State remains in memory; no real relay transport or durable store. |
 | [Launcher pages](../crates/contracts/src/launcher_pages.rs), [launch config](../crates/contracts/src/launch_config.rs) | `PageSwitcher`, `RuntimeLaunchConfig` and page models | Pure controller state/effects and typed settings-to-argument model. CLI-style flags do not establish an executable adapter or real game support. |
 | [Steam integration](../crates/steam/src/lib.rs), [tests](../crates/steam/tests/steam_integration.rs) | `upsert_shortcut`, `ShortcutsVdf`, `install_artwork` | Bounded VDF parsing/upsert and atomic allowed-artwork writes with authored fake directories; no real Steam account/profile mutation or Game Mode proof. |
@@ -151,8 +151,8 @@ profiles performance separately from correctness and #109 benchmarking.
 
 ## Next implementation locations after peer review
 
-Planned issue allocations: cfg-specific build-test imports; requested RomFS
-payload streaming in copy; Linux emitted-SO generation staging in build; durable
-relay session-state store in saves; Linux synthetic archive package/verifier in
+Allocated issue locations: #184 cfg-specific build-test imports; #185 requested RomFS
+payload streaming in copy; #186 Linux emitted-SO generation staging in build; #187 durable
+relay session-state store in saves; #188 Linux synthetic archive package/verifier in
 tools/probes/build. These are proposals until their own issue code/checks land.
 Lead owns shared map edits; builders have non-overlapping issue file ownership.
