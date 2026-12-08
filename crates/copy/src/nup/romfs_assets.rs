@@ -52,10 +52,12 @@ pub struct NupRomFsAssetsVerification {
 struct RequestPath {
     original: String,
     components: Vec<String>,
+    folded_components: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
 struct AssetRecord {
+    file_index: u64,
     logical_size: u64,
     offset: u64,
     stored_size: u64,
@@ -101,29 +103,33 @@ fn prepare_requests(paths: &[&str]) -> Result<Vec<RequestPath>, NupMetadataError
             .iter()
             .map(|component| component.to_ascii_lowercase())
             .collect();
-        if requests.iter().any(|known| {
-            let known_folded: Vec<String> = known
-                .components
-                .iter()
-                .map(|component| component.to_ascii_lowercase())
-                .collect();
-            let common = known_folded.len().min(folded_components.len());
-            (0..common).any(|index| {
-                known_folded[index] == folded_components[index]
-                    && known.components[index] != components[index]
-            }) || (known_folded.len() <= folded_components.len()
-                && known_folded == folded_components[..known_folded.len()])
-                || (folded_components.len() <= known_folded.len()
-                    && folded_components == known_folded[..folded_components.len()])
-        }) {
+        if requests
+            .iter()
+            .any(|known| paths_collide(known, &components, &folded_components))
+        {
             return Err(NupMetadataError::RomFsAssetPathCollision);
         }
         requests.push(RequestPath {
             original: path.to_owned(),
             components,
+            folded_components,
         });
     }
     Ok(requests)
+}
+
+fn paths_collide(known: &RequestPath, components: &[String], folded_components: &[String]) -> bool {
+    let common = known.folded_components.len().min(folded_components.len());
+    let mut shared_prefix = 0;
+    while shared_prefix < common
+        && known.folded_components[shared_prefix] == folded_components[shared_prefix]
+    {
+        shared_prefix += 1;
+    }
+    let case_collision =
+        (0..shared_prefix).any(|index| known.components[index] != components[index]);
+    let ancestor = shared_prefix == common;
+    case_collision || ancestor
 }
 
 fn portable_component(component: &str) -> bool {
@@ -144,8 +150,9 @@ fn portable_component(component: &str) -> bool {
     !super::is_windows_reserved_stem(stem.as_bytes())
 }
 
-fn record_from_file(file: &[u8]) -> AssetRecord {
+fn record_from_file(file: &[u8], file_index: u64) -> AssetRecord {
     AssetRecord {
+        file_index,
         logical_size: u64_at(file, 8),
         offset: u64_at(file, 16),
         stored_size: u64_at(file, 24),
@@ -224,7 +231,7 @@ fn resolve_requested_path(
                 if names_fold_equal(name, wanted) {
                     folded_matches += 1;
                     if name == wanted {
-                        exact_file = Some(record_from_file(file));
+                        exact_file = Some(record_from_file(file, file_index));
                     }
                 }
             } else {
@@ -247,6 +254,41 @@ fn resolve_requested_path(
         directory = exact_directory.ok_or(NupMetadataError::RomFsAssetMissing)? as u64;
     }
     Err(NupMetadataError::RomFsAssetInvalidPath)
+}
+
+fn selected_file_reference_count(
+    toc: &[u8],
+    layout: &super::TocLayout,
+    tree: &super::ReachableTree<'_>,
+    file_index: u64,
+) -> Result<usize, NupMetadataError> {
+    let selected_child = layout
+        .directory_count
+        .checked_add(file_index)
+        .ok_or(NupMetadataError::RomFsAssetAmbiguous)?;
+    let mut references = 0usize;
+    for (directory, &reached) in tree.reached.iter().enumerate() {
+        if !reached {
+            continue;
+        }
+        let (first, end) = directory_child_range(
+            toc,
+            tree.dirs_start,
+            directory as u64,
+            tree.child_count,
+            tree.names.len(),
+        )?;
+        for child_index in first..end {
+            let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
+                .map_err(|_| NupMetadataError::RomFsAssetAmbiguous)?;
+            if u64::from(u32_at(toc, child_at)) == selected_child {
+                references = references
+                    .checked_add(1)
+                    .ok_or(NupMetadataError::RomFsAssetAmbiguous)?;
+            }
+        }
+    }
+    Ok(references)
 }
 
 fn validate_record(
@@ -335,6 +377,11 @@ pub fn verify_nup_romfs_assets<R: Read + Seek>(
             update.romfs_directory,
             path,
         )?;
+        if selected_file_reference_count(&snapshot.toc, &snapshot.layout, &tree, record.file_index)?
+            != 1
+        {
+            return Err(NupMetadataError::RomFsAssetAmbiguous);
+        }
         validate_record(&record, snapshot.blob_offset, snapshot.physical_size)?;
         stored_bytes = stored_bytes
             .checked_add(record.stored_size)

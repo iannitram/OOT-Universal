@@ -64,7 +64,7 @@ fn fixture() -> Fixture {
             codec: 0,
         },
         FileEntry {
-            name: b"Voice.zs",
+            name: b"world.bin",
             stored: compress_to_vec(Cursor::new(&voice), CompressionLevel::Fastest),
             logical: voice,
             codec: 1,
@@ -364,7 +364,7 @@ fn many_block_frame(block_count: usize) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn good_paths() -> [&'static str; 2] {
-    ["Pack/World.bin", "Audio/Voice.zs"]
+    ["Pack/World.bin", "Audio/world.bin"]
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn reads_complete_selected_compressed_record_and_rejects_late_corruption() {
     let corrupt_at = (start + len - 2) as usize;
     fixture.bytes[corrupt_at] ^= 0x40;
     let mut reader = GuardedReader::new(fixture, &[1]);
-    let error = verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]).unwrap_err();
+    let error = verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]).unwrap_err();
     assert!(matches!(
         error,
         NupMetadataError::RomFsAssetFrame(_) | NupMetadataError::RomFsAssetDigestMismatch
@@ -409,7 +409,7 @@ fn enforces_aggregate_blocks_and_window_before_unbounded_decode_work() {
     let second_start = package.extents[1].0;
     let mut reader = GuardedReader::new(package, &[0, 1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Pack/World.bin", "Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Pack/World.bin", "Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetLimit(
             "65,536 aggregate Zstandard blocks"
         ))
@@ -430,7 +430,7 @@ fn enforces_aggregate_blocks_and_window_before_unbounded_decode_work() {
     let start = oversized_window.extents[1].0;
     let mut reader = GuardedReader::new(oversized_window, &[1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetLimit("64 MiB decoder window"))
     ));
     assert!(reader.reads.iter().all(|&(_, end)| end <= start + 6));
@@ -451,7 +451,7 @@ fn rejects_record_hash_size_checksum_trailing_and_truncated_frames() {
     update_file_record(&mut size.bytes, 1, 8, 300_001);
     let mut reader = GuardedReader::new(size, &[1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetFrame(_))
     ));
 
@@ -461,7 +461,7 @@ fn rejects_record_hash_size_checksum_trailing_and_truncated_frames() {
     replace_compressed_asset(&mut checksum, 1, payload, &frame);
     let mut reader = GuardedReader::new(checksum, &[1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetFrame(_))
     ));
 
@@ -472,7 +472,7 @@ fn rejects_record_hash_size_checksum_trailing_and_truncated_frames() {
     trailing.extents[1].1 += 1;
     let mut reader = GuardedReader::new(trailing, &[1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetFrame(_))
     ));
     assert!(reader.reads.iter().any(|&(_, end)| end > start));
@@ -484,7 +484,7 @@ fn rejects_record_hash_size_checksum_trailing_and_truncated_frames() {
     truncated.extents[1].1 -= 1;
     let mut reader = GuardedReader::new(truncated, &[1]);
     assert!(matches!(
-        verify_nup_romfs_assets(&mut reader, &["Audio/Voice.zs"]),
+        verify_nup_romfs_assets(&mut reader, &["Audio/world.bin"]),
         Err(NupMetadataError::RomFsAssetFrame(_))
     ));
 }
@@ -567,6 +567,23 @@ fn rejects_case_colliding_and_ambiguous_selected_tree_names() {
 }
 
 #[test]
+fn rejects_requested_file_rows_linked_from_multiple_selected_tree_parents() {
+    let mut aliased = fixture();
+    let children_start = file_table_start() + FILE_COUNT * FILE;
+    // The selected RomFS's Other directory now references Pack/World.bin's
+    // same file-table row as a second parent alias.
+    put32(&mut aliased.bytes, children_start + 7 * 4, DIR_COUNT as u32);
+    seal(&mut aliased.bytes);
+
+    let mut reader = GuardedReader::new(aliased, &[]);
+    assert!(matches!(
+        verify_nup_romfs_assets(&mut reader, &["Pack/World.bin"]),
+        Err(NupMetadataError::RomFsAssetAmbiguous)
+    ));
+    assert!(reader.reads.is_empty());
+}
+
+#[test]
 fn refuses_count_and_record_budgets_before_selected_payload_reads() {
     let too_many: Vec<String> = (0..=ROMFS_ASSETS_MAX_COUNT)
         .map(|index| format!("Asset{index}.bin"))
@@ -641,7 +658,7 @@ fn refuses_count_and_record_budgets_before_selected_payload_reads() {
     assert!(matches!(
         verify_nup_romfs_assets(
             &mut reader,
-            &["Pack/World.bin", "Audio/Voice.zs", "Other/unused.bin"]
+            &["Pack/World.bin", "Audio/world.bin", "Other/unused.bin"]
         ),
         Err(NupMetadataError::RomFsAssetLimit(_))
     ));
@@ -669,7 +686,7 @@ fn refuses_count_and_record_budgets_before_selected_payload_reads() {
     assert!(matches!(
         verify_nup_romfs_assets(
             &mut reader,
-            &["Pack/World.bin", "Audio/Voice.zs", "Other/unused.bin"]
+            &["Pack/World.bin", "Audio/world.bin", "Other/unused.bin"]
         ),
         Err(NupMetadataError::RomFsAssetLimit(
             "2 GiB aggregate stored bytes"
