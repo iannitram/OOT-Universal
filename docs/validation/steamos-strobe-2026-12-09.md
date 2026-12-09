@@ -1,0 +1,90 @@
+# SteamOS strobe comparison tooling — 2026-12-09
+
+Issue #159 has a reported 60-frame default capture with localized luma jumps,
+but its host load was about 21 while a build was running. That sample is not a
+quiet-host comparison and cannot authorize a default-policy change. The prior
+`RX_VK_WAIT_GPU=0` sample had only 24 frames. No new runtime measurement was
+made for this change, and the current host load (~3.3) does not meet the
+documented `<1.5` gate.
+
+This contribution adds an offline, fail-closed comparator for two Wayland-native
+capture summaries. Metadata values, including each raw capture's SHA-256,
+`host_load`, warm-cache status, camera and settings, are caller attestations;
+the parser does not inspect the raw captures or independently verify those
+claims. It requires matching scene, camera, performance profile,
+resolution, render scale, frame cap, disabled upscaler/frame generation, warm
+caches, at least 60 frames per sample, equal sample lengths, distinct capture
+hashes and host load below 1.5 for both runs. It counts adjacent luma jumps
+above the issue's existing 1.5 full-frame and 3.0 localized-region thresholds.
+These counts describe image summaries only; they do not determine visual
+correctness, identify causality, establish policy eligibility or prove a fix.
+There is no automatic policy/default change in this contribution.
+
+## Offline comparison
+
+Keep the raw captures and metadata local. Extract one luma average per frame
+from the full frame and the same fixed fairy/ambient crop in each Wayland-native
+capture, then write CSV files with this exact header and zero-based contiguous
+frame numbers:
+
+```csv
+frame,time_s,full_yavg,region_yavg
+```
+
+Use zero-based contiguous frame numbers and finite monotonically increasing
+timestamps starting at 0. The 60-frame sequence must cover at least 0.5 seconds
+with no gap above 1 second. Luma averages are expected on the 0–255 scale.
+
+For each run, keep a local JSON metadata file with these fields:
+
+```json
+{
+  "scene": "stationary-link-house",
+  "camera": "describe the fixed camera framing",
+  "profile": "performance",
+  "resolution": "1280x720-window/2048x1152-output",
+  "render_scale": "100%",
+  "fps_cap": "60",
+  "upscaler": "off",
+  "frame_generation": "off",
+  "warm_cache": true,
+  "capture_backend": "wayland-native",
+  "policy": "default",
+  "host_load": 0.8,
+  "capture_sha256": "64-character SHA-256 of the local raw capture"
+}
+```
+
+Set `policy` to `wait_gpu_0` for the second run. Do not put raw captures, game
+data, private paths or machine identifiers in the repository. Run:
+
+```sh
+python3 tools/probes/steamos/compare_wait_gpu_samples.py \
+  /private/default.json /private/default.csv \
+  /private/wait_gpu_0.json /private/wait_gpu_0.csv
+```
+
+The tool rejects mismatched metadata, non-performance profile/settings,
+non-Wayland capture, cold-cache attestations, load at or above 1.5, short or
+unequal frame sequences, malformed/oversized inputs, invalid values and
+identical capture hashes. Passing these checks means only that the supplied
+pair is structurally comparable; it does not validate the extraction, verify
+the capture hashes against files, measure host load, or establish the claimed
+scene/camera/cache/settings. The owner still needs to inspect the paired clips
+and confirm the stationary scene, then separately verify rebuilt native output
+and its performance. The 30-minute soak and benchmark acceptance tracked by
+#109 remain separate.
+
+**Still owed for #159:** quiet-host paired captures (load below 1.5) with warm
+caches and matching Link-house scene/settings; owner inspection of Wayland
+clips; and a separately measured native rebuild/recheck before any rendering
+fix or default-policy change can be claimed. GPU performance and the #109 soak
+remain independent gates.
+
+## Change boundary
+
+No renderer policy, Vulkan source, game runtime, device state, installed output,
+or private capture was changed. The wait-policy patch remains unapplied until a
+quiet-host paired comparison meets the documented gate. A later default change
+must remain limited to the wait policy for RADV integrated GPUs; do not edit
+`amd_igpu()`, ASTC decode or GPU unswizzle as part of it.
