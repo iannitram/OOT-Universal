@@ -155,3 +155,5 @@ behavior on our devices. Lead reconciles accepted provenance after Sol review.
 
 Independent Sol review corrections and exact scope are in each PR and audit note.
 Hosted readiness and integration remain separate from source approval.
+The [final audit handoff](docs/validation/project-audit-2026-12-08.md#hosted-check-snapshot--december-9)
+records the December 9 check snapshot; cancelled Apple checks are not passes.

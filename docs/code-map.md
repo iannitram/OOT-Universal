@@ -154,7 +154,7 @@ profiles performance separately from correctness and #109 benchmarking.
 Allocated issue locations: #184 cfg-specific build-test imports; #185 requested RomFS
 payload streaming in copy; #186 Linux emitted-SO generation staging in build; #187 durable
 relay session-state store in saves; #188 Linux synthetic archive package/verifier in
-tools/probes/build. These are proposals until their own issue code/checks land.
+tools/probes/build. All five have final Sol source review but remain unmerged.
 Lead owns shared map edits; builders have non-overlapping issue file ownership.
 
 The issue-only branches are stacked on CI correction PR #189, not merged into
@@ -169,5 +169,6 @@ PR #193 adds `crates/copy/src/nup/romfs_assets.rs`,
 `verify_nup_romfs_assets` and dedicated guarded-reader fixtures. It streams
 complete requested raw/Zstd records with count/byte/block/window limits,
 returning only counts and byte totals; it does not prove NSO build ID or complete
-copy acceptance. These APIs remain proposals pending independent final review.
+copy acceptance. Final Sol source review passed on all five corrected build PRs;
+these APIs remain unmerged proposals with hosted checks assessed separately.
 See the audit handoff for exact heads and source-vs-device evidence boundaries.

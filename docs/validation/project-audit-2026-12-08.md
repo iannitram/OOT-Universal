@@ -7,6 +7,13 @@ wave before the next five builds. Luna builders and independent Sol reviewers
 are requested; earlier Hydrogen/Neon handoff wording does not apply to this wave.
 No merge is authorized.
 
+Final checkpoint: December 9, 2026. The peer wave and all five Luna build PRs
+finished with final independent Sol source review. The owner then requested
+current jobs finish without starting anything new. No additional build, test,
+agent, CI retry or follow-on issue was launched for this checkpoint. Final map
+and handoff edits remain draft in #181 pending a fresh text review; earlier
+audit text was reviewed, but that does not review these final updates.
+
 ## Base audit
 
 The selected ProjectReLink v0.7.9.2 tag and local import both resolve to
@@ -124,7 +131,8 @@ Hosted status remains separate. All peer PRs and this documentation PR are now
 stacked on #189 (`dec8/ci-imports`, `c361450f`), which narrowly corrects main's
 Windows Clippy failure. Their rebased issue-only binary diffs were verified byte
 identical to the previously reviewed diffs. Automatic Windows, Ubuntu and Android
-checks pass at these rebased heads; Apple jobs remain queued at this snapshot.
+checks pass at these peer heads; the December 9 table below supersedes the
+earlier queued-Apple snapshot.
 No job was manually retried. No source pass is merge authorization or a claim
 that every required check is green.
 
@@ -167,10 +175,10 @@ main. The source review gate is distinct from queued hosted checks.
 | Issue / PR | Head at checkpoint | Source evidence and review |
 | --- | --- | --- |
 | #184 / #189 | `c361450f4ccc3c210ba9606e197714c097c96058` | Narrow cfg import repair; four locked gates and Sol pass; automatic Windows tests/Clippy/native checks pass. |
-| #185 / #193 | `1b082a5d5392ccc104cbd90afcc647c7e6b116a1` | Nine guarded RomFS regressions and four locked gates pass. Sol requested unrelated-parent path matching and multiply linked file-row corrections; fixes/re-review in progress. |
-| #186 / #191 | `78476cde7d56f383533756f408f077a312bc1d44` | Explicit emitted native suite and locked gates pass. Sol requested owned scratch/staging isolation, worker bounds/drain and stronger non-executing ELF identity checks; fixes/re-review in progress. |
+| #185 / #193 | `6216640879eee4d01d3eab98146626c728180f53` | Ten guarded RomFS regressions and four locked gates pass. Unrelated-parent path matching and multiply linked file-row fixes passed [final Sol review](https://github.com/iannitram/OOT-Universal/pull/193#issuecomment-7530539128). |
+| #186 / #191 | `f1427b2e47aabc9cad8ae6d4d1f14f72c79b70ec` | Explicit emitted native suite and locked gates pass. Owned scratch/stage isolation, deadline/diagnostic/drain bounds and truncated-ELF/PIE rejection passed [final Sol review](https://github.com/iannitram/OOT-Universal/pull/191#issuecomment-7530539132). |
 | #187 / #190 | `e18f7653ec987d484782990d9d1d33bb6f30a075` | Strict codec, ancestor alias and poisoned wrapper recovery fixes passed final Sol review; nine focused tests independently pass. Four locked gates pass. |
-| #188 / #192 | `44e6030ab410e1a6da04b202cfd0dfe801837164` | Twelve archive tests, Ruff and real fixture packaging/verification pass. Sol requested nonblocking regular-file input refusal, extraction from verified archive bytes and empty-probe rejection; fixes/re-review in progress. |
+| #188 / #192 | `0a894c0dd02bb07b1d8d89e18b0b32b539f5914d` | Fifteen Python regressions, Ruff, real fixture packaging/verification and applicable Rust checks pass. Nonblocking regular-file refusal, extraction from verified archive bytes and empty-probe rejection passed [final Sol review](https://github.com/iannitram/OOT-Universal/pull/192#issuecomment-7530539133). |
 
 #190 persists dirty state before returning a launch outcome and latches errors;
 backend or store failure requires reopening to recover. Existing records are
@@ -179,6 +187,44 @@ after rename explicitly reports published-but-uncertain durability; no rollback
 of remote transfers is claimed. Callers must serialize operations on the same
 save/state pair; this fixture wrapper is not a real relay transport or a
 cross-process locking implementation.
+
+#191 assumes a trusted caller-supplied Clang and Linux `/proc` for bounded live
+process-group draining; a failed drain preserves staging instead of deleting
+possibly live worker files. This remains a synthetic emitted-instruction build,
+not a production game shared library. #192's standalone verifier never executes
+supplied archives; its smoke executes only the known locally compiled fixture.
+
+## Hosted check snapshot — December 9
+
+All source PR heads above were refreshed live. Main remains
+`bf1706c0d42dece74f5f2dc8044d9c73b4662410`; no PR was merged.
+These are reported check runs, not an assertion about branch-protection rules.
+
+| PR | Passing reported checks | Other reported results |
+| --- | --- | --- |
+| #180 | 6 | macOS test and iOS device cross-check cancelled. |
+| #182 | 8 | None. |
+| #183 | 5 | All three Apple matrix checks cancelled. |
+| #189 | 7 | iOS simulator cross-check cancelled. |
+| #190 | 5 | iOS simulator cross-check cancelled. |
+| #191 | 11 | None. |
+| #192 | 8 | None. |
+| #193 | 4 | macOS test and iOS device cross-check cancelled. |
+
+Documentation PR #181 at pre-checkpoint head `1941d24b` had four passing checks,
+one cancelled iOS simulator check and a macOS failure. The existing
+[job log](https://github.com/iannitram/OOT-Universal/actions/runs/48155872594/job/147794925292)
+shows Cargo could not resolve/reach `index.crates.io` and download registry
+`config.json` while fetching `sha2`, before compilation/tests. This is a
+registry network failure, not a demonstrated source failure. It was recorded
+on #176 and was not retried. Final documentation-only checkpoint uses
+`[skip ci]` to honor the no-new-jobs instruction; it has no new test evidence.
+Do not describe cancelled or failed checks as green or declare every PR merge
+ready. A future authorized integration needs fresh head/base/check inspection.
+
+The local combined checkout was prepared but its combined build/test run was
+not started before the owner stopped new jobs. It was removed as disposable
+scratch. Per-PR evidence is available; combined integration remains unverified.
 
 Cleanup reclaimed approximately 2.3 GiB from completed peer/CI Cargo output.
 Tracked source and pushed branches remain; active build outputs were preserved.
