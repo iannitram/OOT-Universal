@@ -1,14 +1,18 @@
 """Authored synthetic grammar fixtures; these are not runtime captures."""
 
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.benchmark.parse_gpu_pass_timing import (
     _parse_log,
     _write_private_json,
+    main,
     parse_log,
     validate_metadata,
 )
@@ -46,6 +50,23 @@ vk:   by kind (cb: m = recordings' command buffers, u = upload ones; items: draw
         text += "vk:   the 20 programs whose runs of draws took the most (RX_VK_PASS_TIMING=2: a timestamp at each change of program):\n"
         text += "".join(programs)
     return text
+
+
+def valid_metadata():
+    return {
+        "build_revision": "16cba0845075868d211c63674156fa37401d852e",
+        "device_model": "synthetic-device",
+        "driver_version": "synthetic-driver",
+        "mesa_version": "synthetic-mesa",
+        "loadavg_1m": 1.49,
+        "platform_profile": "performance",
+        "runtime_cache_warm": True,
+        "mesa_cache_warm": True,
+        "same_build": True,
+        "same_device": True,
+        "presents": 600,
+        "profiling_setting": "RX_VK_PASS_TIMING=1",
+    }
 
 
 class ParserTests(unittest.TestCase):
@@ -89,6 +110,26 @@ class ParserTests(unittest.TestCase):
             parse_log(MARKER + report(cap=1, rows=too_many))
         # A report may list fewer rows than its positive cap.
         self.assertEqual(parse_log(MARKER + report(cap=25))["reports"][0]["top_rows"][0]["id"], "pass-1")
+
+    def test_empty_report_requires_zero_totals_and_is_accepted_when_genuinely_zero(self):
+        empty = report(rows=[], categories=False)
+        empty = empty.replace("3.00 ms a frame in all", "0.00 ms a frame in all")
+        empty = empty.replace(
+            "2.50 ms from the first timestamp to the last in 1.0 a frame (2.00 ms in spans, 0.50 ms between them:",
+            "0.00 ms from the first timestamp to the last in 0.0 a frame (0.00 ms in spans, 0.00 ms between them:",
+        )
+        empty = empty.replace(
+            "0.50 ms in 1.0 a frame (0.25 ms in spans, 0.25 ms between them:",
+            "0.00 ms in 0.0 a frame (0.00 ms in spans, 0.00 ms between them:",
+        )
+        parsed = parse_log(MARKER + empty)
+        self.assertEqual(parsed["reports"][0]["all_work_ms_per_frame"], 0)
+        self.assertEqual(parsed["reports"][0]["categories"], [])
+        self.assertEqual(parsed["reports"][0]["top_rows"], [])
+
+        positive_without_rows = report(rows=[], categories=False)
+        with self.assertRaisesRegex(ValueError, "positive work but no category or ranked rows"):
+            parse_log(MARKER + positive_without_rows)
 
     def test_accepts_long_category_names_from_printf_minimum_width(self):
         parsed = parse_log(MARKER + report(category_label="long-category-name"))
@@ -144,21 +185,49 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             self.assertIn("private", path.read_text(encoding="utf-8"))
 
+    def test_private_writer_rejects_existing_files_and_preserves_hardlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "existing-evidence.json"
+            alias = Path(directory) / "existing-hardlink.json"
+            source.write_text("original evidence\n", encoding="utf-8")
+            source.chmod(0o640)
+            os.link(source, alias)
+            before = (source.read_bytes(), os.stat(source).st_mode & 0o777)
+            with self.assertRaises(FileExistsError):
+                _write_private_json(alias, {"labels": ["private"]})
+            self.assertEqual((source.read_bytes(), os.stat(source).st_mode & 0o777), before)
+            self.assertEqual(alias.read_bytes(), before[0])
+
+    def test_cli_output_conflicts_leave_source_and_metadata_unchanged(self):
+        capture_text = MARKER + report()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            capture = root / "capture.log"
+            metadata = root / "capture.json"
+            capture.write_text(capture_text, encoding="utf-8")
+            metadata.write_text(json.dumps(valid_metadata()), encoding="utf-8")
+            for output in (capture, metadata):
+                before = (output.read_bytes(), os.stat(output).st_mode & 0o777)
+                with (
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    main([str(capture), "--metadata", str(metadata), "--local-only-output", str(output)])
+                self.assertEqual((output.read_bytes(), os.stat(output).st_mode & 0o777), before)
+
+    def test_private_writer_removes_its_partial_file_after_write_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "incomplete.json"
+            with (
+                patch("tools.benchmark.parse_gpu_pass_timing.json.dump", side_effect=OSError("synthetic write failure")),
+                self.assertRaisesRegex(OSError, "synthetic write failure"),
+            ):
+                _write_private_json(path, {"labels": ["private"]})
+            self.assertFalse(path.exists())
+
     def test_metadata_requires_provenance_and_quiet_host_gate(self):
-        metadata = {
-            "build_revision": "16cba0845075868d211c63674156fa37401d852e",
-            "device_model": "synthetic-device",
-            "driver_version": "synthetic-driver",
-            "mesa_version": "synthetic-mesa",
-            "loadavg_1m": 1.49,
-            "platform_profile": "performance",
-            "runtime_cache_warm": True,
-            "mesa_cache_warm": True,
-            "same_build": True,
-            "same_device": True,
-            "presents": 600,
-            "profiling_setting": "RX_VK_PASS_TIMING=1",
-        }
+        metadata = valid_metadata()
         self.assertEqual(validate_metadata(metadata)["loadavg_1m"], 1.49)
         for key, value in (("loadavg_1m", 1.5), ("same_device", False), ("device_model", "/private/device")):
             invalid = dict(metadata, **{key: value})

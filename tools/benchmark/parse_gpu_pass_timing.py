@@ -196,6 +196,21 @@ def _parse_report(lines, start):
         if not program_rows:
             raise ValueError("GPU timing program section has no rows")
 
+    if not categories and not top_rows:
+        related_totals = (
+            total_ms,
+            command_ms,
+            command_recs,
+            command_spans,
+            command_gap,
+            upload_ms,
+            upload_recs,
+            upload_spans,
+            upload_gap,
+        )
+        if any(value != 0 for value in related_totals) or program_rows:
+            raise ValueError("GPU timing report has positive work but no category or ranked rows")
+
     _near(total_ms, command_ms + upload_ms, "all-work")
     _near(command_ms, command_spans + command_gap, "command-buffer")
     _near(upload_ms, upload_spans + upload_gap, "upload-buffer")
@@ -331,19 +346,27 @@ def _unique_object(pairs):
 
 
 def _write_private_json(path, value):
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
+    created = os.fstat(fd)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             fd = -1
             json.dump(value, output, separators=(",", ":"), sort_keys=True)
             output.write("\n")
-    finally:
+    except BaseException:
         if fd >= 0:
             os.close(fd)
+        try:
+            current = os.stat(path, follow_symlinks=False)
+            if (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino):
+                os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def main(argv=None):

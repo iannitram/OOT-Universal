@@ -43,7 +43,9 @@ python3 tools/benchmark/parse_gpu_pass_timing.py CAPTURE.log \
   --metadata CAPTURE.json --local-only-output PRIVATE-LOOKUP.json
 ```
 
-The lookup file is created with mode `0600` and is labeled local-only. It
+The lookup file is created exclusively with mode `0600`; an existing file,
+including the capture, metadata sidecar, or a hard-link alias, is left intact
+and causes an error. A partial new lookup is removed if writing fails. It
 contains pass/category labels, program keys, and the exact software-matrix
 fallback diagnostic when present. Keep it beside the authorized local evidence;
 never commit or share it. Public JSON is safe to share only after reviewing
@@ -73,7 +75,9 @@ category/pass row counts, the printed row cap, and optional program-row counts.
 It rejects truncation, dropped spans, malformed later report headers, unknown
 report lines, and bounds violations with a nonzero exit. Category names use
 `%-9s`, whose width is a minimum: longer category names are valid and are
-covered by a synthetic fixture. Tests use authored minimal synthetic grammar
+covered by a synthetic fixture. An empty report is accepted only when every
+printed active, span, gap, recording, and program total is zero; missing rows
+cannot hide positive work. Tests use authored minimal synthetic grammar
 fixtures; those fixtures are not game logs or measurements.
 
 ## Reading the report
