@@ -2,6 +2,7 @@
 
 pub mod relay_decision;
 pub mod session;
+pub mod session_store;
 pub mod snapshot;
 pub mod update;
 
@@ -9,6 +10,13 @@ pub use session::{
     ConflictResolution, ForbiddenCategory, PostExitOutcome, PreLaunchOutcome, RelayBackend,
     RelaySessionState, RemoteState, ResolutionOutcome, RetryOutcome, SaveRelaySession,
     SessionError, SnapshotRecovery, TransferResult,
+};
+
+pub use session_store::{
+    decode as decode_session_state, encode as encode_session_state, read as read_session_state,
+    write_atomic as write_session_state_atomic, CodecError as SessionCodecError,
+    PersistedSaveRelaySession, PersistedSessionError, StoreError as SessionStoreError,
+    MAX_REVISION_BYTES, MAX_SESSION_STORE_BYTES, SESSION_SCHEMA_VERSION,
 };
 
 pub use snapshot::{
