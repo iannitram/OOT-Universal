@@ -12,19 +12,21 @@ from validate_manifest import MAX_BYTES, ManifestError, main, validate_manifest
 
 
 def window(candidate, index):
+    interval_span = 59.983333
+    frame_count = 3598
     return {
         "attestation": "caller-reported",
         "capture_method": "RX_VK_FRAME_LOG",
         "metric": "RX_VK_FRAME_LOG",
-        "requested_start_s": 90,
-        "requested_stop_s": 150,
-        "observed_start_s": 90,
-        "observed_stop_s": 150,
-        "observed_interval_span_s": 60,
-        "average_fps": 59.9,
-        "p99_ms": 18.2,
-        "max_ms": 30.4,
-        "frame_count": 3595,
+        "requested_start_s": 90.005,
+        "requested_stop_s": 150.005,
+        "observed_start_s": 90.0,
+        "observed_stop_s": 150.0167,
+        "observed_interval_span_s": interval_span,
+        "average_fps": frame_count / interval_span,
+        "p99_ms": 16.667,
+        "max_ms": 16.667,
+        "frame_count": frame_count,
         "record_reference": f"redacted-{candidate}-run-{index}",
     }
 
@@ -75,6 +77,7 @@ def make_manifest():
             "artifact_sha256": "a" * 64,
             "build_record": "redacted-local-build-record",
             "patch_records": ["redacted-reviewed-patch-record"],
+            "patch_status": "patched",
         },
         "longshot": {
             "source_commit": "7015105c64ba1d248dec559ce045b9b0e52c5b85",
@@ -90,6 +93,8 @@ def make_manifest():
                 "verification_method": "release-keyring and sha256sum",
                 "signer_key_id": "fixture-key-id",
                 "attestation": "caller-reported",
+                "artifact_entry_match": "matched",
+                "artifact_entry_sha256": "c" * 64,
             },
         },
     }
@@ -106,6 +111,7 @@ def make_manifest():
                     "attestation": "caller-reported",
                     "duration_s": 1800,
                     "outcome": "completed_no_crash_or_hang",
+                    "completion": "completed_30m",
                     "record_reference": f"redacted-{name}-separate-soak-record",
                 },
             }
@@ -145,6 +151,87 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ManifestError, message):
                 validate_manifest(manifest)
 
+    def test_rejects_duplicate_or_coerced_hashes_and_missing_signed_entry_match(self):
+        data = make_manifest()
+        data["candidates"]["longshot"]["artifact_sha256"] = data["candidates"]["projectrelink"]["artifact_sha256"]
+        with self.assertRaisesRegex(ManifestError, "must be distinct"):
+            validate_manifest(data)
+        data = make_manifest()
+        data["candidates"]["longshot"]["artifact_sha256"] = int("c" * 64, 16)
+        with self.assertRaisesRegex(ManifestError, "artifact SHA-256"):
+            validate_manifest(data)
+        data = make_manifest()
+        data["candidates"]["longshot"]["provenance"].pop("artifact_entry_match")
+        with self.assertRaisesRegex(ManifestError, "matching a signed artifact entry"):
+            validate_manifest(data)
+
+    def test_rejects_unknown_or_mismatched_capture_method(self):
+        data = make_manifest()
+        data["settings"]["capture_method"] = "invented capture"
+        for record in data["runs"].values():
+            record["settings"]["capture_method"] = "invented capture"
+        with self.assertRaisesRegex(ManifestError, "supported matching pair"):
+            validate_manifest(data)
+        data = make_manifest()
+        data["settings"]["capture_method"] = "RX_VK_FRAME_LOG"
+        data["settings"]["metric"] = "MsBetweenPresents"
+        for record in data["runs"].values():
+            record["settings"] = copy.deepcopy(data["settings"])
+        with self.assertRaisesRegex(ManifestError, "supported matching pair"):
+            validate_manifest(data)
+
+    def test_rejects_metrics_and_typed_settings_contradictions(self):
+        data = make_manifest()
+        data["runs"]["longshot"]["windows"][0]["frame_count"] = 2
+        data["runs"]["longshot"]["windows"][0]["average_fps"] = 60
+        with self.assertRaisesRegex(ManifestError, "frame count, interval span and average FPS disagree"):
+            validate_manifest(data)
+        data = make_manifest()
+        window_record = data["runs"]["longshot"]["windows"][0]
+        window_record["observed_start_s"] = 90
+        window_record["observed_stop_s"] = 150.5
+        window_record["observed_interval_span_s"] = 59.5
+        window_record["average_fps"] = window_record["frame_count"] / 59.5
+        with self.assertRaisesRegex(ManifestError, "disagrees with boundary timestamps"):
+            validate_manifest(data)
+        data = make_manifest()
+        data["settings"]["refresh_hz"] = 1
+        for record in data["runs"].values():
+            record["settings"] = copy.deepcopy(data["settings"])
+        data["runs"]["longshot"]["settings"]["refresh_hz"] = True
+        with self.assertRaisesRegex(ManifestError, "must be numeric"):
+            validate_manifest(data)
+
+    def test_records_early_soak_failure_without_calling_it_complete(self):
+        data = make_manifest()
+        data["runs"]["longshot"]["soak"].update(
+            duration_s=73.4, outcome="crash", completion="stopped_on_failure"
+        )
+        result = validate_manifest(data)
+        self.assertFalse(result["benchmark_acceptance"])
+
+    def test_rejects_windows_manifest_and_huge_integer_without_traceback(self):
+        data = make_manifest()
+        data["settings"]["os_version"] = "Windows 11"
+        for record in data["runs"].values():
+            record["settings"] = copy.deepcopy(data["settings"])
+        with self.assertRaisesRegex(ManifestError, "Linux and SteamOS"):
+            validate_manifest(data)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "huge.json"
+            data = make_manifest()
+            data["settings"]["idle_host"]["one_minute_load"] = 10**1000
+            path.write_text(json.dumps(data), encoding="utf-8")
+            output = io.StringIO()
+            with (
+                redirect_stdout(output),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                main([str(path)])
+            self.assertEqual(raised.exception.code, 1)
+            self.assertEqual(output.getvalue(), "")
+
     def test_rejects_missing_repeat_soak_and_noncomparable_settings(self):
         data = make_manifest()
         data["runs"]["projectrelink"]["windows"].pop()
@@ -160,7 +247,7 @@ class ManifestTests(unittest.TestCase):
             validate_manifest(data)
         data = make_manifest()
         data["runs"]["longshot"]["soak"]["duration_s"] = 1799
-        with self.assertRaisesRegex(ManifestError, ">= 1800"):
+        with self.assertRaisesRegex(ManifestError, "completed 1800-second"):
             validate_manifest(data)
 
     def test_rejects_reused_capture_and_soak_records_and_unknown_fields(self):

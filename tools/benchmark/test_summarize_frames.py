@@ -1,4 +1,5 @@
 import io
+import math
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -52,8 +53,46 @@ class PresentMonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "--v1_metrics"):
             read_intervals(io.StringIO("ProcessID,SwapChainAddress,CPUStartTime\n"))
 
+    def test_accepts_realistic_60000_fractional_presentmon_window(self):
+        rows = [HEADER, "fixture,123,0x1,0\n"]
+        rows.extend("fixture,123,0x1,16.667\n" for _ in range(3600))
+        metrics = summarize(read_intervals(io.StringIO("".join(rows))))
+        self.assertGreaterEqual(metrics["Observed span (s)"], 59.5)
+        self.assertLess(abs(metrics["Average FPS"] - 60), 0.01)
+
 
 class RendererLogTests(unittest.TestCase):
+    @staticmethod
+    def producer_capture(fps):
+        dt = 1 / fps
+        rows = ["frame,time_s,frametime_ms\n", "0,0.0000,0.000\n"]
+        for frame in range(1, math.ceil(151 * fps)):
+            timestamp = f"{frame * dt:.4f}"
+            interval = f"{1000 * dt:.3f}"
+            rows.append(f"{frame},{timestamp},{interval}\n")
+        return "".join(rows)
+
+    def test_accepts_realistic_60fps_and_5994hz_fractional_endpoints(self):
+        for fps in (60.0, 59.94):
+            with self.subTest(fps=fps):
+                capture = io.StringIO(self.producer_capture(fps))
+                intervals = read_renderer_intervals(capture, 90.005, 150.005)
+                metrics = summarize(intervals)
+                self.assertGreaterEqual(metrics["Observed span (s)"], 59.5)
+                self.assertLess(metrics["Observed span (s)"], 60)
+
+    def test_cli_accepts_producer_rounded_full_window_with_default_tolerance(self):
+        output = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as capture:
+            capture.write(self.producer_capture(60))
+            capture.flush()
+            with patch("sys.stdout", output), patch("sys.stderr", io.StringIO()):
+                summarize_main([
+                    "--renderer-log", "--start-seconds", "90.005", "--stop-seconds", "150.005",
+                    "--expected-duration-seconds", "60", capture.name,
+                ])
+        self.assertIn("Average FPS:", output.getvalue())
+
     def test_uses_only_intervals_entirely_in_the_timed_window(self):
         capture = io.StringIO(
             "frame,time_s,frametime_ms\n0,0,0\n1,1,1000\n2,1.01,10\n3,1.03,20\n4,1.1,70\n"
@@ -66,7 +105,7 @@ class RendererLogTests(unittest.TestCase):
             read_renderer_intervals(capture, 0, 1)
 
     def test_rejects_unsorted_renderer_timestamps(self):
-        capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n1,2,20\n2,1,20\n")
+        capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n1,0.02,20\n2,0.01,10\n")
         with self.assertRaisesRegex(ValueError, "invalid renderer record"):
             read_renderer_intervals(capture, 0, 3)
 

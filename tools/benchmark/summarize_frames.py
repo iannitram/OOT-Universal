@@ -66,6 +66,11 @@ def read_renderer_intervals(capture, start, stop):
             or (previous is not None and (timestamp < previous or interval <= 0))
         ):
             raise ValueError(f"invalid renderer record at line {rows.line_num}")
+        # The selected renderer emits time_s to 4 decimals and frametime_ms to 3.
+        if previous is not None and not math.isclose(
+            timestamp - previous, interval / 1000, rel_tol=0, abs_tol=1.01e-4
+        ):
+            raise ValueError(f"renderer timestamp and frame interval disagree at line {rows.line_num}")
         last_timestamp = timestamp
         if timestamp > stop:
             break
@@ -104,6 +109,12 @@ def main(argv=None):
         type=float,
         help="reject captures whose observed interval span is shorter than this duration",
     )
+    parser.add_argument(
+        "--duration-tolerance-seconds",
+        type=float,
+        default=0.5,
+        help="allow this much endpoint sampling loss for the expected duration (default: 0.5)",
+    )
     args = parser.parse_args(argv)
     if args.renderer_log:
         start, stop = args.start_seconds, args.stop_seconds
@@ -115,17 +126,23 @@ def main(argv=None):
         not math.isfinite(args.expected_duration_seconds) or args.expected_duration_seconds <= 0
     ):
         parser.error("expected duration must be finite and positive")
+    if not math.isfinite(args.duration_tolerance_seconds) or not (
+        0 <= args.duration_tolerance_seconds <= 1
+    ):
+        parser.error("duration tolerance must be finite and between 0 and 1 second")
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as capture:
             intervals = read_renderer_intervals(capture, start, stop) if args.renderer_log else read_intervals(capture)
             metrics = summarize(intervals)
             if (
                 args.expected_duration_seconds is not None
-                and metrics["Observed span (s)"] + 1e-9 < args.expected_duration_seconds
+                and metrics["Observed span (s)"] + 1e-9
+                < args.expected_duration_seconds - args.duration_tolerance_seconds
             ):
                 raise ValueError(
                     f"observed span {metrics['Observed span (s)']:.6f}s is shorter than "
-                    f"the requested {args.expected_duration_seconds:.6f}s"
+                    f"the requested {args.expected_duration_seconds:.6f}s minus "
+                    f"{args.duration_tolerance_seconds:.3f}s endpoint tolerance"
                 )
     except (OSError, ValueError, OverflowError, csv.Error) as error:
         parser.exit(1, f"Capture error: {error}\n")
