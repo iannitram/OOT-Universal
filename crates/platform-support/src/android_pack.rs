@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: MIT
 // Adapted from BananaNative's PackPolicy.java at
 // ba6094da4407247cba31e546ea7d51a747a11a0a.
+// The opt-in lifecycle policy also follows PackPolicy.java at
+// 100f810d712b6d45ca1aa7a13cc2fcb4fbef950a.
 // See licenses/banananative-MIT.txt for the upstream copyright and permission notice.
 
 const MIN_BATTERY_PERCENT: i32 = 20;
 const SEVERE_THERMAL_STATUS: i32 = 3;
+const CRITICAL_THERMAL_STATUS: i32 = 4;
 const SHUTDOWN_THERMAL_STATUS: i32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackDecision {
     WaitForCharge,
+    Run { workers: usize },
+}
+
+/// Lifecycle-aware result for callers that can observe whether a game is active.
+///
+/// This is a separate, opt-in contract: [`AndroidPackReadings::decide`] keeps
+/// its existing behavior for current callers. Android still owns pausing,
+/// persistence, and resuming the build job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackLifecycleDecision {
+    WaitForGameExit,
+    WaitForCharge,
+    WaitForCooldown,
     Run { workers: usize },
 }
 
@@ -94,6 +110,48 @@ impl AndroidPackReadings {
             thermal_status,
             requested_workers,
         )
+    }
+
+    /// Adds the peer's game and critical-thermal gates without changing the
+    /// established [`Self::decide`] contract. The caller supplies a fresh
+    /// `game_running` observation at a build-step boundary, whether the prior
+    /// step was held for thermal status, and whether the user continued through
+    /// a remaining severe hold. The caller is responsible for job persistence
+    /// and retry after Android lifecycle interruption.
+    ///
+    /// A running game takes precedence. Otherwise critical-or-higher thermal
+    /// status waits for cooldown and cannot be overridden. A prior thermal hold
+    /// continues at severe unless `allow_severe_override` is true. An unheld
+    /// severe reading keeps the existing one-worker behavior; low battery
+    /// retains the existing rule. Missing or out-of-range framework values are
+    /// treated as unknown exactly as by [`Self::decide`]; they do not preserve
+    /// a thermal hold on their own.
+    pub fn decide_with_lifecycle(
+        self,
+        game_running: bool,
+        thermal_hold_active: bool,
+        allow_severe_override: bool,
+        requested_workers: usize,
+    ) -> PackLifecycleDecision {
+        if game_running {
+            return PackLifecycleDecision::WaitForGameExit;
+        }
+
+        let thermal_status = self
+            .thermal_status
+            .filter(|status| (0..=SHUTDOWN_THERMAL_STATUS).contains(status));
+        if thermal_status.is_some_and(|status| status >= CRITICAL_THERMAL_STATUS)
+            || (thermal_hold_active
+                && !allow_severe_override
+                && thermal_status.is_some_and(|status| status >= SEVERE_THERMAL_STATUS))
+        {
+            return PackLifecycleDecision::WaitForCooldown;
+        }
+
+        match self.decide(requested_workers) {
+            PackDecision::WaitForCharge => PackLifecycleDecision::WaitForCharge,
+            PackDecision::Run { workers } => PackLifecycleDecision::Run { workers },
+        }
     }
 }
 
@@ -245,6 +303,65 @@ mod tests {
         assert_eq!(
             readings(Some(19), Some(100), Some(1), Some(3)).decide(8),
             PackDecision::Run { workers: 1 }
+        );
+    }
+
+    #[test]
+    fn lifecycle_policy_is_opt_in_and_orders_game_thermal_and_battery_gates() {
+        let active_low_battery_hot = readings(Some(10), Some(100), Some(4), Some(6));
+        assert_eq!(
+            active_low_battery_hot.decide_with_lifecycle(true, false, false, 8),
+            PackLifecycleDecision::WaitForGameExit
+        );
+        assert_eq!(
+            active_low_battery_hot.decide_with_lifecycle(false, false, false, 8),
+            PackLifecycleDecision::WaitForCooldown
+        );
+        assert_eq!(
+            readings(Some(19), Some(100), Some(4), Some(3))
+                .decide_with_lifecycle(false, false, false, 8),
+            PackLifecycleDecision::WaitForCharge
+        );
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), Some(3))
+                .decide_with_lifecycle(false, false, false, 8),
+            PackLifecycleDecision::Run { workers: 1 }
+        );
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), None)
+                .decide_with_lifecycle(false, false, false, 8),
+            PackLifecycleDecision::Run { workers: 8 }
+        );
+        let severe = readings(Some(90), Some(100), Some(4), Some(3));
+        assert_eq!(
+            severe.decide_with_lifecycle(false, true, false, 8),
+            PackLifecycleDecision::WaitForCooldown
+        );
+        assert_eq!(
+            severe.decide_with_lifecycle(false, true, true, 8),
+            PackLifecycleDecision::Run { workers: 1 }
+        );
+        for status in [5, 6] {
+            assert_eq!(
+                readings(Some(90), Some(100), Some(4), Some(status))
+                    .decide_with_lifecycle(false, true, true, 8),
+                PackLifecycleDecision::WaitForCooldown
+            );
+        }
+        assert_eq!(
+            readings(Some(90), Some(100), Some(4), Some(99))
+                .decide_with_lifecycle(false, true, false, 8),
+            PackLifecycleDecision::Run { workers: 8 }
+        );
+    }
+
+    #[test]
+    fn lifecycle_addition_does_not_change_the_existing_decision_contract() {
+        let critical_low_battery = readings(Some(19), Some(100), Some(4), Some(4));
+        assert_eq!(critical_low_battery.decide(8), PackDecision::WaitForCharge);
+        assert_eq!(
+            critical_low_battery.decide_with_lifecycle(false, false, true, 8),
+            PackLifecycleDecision::WaitForCooldown
         );
     }
 }
