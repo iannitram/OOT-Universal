@@ -1,5 +1,9 @@
 # OOT-Universal audit and handoff — 2026-12-08
 
+The audit and integration-status sections through the original hosted-check
+snapshot below preserve the pre-integration record. The December 9 checkpoint
+at the end supersedes their statements about pending merges and current main.
+
 Issue #176. Fresh clone audit of main
 `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. No open PR existed at audit start.
 Owner explicitly resumed audit/planning/delegated work and requested a peer PR
@@ -261,3 +265,57 @@ Tracked source and pushed branches remain; active build outputs were preserved.
    fixture/native/archive regressions. Ten baseline ignored compiler-gated
    tests remain distinct from explicitly executed new native suites. Do not
    manually start/retry Windows/macOS/iOS jobs under this wave's scope.
+
+## Current integration checkpoint December 9 2026
+
+All 11 peer/build/diagnostic source PR merges listed here are complete; PR #181
+is the remaining documentation PR. Current `main` is
+`9336859a90935b35edc60ffb6c80747e52f690c9`. The selected base and pin remain
+ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`; no
+production recompiler subset, Rust runtime, Rust renderer or launcher was added.
+
+| PR | Merged head | Integrated result and boundary |
+| --- | --- | --- |
+| #180 | `d73192f20c7ef5ffb3adc8a4e7d4d32b492a531e` | Evidence-only selected-pin review; no source import or base upgrade. |
+| #182 | `f4fce563ef18dc46c43d0f750fe1eec5b8d6c463` | Evidence-only Linux peer review; no source import. |
+| #183 | `9e4ac4f6e90402dbf7d8a4799f02feebd0ae2d12` | Opt-in MIT-derived Android pack lifecycle decision API. Existing policy entry point remains; no live scheduler, framework callbacks, app-local compiler or Adreno acceptance. |
+| #189 | `c361450f4ccc3c210ba9606e197714c097c96058` | Cfg-specific build-test imports fix for the recorded Windows Clippy failure. |
+| #190 | `e18f7653ec987d484782990d9d1d33bb6f30a075` | Atomic persisted save-session state wrapper. Callers serialize each save/state pair; store errors require reopening; a directory-sync error may follow publication with durability uncertain. No real relay transport or cross-process locking. |
+| #191 | `f1427b2e47aabc9cad8ae6d4d1f14f72c79b70ec` | Linux emitted-SO authored fixture generation, verification and publication; not a production game library. |
+| #192 | `0a894c0dd02bb07b1d8d89e18b0b32b539f5914d` | Linux allowlisted synthetic archive smoke and verifier; verifier does not execute supplied archives. Not production packaging. |
+| #193 | `6216640879eee4d01d3eab98146626c728180f53` | Guarded raw/Zstd requested RomFS record streaming with count/byte/block/window bounds; remaining required assets, NPDM and full copy acceptance remain. |
+| #194 | `9a852eeea774f9d92512a1264ecd28ab89981d52` | Fail-closed authored strobe-sample comparison helper for #159. Not proof of corrected rendering. |
+| #195 | `2276d1734e9b2d3812d47b27f55f6ebd5ac5dcef` | Bounded SteamOS GPU timing parser for diagnostic samples. |
+| #196 | `69483f7ee0d9ab489e10bcec49c4ba66b408c482` | Fail-closed matched benchmark validation helper. Does not satisfy the #109 owner-device matched benchmark/soak. |
+
+The source heads above are the exact merged PR heads. The latest main push
+workflow at this checkpoint was still queued; older merge push runs were also
+queued. Do not describe main hosted checks as green until the current head's
+rollup completes. Per-PR snapshots remain as recorded above: #182, #191 and
+#192 had all reported checks pass; #180 had six pass and two Apple cancellations;
+#183 had five pass and three Apple cancellations; #189 had seven pass and an
+iOS simulator cancellation; #190 had five pass and an iOS simulator
+cancellation; #193 had four pass with macOS and iOS-device cancellations. No
+manual Apple/Windows jobs or retries were started.
+
+The three diagnostic PRs were refreshed after merge: #194, #195 and #196 each
+reported Linux tests, Windows tests and Android cross-check passing, with all
+three Apple checks pending at refresh. This is distinct from both their source
+merge and the queued Rust workflow on current main.
+
+Combined Linux validation was completed on exactly `9336859a90935b35edc60ffb6c80747e52f690c9`: Rust/Cargo 1.100.0 and Clang 22.1.8; locked workspace all-target/all-feature build and test (307 passed, 11 configured ignored, zero failures); fmt; strict all-target/all-feature Clippy; explicitly enabled Linux synthetic `relink_so` suite (1 passed); combined Python diagnostic/package suite (78 passed); and Ruff. The initial Python call lacked `PYTHONPATH=tools/benchmark:tools/probes/steamos`; the rerun with that path passed. This is host-side evidence, not mobile, device, owner-copy, game-runtime, Steam/Game Mode, or product acceptance.
+
+All remaining peer/build PRs were merged; no integration PR besides this
+documentation PR is pending. The four shared maps now reflect the integrated
+source while preserving this dated audit baseline. #181 was rebased to current
+main before the final edit, and the final documentation diff awaits independent
+Sol text review. Recheck main SHA and hosted rollup after publishing this
+documentation commit. No additional test/build or manual CI run is part of the
+documentation checkpoint.
+
+Outstanding product work is unchanged: render correctness #159 (short
+non-reproduction is not a fix), per-pass performance profiling #169, matched
+SteamOS benchmark #109, Adreno presentation, app-local compilation, remaining
+copy acceptance, real relay transport and six-device save round trips,
+production packaging/Steam registration, runtime/renderers/launcher, spec
+approval, production signing and owner-copy/game acceptance.

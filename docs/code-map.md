@@ -1,15 +1,17 @@
 # Universal build code map
 
-## Audit baseline — 2026-12-08
+## Historical audit baseline — 2026-12-08
 
-Audited main: `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. This inventory
-compares actual tracked source with the roadmap; earlier December2–3 handoffs
+The audited main was `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. This inventory
+compared actual tracked source with the roadmap; earlier December2–3 handoffs
 are historical. Earlier wave increments through #175 are merged (#160 was superseded by #162); no open PR
 existed at audit start. [Roadmap](../ROADMAP.md), [base/provenance](../PEERS.md)
 and [audit handoff](validation/project-audit-2026-12-08.md) preserve separate gates.
 The selected ProjectReLink tag still matches the ADR pin. Spec approval stays open.
 
 ## Workspace inventory
+
+For later source additions, see [the December 9 integration checkpoint](validation/project-audit-2026-12-08.md#current-integration-checkpoint-december-9-2026).
 
 | Location | Entry points | Behavior on the baseline |
 | --- | --- | --- |
@@ -51,7 +53,7 @@ The selected ProjectReLink tag still matches the ADR pin. Spec approval stays op
 | --- | --- | --- |
 | [Complete selected ExeFS](../crates/copy/src/nup.rs), [tests](../crates/copy/tests/nup_exefs_verify.rs), [example](../crates/copy/examples/verify_nup_exefs.rs) | `verify_nup_exefs` | One checked TOC/tree; full raw/Zstd NSO SHA/size/checksum/extent validation, byte and actual block budgets, disjoint selected extents; main identity exact, other NSO0 only; NPDM stays unread/unvalidated. No full owner-copy acceptance. |
 | [RESTBL contents](../crates/copy/src/nup/resource_table.rs), [NUP entry](../crates/copy/src/nup.rs), [tests](../crates/copy/tests/nup_resource_table_contents.rs) | `verify_resource_table_contents`, `verify_nup_resource_table_contents`, `crc32_ieee` | Bounded header/path CRC-32/name-entry validation and required path presence. Does not read or authenticate the required asset payloads. |
-| [Relay lifecycle](../crates/saves/src/session.rs), [tests](../crates/saves/tests/session_lifecycle.rs) | `SaveRelaySession`, `RelayBackend`, `RelaySessionState` | Backup-protected pre-launch and clean-exit/conflict/offline/crash state transitions against supplied backend. State remains in memory; no real relay transport or durable store. |
+| [Relay lifecycle](../crates/saves/src/session.rs), [tests](../crates/saves/tests/session_lifecycle.rs) | `SaveRelaySession`, `RelayBackend`, `RelaySessionState` | Backup-protected pre-launch and clean-exit/conflict/offline/crash transitions against a supplied backend. The lifecycle type is in-memory; the durable wrapper is mapped below. No real relay transport. |
 | [Launcher pages](../crates/contracts/src/launcher_pages.rs), [launch config](../crates/contracts/src/launch_config.rs) | `PageSwitcher`, `RuntimeLaunchConfig` and page models | Pure controller state/effects and typed settings-to-argument model. CLI-style flags do not establish an executable adapter or real game support. |
 | [Steam integration](../crates/steam/src/lib.rs), [tests](../crates/steam/tests/steam_integration.rs) | `upsert_shortcut`, `ShortcutsVdf`, `install_artwork` | Bounded VDF parsing/upsert and atomic allowed-artwork writes with authored fake directories; no real Steam account/profile mutation or Game Mode proof. |
 
@@ -149,26 +151,17 @@ No production `crates/runtime`, Rust render backends, launcher UI or imported
 production recompiler subset exists at this audit SHA. [#169](https://github.com/iannitram/OOT-Universal/issues/169)
 profiles performance separately from correctness and #109 benchmarking.
 
-## Proposed build PR locations after peer review
+## December 9 integration additions
 
-Allocated issue locations: #184 cfg-specific build-test imports; #185 requested RomFS
-payload streaming in copy; #186 Linux emitted-SO generation staging in build; #187 durable
-relay session-state store in saves; #188 Linux synthetic archive package/verifier in
-tools/probes/build. All five have final Sol source review but remain unmerged.
-Lead owns shared map edits; builders have non-overlapping issue file ownership.
+Current integrated main at this checkpoint is recorded in the [handoff](validation/project-audit-2026-12-08.md#current-integration-checkpoint-december-9-2026). The original inventory above is retained as a dated source snapshot; these additions describe the merged code:
 
-The issue-only branches are stacked on CI correction PR #189, not merged into
-main. PR #191 adds `crates/build/src/relink_so.rs`, a native fixture regression
-suite and Linux worker mode; PR #190 adds `crates/saves/src/session_store.rs`
-and `PersistedSaveRelaySession` with strict state encoding and persistence before
-launch outcomes. PR #192 adds `tools/probes/build/package_linux_smoke.py`,
-`verify_linux_package.py` and `test_linux_package.py`: physical USTAR validation,
-strict manifest/digest checks and no-clobber publication for a locally authored
-fixture. The standalone verifier never executes supplied archives.
-PR #193 adds `crates/copy/src/nup/romfs_assets.rs`,
-`verify_nup_romfs_assets` and dedicated guarded-reader fixtures. It streams
-complete requested raw/Zstd records with count/byte/block/window limits,
-returning only counts and byte totals; it does not prove NSO build ID or complete
-copy acceptance. Final Sol source review passed on all five corrected build PRs;
-these APIs remain unmerged proposals with hosted checks assessed separately.
-See the audit handoff for exact heads and source-vs-device evidence boundaries.
+| Location | Entry points | Proven boundary |
+| --- | --- | --- |
+| [Requested RomFS assets](../crates/copy/src/nup/romfs_assets.rs), [tests](../crates/copy/tests/nup_romfs_assets.rs), [example](../crates/copy/examples/verify_nup_romfs_assets.rs) | `verify_nup_romfs_assets` | Streams selected requested raw/Zstd records with count, logical/stored byte, decoder block and window limits. Returns counts and byte totals. Does not prove remaining required assets, NPDM, stable owner-copy acceptance or production build binding. |
+| [Linux emitted SO](../crates/build/src/relink_so.rs), [tests](../crates/build/tests/relink_so.rs), [example](../crates/build/examples/relink_so.rs) | `build_relink_so`, `verify_relink_so_generation` | Compiles and runs authored pinned-emitter ADD/STR/LDR fixture work, verifies and publishes a Linux synthetic generation. It is not a production game shared library or full U04 compiler integration. |
+| [Persisted relay session](../crates/saves/src/session_store.rs), [tests](../crates/saves/tests/session_store.rs) | `PersistedSaveRelaySession` | Strictly encodes and atomically persists session state before returning launch outcomes; reopens and syncs existing state. Callers serialize access to each save/state pair. Store failure requires reopening; directory-sync failure can mean published-but-uncertain durability. No relay transport or cross-process lock. |
+| [Linux fixture package](../tools/probes/build/package_linux_smoke.py), [verifier](../tools/probes/build/verify_linux_package.py), [tests](../tools/probes/build/test_linux_package.py) | authored package smoke/verifier | Builds a local synthetic fixture, packages an allowlisted USTAR archive and verifies exact manifest/digest contents without executing supplied archives. Not application packaging or Steam acceptance. |
+| [Android lifecycle policy](../crates/platform-support/src/android_pack.rs), [tests](../crates/platform-support/src/android_pack.rs) | `PackLifecycleDecision`, `decide_with_lifecycle` | Opt-in lifecycle wrapper over the existing power/thermal policy. MIT BananaNative provenance is retained. It does not collect live readings, schedule workers, or establish Adreno/app-local compiler acceptance. |
+| SteamOS authored diagnostics | [sample comparison](../tools/probes/steamos/compare_wait_gpu_samples.py), [GPU timing parser](../tools/benchmark/parse_gpu_pass_timing.py), [benchmark validator](../tools/benchmark/validate_manifest.py) | Fail-closed sample comparison, bounded GPU timing parsing and matched benchmark validation support issues [#159](https://github.com/iannitram/OOT-Universal/issues/159), [#169](https://github.com/iannitram/OOT-Universal/issues/169), and [#109](https://github.com/iannitram/OOT-Universal/issues/109). They do not establish that rendering is fixed or that the owner-device benchmark is complete. |
+
+Peer PRs #180 and #182 recorded evidence only; no code was imported. The provenance and limitations for #183 are described in [PEERS.md](../PEERS.md) and the Android peer record.

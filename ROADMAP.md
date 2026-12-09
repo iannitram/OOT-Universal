@@ -1,14 +1,14 @@
 # Universal build roadmap
 
-## Audited position — 2026-12-08
+## Historical audit baseline — 2026-12-08
 
-Audited main: `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. The selected base
+The original audit main was `bf1706c0d42dece74f5f2dc8044d9c73b4662410`. The selected base
 remains ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`;
 the live upstream tag was verified on this audit. Longshot remains a reference.
 The project is in **Spec** and SPEC.md remains unapproved. No base upgrade,
 production-runtime import or owner acceptance is implied by the merged probes.
 
-**Eight Rust workspace packages are present:** frame-check, contracts, copy,
+At that baseline, eight Rust workspace packages were present: frame-check, contracts, copy,
 build, platform-support, settings-codec, saves and steam. They provide authored
 validation and integration helpers; production launcher, Rust runtime and native
 Rust renderers remain unbuilt. See [code map](docs/code-map.md) and the
@@ -19,7 +19,26 @@ is absent. A requirement is complete only when its separate acceptance passes.
 Historical December 2–3 snapshots remain in linked validation records; their
 paused/unmerged statements do not describe this main revision.
 
-## Progress through December 8, 2026
+## Current integration checkpoint — 2026-12-09
+
+Current main at checkpoint: `9336859a90935b35edc60ffb6c80747e52f690c9`.
+The selected ProjectReLink v0.7.9.2 pin is unchanged. Peer/build PRs #180,
+#182–#183 and #189–#193, plus SteamOS diagnostic-tool PRs #194–#196, are
+integrated. They add peer findings and one MIT-licensed Android lifecycle-aware
+pack-policy API, requested RomFS payload verification, Linux emitted-SO fixture
+generation/publication, durable save-session state, a Linux synthetic archive
+verifier, a narrow cfg-specific Windows Clippy repair, and three diagnostic
+tools. They do not add the selected base's production runtime, Rust renderers,
+launcher, game-library integration or owner-device acceptance.
+
+The #189 fix addresses the recorded Windows Clippy source failure. December 8
+and December 9 check snapshots below remain dated evidence; inspect current
+main checks for later decisions. Cancelled Apple jobs are not passes. The
+selected pin remains `16cba0845075868d211c63674156fa37401d852e`; #180/#182
+imported no code. #183's opt-in adaptation retains its MIT provenance and does
+not implement a live Android scheduler or app-local compiler.
+
+## Progress through December 9, 2026
 
 ### Merged on main
 
@@ -27,11 +46,18 @@ paused/unmerged statements do not describe this main revision.
 | --- | --- |
 | U01 / G1–G3 | Selected-pin inventory and authored shared-library ABI bridge. Linux now runs the pinned emitted ADD/STR/LDR callbacks through Rust: [#174](https://github.com/iannitram/OOT-Universal/pull/174). The Windows staged DLL remains distinct. |
 | U03 | Exact canonical/patch selection, full selected ExeFS NSO streaming verification and resource-table frame/content validation are merged: [#149](https://github.com/iannitram/OOT-Universal/pull/149), [#162](https://github.com/iannitram/OOT-Universal/pull/162), [#166](https://github.com/iannitram/OOT-Universal/pull/166). RESTBL required-entry presence does not prove asset payloads. |
-| U04 | Verified keyed-generation automatic reuse and corrupt-cache recovery, including keyed setup: [#167](https://github.com/iannitram/OOT-Universal/pull/167). Linux emitted shared-library staging/publication remains absent. |
-| U08 | XDG save-root helper and trait-backed pre-launch/exit/conflict/offline session lifecycle: [#168](https://github.com/iannitram/OOT-Universal/pull/168). State persistence and live save-relay adapter remain separate. |
+| U04 | Verified keyed-generation automatic reuse and corrupt-cache recovery, including keyed setup: [#167](https://github.com/iannitram/OOT-Universal/pull/167); Linux emitted-SO fixture staging/verification/publication: [#191](https://github.com/iannitram/OOT-Universal/pull/191). Production compiler/runtime integration remains open. |
+| U08 | XDG save-root helper and trait-backed lifecycle: [#168](https://github.com/iannitram/OOT-Universal/pull/168); durable session state wrapper: [#190](https://github.com/iannitram/OOT-Universal/pull/190). Live save-relay adapter and six-device round trips remain separate. |
 | U09 | Pure page switching/Saves/About models and validated typed runtime launch configuration: [#173](https://github.com/iannitram/OOT-Universal/pull/173). No toolkit or running launcher. |
 | U10 | `oot-steam` bounded VDF upsert and artwork helpers with fake-directory tests: [#175](https://github.com/iannitram/OOT-Universal/pull/175). No owner Steam-profile or Game Mode acceptance. |
 | U12 / G2/G4/G5 | Physical authored loader, NativeActivity, emitted instruction and Context storage probes pass; physical Mali compute/offscreen draw passes. [#118](https://github.com/iannitram/OOT-Universal/pull/118), [#152](https://github.com/iannitram/OOT-Universal/pull/152), [#157](https://github.com/iannitram/OOT-Universal/pull/157), [#158](https://github.com/iannitram/OOT-Universal/pull/158), [#161](https://github.com/iannitram/OOT-Universal/pull/161). Adreno and app-local compilation remain unverified. |
+| U00 / #189 | Fixed Unix-only imports in build setup tests, resolving the recorded Windows strict-Clippy source failure. |
+| U03 / #193 | `verify_nup_romfs_assets` streams requested raw/Zstd RomFS records under count, byte, block and window limits. This is authored fixture validation, not full owner-copy acceptance. |
+| U04 / #191 | Linux emitted-SO fixture worker verifies and publishes a generation. It uses authored emitted instructions and does not produce a production game library. |
+| U08 / #190 | `PersistedSaveRelaySession` persists session state atomically before returning launch outcomes. Calls on each save/state pair must be serialized; state/store failures require reopening; directory-sync failure can report published-but-uncertain durability. No real relay transport is included. |
+| U10 / #192 | Linux synthetic package smoke creates an allowlisted archive from a locally built fixture; the standalone verifier does not execute supplied archives. Real packaging/Steam integration remains open. |
+| U12 / #183 | Adds opt-in `PackLifecycleDecision` / `decide_with_lifecycle`; the old policy API remains. This is policy logic only, not live Android scheduling or app-local compilation. |
+| SteamOS diagnostics / #194–#196 | Adds fail-closed strobe sample comparison, bounded GPU timing parsing and matched benchmark validation. These tools support #159/#169/#109 evidence; they do not resolve rendering, profiling or benchmark acceptance. |
 
 ### Separate acceptance and evidence gates
 
@@ -42,38 +68,44 @@ paused/unmerged statements do not describe this main revision.
 | GPU optimization | [#169](https://github.com/iannitram/OOT-Universal/issues/169) separates software cooperative matrices and APU CPU/GPU contention from correctness. | Quiet-host per-pass profiling before any shader/MMA optimization. |
 | SteamOS benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109) records partial diagnostic timings only. | Correct rendering, quiet host/warm caches, verified Longshot reference, matched 60s samples and separate 30-minute soaks. |
 | Android | Preserve named physical probe evidence. Prove Adreno hardware/presentation and an app-local compiler; then owner-copy build, lifecycle, controller, signing and game checks. |
-| Hosted main checks | Linux/macOS and mobile Rust cross-checks succeeded at the audit SHA. Windows tests passed, then strict Clippy failed on cfg-specific unused imports in `crates/build/tests/setup.rs`. | Narrow source correction and head-specific CI evidence. No Windows/macOS/iOS job was started or retried in this audit. |
+| Hosted main checks | The audit-baseline Windows strict-Clippy failure was fixed by #189. Current main `9336859a` had a queued Rust workflow at the December 9 checkpoint. | Check the live head rollup; no Windows/macOS/iOS job was manually started or retried. |
 | Owner/product gates | Selected base is owner-approved; spec remains unapproved. | Full owner-copy acceptance, production first boot, game/playthrough, controller, save round trips and release/signing acceptance. |
 
-## Peer review before the next five builds
+## Peer review completed — December 9
 
 The owner requested the peer wave first: [#177](https://github.com/iannitram/OOT-Universal/issues/177)
 ProjectReLink missing fixes; [#178](https://github.com/iannitram/OOT-Universal/issues/178)
 Linux peers; [#179](https://github.com/iannitram/OOT-Universal/issues/179) Android lifecycle.
 Luna prepares focused code/provenance PRs, Sol reviews their diffs and evidence,
-findings are fixed and final re-review is required. No merge authorization is
-implied. Import only useful isolated licensed public code; retain exact donors
-and keep selected-base changes separate from validation-tool adaptations.
+findings were fixed and final re-review completed before integration. PRs #180
+and #182 are evidence-only and add no copied code. PR #183 adds the narrow
+opt-in MIT-licensed Android pack lifecycle policy described above. Retain exact
+donor provenance and keep the selected base separate from these adaptations.
 
-### Proposed build increments, not merged on main
+### Integrated build increments
 
-All build PRs use #189 (`dec8/ci-imports`) as their shared dependency. The cfg
-fix has passed independent Sol source review and automatic Windows tests and
-Clippy. All five build PRs passed final Sol source review after corrections.
-Hosted readiness remains separate; the December 9 handoff records exact heads,
-cancelled Apple checks and the documentation PR's registry-network failure.
+All five build PRs passed final Sol source review after corrections and have
+been retargeted to and merged into main. Their hosted check snapshot and the
+cancelled Apple jobs are recorded in the dated audit handoff. A combined Linux
+integration validation on main `9336859a` passed: Rust 1.100.0 / Clang 22.1.8,
+locked workspace all-target/all-feature build and test (307 passed, 11
+configured ignored, zero failures), fmt, strict all-feature Clippy, the
+compiler-gated Linux SO suite (1 passed), the combined Python diagnostic/package
+suite (78 passed), and Ruff. The first Python invocation needed the documented
+`PYTHONPATH=tools/benchmark:tools/probes/steamos` and passed on rerun. This is
+host Linux evidence, not device or runtime acceptance.
 
 | Issue | PR / source boundary |
 | --- | --- |
-| #184 | [#189](https://github.com/iannitram/OOT-Universal/pull/189): cfg-specific imports only. |
-| #185 | [#193](https://github.com/iannitram/OOT-Universal/pull/193): bounded requested RomFS payload verifier; ten focused regressions, locked workspace gates and final Sol source review passed. |
-| #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; native failure/cancellation/ELF regressions and final Sol source review passed. |
-| #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper; strict codec, alias and persistence-failure recovery corrections passed final Sol source review. |
-| #188 | [#192](https://github.com/iannitram/OOT-Universal/pull/192): Linux authored archive packaging/verifier; fifteen Python regressions, actual fixture packaging and final Sol source review passed. |
+| #184 | [#189](https://github.com/iannitram/OOT-Universal/pull/189): cfg-specific imports only; merged. |
+| #185 | [#193](https://github.com/iannitram/OOT-Universal/pull/193): bounded requested RomFS payload verifier; merged. |
+| #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; merged. |
+| #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper; merged. |
+| #188 | [#192](https://github.com/iannitram/OOT-Universal/pull/192): Linux authored archive packaging/verifier; merged. |
 
 The [handoff](docs/validation/project-audit-2026-12-08.md) records exact heads,
-review findings and remaining acceptance. These proposals do not change the
-main inventory or complete production U03/U04/U08/U10 gates.
+review findings and remaining acceptance. These increments update the main
+inventory but do not complete production U03/U04/U08/U10 gates.
 
 ## Decisions and feasibility gates
 
@@ -97,14 +129,14 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 | U00 Build evidence and repository guardrails · partial | Rust 1.100.0 pin, workspace matrix, synthetic fixture policy and scoped Windows ZIP allowlist. | Keep CI green per merge. Extend the allowlist to application releases, verify artifact contents and licenses, and keep private inputs out of release and validation paths. | Repository policy |
 | U01 Portability and base decisions · partial | G2 translation, native ABI, Vulkan and Metal harnesses, mobile SDK link and packaging probes. See the gates above. | Complete G1–G6 where they gate delivery. Record native and owner-device results separately. | Owner access for G1 and physical checks |
 | U02 Workspace and shared contracts · partial | Dependency-free identity, target and settings types. Schema v1 JSON with bounded reads and atomic writes. Settings stores for Windows, Linux and explicit Android app-private files paths. | Add platform adapters, migration and any contracts required by the selected ABI and launcher. Prove controller mappings and device capability validation in their callers. | U00, G3 for ABI contracts |
-| U03 Copy/version gate and asset validation · partial | Exact supported title/update/build, complete selected ExeFS NSO record verification, nested resource-table integrity and bounded RESTBL schema/required-entry checks. | Verify requested RomFS payload records, remaining required assets/NPDM, stable extraction and binding build input to accepted bytes; full owner-copy acceptance remains open. | U02, G1 |
-| U04 Local build orchestration · partial | Synthetic private staging, cancellation, generation publication/verification, keyed automatic reuse/corrupt recovery and setup; Windows emitted DLL staging; Linux emitted SO bridge probe. | Linux emitted-SO staged publication, production ABI/compiler integration and actual owner-copy builds/save preservation per platform. | U03, G1–G3, G5 on mobile |
+| U03 Copy/version gate and asset validation · partial | Exact supported title/update/build, complete selected ExeFS NSO verification, nested resource-table integrity, bounded RESTBL checks and guarded requested RomFS raw/Zstd payload verification via #193. | Verify remaining required assets/NPDM, stable extraction and bind build input to accepted bytes; full owner-copy acceptance remains open. | U02, G1 |
+| U04 Local build orchestration · partial | Synthetic private staging, cancellation, generation publication/verification, keyed reuse/recovery, Windows emitted DLL and Linux emitted SO fixture generation/verification/publication (#191). | Production ABI/compiler integration and actual owner-copy builds/save preservation per platform. | U03, G1–G3, G5 on mobile |
 | U05 Rust runtime and C ABI · planned | U01 probe is the starting reference. | Implement the selected base's memory, threads, timing, filesystem, input, audio/video and error services. Prove incremental boot with the owner copy. | G3, U02, U04 for game boot |
 | U06 Render interface and Vulkan backend · planned | U01 Linux software and Android link probes exercise stand-alone graphics cases. | Define renderer semantics, implement native Vulkan, translate shaders and guest graphics state, and prove first frame, presentation and recovery on Windows, SteamOS and Adreno. | G4, U05 contracts |
 | U07 Metal backend · planned | U01 standalone macOS Metal probe exercises compute and draw. | Implement the Rust Metal backend, shader translation, resource synchronization and presentation. Prove first frame on Mac and signed iOS builds. | G4, U05 contracts |
-| U08 Saves and safe session lifecycle · partial | Verified backup/restore/update gate, XDG root resolution and trait-backed pre-launch/clean-exit/conflict/crash/offline decisions. | Persist dirty/baseline/pending state, implement live relay adapter, integrate runtime lifetime and prove six-device save round trips. | U02, G6, U05 filesystem boundary |
+| U08 Saves and safe session lifecycle · partial | Verified backup/restore/update gate, XDG root resolution, trait-backed lifecycle decisions and atomic persisted session state/wrapper (#190). | Implement live relay adapter, integrate runtime lifetime and prove six-device save round trips. Calls on each state/save pair must be serialized; this wrapper is not a transport or cross-process lock. | U02, G6, U05 filesystem boundary |
 | U09 Controller-first launcher and settings · partial | Pure Continue/Settings/Saves/About/page switching, typed runtime launch config and keyed synthetic setup models. | Toolkit/ADR, actual UI/controller adapters, real services/runtime and settings delivery. | U02, G6, U03–U08 as available |
-| U10 Desktop packaging and Steam integration · partial | Windows synthetic ZIP; Linux XDG/Exec helpers; oot-steam bounded shortcut VDF/artwork operations tested against authored fake trees. | Linux synthetic archive boundary, production packaging/update/rollback, real Steam registration and Game Mode/controller acceptance. | U04–U06, U08–U09 |
+| U10 Desktop packaging and Steam integration · partial | Windows synthetic ZIP; Linux XDG/Exec helpers; oot-steam VDF/artwork helpers; Linux authored fixture archive packager/verifier (#192). | Production packaging/update/rollback, real Steam registration and Game Mode/controller acceptance. | U04–U06, U08–U09 |
 | U11 Apple packaging and lifecycle · blocked by feasibility | U01 has device and simulator links and simulator execution. Apple compiler-target and Mach-O report checks are available as helpers. | Resolve the Mac/iOS build split. Build a native Mac app and prove physical iPhone/iPad install, controller mapping, lifecycle, signing expiry and re-sign. | G2, G5, U04–U05, U07–U09 |
 | U12 Android packaging and local build · blocked by feasibility | Physical authored shell loader/NativeActivity/emitter/Context settings probes and Mali offscreen Vulkan; helper paths/power policies. | App-local compiler, Adreno/presentation, owner-copy import/build, lifecycle/controller/audio, signing and real game acceptance. | G2, G4–G5, U04–U06, U08–U09 |
 | U13 Upscaling, caches and frame pacing · planned | U02 represents cap and upscaler preferences. | Integrate Vulkan FSR and MetalFX, renderer cache validation and frame pacing. Record native-resolution baselines and soak results. | U06–U07, G6 for reuse |
@@ -125,12 +157,12 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 | Must | Packages | Evidence and remaining acceptance |
 | --- | --- | --- |
 | M1 100% completion | U14 | Planned. Owner playthrough and completion log pending. |
-| M2 One save everywhere | U08, U14 | Partial: backup and trait-backed lifecycle exist. Durable state, real relay and six-device restart round trips remain. |
+| M2 One save everywhere | U08, U14 | Partial: backup, trait-backed lifecycle and durable session-state wrapper exist. Real relay and six-device restart round trips remain. |
 | M3 Handheld frame rate | U06, U13, U14 | Planned. Native-size handheld frame-time soaks remain. |
-| M4 Verified merges | U00, all packages | Audit SHA has five successful hosted checks and one Windows Clippy source failure. Correct it narrowly; production launcher/runtime checks remain absent. |
+| M4 Verified merges | U00, all packages | The known Windows Clippy import failure was corrected in #189. Check the live main rollup for current merge status; production launcher/runtime checks remain absent. |
 | M5 Continue screen | U08–U09 | Partial: all named pure page models, launch config and synthetic setup exist. Actual toolkit/UI/controller and live services remain. |
 | M6 Per-device build | U01, U03–U04, U11–U12 | Partial. Host fixtures and mobile link/package probes pass. Each required game-library build route and the Mac/iOS split remain open. |
-| M7 Exact supported version | U03 | Partial: exact tuple, full selected ExeFS NSOs and resource-table contents verified with authored data. Full required asset payloads, NPDM and owner-copy acceptance remain. |
+| M7 Exact supported version | U03 | Partial: exact tuple, full selected ExeFS NSOs, resource-table contents and requested RomFS payload records verified with authored data. Remaining required assets, NPDM and owner-copy acceptance remain. |
 | M8 Settings and extras | U02, U09, U13 | Partial. Validated settings, file stores and a synthetic Apply payload exist. Controller mappings, capabilities and runtime delivery remain. |
 | M9 Known play-breaking bugs | U05–U07, U14 | Planned. Freeze the bug inventory after base choice and check each defect on owner devices. |
 | M10 No game material | U00, U03, U10, U14 | Ongoing. Authored-fixture policy and the Windows validation archive allowlist are in use. Application release auditing remains. |

@@ -56,6 +56,7 @@ The review queue covers standalone platform infrastructure suitable for syntheti
 | `desktop_exec::desktop_exec` | [RedTunic `builder/linux/hookshot_builder.py`](https://github.com/spacefarergames/RedTunic/blob/bc199725b73f5c2a1d5c2723978379a511a78e66/builder/linux/hookshot_builder.py) | GPL-3.0-or-later | RedTunic, Longshot and Hookshot contributors. Rust port of XDG Exec quoting with executable-path validation. |
 | `apple_cpu::audit_m1_macros` | [nxnative `dm/ios/tests/test_cpu_target.py`](https://github.com/seedds/nxnative/blob/b2743d11be3bf81f0bb5e0c37ef2b95742151c78/dm/ios/tests/test_cpu_target.py) | MIT | seedds. Rust adaptation of the M1 macro policy with Apple/AArch64 target checks. |
 | `android_pack::decide_pack_step` | [BananaNative `PackPolicy.java`](https://git.eden-emu.dev/moceure/BananaNative/src/commit/ba6094da4407247cba31e546ea7d51a747a11a0a/android/app/src/ondevice/java/dev/nxnative/android/PackPolicy.java) | MIT | BananaNative contributors. Rust power and thermal decision with explicit unknown handling. |
+| `android_pack::decide_with_lifecycle` | [BananaNative `PackPolicy.java`](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/64159838d676097e3f5b982d75edf06f3013ce79/android/app/src/ondevice/java/dev/nxnative/android/PackPolicy.java) changes `100f810d712b6d45ca1aa7a13cc2fcb4fbef950a` and `c3170e450464f62c8452e27fd6c21915000fef9c` | MIT | BananaNative contributors. Additive opt-in lifecycle result and decision method; old decision API remains unchanged. MIT notice retained in `crates/platform-support/licenses`. Does not include Android service, job persistence, callbacks or scheduling. |
 | `macos_links::unexpected_load_names` | [NX2Apple `frontend/tools/check_bundle.sh`](https://github.com/LNPANDY/NX2Apple/blob/8aad909bb5d0bfee39583dabf1d15d924b9f156c/frontend/tools/check_bundle.sh#L27) | MIT | NX2Apple contributors. Rust adaptation of the dependency path policy for one Mach-O load report. |
 
 Reviewed live 2026-11-26: ProjectReLink `main` at `54af18cda249233a9a9aafcddf5dc317cb3fad42`; Longshot `main` at `fa2cc03aa5c2369dea53856d4b11bdb9d0299b3b`. Longshot’s builder and shader-cache validator are coupled to its setup or runtime; none is imported here.
@@ -137,23 +138,25 @@ import ledger; an evidence-only finding or an open PR is not an import. Do not
 advance the base pin, copy coupled runtime/game code or claim donor release
 behavior on our devices. Lead reconciles accepted provenance after Sol review.
 
-### Reviewed proposals, not integrated imports
+### December 9 peer-wave outcomes
 
-- #180 `d73192f2` source-review pass: 259 upstream commits from selected pin to
+- #180 `d73192f2` merged evidence-only review: 259 upstream commits from selected pin to
   `54c76d55`; Linux fixes overlap existing guarded patch or require newer code.
   No new donor code and no selected-base upgrade.
-- #182 `f4fce563` source-review pass: RedTunic head `46978c75` (72 commits since
+- #182 `f4fce563` merged evidence-only review: RedTunic head `46978c75` (72 commits since
   recorded donor) and maintained Longshot `484c3385f35ccf4b29eb4913795e0689eadc596a`.
   No new quoting import; its clean-package check pattern informs #188.
-- #183 `9e4ac4f6` source-review pass: proposed opt-in Android lifecycle adapter
+- #183 `9e4ac4f6` merged additive opt-in Android lifecycle adapter
   from MIT BananaNative PackPolicy changes `100f810d712b6d45ca1aa7a13cc2fcb4fbef950a`
   and `c3170e450464f62c8452e27fd6c21915000fef9c`, branch snapshot
   `64159838d676097e3f5b982d75edf06f3013ce79`. Existing legacy API/policy retained;
   unknown/invalid reading handling intentionally follows our existing Rust policy.
   Donor MIT license is already retained under platform-support/licenses. This
-  remains an unmerged proposal; root import ledger above describes main only.
+  is integrated in `android_pack.rs`; root import ledger above records its
+  source and MIT license. It remains policy code only, not a live Android
+  scheduler or compiler integration.
 
 Independent Sol review corrections and exact scope are in each PR and audit note.
-Hosted readiness and integration remain separate from source approval.
+Integration does not establish peer runtime behavior on our devices.
 The [final audit handoff](docs/validation/project-audit-2026-12-08.md#hosted-check-snapshot--december-9)
 records the December 9 check snapshot; cancelled Apple checks are not passes.
