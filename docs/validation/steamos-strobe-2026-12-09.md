@@ -32,8 +32,11 @@ frame,time_s,full_yavg,region_yavg
 ```
 
 Use zero-based contiguous frame numbers and finite monotonically increasing
-timestamps starting at 0. The 60-frame sequence must cover at least 0.5 seconds
-with no gap above 1 second. Luma averages are expected on the 0–255 scale.
+timestamps starting at 0. A rapid capture is bounded to 0.5–6 seconds total,
+with no adjacent-frame gap above 0.5 seconds. The two captures must have the
+same number of frames, total spans within 250 ms or 10% of the longer span
+(whichever allows more), and corresponding frame timestamps within 250 ms.
+Luma averages are expected on the 0–255 scale.
 
 For each run, keep a local JSON metadata file with these fields:
 
@@ -64,10 +67,13 @@ python3 tools/probes/steamos/compare_wait_gpu_samples.py \
   /private/wait_gpu_0.json /private/wait_gpu_0.csv
 ```
 
-The tool rejects mismatched metadata, non-performance profile/settings,
+The tool reads no more than 32 KiB of metadata and 10 MiB of CSV data (using
+bounded reads, not file-size checks), and rejects mismatched metadata,
+non-performance profile/settings,
 non-Wayland capture, cold-cache attestations, load at or above 1.5, short or
-unequal frame sequences, malformed/oversized inputs, invalid values and
-identical capture hashes. Passing these checks means only that the supplied
+unequal or slowly sampled frame sequences, out-of-envelope timing,
+malformed/oversized inputs, invalid values and identical capture hashes.
+Passing these checks means only that the supplied
 pair is structurally comparable; it does not validate the extraction, verify
 the capture hashes against files, measure host load, or establish the claimed
 scene/camera/cache/settings. The owner still needs to inspect the paired clips
@@ -80,6 +86,24 @@ caches and matching Link-house scene/settings; owner inspection of Wayland
 clips; and a separately measured native rebuild/recheck before any rendering
 fix or default-policy change can be claimed. GPU performance and the #109 soak
 remain independent gates.
+
+## Tool validation
+
+The comparator's regression suite exercises successful paired summaries,
+real full-frame and crop luma jumps at and above both strict thresholds,
+60-frame slow-cadence refusal, mismatched pair timing, malformed and
+non-finite inputs, strict numeric host-load typing, byte limits, and CLI
+refusal without a success summary. On the follow-up revision, the 21 Python
+tests, Ruff, `cargo fmt --all --check`,
+`cargo test --locked --workspace --all-features`,
+`cargo clippy --locked --workspace --all-features --all-targets -- -D warnings`,
+and `git diff --check` passed.
+
+For the initial PR revision only, the builder also ran host Rust cross-compiles
+for `aarch64-linux-android`, `aarch64-apple-ios`, and
+`aarch64-apple-ios-sim`. Those checks compile Rust targets on the Linux host;
+they are not native Apple jobs or device checks. They were not repeated for
+this Python-only follow-up.
 
 ## Change boundary
 

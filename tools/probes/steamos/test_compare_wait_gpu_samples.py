@@ -1,8 +1,13 @@
+import io
 import json
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+import compare_wait_gpu_samples as comparator
 from compare_wait_gpu_samples import compare
 
 
@@ -44,6 +49,23 @@ class PairedSampleTests(unittest.TestCase):
         self.assertEqual(result["frames"], 60)
         self.assertEqual(result["default_region_jumps_gt_3"], 0)
 
+    def test_counts_real_luma_jumps_and_respects_strict_thresholds(self):
+        for path, full_values, region_values in (
+            (self.paths[0][1], [10.0, 11.5, 13.01, 11.5], [50.0, 53.0, 56.01, 53.0]),
+            (self.paths[1][1], [30.0, 31.51, 30.0, 31.51], [80.0, 83.01, 80.0, 83.01]),
+        ):
+            rows = []
+            for frame in range(60):
+                source = min(frame, 3)
+                full, region = full_values[source], region_values[source]
+                rows.append(f"{frame},{frame / 60:.4f},{full},{region}\n")
+            path.write_text("frame,time_s,full_yavg,region_yavg\n" + "".join(rows), encoding="utf-8")
+        result = compare(*self.paths[0], *self.paths[1])
+        self.assertEqual(result["default_full_jumps_gt_1_5"], 2)
+        self.assertEqual(result["default_region_jumps_gt_3"], 2)
+        self.assertEqual(result["wait_gpu_0_full_jumps_gt_1_5"], 3)
+        self.assertEqual(result["wait_gpu_0_region_jumps_gt_3"], 3)
+
     def test_rejects_host_load_gate(self):
         meta, _ = self.paths[1]
         data = json.loads(meta.read_text(encoding="utf-8"))
@@ -51,6 +73,16 @@ class PairedSampleTests(unittest.TestCase):
         meta.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "below 1.5"):
             compare(*self.paths[0], *self.paths[1])
+
+    def test_rejects_boolean_or_string_host_load(self):
+        for invalid in (True, "0.8"):
+            with self.subTest(host_load=invalid):
+                meta, _ = self.paths[0]
+                data = json.loads(meta.read_text(encoding="utf-8"))
+                data["host_load"] = invalid
+                meta.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(TypeError, "host_load must be a JSON number"):
+                    compare(*self.paths[0], *self.paths[1])
 
     def test_rejects_mismatched_camera(self):
         meta, _ = self.paths[1]
@@ -75,11 +107,39 @@ class PairedSampleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least 60 frames"):
             compare(*self.paths[0], *self.paths[1])
 
+    def test_rejects_sixty_frames_over_nearly_one_minute(self):
+        _, samples = self.paths[0]
+        samples.write_text("frame,time_s,full_yavg,region_yavg\n" +
+                           "".join(f"{frame},{frame},37,53\n" for frame in range(60)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "invalid or non-contiguous"):
+            compare(*self.paths[0], *self.paths[1])
+
     def test_rejects_different_capture_lengths(self):
         _, samples = self.paths[1]
         samples.write_text("frame,time_s,full_yavg,region_yavg\n" +
                            "".join(f"{frame},{frame / 60:.4f},37,53\n" for frame in range(61)), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "same number of frames"):
+            compare(*self.paths[0], *self.paths[1])
+
+    def test_rejects_paired_sequences_with_different_cadence(self):
+        _, samples = self.paths[1]
+        samples.write_text("frame,time_s,full_yavg,region_yavg\n" +
+                           "".join(f"{frame},{frame / 60 * 1.4:.4f},37,53\n" for frame in range(60)),
+                           encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sampling spans"):
+            compare(*self.paths[0], *self.paths[1])
+
+    def test_rejects_paired_sequences_with_different_frame_timing(self):
+        _, samples = self.paths[1]
+        def warped_time(frame):
+            if frame <= 30:
+                return frame / 30 * 0.95
+            return 0.95 + (frame - 30) * ((59 / 60 - 0.95) / 29)
+
+        samples.write_text("frame,time_s,full_yavg,region_yavg\n" +
+                           "".join(f"{frame},{warped_time(frame):.4f},37,53\n"
+                                   for frame in range(60)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "timestamps differ"):
             compare(*self.paths[0], *self.paths[1])
 
     def test_rejects_non_performance_profile(self):
@@ -127,6 +187,30 @@ class PairedSampleTests(unittest.TestCase):
         samples.write_text("frame,time_s,full_yavg,region_yavg\n" + "".join(rows), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "invalid sample"):
             compare(*self.paths[0], *self.paths[1])
+
+    def test_bounds_actual_bytes_read_for_metadata_and_csv(self):
+        meta, samples = self.paths[0]
+        with (patch.object(comparator, "MAX_METADATA_BYTES", 16),
+              self.assertRaisesRegex(ValueError, "input exceeds 16-byte limit")):
+            compare(meta, samples, *self.paths[1])
+        with (patch.object(comparator, "MAX_SAMPLE_BYTES", 16),
+              self.assertRaisesRegex(ValueError, "input exceeds 16-byte limit")):
+            compare(*self.paths[0], *self.paths[1])
+
+    def test_cli_refuses_invalid_pair_without_printing_summary(self):
+        meta, _ = self.paths[0]
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        data["host_load"] = True
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.object(sys, "argv", ["compare", str(meta), str(self.paths[0][1]),
+                                          str(self.paths[1][0]), str(self.paths[1][1])]),
+              redirect_stdout(stdout), redirect_stderr(stderr),
+              self.assertRaises(SystemExit) as error):
+            comparator.main()
+        self.assertEqual(error.exception.code, 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("Comparison rejected", stderr.getvalue())
 
     def test_rejects_extra_csv_columns(self):
         _, samples = self.paths[0]
