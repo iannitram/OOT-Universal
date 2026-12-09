@@ -63,3 +63,39 @@ cargo +1.100.0 run --locked -p oot-build-probe --example relink_dll -- <absolute
 ```
 
 The compiler must be a host compiler that accepts the fixed options and produces an executable runnable on the current host. This proves only a local synthetic C build and execution. It does not invoke a real game recompiler, consume an `oot-copy` token, build a game library, establish a selected-base interface, or prove mobile toolchain behavior.
+
+On Linux x86-64, `build_relink_so` and the `relink_so` example run the same
+pinned emitted ProjectReLink ADD/STR/LDR bridge through U04 staging. The worker
+keeps its Cargo home and Rust target, generated emitter source and temporary
+files in a scratch directory under its owned stage. Cancellation removes that
+stage after the worker process group has drained. The builder never sweeps
+other `staging-*` directories in a shared output root. The worker publishes
+only `oot-bridge.so` and a separate bounded SHA-256 manifest; Rust
+rejects symlinks, extra entries, malformed metadata, size and digest changes
+before atomically renaming the same-filesystem generation. Bash, Python, Clang
+and their ordinary descendants share a dedicated Linux process group, which
+the builder kills and drains before staging cleanup on cancellation or worker
+exit. This containment covers descendants that remain in the worker's process
+group and assumes the explicitly supplied compiler is trusted. A 120-second
+worker deadline bounds runs without a cancellation signal; stdout and stderr are
+drained concurrently while retaining at most 64 KiB each. The verifier
+checks the complete bounded 64-bit little-endian x86-64 ELF header and program
+header table, validates program segment file extents, requires `PT_LOAD` and
+`PT_DYNAMIC`, rejects `PT_INTERP`, and does not execute the file. If
+process-group drain cannot be confirmed, the
+builder reports that failure and leaves its owned stage in place. Run with
+Rust 1.100.0 and a trusted absolute Clang path:
+
+```sh
+cargo +1.100.0 run --locked -p oot-build-probe --example relink_so -- /absolute/path/to/clang /absolute/repository/root /absolute/output/root
+```
+
+The compiler must have a matching `clang++` beside it. The explicit native
+acceptance check is
+`OOT_BUILD_TEST_COMPILER=/absolute/path/to/clang cargo +1.100.0 test --locked -p oot-build-probe --test relink_so -- --ignored --nocapture`.
+It requires the pinned import Git objects and exercises emission, verification,
+truncated/rehashed ELF and PIE rejection, tampering, worker failure, cancellation
+during real scratch allocation, descendant termination, foreign-stage
+preservation, cleanup and last-good preservation. The regular workspace tests
+also exercise a stalled worker deadline and bounded diagnostic retention. This
+remains a synthetic local library build, not a production game build.
