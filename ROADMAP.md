@@ -59,15 +59,17 @@ and keep selected-base changes separate from validation-tool adaptations.
 
 All build PRs use #189 (`dec8/ci-imports`) as their shared dependency. The cfg
 fix has passed independent Sol source review and automatic Windows tests and
-Clippy. Remaining PRs require their own final Sol review and head-specific checks.
+Clippy. All five build PRs passed final Sol source review after corrections.
+Hosted readiness remains separate; the December 9 handoff records exact heads,
+cancelled Apple checks and the documentation PR's registry-network failure.
 
 | Issue | PR / source boundary |
 | --- | --- |
 | #184 | [#189](https://github.com/iannitram/OOT-Universal/pull/189): cfg-specific imports only. |
-| #185 | [#193](https://github.com/iannitram/OOT-Universal/pull/193): bounded requested RomFS payload verifier; nine focused regressions and locked workspace gates passed, Sol review pending. |
-| #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; native fixture suite passed. |
-| #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper using fake backend tests. |
-| #188 | [#192](https://github.com/iannitram/OOT-Universal/pull/192): Linux authored archive packaging/verifier; actual fixture packaging passed, independent Sol review pending. |
+| #185 | [#193](https://github.com/iannitram/OOT-Universal/pull/193): bounded requested RomFS payload verifier; ten focused regressions, locked workspace gates and final Sol source review passed. |
+| #186 | [#191](https://github.com/iannitram/OOT-Universal/pull/191): Linux emitted synthetic SO staging, verification and publication; native failure/cancellation/ELF regressions and final Sol source review passed. |
+| #187 | [#190](https://github.com/iannitram/OOT-Universal/pull/190): bounded durable relay-state store/wrapper; strict codec, alias and persistence-failure recovery corrections passed final Sol source review. |
+| #188 | [#192](https://github.com/iannitram/OOT-Universal/pull/192): Linux authored archive packaging/verifier; fifteen Python regressions, actual fixture packaging and final Sol source review passed. |
 
 The [handoff](docs/validation/project-audit-2026-12-08.md) records exact heads,
 review findings and remaining acceptance. These proposals do not change the
@@ -145,7 +147,7 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 
 ## What to do next
 
-1. Peer source reviews passed for #180/#182/#183; all remain unmerged and hosted status is separate. Proceed with the five allocated Luna issues and Sol PR reviews.
-2. Correct cfg-specific test imports, then advance bounded RomFS payload verification, Linux emitted-SO staging, durable relay state and Linux synthetic packaging in separate issues/PRs. Allocated issues are #184 (cfg imports), #185 (RomFS bytes), #186 (Linux SO generation), #187 (durable state) and #188 (Linux archive), after the three peer source reviews passed.
+1. Owner requested that current jobs finish without starting more. The peer wave and five Luna build PRs have completed final Sol source review. No new build, test, agent, CI retry or follow-on issue is queued by this handoff.
+2. When integration is authorized, refresh exact PR heads/checks, take #189 first, then retarget the independent peer/build PRs to main and assess readiness again. Final documentation checkpoint #181 remains draft pending a fresh text review; no additional reviewer job was started after the stop instruction. Cancelled checks and the recorded registry-network failure need separate resolution before claiming all checks green.
 3. Keep #159 correctness, #169 profiling and #109 matched benchmarking separate; do not run host builds during device measurements.
 4. Join accepted copy bytes, selected recompiler, Rust ABI/runtime and native graphics only after their actual dependencies; never promote synthetic/device-subset evidence to full owner acceptance.
