@@ -268,8 +268,9 @@ Tracked source and pushed branches remain; active build outputs were preserved.
 
 ## Current integration checkpoint December 9 2026
 
-All 11 peer/build/diagnostic source PR merges listed here are complete; PR #181
-is the remaining documentation PR. Current `main` is
+At this December 9 source checkpoint, all 11 peer/build/diagnostic PRs listed
+here are integrated; documentation PR #181 remains pending review. Current
+`main` is
 `9336859a90935b35edc60ffb6c80747e52f690c9`. The selected base and pin remain
 ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`; no
 production recompiler subset, Rust runtime, Rust renderer or launcher was added.
@@ -298,10 +299,10 @@ iOS simulator cancellation; #190 had five pass and an iOS simulator
 cancellation; #193 had four pass with macOS and iOS-device cancellations. No
 manual Apple/Windows jobs or retries were started.
 
-The three diagnostic PRs were refreshed after merge: #194, #195 and #196 each
-reported Linux tests, Windows tests and Android cross-check passing, with all
-three Apple checks pending at refresh. This is distinct from both their source
-merge and the queued Rust workflow on current main.
+At merge, the three diagnostic PRs #194, #195 and #196 each had Linux tests,
+Windows tests and Android cross-check passing; their three optional Apple checks
+were queued. This is distinct from their source merges and the queued Rust
+workflow on current main.
 
 Combined Linux validation was completed on exactly `9336859a90935b35edc60ffb6c80747e52f690c9`: Rust/Cargo 1.100.0 and Clang 22.1.8; locked workspace all-target/all-feature build and test (307 passed, 11 configured ignored, zero failures); fmt; strict all-target/all-feature Clippy; explicitly enabled Linux synthetic `relink_so` suite (1 passed); combined Python diagnostic/package suite (78 passed); and Ruff. The initial Python call lacked `PYTHONPATH=tools/benchmark:tools/probes/steamos`; the rerun with that path passed. This is host-side evidence, not mobile, device, owner-copy, game-runtime, Steam/Game Mode, or product acceptance.
 
