@@ -21,15 +21,15 @@ Fetch the imported revisions and verify both candidate emitters using the [G2 pr
 
    ```powershell
    & $presentMon --process_id $gamePid --v1_metrics --timed 60 --terminate_after_timed --output_file $capturePath
-   python tools/benchmark/summarize_frames.py $capturePath
+   python tools/benchmark/summarize_frames.py --expected-duration-seconds 60 $capturePath
    ```
 
-   The summary divides the count of intervals by their elapsed time and reports the 99th percentile and longest frame times. It uses application present intervals and rejects mixed processes or swap chains. Check the observed span against the intended sample duration and repeat interrupted captures. If the handheld runs another OS, establish one capture method for both candidates on that device and record the metric and tool version. If either candidate cannot run there, record the startup outcome and leave its FPS cell empty.
+   The summary divides the count of intervals by their elapsed time and reports the 99th percentile and longest frame times. It uses application present intervals and rejects mixed processes or swap chains. For a timed run, pass `--expected-duration-seconds 60`; the command refuses an observed interval span shorter than the requested duration. Renderer-log mode also requires a record at or beyond the stop bound. The paired manifest validator allows at most 0.5 seconds of observed-boundary tolerance to account for frame sampling; missing stop coverage or a shorter span is incomplete. Repeat interrupted captures. If the handheld runs another OS, establish one capture method for both candidates on that device and record the metric and tool version. If either candidate cannot run there, record the startup outcome and leave its FPS cell empty.
 
    When PresentMon cannot capture presents, both benchmarked revisions also support the Vulkan renderer's `RX_VK_FRAME_LOG` CSV. Set that environment variable to a different local file for each session, and use the same capture method for both candidates. Use timestamps relative to each log's first present to select an equal-length interval after warm-up. For example:
 
    ```powershell
-   python tools/benchmark/summarize_frames.py --renderer-log --start-seconds 90 --stop-seconds 150 $capturePath
+   python tools/benchmark/summarize_frames.py --renderer-log --start-seconds 90 --stop-seconds 150 --expected-duration-seconds 60 $capturePath
    ```
 
    The renderer measures when the application presents a frame. Keep frame generation and pacing off and check the observed span against the window before comparing results.
@@ -78,10 +78,12 @@ export RX_VK_FRAME_LOG="$CAPTURE"
 After the run, summarize the same 60-second window for each capture. Use offsets relative to the first present in that capture, and verify `Observed span (s)` is approximately 60 before accepting the result:
 
 ```sh
-python tools/benchmark/summarize_frames.py --renderer-log --start-seconds 90 --stop-seconds 150 "$CAPTURE"
+python tools/benchmark/summarize_frames.py --renderer-log --start-seconds 90 --stop-seconds 150 --expected-duration-seconds 60 "$CAPTURE"
 ```
 
-The offsets above are an example only: choose the identical post-warm-up interval for both candidates and confirm the capture includes the full interval. Report each run's average FPS, p99 frame time, longest frame time and observed span; retain both summaries rather than averaging away an outlier. Then perform one separate 30-minute gameplay soak per candidate and device, recording elapsed time and any crash or hang. Stop at 30 minutes or on a crash/hang. Keep raw frame logs, saves, logs containing local paths, and build outputs out of GitHub, CI and the repository.
+   The offsets above are an example only: choose the identical post-warm-up interval for both candidates and confirm the capture includes the full interval. Report each run's average FPS, p99 frame time, longest frame time and observed span; retain both summaries rather than averaging away an outlier. Then perform one separate 30-minute gameplay soak per candidate and device, recording elapsed time and any crash or hang. Stop at 30 minutes or on a crash/hang. Keep raw frame logs, saves, logs containing local paths, and build outputs out of GitHub, CI and the repository.
+
+`validate_manifest.py` checks a redacted JSON manifest (`schema_version: 1`) for the exact selected source revisions, artifact SHA-256 values, ProjectReLink local-build/patch records, the Longshot signed-manifest checksum record, matched device/settings/capture metadata, quiet-host and warm-cache records, the 60-frame render-correctness confirmation, two separately retained windows per candidate, and a separate 30-minute soak. Each window records the observed interval span as well as start/stop coverage; observed interval span may differ from 60 seconds by at most 0.5 seconds. The checker prints only a schema-validity summary. Every physical or provenance assertion in this caller-supplied manifest is labeled caller-reported and is not independently verified by the tool; a valid manifest is record-shape/comparability validation, not benchmark or device acceptance. Do not put local paths, serials, raw captures, game files, or private save details in it.
 
 ### Evidence to record
 

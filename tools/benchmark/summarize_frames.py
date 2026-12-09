@@ -24,16 +24,18 @@ def read_intervals(capture):
         identity = (row["processid"].strip(), row["swapchainaddress"].strip().lower())
         if not all(identity):
             raise ValueError(f"missing process or swap chain at line {rows.line_num}")
+        try:
+            interval = float(row["msbetweenpresents"])
+        except ValueError as error:
+            raise ValueError(f"invalid frame interval at line {rows.line_num}") from error
+        if not math.isfinite(interval) or interval < 0:
+            raise ValueError(f"invalid frame interval at line {rows.line_num}")
         if source is None:
             source = identity
             continue  # The first interval can start before the capture.
         if identity != source:
             raise ValueError("capture contains multiple processes or swap chains")
-        try:
-            interval = float(row["msbetweenpresents"])
-        except ValueError as error:
-            raise ValueError(f"invalid frame interval at line {rows.line_num}") from error
-        if not math.isfinite(interval) or interval <= 0:
+        if interval <= 0:
             raise ValueError(f"invalid frame interval at line {rows.line_num}")
         intervals.append(interval)
 
@@ -48,6 +50,7 @@ def read_renderer_intervals(capture, start, stop):
         raise ValueError("expected an RX_VK_FRAME_LOG CSV")
 
     previous = None
+    last_timestamp = None
     intervals = []
     for expected_frame, row in enumerate(rows):
         try:
@@ -63,12 +66,15 @@ def read_renderer_intervals(capture, start, stop):
             or (previous is not None and (timestamp < previous or interval <= 0))
         ):
             raise ValueError(f"invalid renderer record at line {rows.line_num}")
+        last_timestamp = timestamp
         if timestamp > stop:
             break
         if previous is not None and previous >= start:
             intervals.append(interval)
         previous = timestamp
 
+    if last_timestamp is None or last_timestamp < stop:
+        raise ValueError("capture does not cover the requested stop bound")
     if not intervals:
         raise ValueError("capture must contain at least two presents in the selected window")
     return intervals
@@ -87,23 +93,40 @@ def summarize(intervals):
     }
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path, help="PresentMon v1 or RX_VK_FRAME_LOG CSV")
     parser.add_argument("--renderer-log", action="store_true", help="read RX_VK_FRAME_LOG format")
     parser.add_argument("--start-seconds", type=float, help="first timestamp of the renderer window")
     parser.add_argument("--stop-seconds", type=float, help="last timestamp of the renderer window")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--expected-duration-seconds",
+        type=float,
+        help="reject captures whose observed interval span is shorter than this duration",
+    )
+    args = parser.parse_args(argv)
     if args.renderer_log:
         start, stop = args.start_seconds, args.stop_seconds
         if start is None or stop is None or not (0 <= start < stop < math.inf):
             parser.error("renderer logs require finite bounds with 0 <= start < stop")
     elif args.start_seconds is not None or args.stop_seconds is not None:
         parser.error("timestamp bounds require --renderer-log")
+    if args.expected_duration_seconds is not None and (
+        not math.isfinite(args.expected_duration_seconds) or args.expected_duration_seconds <= 0
+    ):
+        parser.error("expected duration must be finite and positive")
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as capture:
             intervals = read_renderer_intervals(capture, start, stop) if args.renderer_log else read_intervals(capture)
             metrics = summarize(intervals)
+            if (
+                args.expected_duration_seconds is not None
+                and metrics["Observed span (s)"] + 1e-9 < args.expected_duration_seconds
+            ):
+                raise ValueError(
+                    f"observed span {metrics['Observed span (s)']:.6f}s is shorter than "
+                    f"the requested {args.expected_duration_seconds:.6f}s"
+                )
     except (OSError, ValueError, OverflowError, csv.Error) as error:
         parser.exit(1, f"Capture error: {error}\n")
     for label, value in metrics.items():

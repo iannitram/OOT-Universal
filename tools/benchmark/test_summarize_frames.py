@@ -1,6 +1,9 @@
 import io
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from summarize_frames import main as summarize_main
 from summarize_frames import read_intervals, read_renderer_intervals, summarize
 
 HEADER = "Application,ProcessID,SwapChainAddress,MsBetweenPresents\n"
@@ -36,6 +39,13 @@ class PresentMonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid frame interval"):
                     read_intervals(capture)
 
+    def test_rejects_invalid_ignored_first_interval(self):
+        for interval in ("nan", "inf", "-1"):
+            with self.subTest(interval=interval):
+                capture = io.StringIO(HEADER + f"fixture,123,0x1,{interval}\nfixture,123,0x1,16\n")
+                with self.assertRaisesRegex(ValueError, "invalid frame interval"):
+                    read_intervals(capture)
+
     def test_rejects_short_capture_and_wrong_metrics_version(self):
         with self.assertRaisesRegex(ValueError, "at least two presents"):
             read_intervals(io.StringIO(HEADER + "fixture,123,0x1,0\n"))
@@ -54,3 +64,27 @@ class RendererLogTests(unittest.TestCase):
         capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n2,0.02,20\n")
         with self.assertRaisesRegex(ValueError, "invalid renderer record"):
             read_renderer_intervals(capture, 0, 1)
+
+    def test_rejects_unsorted_renderer_timestamps(self):
+        capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n1,2,20\n2,1,20\n")
+        with self.assertRaisesRegex(ValueError, "invalid renderer record"):
+            read_renderer_intervals(capture, 0, 3)
+
+    def test_rejects_missing_stop_bound_coverage(self):
+        capture = io.StringIO("frame,time_s,frametime_ms\n0,0,0\n1,1,1000\n2,1.01,10\n")
+        with self.assertRaisesRegex(ValueError, "does not cover the requested stop bound"):
+            read_renderer_intervals(capture, 0, 2)
+
+    def test_cli_refuses_insufficient_presentmon_span_without_metrics(self):
+        output = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as capture:
+            capture.write(HEADER + "fixture,123,0x1,0\nfixture,123,0x1,1000\n")
+            capture.flush()
+            with (
+                patch("sys.stdout", output),
+                patch("sys.stderr", io.StringIO()),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                summarize_main(["--expected-duration-seconds", "60", capture.name])
+            self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(output.getvalue(), "")
