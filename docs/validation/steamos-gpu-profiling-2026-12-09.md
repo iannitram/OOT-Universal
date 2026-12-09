@@ -19,12 +19,35 @@ before the measured run. Record which of `RX_VK_PASS_TIMING=1` or
 the build prints) as configuration evidence. Do not edit or paraphrase that
 diagnostic into a performance result.
 
-Capture one uninterrupted run through at least one complete report, which is
-emitted every 600 presents. Use `RX_VK_PASS_TIMING=1` for the default pass
-rows; level 2 adds draw-program timing and is a separate diagnostic setting.
-Preserve the raw capture only in the authorized local evidence location. Do not
-commit raw logs or publish home paths, save data, game-derived labels, or other
-private capture contents. The parser emits numeric rows without their labels.
+Capture one uninterrupted run through at least one complete report. The replay
+calls `gprof_report(120)` once per 120 presents. The profiler adds those calls
+until 600, emits a report whose header says `600 presents`, then resets its
+accumulator to zero. Thus each report is one 600-present window; a `1200`
+header is not a valid report in this pin. `vk_main.cpp` formats one message per
+`logf` call and passes it to the `MkwVkHost.log(const char *line)` callback
+declared in `vk_api.h`. `logf` does not add a newline; the parser treats each
+captured callback line as a message boundary.
+Use `RX_VK_PASS_TIMING=1` for the default pass rows; level 2 adds draw-program
+timing and is a separate diagnostic setting.
+
+Preserve the raw capture only in the authorized local evidence location. Do
+not commit raw logs or publish home paths, save data, game-derived labels, or
+other private capture contents. By default the parser writes a redacted public
+JSON summary: numeric category and pass rows have stable local IDs, with no
+labels or startup software-matrix fallback text. To keep attribution while
+sharing that redacted summary, write the ID lookup and exact startup diagnostic
+to an explicitly local-only file:
+
+```sh
+python3 tools/benchmark/parse_gpu_pass_timing.py CAPTURE.log \
+  --metadata CAPTURE.json --local-only-output PRIVATE-LOOKUP.json
+```
+
+The lookup file is created with mode `0600` and is labeled local-only. It
+contains pass/category labels, program keys, and the exact software-matrix
+fallback diagnostic when present. Keep it beside the authorized local evidence;
+never commit or share it. Public JSON is safe to share only after reviewing
+user-supplied metadata as well.
 
 An optional JSON metadata sidecar passed with `--metadata` must contain exactly
 these fields: `build_revision` (the captured build's 7–40 digit hex revision),
@@ -45,15 +68,19 @@ python3 tools/benchmark/parse_gpu_pass_timing.py CAPTURE.log --metadata CAPTURE.
 
 The standard-library parser accepts only the report grammar from the pinned
 `gpu/vk/vk_gprof.cpp`/`.h`. It requires the exact profiling-on marker and at
-least one complete report, validates numeric and summary consistency, and
-rejects truncation, dropped spans, unknown report lines, and bounds violations
-with a nonzero exit. It never turns missing data into zero. Tests use authored
-minimal synthetic grammar fixtures; those fixtures are not game logs or
-measurements.
+least one exact 600-present report, validates numeric and summary consistency,
+category/pass row counts, the printed row cap, and optional program-row counts.
+It rejects truncation, dropped spans, malformed later report headers, unknown
+report lines, and bounds violations with a nonzero exit. Category names use
+`%-9s`, whose width is a minimum: longer category names are valid and are
+covered by a synthetic fixture. Tests use authored minimal synthetic grammar
+fixtures; those fixtures are not game logs or measurements.
 
 ## Reading the report
 
-The report’s "all" total combines recording and upload command buffers. The
+The producer accumulates five calls to `gprof_report(120)` before emitting a
+600-present report, then resets the count and running totals. The report’s
+"all" total combines recording and upload command buffers. The
 first is active time between its first and last timestamp; per-pass spans omit
 unnamed gaps. Upload timing includes uploads, decodes, the page table and
 unnamed gaps. The present blit to the window is not timed. `RX_VK_PASS_TIMING`
