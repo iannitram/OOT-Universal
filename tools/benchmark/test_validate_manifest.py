@@ -12,8 +12,8 @@ from validate_manifest import MAX_BYTES, ManifestError, main, validate_manifest
 
 
 def window(candidate, index):
-    interval_span = 59.983333
     frame_count = 3598
+    interval_span = frame_count * 16.667 / 1000
     return {
         "attestation": "caller-reported",
         "capture_method": "RX_VK_FRAME_LOG",
@@ -185,6 +185,10 @@ class ManifestTests(unittest.TestCase):
         data["runs"]["longshot"]["windows"][0]["frame_count"] = 2
         data["runs"]["longshot"]["windows"][0]["average_fps"] = 60
         with self.assertRaisesRegex(ManifestError, "frame count, interval span and average FPS disagree"):
+            validate_manifest(data)
+        data = make_manifest()
+        data["runs"]["longshot"]["windows"][0].update(p99_ms=1, max_ms=2)
+        with self.assertRaisesRegex(ManifestError, "maximum frame time is below the mean interval"):
             validate_manifest(data)
         data = make_manifest()
         window_record = data["runs"]["longshot"]["windows"][0]

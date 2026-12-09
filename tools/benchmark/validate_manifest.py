@@ -221,6 +221,9 @@ def validate_manifest(data):
             rounding_tolerance = 0.001 + window["average_fps"] * 0.0005 / interval_span
             _require(abs(window["average_fps"] - fps_from_count_and_span) <= rounding_tolerance,
                      f"{name} window {index} frame count, interval span and average FPS disagree")
+            mean_interval_ms = (interval_span - 0.0005) * 1000 / frame_count
+            _require(window["max_ms"] + 0.0005 >= mean_interval_ms,
+                     f"{name} window {index} maximum frame time is below the mean interval")
             ref = _text(window.get("record_reference"), f"{name} window {index} record_reference")
             _require(ref not in all_record_refs, f"{name} window {index} must reference a distinct capture record")
             all_record_refs.add(ref)
