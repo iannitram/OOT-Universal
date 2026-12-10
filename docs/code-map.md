@@ -9,6 +9,15 @@ existed at audit start. [Roadmap](../ROADMAP.md), [base/provenance](../PEERS.md)
 and [audit handoff](validation/project-audit-2026-12-08.md) preserve separate gates.
 The selected ProjectReLink tag still matches the ADR pin. Spec approval stays open.
 
+## Live critical-path audit — 2026-12-10
+
+Main at audit: `d43a6213f81ed91e525d826b980a1612647d3344`; #181 is merged.
+The December 9 inventory below remains built-main source. The current
+[phase handoff](validation/critical-path-2026-12-10.md) separates proposed PRs,
+actual device evidence and remaining gates. #159 is reopened because its closed
+state did not establish a renderer fix; #177/#178's evidence-only audit scope is
+satisfied by merged #180/#182. Production runtime/renderers/launcher remain absent.
+
 ## Workspace inventory
 
 For later source additions, see [the December 9 integration checkpoint](validation/project-audit-2026-12-08.md#current-integration-checkpoint-december-9-2026).
@@ -83,10 +92,13 @@ The [scoped public-source patch and authored GDI fixture](../tools/probes/steamo
 
 ## Hosted verification
 
-The historical run links below establish only their recorded revisions. At the
-current audit SHA, five Rust matrix checks succeeded and Windows tests passed
-before Clippy failed on cfg-specific unused test imports. See the audit record;
-no job was manually started or retried here.
+The historical run links below establish only their recorded revisions. The
+December 10 live audit of main `d43a6213f81ed91e525d826b980a1612647d3344`
+found successful Linux, Windows and macOS workspace checks plus Android and
+iOS-device cross-checks. The iOS-simulator check was cancelled and the overall
+[workflow](https://github.com/iannitram/OOT-Universal/actions/runs/48394390812)
+reports failure; it is not all green. #189 already fixed the older Windows
+cfg-specific unused-import source failure. No job was manually started or retried.
 
 
 The Rust workflow runs on pull requests and pushes to `main`. The other workflows below filter pull requests and pushes by relevant files. Their linked runs establish the listed checks on their recorded commits.
