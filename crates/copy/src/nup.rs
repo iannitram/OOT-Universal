@@ -9,8 +9,11 @@ use std::fmt;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 mod compressed;
+mod npdm;
 mod resource_table;
 mod romfs_assets;
+
+pub use npdm::{verify_nup_npdm, NPDM_VERIFY_MAX_LOGICAL_BYTES};
 
 pub use resource_table::{
     crc32_ieee, verify_resource_table_contents, ResourceTableContentsSummary,
@@ -35,6 +38,7 @@ const CHILD_BYTES: u64 = 4;
 const MAX_TITLE_COUNT: u32 = 4096;
 const MAX_TOC_BYTES: u64 = 64 * 1024 * 1024;
 const NSO_HEADER_BYTES: usize = 96;
+pub(super) const NPDM_META_HEADER_BYTES: usize = 0x80;
 const NSO_BUILD_ID_OFFSET: usize = 0x40;
 // ProjectReLink's pinned make_game.py ROMFS_TABLE, selected in nx2/nup.py
 // through resource_names(path, title) at 16cba0845075868d211c63674156fa37401d852e.
@@ -93,6 +97,16 @@ pub struct NupExeFsVerification {
     pub logical_bytes: u64,
     pub npdm_present: bool,
     pub npdm_validated: bool,
+}
+
+/// Full integrity and public META/ACI0 structure check for selected `main.npdm`.
+/// This is a focused verifier; it does not authenticate ACID signatures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NupNpdmVerification {
+    pub identity: NupMainIdentity,
+    pub logical_size: u64,
+    pub stored_size: u64,
+    pub sha256: [u8; 32],
 }
 
 /// Metadata-only result for the required selected-RomFS resource size table.
@@ -209,6 +223,11 @@ pub enum NupMetadataError {
     RomFsAssetSizeMismatch,
     RomFsAssetDigestMismatch,
     RomFsAssetFrame(io::Error),
+    MissingNpdm,
+    DuplicateNpdm,
+    NpdmLimit(&'static str),
+    NpdmDigestMismatch,
+    NpdmInvalid(&'static str),
 }
 
 impl fmt::Display for NupMetadataError {
@@ -291,6 +310,11 @@ impl fmt::Display for NupMetadataError {
             Self::RomFsAssetSizeMismatch => f.write_str("requested RomFS asset size does not match its NUP record"),
             Self::RomFsAssetDigestMismatch => f.write_str("requested RomFS asset SHA-256 does not match its NUP record"),
             Self::RomFsAssetFrame(error) => write!(f, "cannot verify requested RomFS asset frame: {error}"),
+            Self::MissingNpdm => f.write_str("selected ExeFS has no direct main.npdm file"),
+            Self::DuplicateNpdm => f.write_str("selected ExeFS has ambiguous main.npdm metadata"),
+            Self::NpdmLimit(limit) => write!(f, "selected ExeFS main.npdm exceeds the {limit} limit"),
+            Self::NpdmDigestMismatch => f.write_str("selected ExeFS main.npdm SHA-256 does not match its NUP file record"),
+            Self::NpdmInvalid(reason) => write!(f, "invalid selected ExeFS main.npdm: {reason}"),
         }
     }
 }

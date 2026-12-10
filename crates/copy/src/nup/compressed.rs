@@ -115,6 +115,24 @@ pub(super) fn verify_main_with_block_limit<R: Read>(
     block_limit: usize,
     block_limit_description: &'static str,
 ) -> Result<StreamedMain, NupMetadataError> {
+    verify_main_with_observer(
+        reader,
+        stored_size,
+        logical_size,
+        block_limit,
+        block_limit_description,
+        |_, _| {},
+    )
+}
+
+pub(super) fn verify_main_with_observer<R: Read>(
+    reader: &mut R,
+    stored_size: u64,
+    logical_size: u64,
+    block_limit: usize,
+    block_limit_description: &'static str,
+    mut observe: impl FnMut(u64, &[u8]),
+) -> Result<StreamedMain, NupMetadataError> {
     if block_limit == 0 {
         return Err(NupMetadataError::MainVerificationLimit(
             "aggregate Zstandard block budget",
@@ -155,6 +173,7 @@ pub(super) fn verify_main_with_block_limit<R: Read>(
             return Err(NupMetadataError::MainLogicalSizeMismatch);
         }
         copy_prefix(&mut header, decoded_size, &buffer[..count]);
+        observe(decoded_size, &buffer[..count]);
         hasher.update(&buffer[..count]);
         decoded_size = new_size;
     }
