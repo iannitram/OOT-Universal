@@ -24,10 +24,14 @@ build, test, extraction, or install mutation was performed in this lane.
   A single bounded 300-second run was used to warm them; it ended at its
   expected timeout. The retained runtime and Mesa cache outputs together were
   about 6.8 GB afterward.
-- One default-policy runtime attempt followed. It was interrupted after about
-  128 seconds, with 7,680 present-log rows. That is a frame-timing log, not an
-  image sample. It did not establish that the game was at the fixed Link-house
-  camera, and it is not a completed measurement.
+- One default-policy runtime attempt followed and was interrupted before the
+  retained wrapper could finish or write its result record. The final retained
+  frame-timing CSV has 8,040 data rows; its present-clock column runs from
+  `0.0000` to `136.0465` seconds. That clock measures logged presents, not
+  wall-clock runtime. Actual wall-clock elapsed time was not recorded because
+  the wrapper was interrupted before writing its result record. The CSV is not
+  an image sample. The scene and camera were not verified, so this is not a
+  completed measurement.
 - During the active runtime, observed one-minute host load values ranged from
   1.13 to 2.27, repeatedly exceeding the comparator's strict `<1.5` gate.
 - A compositor screenshot through Spectacle captured the active game window,
