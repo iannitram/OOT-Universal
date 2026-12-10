@@ -19,9 +19,12 @@ is absent. A requirement is complete only when its separate acceptance passes.
 Historical December 2–3 snapshots remain in linked validation records; their
 paused/unmerged statements do not describe this main revision.
 
-## Current integration checkpoint — 2026-12-09
+## Current integration checkpoint — 2026-12-10
 
-Current main at checkpoint: `9336859a90935b35edc60ffb6c80747e52f690c9`.
+Live audit main: `d43a6213f81ed91e525d826b980a1612647d3344`.
+Documentation PR #181 is merged; no open PR existed at audit start.
+The previous combined validation on `9336859a` is historical, not a fresh
+result for this phase. See the [current handoff](docs/validation/critical-path-2026-12-10.md).
 The selected ProjectReLink v0.7.9.2 pin is unchanged. Peer/build PRs #180,
 #182–#183 and #189–#193, plus SteamOS diagnostic-tool PRs #194–#196, are
 integrated. They add peer findings and one MIT-licensed Android lifecycle-aware
@@ -68,7 +71,7 @@ not implement a live Android scheduler or app-local compiler.
 | GPU optimization | [#169](https://github.com/iannitram/OOT-Universal/issues/169) separates software cooperative matrices and APU CPU/GPU contention from correctness. | Quiet-host per-pass profiling before any shader/MMA optimization. |
 | SteamOS benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109) records partial diagnostic timings only. | Correct rendering, quiet host/warm caches, verified Longshot reference, matched 60s samples and separate 30-minute soaks. |
 | Android | Preserve named physical probe evidence. Prove Adreno hardware/presentation and an app-local compiler; then owner-copy build, lifecycle, controller, signing and game checks. |
-| Hosted main checks | The audit-baseline Windows strict-Clippy failure was fixed by #189. Current main `9336859a` had a queued Rust workflow at the December 9 checkpoint. | Check the live head rollup; no Windows/macOS/iOS job was manually started or retried. |
+| Hosted main checks | The audit-baseline Windows strict-Clippy failure was fixed by #189. At the December 10 live audit, main `d43a6213` passed Linux, Windows and macOS workspace checks, Android and iOS-device cross-checks; iOS-simulator was cancelled. The overall workflow reports failure, not green. | Check the live head rollup; no Windows/macOS/iOS job was manually started or retried. |
 | Owner/product gates | Selected base is owner-approved; spec remains unapproved. | Full owner-copy acceptance, production first boot, game/playthrough, controller, save round trips and release/signing acceptance. |
 
 ## Peer review completed — December 9
@@ -179,7 +182,35 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 
 ## What to do next
 
-1. Owner requested that current jobs finish without starting more. The peer wave and five Luna build PRs have completed final Sol source review. No new build, test, agent, CI retry or follow-on issue is queued by this handoff.
-2. When integration is authorized, refresh exact PR heads/checks, take #189 first, then retarget the independent peer/build PRs to main and assess readiness again. Final documentation checkpoint #181 remains draft pending a fresh text review; no additional reviewer job was started after the stop instruction. Cancelled checks and the recorded registry-network failure need separate resolution before claiming all checks green.
-3. Keep #159 correctness, #169 profiling and #109 matched benchmarking separate; do not run host builds during device measurements.
-4. Join accepted copy bytes, selected recompiler, Rust ABI/runtime and native graphics only after their actual dependencies; never promote synthetic/device-subset evidence to full owner acceptance.
+1. Execute rendering correctness [#159](https://github.com/iannitram/OOT-Universal/issues/159),
+   then actual GPU profiling [#169](https://github.com/iannitram/OOT-Universal/issues/169),
+   then qualified matched benchmarks [#109](https://github.com/iannitram/OOT-Universal/issues/109).
+   Serialize runtime work on a quiet performance-profile host with warm caches;
+   stop CPU builds, tests, compilation and extraction during captures. Use the
+   existing comparator, GPU parser and benchmark tools, preserving private raw evidence.
+2. #159 was reopened after its December 9 completed-state closure proved unsupported
+   by the recorded evidence. Require matched 60+ rapid frames per mode and visual
+   inspection before any justified wait-policy patch; preserve exact-pin provenance.
+   Serial replay already reproduced the defect. A 24-frame non-reproduction is not a fix.
+3. Verify the exact Longshot nightly-837-7015105c signed checksum list and artifact
+   entry before installing or timing it. After rendering and comparator gates pass,
+   alternate candidate order for two matched 60-second windows per candidate and
+   separate 30-minute soaks on each available authorized device. Missing prerequisites
+   remain explicit blockers; caller manifest validation is not independent evidence.
+4. Advance U03 in [#197](https://github.com/iannitram/OOT-Universal/issues/197):
+   selected NPDM byte integrity and documented structure/bounds, reusing existing
+   streaming limits and authored corruption/ambiguity/unrelated-read checks.
+   Required assets, stable accepted bytes and production build binding stay separate.
+5. Resolve the actual U12 app-local compiler feasibility in
+   [#198](https://github.com/iannitram/OOT-Universal/issues/198). Research Android
+   execution restrictions, exact compiler provenance/license and app-process execution
+   with authored C. Reconfirm the authorized physical ARM64 tablet before mutation;
+   keep Adreno/presentation, signing and game acceptance separate.
+6. Review each fresh Luna lane independently with a different Sol reviewer, fix
+   findings and re-review the final exact head. Refresh conflicts, CI and rules
+   before dependency-ordered merges, then validate the integrated source once.
+   Lead alone reconciles these maps and PEERS. Audit issues #177/#178 are closed
+   against merged evidence-only PRs #180/#182; neither is a runtime fix or base upgrade.
+
+Spec approval remains open. Production runtime, Rust renderers and launcher,
+real relay transport and device acceptance remain unbuilt or unverified as mapped above.
