@@ -8,10 +8,12 @@ the selected runtime, not a qualified quiet-host/gameplay performance result:
 the scene was not visually verified and the one-minute host load rose above
 the required 1.5 threshold during the capture.
 
-The parser reports 0.46–0.83 ms/frame of timed GPU spans across the seven
-windows (mean 0.73 ms/frame). The largest anonymous command-buffer category
-accounted for 37.1%, 35.0%, then 53.8–54.8% of command-buffer work in the
-remaining five windows (0.171–0.445 ms/frame). Category names and startup
+The parser reports 0.46–0.83 ms/frame for the combined command-buffer and
+upload-buffer intervals across the seven windows (mean 0.73 ms/frame). These
+intervals include the profiler's between-span glue; the JSON keeps measured
+spans and between-span time separate. The largest anonymous command-buffer
+category accounted for 37.1%, 35.0%, then 53.8–54.8% of command-buffer work in
+the remaining five windows (0.171–0.445 ms/frame). Category names and startup
 fallback details remain in a private local attribution file; the published
 parser output uses anonymous IDs. These timings do not isolate the software
 matrix multiply instructions, so they do not establish an MMA bottleneck or
