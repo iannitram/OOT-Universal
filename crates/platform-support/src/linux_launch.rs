@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted from RedTunic 46978c757c500b62a690ab05d2485915472bc27a,
+// builder/linux/hookshot_builder.py: read_cgroup, own_scope, wait_scope,
+// start_scoped. Credit: RedTunic, Longshot and Hookshot contributors.
+//! Linux launcher handoff out of a desktop launcher's systemd service.
+//!
+//! A new process session does not leave a systemd control group. When a desktop
+//! runs a launcher in a service, closing that launcher can therefore kill its
+//! launched application. This adapter can use a caller-selected, trusted
+//! systemd-run to leave that service before permitting the target to execute.
+//! It never probes or changes the actual systemd session in authored tests.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_CGROUP_BYTES: usize = 64 * 1024;
+const MAX_ARGUMENTS: usize = 128;
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const GATE_SCRIPT: &str =
+    "IFS= read -r ready || exit 125\n[ \"$ready\" = go ] || exit 125\nexec </dev/null\nexec \"$@\"";
+
+/// An explicit, trusted executable request. Paths must be absolute.
+///
+/// The caller owns executable, runner and working-directory provenance and
+/// stability. Standard streams are null. The current environment is inherited,
+/// with any explicit overrides applied to both direct and scoped launches.
+#[derive(Clone, Debug)]
+pub struct LaunchSpec {
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    directory: PathBuf,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl LaunchSpec {
+    pub fn new(
+        executable: impl Into<PathBuf>,
+        arguments: impl IntoIterator<Item = OsString>,
+        directory: impl Into<PathBuf>,
+    ) -> Result<Self, LaunchError> {
+        let spec = Self {
+            executable: executable.into(),
+            arguments: collect_limited(arguments)?,
+            directory: directory.into(),
+            environment: Vec::new(),
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn with_environment(
+        mut self,
+        environment: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<Self, LaunchError> {
+        self.environment = collect_limited(environment)?;
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn validate(&self) -> Result<(), LaunchError> {
+        if !self.executable.is_absolute() || !self.directory.is_absolute() {
+            return Err(LaunchError::InvalidRequest(
+                "absolute executable and cwd required",
+            ));
+        }
+        if self.arguments.len() > MAX_ARGUMENTS || self.environment.len() > MAX_ARGUMENTS {
+            return Err(LaunchError::InvalidRequest(
+                "too many arguments or environment overrides",
+            ));
+        }
+        let mut total = 0usize;
+        for value in std::iter::once(self.executable.as_os_str())
+            .chain(std::iter::once(self.directory.as_os_str()))
+            .chain(self.arguments.iter().map(OsString::as_os_str))
+            .chain(
+                self.environment
+                    .iter()
+                    .flat_map(|(key, value)| [key.as_os_str(), value.as_os_str()]),
+            )
+        {
+            if value.as_encoded_bytes().contains(&0) {
+                return Err(LaunchError::InvalidRequest("NUL in launch request"));
+            }
+            total = total
+                .checked_add(value.as_encoded_bytes().len() + 1)
+                .filter(|bytes| *bytes <= MAX_REQUEST_BYTES)
+                .ok_or(LaunchError::InvalidRequest("launch request exceeds 64 KiB"))?;
+        }
+        if self
+            .environment
+            .iter()
+            .any(|(key, _)| key.is_empty() || key.as_encoded_bytes().contains(&b'='))
+        {
+            return Err(LaunchError::InvalidRequest("invalid environment key"));
+        }
+        Ok(())
+    }
+
+    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&self.directory)
+            .envs(self.environment.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+}
+
+fn collect_limited<T>(items: impl IntoIterator<Item = T>) -> Result<Vec<T>, LaunchError> {
+    let mut values = Vec::new();
+    for item in items {
+        if values.len() == MAX_ARGUMENTS {
+            return Err(LaunchError::InvalidRequest("too many launch request items"));
+        }
+        values.push(item);
+    }
+    Ok(values)
+}
+
+/// Optional scope runner and bounded handoff/cleanup deadlines.
+///
+/// No PATH discovery is performed. The supplied runner must be a trusted
+/// systemd-run executable. A missing/unusable runner falls back exactly once.
+#[derive(Clone, Debug)]
+pub struct ScopeOptions {
+    pub systemd_run: Option<PathBuf>,
+    pub handoff_timeout: Duration,
+    pub cleanup_timeout: Duration,
+}
+
+impl Default for ScopeOptions {
+    fn default() -> Self {
+        Self {
+            systemd_run: None,
+            handoff_timeout: Duration::from_secs(2),
+            cleanup_timeout: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Why a request used the direct route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectReason {
+    NoRunner,
+    OutsideService,
+    CgroupUnavailable,
+    RunnerSpawnFailed,
+    RunnerExited,
+    HandoffTimeout,
+    GateClosed,
+    CgroupReadFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchRoute {
+    Direct(DirectReason),
+    Scoped,
+}
+
+/// The caller owns the returned live process and its eventual wait/shutdown.
+#[derive(Debug)]
+pub struct Launched {
+    pub child: Child,
+    pub route: LaunchRoute,
+}
+
+#[derive(Debug)]
+pub enum LaunchError {
+    InvalidRequest(&'static str),
+    Cancelled,
+    Io(io::Error),
+    /// Cleanup was not proved. No direct fallback was launched.
+    /// The caller retains the runner handle for recovery/reaping.
+    RunnerCleanup {
+        source: io::Error,
+        runner: Child,
+    },
+}
+
+impl fmt::Display for LaunchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRequest(message) => formatter.write_str(message),
+            Self::Cancelled => formatter.write_str("launch cancelled before target permission"),
+            Self::Io(error) => write!(formatter, "launch failed: {error}"),
+            Self::RunnerCleanup { source, .. } => {
+                write!(
+                    formatter,
+                    "scope runner cleanup unproved; no fallback: {source}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) | Self::RunnerCleanup { source: error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for LaunchError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Launch with an acknowledged scope handoff where needed.
+///
+/// Cancellation is checked before spawning and while awaiting handoff. Once
+/// target permission is sent, ownership transfers through the returned handle;
+/// later cancellation belongs to the caller. No target is launched twice.
+pub fn spawn_cancellable(
+    spec: &LaunchSpec,
+    options: &ScopeOptions,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Launched, LaunchError> {
+    spawn_with(spec, options, &mut cancelled, &mut |pid| {
+        let path = match pid {
+            None => PathBuf::from("/proc/self/cgroup"),
+            Some(pid) => PathBuf::from(format!("/proc/{pid}/cgroup")),
+        };
+        read_cgroup(&path)
+    })
+}
+
+fn spawn_with(
+    spec: &LaunchSpec,
+    options: &ScopeOptions,
+    cancelled: &mut impl FnMut() -> bool,
+    cgroup: &mut impl FnMut(Option<u32>) -> io::Result<Option<String>>,
+) -> Result<Launched, LaunchError> {
+    spawn_controlled(spec, options, cancelled, cgroup, &mut stop_runner)
+}
+
+fn spawn_controlled(
+    spec: &LaunchSpec,
+    options: &ScopeOptions,
+    cancelled: &mut impl FnMut() -> bool,
+    cgroup: &mut impl FnMut(Option<u32>) -> io::Result<Option<String>>,
+    cleanup: &mut impl FnMut(Child, Duration) -> Result<(), LaunchError>,
+) -> Result<Launched, LaunchError> {
+    spec.validate()?;
+    if options.handoff_timeout.is_zero()
+        || options.handoff_timeout > Duration::from_secs(30)
+        || options.cleanup_timeout.is_zero()
+        || options.cleanup_timeout > Duration::from_secs(5)
+        || options.systemd_run.as_ref().is_some_and(|runner| {
+            !runner.is_absolute() || runner.as_os_str().as_encoded_bytes().contains(&0)
+        })
+    {
+        return Err(LaunchError::InvalidRequest(
+            "invalid runner or launch deadline",
+        ));
+    }
+    if cancelled() {
+        return Err(LaunchError::Cancelled);
+    }
+    let Some(runner) = &options.systemd_run else {
+        return direct(spec, DirectReason::NoRunner, cancelled);
+    };
+    let parent = match cgroup(None) {
+        Ok(Some(path)) => path,
+        _ => return direct(spec, DirectReason::CgroupUnavailable, cancelled),
+    };
+    if !parent
+        .rsplit('/')
+        .next()
+        .is_some_and(|unit| unit.ends_with(".service"))
+    {
+        return direct(spec, DirectReason::OutsideService, cancelled);
+    }
+
+    let (gate, mut permission) = UnixStream::pair()?;
+    permission.set_write_timeout(Some(
+        options.handoff_timeout.min(Duration::from_millis(100)),
+    ))?;
+    let input: OwnedFd = gate.into();
+    let mut command = spec.command(runner);
+    command
+        .args([
+            "--user",
+            "--scope",
+            "--collect",
+            "--quiet",
+            "--",
+            "/bin/sh",
+            "-c",
+            GATE_SCRIPT,
+            "oot-scope",
+        ])
+        .arg(&spec.executable)
+        .args(&spec.arguments)
+        .stdin(Stdio::from(input))
+        .process_group(0);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return direct(spec, DirectReason::RunnerSpawnFailed, cancelled),
+    };
+    // Command owns a copy of the gate descriptor after spawn; close it here so
+    // every unsuccessful attempt gives the gated shell EOF before fallback.
+    drop(command);
+    let deadline = Instant::now() + options.handoff_timeout;
+    let mut was_cancelled = false;
+    let reason = loop {
+        if cancelled() {
+            was_cancelled = true;
+            break DirectReason::HandoffTimeout;
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break DirectReason::RunnerExited,
+            Ok(None) => {}
+            Err(_) => break DirectReason::RunnerExited,
+        }
+        match cgroup(Some(child.id())) {
+            Ok(Some(path)) if path != parent && !path.starts_with(&(parent.clone() + "/")) => {
+                if cancelled() {
+                    was_cancelled = true;
+                    break DirectReason::HandoffTimeout;
+                }
+                if permission.write_all(b"go\n").is_ok() {
+                    return Ok(Launched {
+                        child,
+                        route: LaunchRoute::Scoped,
+                    });
+                }
+                break DirectReason::GateClosed;
+            }
+            Err(_) => break DirectReason::CgroupReadFailed,
+            _ => {}
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break DirectReason::HandoffTimeout;
+        }
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    };
+    drop(permission);
+    cleanup(child, options.cleanup_timeout)?;
+    if was_cancelled {
+        return Err(LaunchError::Cancelled);
+    }
+    direct(spec, reason, cancelled)
+}
+
+fn direct(
+    spec: &LaunchSpec,
+    reason: DirectReason,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Launched, LaunchError> {
+    if cancelled() {
+        return Err(LaunchError::Cancelled);
+    }
+    let child = spec
+        .command(&spec.executable)
+        .args(&spec.arguments)
+        .spawn()?;
+    Ok(Launched {
+        child,
+        route: LaunchRoute::Direct(reason),
+    })
+}
+
+fn stop_runner(mut child: Child, timeout: Duration) -> Result<(), LaunchError> {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    // The runner was put in its own process group, never the launcher's group.
+    let result = unsafe { kill(-(child.id() as i32), SIGKILL) };
+    if result != 0 {
+        let source = io::Error::last_os_error();
+        if source.raw_os_error() != Some(3) {
+            return Err(LaunchError::RunnerCleanup {
+                source,
+                runner: child,
+            });
+        }
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Err(source) => {
+                return Err(LaunchError::RunnerCleanup {
+                    source,
+                    runner: child,
+                })
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                return Err(LaunchError::RunnerCleanup {
+                    source: io::Error::new(io::ErrorKind::TimedOut, "scope runner did not exit"),
+                    runner: child,
+                });
+            }
+            _ => std::thread::sleep(POLL_INTERVAL),
+        }
+    }
+}
+
+fn read_cgroup(path: &Path) -> io::Result<Option<String>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_CGROUP_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CGROUP_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cgroup input exceeds 64 KiB",
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 cgroup input"))?;
+    unified_cgroup(text)
+}
+
+fn unified_cgroup(text: &str) -> io::Result<Option<String>> {
+    let mut found = None;
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("0::") {
+            if found.is_some()
+                || !path.starts_with('/')
+                || path.as_bytes().contains(&0)
+                || path
+                    .split('/')
+                    .any(|component| component == "." || component == "..")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid unified cgroup",
+                ));
+            }
+            found = Some(path.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests;
