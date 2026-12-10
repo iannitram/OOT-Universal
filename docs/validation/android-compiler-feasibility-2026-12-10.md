@@ -2,31 +2,46 @@
 
 Issue [#198](https://github.com/iannitram/OOT-Universal/issues/198) asks
 whether the selected-base C output can be compiled and executed from the
-Android application sandbox. This is a feasibility finding, not acceptance:
-no compiler was built into an APK and no authored C was run on Android.
+Android application sandbox. This is a bounded feasibility probe, not selected-
+base acceptance: an authored standalone C fixture now compiles and runs in an
+app process on the authorized tablet.
 
 ## Finding
 
-There is no current app-usable compiler in this checkout or retained Android
-probe evidence. Existing Android loader and G2 evidence covers authored native
-libraries and translated synthetic instructions; Context storage evidence covers
-app-private paths. None provides an in-app compiler. The host NDK Clang is a
-host executable configured to emit Android targets, not a compiler executable
-for the Android device. The NDK documentation names host-specific toolchain
-directories and target triples, which confirms that an NDK build on the host
-does not establish compiler availability inside an installed app.
+Existing Android loader and G2 evidence covers authored native libraries and
+translated synthetic instructions; Context storage evidence covers app-private
+paths. None provides an in-app compiler. This probe adds a separate ARM64
+TinyCC `libtcc` build and packages it into a dedicated NativeActivity APK. The
+host NDK Clang emits Android-target objects; it is not the compiler executed by
+the app.
 
-TinyCC `libtcc` is a concrete candidate for the next increment, not a proven
-device solution. The upstream `mob` ref was read as
+TinyCC `libtcc` is the pinned compiler candidate for this probe. The upstream
+`mob` ref was read as
 `79ba990875c3c316f8cd06672896063e38f40887` on 2026-12-10; the relevant files
 are `libtcc.h`, `libtcc.c`, `tccrun.c`, `tccelf.c` and ARM64 backend files.
 `libtcc.h` exposes an in-process state API, source compilation, memory
-output/relocation and symbol lookup; its README lists AArch64 code generation.
-`libtcc.c` identifies LGPL version 2.1 or later; the repository reports
-LGPL-2.1 and also has `RELICENSING`, so the exact imported file closure and
-notices still need review. This project has not imported or packaged it, or
-demonstrated that its ARM64 memory relocation works on the authorized tablet.
-Only the public ref metadata was queried; no TinyCC source was downloaded.
+output/relocation and symbol lookup; the README lists AArch64 code generation.
+At this pin, `libtcc.c` is LGPL version 2 or later; the compiled shared
+library includes the `tccpp.c`, `tccgen.c`, `tccdbg.c`, `tccasm.c`, `tccelf.c`,
+`tccrun.c`, `arm64-gen.c`, `arm64-link.c` and `arm64-asm.c` objects. Their
+source headers and `COPYING` identify LGPL-2.1; the `RELICENSING` file records
+the ARM64 and `arm-gen.c` contributor declarations. The probe packages these
+license/provenance texts with its APK. The packaging script verifies a clean
+checkout at the exact commit and builds from a temporary `git archive` copy,
+so configure/build artifacts do not modify the caller's source tree.
+
+The pinned library and probe APK build for ARM64. On the authorized physical
+SM-X840, the app compiled the fixed authored C asset in memory, relocated its
+code, looked up the function, and returned the expected value `40` for input
+`11`. The fixture uses `-nostdlib` because it has no external runtime
+references; this does not establish that larger selected-base output can build
+without a separately packaged TinyCC runtime archive or support libraries.
+
+The first on-device attempt failed: TinyCC sought `libtcc1.a`, which the probe
+had not packaged. The runner treated that as a failure and performed its owned
+force-stop/uninstall cleanup. The fixture was then explicitly put into
+`-nostdlib` mode and rebuilt; the successful rerun and cleanup are recorded
+below.
 
 ## Android execution constraints
 
@@ -63,25 +78,25 @@ reconnected, a fresh read-only ADB inventory found exactly one connected
 device and confirmed the physical SM-X840, `arm64-v8a`, API 37, and
 non-emulator tuple. The retained records redact the serial, so serial
 continuity could not be compared; the owner's confirmation and unique current
-tuple identify the authorized tablet. No APK was installed or device mutated.
-These historical and current hardware facts cannot stand in for compiler
-execution.
+tuple identified the authorized tablet. Immediately before each install, the
+runner checked the explicit target tuple and refused an existing package or
+process. The runner passed the authored compile/call result, then tested a
+deliberately nonreturning fixture invocation in the isolated `:compiler`
+process. It verified the exact process PID, force-stopped it, checked that the
+PID disappeared, uninstalled its owned package, and verified package absence.
+An independent post-run read-only check again confirmed the authorized target,
+package absence, and worker absence. The final APK SHA-256 was
+`73dbaa2b0d7c7c32fa8e31fa3f027d08f7b748edecaf9b37e500711f7ee66211`.
 
-## Proposed next implementation
+## Implemented probe shape
 
-After source/license review and release of the build lock, add issue-scoped
-files under `tools/probes/android-compiler/`: a source/notice record pinned to
-the exact TinyCC files, a C fixture, JNI bridge and NativeActivity entry point,
-manifest, and deterministic ARM64 APK packaging script. The future focused
-tests should cover TCC API error paths, exact output, cancellation and teardown.
-The authored fixture should be a tiny function such as
-`int fixture(int x) { return x * 3 + 7; }`, called with `11` and expected to
-return `40`. From the app's native worker, call `tcc_new`, set an error callback,
-call `tcc_set_output_type(TCC_OUTPUT_MEMORY)` before `tcc_compile_string`, then
-`tcc_relocate`, `tcc_get_symbol`, invoke the function pointer, verify `40`, and
-call `tcc_delete`. This path uses the API demonstrated in `libtcc.h`; do not
-invoke `exec`, an adb shell compiler, a compiler from `filesDir`, or claim
-success from APK presence alone.
+The issue-scoped files under `tools/probes/android-compiler/` contain the
+provenance/notice record, authored C fixture, JNI bridge and NativeActivity,
+manifest, and deterministic ARM64 APK packaging script. The host runner and
+five focused tests are under `tools/probes/android/`. The fixture uses
+`tcc_new`, a bounded error callback, `tcc_set_output_type(TCC_OUTPUT_MEMORY)`,
+`tcc_compile_string`, `tcc_relocate`, `tcc_get_symbol`, and `tcc_delete`. It
+does not invoke `exec`, an adb shell compiler, or a compiler from `filesDir`.
 
 At the inspected pin, `tccrun.c`'s default relocation allocation uses TCC's
 allocator and changes code pages with `mprotect(PROT_READ|PROT_EXEC)`; its
@@ -92,31 +107,32 @@ unverified Android app-domain operation on this device. TCC also has a
 not be enabled for this probe without first resolving its path and app-private
 storage semantics.
 
-Use a dedicated same-UID Android service process for the compiler call so the
-controller can request cooperative cancellation and terminate the worker
-process at the deadline if native compiler code does not return. Bound source
-bytes, compilation time, and result/log bytes. Compile and execute only the
-fixed fixture. Keep generated code in memory; remove any source or diagnostic
-scratch files in the app-private cache directory after confirming worker exit,
-and verify cleanup. Preserve both the primary failure and any cleanup failure.
-An in-process interrupt by itself is not a hard cancellation mechanism for
-native compiler code.
+The probe runs its NativeActivity in the dedicated same-UID `:compiler`
+process. The host runner bounds the operation, verifies the exact worker PID,
+and tests hard cancellation by asking the authored C fixture to loop on a
+special test input, then `force-stop`s the package and verifies that the worker
+PID is gone. The normal path bounds source bytes, compiler diagnostics and
+result logs, compiles only the fixed asset, and frees the `TCCState` with
+`tcc_delete`. This proves process-level cancellation for the probe; a
+production app still needs its own lifecycle-aware cancel control, potentially
+through a dedicated same-UID service process. An in-process interrupt by
+itself is not a hard cancellation mechanism for native compiler code.
 
-The future device runner must select exactly the previously authorized physical
-SM-X840 by its retained private serial and re-check model, ARM64 ABI, API level
-and non-emulator status immediately before mutation. It must refuse ambiguity,
-pre-existing fixture installation/process, and any target mismatch; installation
-ownership must be explicit before uninstall cleanup. The current zero-device
-state means that runner cannot presently complete the device acceptance.
+The device runner requires one explicit target serial and re-checks model,
+ARM64 ABI, API level and non-emulator status immediately before mutation. It
+refuses ambiguity, a pre-existing fixture installation/process, and any target
+mismatch; installation ownership must be explicit before uninstall cleanup.
 
 ## Acceptance remains open
 
-This finding bounds feasibility and gives a candidate path. U12 is still open
-for at least: pinned compiler provenance and license closure; APK integration;
-authored C compile-and-call on the physical ARM64 target; real cancellation and
-cleanup behavior; and separate Adreno/presentation, owner-copy, lifecycle,
-controller, signing and game acceptance. No build, test, extraction, or device
-mutation was run for this note.
+This finding demonstrates the bounded compiler path and its cancellation and
+cleanup on the physical ARM64 target. U12 remains open for selected-base C
+coverage and required compiler runtime/library closure; product lifecycle and
+controller integration; Adreno/presentation; owner-copy behavior; production
+signing/distribution and license review; and game acceptance. The TinyCC probe
+APK uses a generated local test key and is not a production artifact. Five
+host-run runner tests pass; package and native-device evidence are described
+above. No game code, inputs, saves, or other device were used.
 
 ## Sources
 
