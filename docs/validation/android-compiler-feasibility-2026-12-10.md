@@ -58,23 +58,39 @@ Only the public ref metadata was queried; no TinyCC source was downloaded.
 Retained private evidence records earlier Android loader, NativeActivity,
 storage, G2 and Mali Vulkan checks on the authorized physical ARM64 SM-X840 at
 API 37 (reported by those prior probe records).
-For this turn, a read-only ADB inventory found zero connected devices. No APK
-was installed, no device was mutated, and no other device was queried. The
-previous records are historical and cannot stand in for compiler execution.
+At first check the tablet was disconnected. After the owner reported it
+reconnected, a fresh read-only ADB inventory found exactly one connected
+device and confirmed the physical SM-X840, `arm64-v8a`, API 37, and
+non-emulator tuple. The retained records redact the serial, so serial
+continuity could not be compared; the owner's confirmation and unique current
+tuple identify the authorized tablet. No APK was installed or device mutated.
+These historical and current hardware facts cannot stand in for compiler
+execution.
 
 ## Proposed next implementation
 
-After compiler source/revision and license review, add issue-scoped files under
-`tools/probes/android-compiler/`: a source/notice record pinned to the exact
-TinyCC files, a C fixture, JNI bridge and NativeActivity entry point, manifest,
-and deterministic ARM64 APK packaging script. Its test module should cover the
-TCC API error paths, exact output and teardown. The authored fixture should be
-a tiny function such as `int fixture(int x) { return x * 3 + 7; }`, called with
-`11` and expected to return `40`. From the app's native worker, create a
-`TCCState`, select in-memory output, compile the fixture source, relocate it,
-resolve the named function, call it, and compare that exact result. Do not
+After source/license review and release of the build lock, add issue-scoped
+files under `tools/probes/android-compiler/`: a source/notice record pinned to
+the exact TinyCC files, a C fixture, JNI bridge and NativeActivity entry point,
+manifest, and deterministic ARM64 APK packaging script. The future focused
+tests should cover TCC API error paths, exact output, cancellation and teardown.
+The authored fixture should be a tiny function such as
+`int fixture(int x) { return x * 3 + 7; }`, called with `11` and expected to
+return `40`. From the app's native worker, call `tcc_new`, set an error callback,
+call `tcc_set_output_type(TCC_OUTPUT_MEMORY)` before `tcc_compile_string`, then
+`tcc_relocate`, `tcc_get_symbol`, invoke the function pointer, verify `40`, and
+call `tcc_delete`. This path uses the API demonstrated in `libtcc.h`; do not
 invoke `exec`, an adb shell compiler, a compiler from `filesDir`, or claim
 success from APK presence alone.
+
+At the inspected pin, `tccrun.c`'s default relocation allocation uses TCC's
+allocator and changes code pages with `mprotect(PROT_READ|PROT_EXEC)`; its
+ARM64 path calls `__clear_cache`. This supports an initial in-memory probe
+without a generated shared object or `ASharedMemory` patch. It is still an
+unverified Android app-domain operation on this device. TCC also has a
+`CONFIG_SELINUX` dual-mapping branch backed by a temporary file, which should
+not be enabled for this probe without first resolving its path and app-private
+storage semantics.
 
 Use a dedicated same-UID Android service process for the compiler call so the
 controller can request cooperative cancellation and terminate the worker
@@ -110,7 +126,8 @@ mutation was run for this note.
   code loading](https://developer.android.com/about/versions/14/behavior-changes-14#safer-dynamic-code-loading)
 - NDK memory API: [ASharedMemory](https://developer.android.com/ndk/reference/group/memory#asharedmemory_create)
 - NDK host/target toolchain: [Use the NDK with other build systems](https://developer.android.com/ndk/guides/other_build_systems)
-- Candidate compiler API: [TinyCC `libtcc.h`](https://github.com/TinyCC/tinycc/blob/mob/libtcc.h)
-- Candidate compiler source and license: [TinyCC `libtcc.c`](https://github.com/TinyCC/tinycc/blob/mob/libtcc.c), [TinyCC repository and README](https://github.com/TinyCC/tinycc)
+- Candidate compiler API: [TinyCC `libtcc.h` at the inspected pin](https://github.com/TinyCC/tinycc/blob/79ba990875c3c316f8cd06672896063e38f40887/libtcc.h)
+- Candidate runtime memory protection and ARM64 cache flush: [TinyCC `tccrun.c` at the inspected pin](https://github.com/TinyCC/tinycc/blob/79ba990875c3c316f8cd06672896063e38f40887/tccrun.c)
+- Candidate compiler source and license: [TinyCC `libtcc.c`](https://github.com/TinyCC/tinycc/blob/79ba990875c3c316f8cd06672896063e38f40887/libtcc.c), [TinyCC `RELICENSING`](https://github.com/TinyCC/tinycc/blob/79ba990875c3c316f8cd06672896063e38f40887/RELICENSING), [TinyCC repository and README](https://github.com/TinyCC/tinycc/tree/79ba990875c3c316f8cd06672896063e38f40887)
 - Candidate revision metadata: [`mob` at `79ba990875c3c316f8cd06672896063e38f40887`](https://github.com/TinyCC/tinycc/commit/79ba990875c3c316f8cd06672896063e38f40887)
 - Android security guidance: [Dynamic Code Loading](https://developer.android.com/privacy-and-security/risks/dynamic-code-loading)
