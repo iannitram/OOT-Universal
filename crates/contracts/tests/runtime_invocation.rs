@@ -3,7 +3,7 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use oot_contracts::options_ini::{apply_file, merge, IniEdit};
+use oot_contracts::options_ini::{apply_file, apply_file_exact, merge, merge_exact, IniEdit};
 use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
 use oot_contracts::{FrameCap, Resolution, RuntimeLaunchConfig, Settings, Upscaler};
 
@@ -64,6 +64,8 @@ fn argv_is_image_and_user_only_and_never_carries_launch_config_flags() {
         inv.args,
         vec![
             OsString::from("image.bin"),
+            OsString::from("--romfs"),
+            OsString::from("/opt/game/bin/romfs"),
             OsString::from("--user"),
             OsString::from(USER)
         ]
@@ -348,4 +350,100 @@ fn window_size_above_the_sane_maximum_is_not_emitted() {
         false,
     ));
     assert_eq!(env_value(&edge, "HOS_WINDOW_SIZE"), Some("16384x16384"));
+}
+
+#[test]
+fn managed_overrides_are_dropped_from_env_and_relink_env_file() {
+    let off = invocation(explicit(1280, 720, FrameCap::Fps60, Upscaler::Off, false));
+    for key in ["HOS_DYNRES", "RX_VK_UPSCALE", "RX_VK_FRAMEGEN_MULT"] {
+        assert!(off.env_remove.contains(&key.to_owned()), "{key}");
+        assert!(off.env_file_edits.contains(&IniEdit::remove(key)), "{key}");
+        assert_eq!(env_value(&off, key), None);
+    }
+    let on = invocation(explicit(1280, 720, FrameCap::Fps60, Upscaler::Off, true));
+    for key in ["HOS_DYNRES", "RX_VK_UPSCALE"] {
+        assert!(on.env_remove.contains(&key.to_owned()), "{key}");
+    }
+    assert!(!on.env_remove.contains(&"RX_VK_FRAMEGEN_MULT".to_owned()));
+    assert!(!on
+        .env_file_edits
+        .contains(&IniEdit::remove("RX_VK_FRAMEGEN_MULT")));
+}
+
+#[test]
+fn write_files_strips_player_override_lines_from_relink_env() {
+    let dir = scratch("override-lines");
+    let exe = dir.join("relink");
+    let inv = RuntimeInvocation::new(
+        &config(explicit(1280, 720, FrameCap::Fps60, Upscaler::Off, false)),
+        &exe,
+        Path::new(USER),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("relink_env.txt"),
+        "RX_VK_FRAMEGEN_MULT=2\nHOS_DYNRES=1\nRX_VK_UPSCALE=2\nRX_VK_NOOPT=1\n",
+    )
+    .unwrap();
+    inv.write_files().unwrap();
+    let env = fs::read_to_string(dir.join("relink_env.txt")).unwrap();
+    for key in ["RX_VK_FRAMEGEN_MULT", "HOS_DYNRES", "RX_VK_UPSCALE"] {
+        assert!(!env.contains(key), "{key} survived in {env:?}");
+    }
+    assert!(env.contains("RX_VK_NOOPT=1\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn exact_merge_appends_where_the_runtime_will_see_the_key() {
+    let edits = [
+        IniEdit::set("upscaling", "0"),
+        IniEdit::set("resolution", "1"),
+    ];
+    let merged = merge_exact(
+        "  upscaling=2\n\u{feff}resolution=4\nupscaling =3\npad_a=1\n",
+        &edits,
+    );
+    assert_eq!(
+        merged,
+        "  upscaling=2\n\u{feff}resolution=4\nupscaling =3\npad_a=1\nupscaling=0\nresolution=1\n"
+    );
+    // Exact lines are still replaced in place, duplicates dropped, removals honoured.
+    assert_eq!(
+        merge_exact("upscaling=2\nupscaling=1\n", &edits[..1]),
+        "upscaling=0\n"
+    );
+    assert_eq!(
+        merge_exact("a=1\n  a=2\n", &[IniEdit::remove("a")]),
+        "  a=2\n"
+    );
+    // The tolerant merge used for relink_env.txt keeps normalising.
+    assert_eq!(merge("  upscaling=2\n", &edits[..1]), "  upscaling=0\n");
+}
+
+#[test]
+fn write_files_makes_options_ini_keys_visible_to_the_exact_reader() {
+    let dir = scratch("exact-ini");
+    let exe = dir.join("relink");
+    let inv = RuntimeInvocation::new(&config(Settings::default()), &exe, Path::new(USER)).unwrap();
+    fs::write(
+        dir.join("relink_options.ini"),
+        "\u{feff}resolution=4\n  upscaling=2\n",
+    )
+    .unwrap();
+    inv.write_files().unwrap();
+    let ini = fs::read_to_string(dir.join("relink_options.ini")).unwrap();
+    assert!(ini.lines().any(|l| l == "resolution=1"), "{ini:?}");
+    assert!(ini.lines().any(|l| l == "upscaling=0"), "{ini:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn apply_file_exact_is_idempotent() {
+    let dir = scratch("exact-idem");
+    let path = dir.join("relink_options.ini");
+    let edits = [IniEdit::set("resolution", "1")];
+    assert!(apply_file_exact(&path, &edits).unwrap());
+    assert!(!apply_file_exact(&path, &edits).unwrap());
+    fs::remove_dir_all(&dir).unwrap();
 }

@@ -5,6 +5,13 @@
 //! keeps the player's `pad_` and `key_` control lines in the same file, so a
 //! merge must change only the keys it is asked to and keep every other line,
 //! the line-ending style and a leading byte-order mark as they were.
+//!
+//! The two readers differ. `relink_env.txt` is read tolerantly (byte-order mark,
+//! indentation and blanks around the name are ignored), so [`merge`] and
+//! [`apply_file`] match keys the same way. `relink_options.ini` is read with an
+//! exact string compare of everything before the first `=`, so [`merge_exact`]
+//! and [`apply_file_exact`] only treat a line as the key when it matches byte
+//! for byte; a decorated line is invisible to the runtime and is left alone.
 
 use std::fs;
 use std::io::{self, Write};
@@ -47,7 +54,11 @@ fn split_terminator(line: &str) -> (&str, &str) {
 
 /// Returns the key of a `KEY=VALUE` line and the prefix (byte-order mark and
 /// indentation) in front of it, or `None` for notes, blanks and other lines.
-fn parse_key(body: &str) -> Option<(&str, &str)> {
+fn parse_key(body: &str, exact: bool) -> Option<(&str, &str)> {
+    if exact {
+        let (key, _) = body.split_once('=')?;
+        return Some(("", key));
+    }
     let after_bom = body.strip_prefix('\u{feff}').unwrap_or(body);
     let trimmed = after_bom.trim_start_matches([' ', '\t']);
     if trimmed.starts_with('#') {
@@ -64,13 +75,25 @@ fn parse_key(body: &str) -> Option<(&str, &str)> {
 /// a key that is absent is appended. A removal drops every copy. All other
 /// lines are returned unchanged. When the text uses CRLF, appended lines do too.
 pub fn merge(text: &str, edits: &[IniEdit]) -> String {
+    merge_with(text, edits, false)
+}
+
+/// Like [`merge`], for a reader that compares the text before the first `=`
+/// exactly (`relink_options.ini`): a line with a byte-order mark, indentation
+/// or blanks around the key is not that key, so it is kept as it is and the
+/// key is appended where the reader will see it.
+pub fn merge_exact(text: &str, edits: &[IniEdit]) -> String {
+    merge_with(text, edits, true)
+}
+
+fn merge_with(text: &str, edits: &[IniEdit], exact: bool) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut written = vec![false; edits.len()];
     let mut out = String::with_capacity(text.len() + 64);
 
     for line in text.split_inclusive('\n') {
         let (body, terminator) = split_terminator(line);
-        let edit = parse_key(body).and_then(|(prefix, key)| {
+        let edit = parse_key(body, exact).and_then(|(prefix, key)| {
             edits
                 .iter()
                 .position(|e| e.key == key)
@@ -117,12 +140,21 @@ pub fn merge(text: &str, edits: &[IniEdit]) -> String {
 /// file in the same folder, flushed, then renamed). A missing file counts as
 /// empty. Returns whether the file changed; an unchanged file is not rewritten.
 pub fn apply_file(path: &Path, edits: &[IniEdit]) -> io::Result<bool> {
+    apply_file_with(path, edits, false)
+}
+
+/// Like [`apply_file`], using [`merge_exact`] for the key match.
+pub fn apply_file_exact(path: &Path, edits: &[IniEdit]) -> io::Result<bool> {
+    apply_file_with(path, edits, true)
+}
+
+fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
     let existing = match fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let merged = merge(existing.as_deref().unwrap_or(""), edits);
+    let merged = merge_with(existing.as_deref().unwrap_or(""), edits, exact);
     if existing.as_deref() == Some(merged.as_str()) {
         return Ok(false);
     }
@@ -175,4 +207,46 @@ fn create_temporary(path: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf,
         io::ErrorKind::AlreadyExists,
         "could not create a unique staging file",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plants a symlink at the very name the next call will try first and checks
+    /// that `create_new` refuses it instead of writing through it. This is the
+    /// only unit test that stages a file, so the sequence it reads is the one
+    /// the call uses.
+    #[cfg(unix)]
+    #[test]
+    fn staging_refuses_a_symlink_planted_at_the_next_temp_name() {
+        let dir = std::env::temp_dir().join(format!("oot-ini-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, "keep me\n").unwrap();
+        let path = dir.join("relink_options.ini");
+
+        let next = TEMP_SEQUENCE.load(Ordering::Relaxed);
+        let planted = dir.join(format!(
+            ".relink_options.ini.tmp-{}-{}",
+            std::process::id(),
+            next
+        ));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        assert!(apply_file_exact(&path, &[IniEdit::set("resolution", "1")]).unwrap());
+
+        assert!(
+            TEMP_SEQUENCE.load(Ordering::Relaxed) > next + 1,
+            "planted name was not tried"
+        );
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "resolution=1\n");
+        assert!(fs::symlink_metadata(&planted)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
