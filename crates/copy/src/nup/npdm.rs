@@ -1,10 +1,11 @@
 //! Bounded integrity and public structure checks for selected ExeFS `main.npdm`.
 
 use super::{
-    check_name_range, compressed, directory_child_range, inspect_nup_main_identity,
-    read_checked_toc_snapshot, selected_update, u32_at, u64_at, validate_exefs_name,
-    validate_module_extent, validate_reachable_tree, MainRecord, NupMetadataError,
-    NupNpdmVerification, CHILD_BYTES, EXEFS_MODULE_MAX_COUNT, FILE_BYTES, NPDM_META_HEADER_BYTES,
+    check_name_range, compressed, directory_child_range, read_checked_toc_snapshot,
+    selected_update, u32_at, u64_at, validate_exefs_name, validate_main_extent,
+    validate_module_extent, validate_reachable_tree, verify_nso_identity, MainRecord,
+    NupMetadataError, NupNpdmVerification, CHILD_BYTES, EXEFS_MODULE_MAX_COUNT, FILE_BYTES,
+    NPDM_META_HEADER_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
@@ -15,23 +16,21 @@ const NPDM_VERIFY_MAX_STORED_BYTES: u64 = 64 * 1024 * 1024;
 const NPDM_VERIFY_MAX_BLOCKS: usize = 65_536;
 const ACI0_HEADER_BYTES: u64 = 0x40;
 
-/// Verify one direct selected `main.npdm` record without reading other payloads.
+/// Verify the selected `main` identity and one direct `main.npdm` record.
 ///
-/// The selected NUP TOC and title tree are checked first. The complete raw or
-/// Zstandard record is then streamed through SHA-256 under stored/logical,
-/// window and block limits. The META header and ACI0 fixed header are checked
-/// using public format fields. ACID signatures and authenticity are not checked.
+/// The NUP TOC is read and checked once. The selected title, its direct `main`
+/// record and its direct `main.npdm` record all come from that one snapshot.
+/// The first 96 bytes of `main` (a raw read or a bounded Zstandard decode) are
+/// read to check the NSO magic and supported build ID. The complete `main.npdm`
+/// raw or Zstandard record is then streamed through SHA-256 under stored,
+/// logical, window and block limits. The META header and ACI0 fixed header are
+/// checked using public format fields. No other ExeFS payload is read, and the
+/// rest of `main` is not hashed. ACID signatures and authenticity are not checked.
 pub fn verify_nup_npdm<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupNpdmVerification, NupMetadataError> {
-    let identity = inspect_nup_main_identity(reader)?;
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
-    if identity.update != update {
-        return Err(NupMetadataError::Invalid(
-            "selected title identity changed while checking NPDM",
-        ));
-    }
     let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
     if !tree.reached[update.exefs_directory as usize] {
         return Err(NupMetadataError::Invalid(
@@ -52,6 +51,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
 
     let mut names: Vec<Vec<u8>> = Vec::with_capacity(count);
     let mut selected: Option<MainRecord> = None;
+    let mut main: Option<MainRecord> = None;
     let mut extents = Vec::with_capacity(count);
     for child_index in first..end {
         let child_at = usize::try_from(tree.children_start + child_index * CHILD_BYTES)
@@ -99,7 +99,9 @@ pub fn verify_nup_npdm<R: Read + Seek>(
             .checked_add(record.stored_size)
             .ok_or(NupMetadataError::ExeFsUnsafeRecord)?;
         extents.push((record.offset, extent_end));
-        if name == b"main.npdm" && selected.replace(record).is_some() {
+        if name == b"main" {
+            main = Some(record);
+        } else if name == b"main.npdm" && selected.replace(record).is_some() {
             return Err(NupMetadataError::DuplicateNpdm);
         }
     }
@@ -107,6 +109,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(NupMetadataError::ExeFsUnsafeRecord);
     }
+    let main = main.ok_or(NupMetadataError::MissingMain)?;
     let record = selected.ok_or(NupMetadataError::MissingNpdm)?;
     if record.logical_size < NPDM_META_HEADER_BYTES as u64
         || record.logical_size > NPDM_VERIFY_MAX_LOGICAL_BYTES
@@ -118,6 +121,21 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     if record.stored_size > NPDM_VERIFY_MAX_STORED_BYTES {
         return Err(NupMetadataError::NpdmLimit("64 MiB stored input"));
     }
+
+    validate_main_extent(&main, snapshot.blob_offset, snapshot.physical_size)?;
+    let mut nso_header = [0; super::NSO_HEADER_BYTES];
+    reader.seek(SeekFrom::Start(main.offset))?;
+    if main.codec == 0 {
+        reader.read_exact(&mut nso_header)?;
+    } else {
+        compressed::read_header(
+            &mut *reader,
+            main.stored_size,
+            main.logical_size,
+            &mut nso_header,
+        )?;
+    }
+    let identity = verify_nso_identity(update, nso_header)?;
 
     reader.seek(SeekFrom::Start(record.offset))?;
     let mut capture = NpdmCapture::default();
@@ -281,9 +299,12 @@ fn verify_meta(
     for pair_at in [0x20, 0x28, 0x30] {
         let offset = u64::from(u32_at(&aci0, pair_at));
         let size = u64::from(u32_at(&aci0, pair_at + 4));
-        if size != 0 && offset.checked_add(size).is_none_or(|end| end > aci_size) {
+        if size != 0
+            && (offset < ACI0_HEADER_BYTES
+                || offset.checked_add(size).is_none_or(|end| end > aci_size))
+        {
             return Err(NupMetadataError::NpdmInvalid(
-                "ACI0 access-control range exceeds its section",
+                "ACI0 access-control range overlaps the ACI0 header or exceeds its section",
             ));
         }
     }
