@@ -947,12 +947,13 @@ pub fn backup_shortcuts_vdf(path: impl AsRef<Path>) -> Result<Option<PathBuf>, S
         .last()
         .map_or(Some(0), |(last, _)| last.checked_add(1));
     for _ in 0..BACKUP_CLAIM_ATTEMPTS {
-        let Some(candidate) = number else { break };
+        // Past `u32::MAX` the numbering wraps to the lowest free slot.
+        let candidate = number.unwrap_or_else(|| first_free_backup(parent, &name));
         let backup = parent.join(format!("{name}.oot-backup.{candidate}"));
         match write_new_backup(&backup, &bytes, &permissions) {
             Ok(()) => {
                 sync_dir(parent)?;
-                prune_backups(parent, &name);
+                prune_backups(parent, &name, &backup);
                 return Ok(Some(backup));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -965,6 +966,19 @@ pub fn backup_shortcuts_vdf(path: impl AsRef<Path>) -> Result<Option<PathBuf>, S
         what: "backup number",
         limit: u32::MAX as usize,
     })
+}
+
+/// Lowest backup number not currently used, for when numbering has run out.
+fn first_free_backup(dir: &Path, name: &str) -> u32 {
+    let mut candidate = 0;
+    for (number, _) in existing_backups(dir, name) {
+        if number == candidate {
+            candidate = candidate.saturating_add(1);
+        } else if number > candidate {
+            break;
+        }
+    }
+    candidate
 }
 
 const BACKUP_CLAIM_ATTEMPTS: usize = 64;
@@ -1020,11 +1034,12 @@ fn existing_backups(dir: &Path, name: &str) -> Vec<(u32, PathBuf)> {
     found
 }
 
-/// Best-effort removal of the oldest backups beyond [`MAX_BACKUPS`].
-fn prune_backups(dir: &Path, name: &str) {
+/// Best-effort removal of the lowest-numbered backups beyond [`MAX_BACKUPS`].
+/// `keep` (the backup just made) is never removed, even after numbering wrapped.
+fn prune_backups(dir: &Path, name: &str, keep: &Path) {
     let backups = existing_backups(dir, name);
     let excess = backups.len().saturating_sub(MAX_BACKUPS);
-    for (_, old) in backups.into_iter().take(excess) {
+    for (_, old) in backups.into_iter().filter(|(_, p)| p != keep).take(excess) {
         let _ = std::fs::remove_file(old);
     }
 }
@@ -1812,6 +1827,29 @@ mod tests {
         assert!(upsert_shortcut(&path, &spec).unwrap().backup.is_some());
         assert!(remove_shortcut(&path, &spec).unwrap().backup.is_some());
         assert_eq!(backup_files(&dir).len(), MAX_BACKUPS);
+    }
+
+    #[test]
+    fn backup_numbering_wraps_when_the_highest_slot_is_taken() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let top = dir.0.join(format!("shortcuts.vdf.oot-backup.{}", u32::MAX));
+        std::fs::write(&top, b"stray").unwrap();
+        let backup = backup_shortcuts_vdf(&path).unwrap().unwrap();
+        assert_ne!(backup, top);
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_eq!(std::fs::read(&top).unwrap(), b"stray");
+        // Register, unregister and repeated backups stay possible, and the
+        // newest backup survives pruning even though its number is low.
+        let spec = ShortcutSpec::for_executable("New", "/opt/new/new");
+        assert!(upsert_shortcut(&path, &spec).unwrap().backup.is_some());
+        for _ in 0..(MAX_BACKUPS + 3) {
+            let made = backup_shortcuts_vdf(&path).unwrap().unwrap();
+            assert!(made.exists());
+        }
+        assert!(remove_shortcut(&path, &spec).unwrap().backup.is_some());
+        assert!(backup_files(&dir).len() <= MAX_BACKUPS);
     }
 
     #[test]
