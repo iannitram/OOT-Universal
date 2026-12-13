@@ -209,7 +209,9 @@ fn create_temporary(path: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf,
     ))
 }
 
-#[cfg(test)]
+// The only unit test here plants a symlink, so the module is Unix-only;
+// compiling it empty elsewhere leaves its imports unused.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
