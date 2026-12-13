@@ -1,7 +1,8 @@
 use oot_steam::{
-    artwork_filename, install_artwork, install_artwork_for_kind, upsert_shortcut, ArtworkError,
-    ArtworkExtension, ArtworkKind, GameModeLaunchOptions, ShortcutError, ShortcutSpec,
-    ShortcutsVdf, UpsertAction, VdfField, VdfValue, MAX_VDF_BYTES,
+    artwork_filename, enumerate_userdata, install_artwork, install_artwork_for_kind,
+    locate_steam_root, parse_loginusers, upsert_shortcut, ArtworkError, ArtworkExtension,
+    ArtworkKind, GameModeLaunchOptions, LocateError, ShortcutError, ShortcutSpec, ShortcutsVdf,
+    SteamLocateInput, UpsertAction, VdfField, VdfValue, MAX_LOGINUSERS_BYTES, MAX_VDF_BYTES,
 };
 use std::{
     fs,
@@ -201,4 +202,151 @@ impl UpsertOutcomeEqHelper {
             action: UpsertAction::Unchanged,
         }
     }
+}
+
+fn make_root(base: &std::path::Path, ids: &[&str]) {
+    for id in ids {
+        fs::create_dir_all(base.join("userdata").join(id).join("config")).unwrap();
+    }
+    fs::create_dir_all(base.join("userdata")).unwrap();
+}
+
+#[test]
+fn locate_prefers_override_then_dot_steam_then_local_share() {
+    let tmp = TempSteamDir::new();
+    let home = tmp.0.join("home");
+    let local = home.join(".local/share/Steam");
+    let dot = home.join(".steam/steam");
+    let over = tmp.0.join("custom");
+    make_root(&local, &["1"]);
+    let input = SteamLocateInput::new(Some(home.clone()), None);
+    assert_eq!(locate_steam_root(&input).unwrap().root, local);
+    make_root(&dot, &["1"]);
+    assert_eq!(locate_steam_root(&input).unwrap().root, dot);
+    make_root(&over, &["1"]);
+    let input = SteamLocateInput::new(Some(home), Some(over.clone()));
+    assert_eq!(locate_steam_root(&input).unwrap().root, over);
+}
+
+#[test]
+fn locate_reports_not_found_and_bad_override() {
+    let tmp = TempSteamDir::new();
+    let input = SteamLocateInput::new(Some(tmp.0.join("home")), None);
+    assert!(matches!(
+        locate_steam_root(&input),
+        Err(LocateError::NotFound)
+    ));
+    let input = SteamLocateInput::new(None, Some(tmp.0.join("missing")));
+    assert!(matches!(
+        locate_steam_root(&input),
+        Err(LocateError::InvalidRoot(_))
+    ));
+}
+
+#[test]
+fn locate_refuses_flatpak_steam() {
+    let tmp = TempSteamDir::new();
+    let home = tmp.0.join("home");
+    make_root(
+        &home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        &["7"],
+    );
+    let input = SteamLocateInput::new(Some(home.clone()), None);
+    assert!(matches!(
+        locate_steam_root(&input),
+        Err(LocateError::FlatpakSteam(_))
+    ));
+    // An explicit override pointing inside the Flatpak tree is refused too.
+    let flat = home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    let input = SteamLocateInput::new(None, Some(flat));
+    assert!(matches!(
+        locate_steam_root(&input),
+        Err(LocateError::FlatpakSteam(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn locate_refuses_dot_steam_symlink_into_flatpak() {
+    let tmp = TempSteamDir::new();
+    let home = tmp.0.join("home");
+    let flat = home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+    make_root(&flat, &["7"]);
+    fs::create_dir_all(home.join(".steam")).unwrap();
+    std::os::unix::fs::symlink(&flat, home.join(".steam/steam")).unwrap();
+    let input = SteamLocateInput::new(Some(home), None);
+    assert!(matches!(
+        locate_steam_root(&input),
+        Err(LocateError::FlatpakSteam(_))
+    ));
+}
+
+#[test]
+fn userdata_enumerates_numeric_ids_excluding_zero() {
+    let tmp = TempSteamDir::new();
+    make_root(&tmp.0, &["0", "42", "7", "abc", "12x", "-5"]);
+    fs::write(tmp.0.join("userdata/99"), b"file").unwrap();
+    fs::create_dir_all(tmp.0.join("userdata/55")).unwrap(); // no config dir
+    let users = enumerate_userdata(&tmp.0).unwrap();
+    let ids: Vec<u32> = users.iter().map(|u| u.id).collect();
+    assert_eq!(ids, vec![7, 42]);
+    assert_eq!(users[0].config_dir, tmp.0.join("userdata/7/config"));
+}
+
+#[cfg(unix)]
+#[test]
+fn userdata_skips_symlinked_entries_and_config() {
+    let tmp = TempSteamDir::new();
+    make_root(&tmp.0, &["10"]);
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(outside.join("config")).unwrap();
+    std::os::unix::fs::symlink(&outside, tmp.0.join("userdata/11")).unwrap();
+    fs::create_dir_all(tmp.0.join("userdata/12")).unwrap();
+    std::os::unix::fs::symlink(outside.join("config"), tmp.0.join("userdata/12/config")).unwrap();
+    let ids: Vec<u32> = enumerate_userdata(&tmp.0)
+        .unwrap()
+        .iter()
+        .map(|u| u.id)
+        .collect();
+    assert_eq!(ids, vec![10]);
+}
+
+const LOGINUSERS: &str = r#""users"
+{
+    "76561197960265729"
+    {
+        "AccountName"    "alice"
+        "PersonaName"    "Alice P"
+        "MostRecent"     "0"
+    }
+    "76561197960265800"
+    {
+        "AccountName"    "bob"
+        "PersonaName"    "Bob"
+        "MostRecent"     "1"
+    }
+}
+"#;
+
+#[test]
+fn loginusers_parses_accounts_and_most_recent() {
+    let users = parse_loginusers(LOGINUSERS.as_bytes()).unwrap();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].account_id, 1);
+    assert_eq!(users[0].account_name, "alice");
+    assert!(!users[0].most_recent);
+    assert_eq!(users[1].account_id, 72);
+    assert_eq!(users[1].persona_name, "Bob");
+    assert!(users[1].most_recent);
+}
+
+#[test]
+fn loginusers_is_bounded_and_rejects_garbage() {
+    let big = vec![b' '; MAX_LOGINUSERS_BYTES + 1];
+    assert!(parse_loginusers(&big).is_err());
+    assert!(parse_loginusers(b"\"users\" { \"1\" ").is_err());
+    assert!(parse_loginusers(b"\"users\" { \"notnum\" { } }")
+        .unwrap()
+        .is_empty());
+    assert!(parse_loginusers(&[0xff, 0xfe]).is_err());
 }

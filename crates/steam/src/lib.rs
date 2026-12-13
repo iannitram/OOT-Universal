@@ -1,10 +1,16 @@
 pub mod artwork;
 mod fs_util;
+pub mod locate;
 pub mod shortcut;
 
 pub use artwork::{
     artwork_filename, install_artwork, install_artwork_for_kind, validate_artwork_filename,
     ArtworkError, ArtworkExtension, ArtworkKind, MAX_ARTWORK_BYTES,
+};
+pub use locate::{
+    enumerate_userdata, locate_steam_root, parse_loginusers, read_loginusers, LocateError,
+    LoginUser, SteamInstall, SteamLocateInput, SteamUserdata, MAX_LOGINUSERS_BYTES,
+    MAX_USERDATA_ENTRIES,
 };
 pub use shortcut::{
     compute_shortcut_appid, compute_shortcut_game_id, crc32, upsert_shortcut,
