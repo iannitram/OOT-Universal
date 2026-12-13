@@ -138,6 +138,10 @@ impl RelayBackend for FakeBackend {
     fn push(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error> {
         self.push_calls += 1;
         self.push_modes.push(mode);
+        // Held is decided before a conflict or a push, like on a pull.
+        if self.held.is_some() && matches!(mode, TransferMode::Auto | TransferMode::KeepLocal) {
+            return Err("held elsewhere");
+        }
         if self.fail_push {
             return Err("network push failed");
         }
@@ -158,9 +162,12 @@ impl RelayBackend for FakeBackend {
         self.remote_rev = Some(next_rev.clone());
         Ok(TransferResult {
             revision: next_rev,
-            backup: matches!(mode, TransferMode::KeepLocal)
-                .then(|| self.relay_backup.clone())
-                .flatten(),
+            backup: matches!(
+                mode,
+                TransferMode::KeepLocal | TransferMode::KeepLocalAnyway
+            )
+            .then(|| self.relay_backup.clone())
+            .flatten(),
         })
     }
 }
@@ -825,7 +832,89 @@ fn anyway_launch_with_local_changes_still_pushes() {
         outcome,
         PreLaunchOutcome::PushedLocalAndLaunch { .. }
     ));
-    assert_eq!(backend.push_modes, [TransferMode::Auto]);
+    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+}
+
+#[test]
+fn keep_local_on_a_held_conflict_sends_resolve_together_with_anyway() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_remote(&tree, &mut backend);
+    backend.local_rev = Some("l2".into());
+    backend.relay_backup = Some("history-4".into());
+
+    let conflict = session.pre_launch_anyway(&mut backend).unwrap();
+    assert!(matches!(conflict, PreLaunchOutcome::Conflict { .. }));
+    let outcome = session
+        .resolve_conflict_anyway(&mut backend, ConflictResolution::KeepLocal)
+        .unwrap();
+
+    assert_eq!(backend.push_modes, [TransferMode::KeepLocalAnyway]);
+    assert!(matches!(
+        outcome,
+        ResolutionOutcome::KeptLocal { relay_backup: Some(ref b), .. } if b == "history-4"
+    ));
+}
+
+#[test]
+fn keep_local_without_anyway_refuses_when_a_hold_appeared_after_the_conflict() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_remote(&tree, &mut backend);
+    backend.held = None;
+    backend.local_rev = Some("l2".into());
+    let conflict = session.pre_launch(&mut backend).unwrap();
+    assert!(matches!(conflict, PreLaunchOutcome::Conflict { .. }));
+    backend.held = Some(HeldBy {
+        device: "other-device".into(),
+        since: "2026-12-11T20:00:00Z".into(),
+    });
+    let before = session.state().clone();
+
+    let outcome = session
+        .resolve_conflict(&mut backend, ConflictResolution::KeepLocal)
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        ResolutionOutcome::HeldElsewhere {
+            device: "other-device".into(),
+            since: "2026-12-11T20:00:00Z".into(),
+        }
+    );
+    assert_eq!(backend.push_calls, 0);
+    assert_eq!(session.state(), &before);
+}
+
+#[test]
+fn held_launch_retries_do_not_write_a_crash_backup_each_time() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (session, save_dir) = held_remote(&tree, &mut backend);
+    let mut state = session.state().clone();
+    state.dirty_session = true;
+    let backup_root = tree.dir("retry-backups");
+    let mut session = SaveRelaySession::with_state(
+        save_dir,
+        backup_root.clone(),
+        BackupLimits::default(),
+        state,
+    )
+    .unwrap();
+
+    for _ in 0..3 {
+        let outcome = session.pre_launch(&mut backend).unwrap();
+        assert!(matches!(
+            outcome,
+            PreLaunchOutcome::HeldElsewhere {
+                crash_backup: None,
+                ..
+            }
+        ));
+    }
+
+    assert_eq!(fs::read_dir(&backup_root).unwrap().count(), 0);
+    assert!(session.state().dirty_session);
 }
 
 #[test]
