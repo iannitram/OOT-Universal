@@ -464,6 +464,16 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Pre-launch after the user chose to pull although another device holds the save.
+    pub fn pre_launch_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<PreLaunchOutcome, PersistedSessionError<B::Error>> {
+        self.ensure_healthy()?;
+        let outcome = self.inner.pre_launch_anyway(backend);
+        self.finish_transition(outcome)
+    }
+
     pub fn finish_session<B: RelayBackend>(
         &mut self,
         backend: &mut B,
