@@ -80,7 +80,14 @@ pub enum ArtworkError {
     PathTraversal(&'static str),
     SymlinkRejected(&'static str),
     EmptySource,
-    TooLarge { max_bytes: u64 },
+    TooLarge {
+        max_bytes: u64,
+    },
+    /// The files were removed, but syncing the grid directory afterwards failed.
+    RemovedUnsynced {
+        removed: Vec<PathBuf>,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for ArtworkError {
@@ -103,6 +110,11 @@ impl fmt::Display for ArtworkError {
             Self::TooLarge { max_bytes } => {
                 write!(f, "artwork source exceeds limit of {max_bytes} bytes")
             }
+            Self::RemovedUnsynced { removed, source } => write!(
+                f,
+                "removed {} artwork file(s) but syncing the directory failed: {source}",
+                removed.len()
+            ),
         }
     }
 }
@@ -111,6 +123,7 @@ impl std::error::Error for ArtworkError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::RemovedUnsynced { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -329,11 +342,21 @@ pub fn install_artwork_for_kind(
 /// missing slots are not errors, so the call is idempotent. Symbolic links,
 /// including a symlinked `grid_dir`, and non-regular files at a slot name are
 /// rejected before anything is deleted.
+///
+/// If the directory sync after the removals fails, the files are already gone and
+/// [`ArtworkError::RemovedUnsynced`] carries the removed paths.
 pub fn remove_artwork(
     grid_dir: impl AsRef<Path>,
     app_id: u32,
 ) -> Result<Vec<PathBuf>, ArtworkError> {
-    let grid_dir = grid_dir.as_ref();
+    remove_artwork_with(grid_dir.as_ref(), app_id, sync_dir)
+}
+
+fn remove_artwork_with(
+    grid_dir: &Path,
+    app_id: u32,
+    sync: fn(&Path) -> io::Result<()>,
+) -> Result<Vec<PathBuf>, ArtworkError> {
     require_shortcut_app_id(app_id)?;
     reject_parent_traversal(grid_dir)
         .map_err(|_| ArtworkError::PathTraversal("grid_dir must be non-empty without `..`"))?;
@@ -382,7 +405,12 @@ pub fn remove_artwork(
         fs::remove_file(path)?;
     }
     if !present.is_empty() {
-        sync_dir(grid_dir)?;
+        if let Err(source) = sync(grid_dir) {
+            return Err(ArtworkError::RemovedUnsynced {
+                removed: present,
+                source,
+            });
+        }
     }
     Ok(present)
 }
@@ -640,6 +668,24 @@ mod tests {
 
     fn touch(dir: &Path, name: &str) {
         fs::write(dir.join(name), b"art").unwrap();
+    }
+
+    #[test]
+    fn remove_artwork_reports_removed_paths_when_the_directory_sync_fails() {
+        fn failing(_: &Path) -> io::Result<()> {
+            Err(io::Error::other("injected"))
+        }
+        let dir = TempDir::new();
+        let grid = dir.0.join("grid");
+        fs::create_dir_all(&grid).unwrap();
+        touch(&grid, "2147488308.png");
+        match remove_artwork_with(&grid, SAMPLE_APP_ID, failing) {
+            Err(ArtworkError::RemovedUnsynced { removed, .. }) => {
+                assert_eq!(removed, vec![grid.join("2147488308.png")]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!grid.join("2147488308.png").exists());
     }
 
     #[test]

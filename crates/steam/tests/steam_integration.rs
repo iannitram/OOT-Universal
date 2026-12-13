@@ -201,6 +201,8 @@ impl UpsertOutcomeEqHelper {
             game_id: previous.game_id,
             index: previous.index.clone(),
             action: UpsertAction::Unchanged,
+            backup: None,
+            sync_failed: false,
         }
     }
 }
