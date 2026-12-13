@@ -375,7 +375,7 @@ impl Seek for SwapAfterToc {
 }
 
 #[test]
-fn a_package_swapped_after_the_toc_read_cannot_pair_main_with_npdm() {
+fn a_main_swapped_after_the_toc_read_is_rejected() {
     let (before, extents) = fixture(&valid_entries(false));
     let mut after = before.clone();
     after[extents[0].0 as usize + 0x40] ^= 1;
@@ -390,6 +390,28 @@ fn a_package_swapped_after_the_toc_read_cannot_pair_main_with_npdm() {
         verify_nup_npdm(&mut reader),
         Err(NupMetadataError::UnsupportedBuildId(_))
     ));
+}
+
+/// After the first TOC read the package is replaced by one whose TOC is
+/// validly sealed but records a different digest for main.npdm. Only a second
+/// TOC read could see that, so the result must come from the first TOC alone.
+#[test]
+fn a_second_sealed_toc_is_never_consulted() {
+    let (before, _) = fixture(&valid_entries(false));
+    let mut after = before.clone();
+    let files_at = TOC_HEADER + TITLE + 3 * DIR;
+    let npdm_digest = HEADER + files_at + FILE + 32;
+    after[npdm_digest] ^= 1;
+    seal(&mut after);
+    assert_ne!(before[0x18..0x38], after[0x18..0x38]);
+    let toc_end = HEADER as u64 + get64(&before, 16);
+    let mut reader = SwapAfterToc {
+        before: Cursor::new(before),
+        after: Cursor::new(after),
+        toc_end,
+        swapped: false,
+    };
+    verify_nup_npdm(&mut reader).expect("identity and NPDM must pair from the first TOC");
 }
 
 #[test]
