@@ -16,6 +16,8 @@ pub const MAX_SHORTCUT_ENTRIES: usize = 4096;
 pub const MAX_MAP_FIELDS: usize = 1024;
 /// Maximum nested map depth allowed when parsing binary VDF.
 pub const MAX_VDF_DEPTH: usize = 16;
+/// Maximum number of numbered `shortcuts.vdf` backups kept beside the file.
+pub const MAX_BACKUPS: usize = 1024;
 /// Maximum byte length of a single VDF key or string value.
 pub const MAX_STRING_BYTES: usize = 16 * 1024;
 /// Maximum byte length of formatted `LaunchOptions`.
@@ -597,6 +599,17 @@ pub struct UpsertOutcome {
     pub action: UpsertAction,
 }
 
+/// Result returned by [`remove_shortcut`] and [`ShortcutsVdf::remove`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveOutcome {
+    pub app_id: u32,
+    pub game_id: u64,
+    /// Number of entries removed; zero means nothing matched and nothing was written.
+    pub removed: usize,
+    /// Pre-write backup of `shortcuts.vdf`, set when the file was replaced.
+    pub backup: Option<PathBuf>,
+}
+
 impl ShortcutsVdf {
     /// Creates an empty `shortcuts.vdf` document (`\x00shortcuts\x00\x08\x08`).
     pub fn empty() -> Self {
@@ -697,6 +710,20 @@ impl ShortcutsVdf {
         Ok(())
     }
 
+    /// Removes every shortcut matching `spec` (by AppID, or by name and
+    /// executable), leaving all other entries and their index keys untouched.
+    pub fn remove(&mut self, spec: &ShortcutSpec) -> Result<RemoveOutcome, ShortcutError> {
+        let prepared = PreparedShortcut::from_spec(spec)?;
+        let before = self.entries.len();
+        self.entries.retain(|entry| !entry.matches(&prepared));
+        Ok(RemoveOutcome {
+            app_id: prepared.app_id,
+            game_id: compute_shortcut_game_id(prepared.app_id),
+            removed: before - self.entries.len(),
+            backup: None,
+        })
+    }
+
     /// Inserts or updates the shortcut matching `spec`, leaving all unrelated
     /// entries untouched.
     pub fn upsert(&mut self, spec: &ShortcutSpec) -> Result<UpsertOutcome, ShortcutError> {
@@ -789,9 +816,113 @@ pub fn upsert_shortcut(
 
     let outcome = vdf.upsert(spec)?;
     if outcome.action != UpsertAction::Unchanged || !vdf_path.exists() {
+        backup_shortcuts_vdf(vdf_path)?;
         vdf.write_atomic(vdf_path)?;
     }
     Ok(outcome)
+}
+
+/// Removes the shortcut matching `spec` from `vdf_path`, preserving every other
+/// entry.
+///
+/// A missing file or a spec that matches nothing is a no-op: nothing is created,
+/// rewritten or backed up. Otherwise the current file is backed up first (see
+/// [`backup_shortcuts_vdf`]) and the result replaces it atomically.
+pub fn remove_shortcut(
+    vdf_path: impl AsRef<Path>,
+    spec: &ShortcutSpec,
+) -> Result<RemoveOutcome, ShortcutError> {
+    let vdf_path = vdf_path.as_ref();
+    reject_parent_traversal(vdf_path)
+        .map_err(|_| ShortcutError::InvalidInput("shortcuts.vdf path must not use `..`"))?;
+    let mut vdf = match ShortcutsVdf::read_file(vdf_path) {
+        Ok(vdf) => vdf,
+        Err(ShortcutError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            ShortcutsVdf::empty()
+        }
+        Err(error) => return Err(error),
+    };
+    let mut outcome = vdf.remove(spec)?;
+    if outcome.removed > 0 {
+        outcome.backup = backup_shortcuts_vdf(vdf_path)?;
+        vdf.write_atomic(vdf_path)?;
+    }
+    Ok(outcome)
+}
+
+fn read_vdf_bytes(path: &Path) -> Result<Vec<u8>, ShortcutError> {
+    let file = open_regular_file(path)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_VDF_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_VDF_BYTES {
+        return Err(ShortcutError::TooLarge {
+            what: "input",
+            limit: MAX_VDF_BYTES,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Copies an existing `shortcuts.vdf` to a new sibling `<name>.oot-backup.<n>`.
+///
+/// Returns `None` when the file does not exist. Backups are never overwritten:
+/// each call picks the next unused number, and the copy keeps the original's mode.
+pub fn backup_shortcuts_vdf(path: impl AsRef<Path>) -> Result<Option<PathBuf>, ShortcutError> {
+    let path = path.as_ref();
+    reject_parent_traversal(path)
+        .map_err(|_| ShortcutError::InvalidInput("shortcuts.vdf path must not use `..`"))?;
+    let bytes = match read_vdf_bytes(path) {
+        Ok(bytes) => bytes,
+        Err(ShortcutError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    let name = path
+        .file_name()
+        .ok_or(ShortcutError::InvalidInput(
+            "shortcuts.vdf path has no file name",
+        ))?
+        .to_string_lossy()
+        .into_owned();
+    let permissions = std::fs::metadata(path)?.permissions();
+    for number in 0..MAX_BACKUPS {
+        let backup = path.with_file_name(format!("{name}.oot-backup.{number}"));
+        if std::fs::symlink_metadata(&backup).is_ok() {
+            continue;
+        }
+        stage_and_commit(&backup, "oot-shortcuts-backup", |file| {
+            file.write_all(&bytes)?;
+            file.set_permissions(permissions.clone())
+        })?;
+        return Ok(Some(backup));
+    }
+    Err(ShortcutError::TooLarge {
+        what: "backup count",
+        limit: MAX_BACKUPS,
+    })
+}
+
+/// Restores `path` from a backup made by [`backup_shortcuts_vdf`].
+///
+/// The backup must parse as a valid `shortcuts.vdf`; otherwise `path` is left
+/// untouched. The backup bytes are written back verbatim and replace the file
+/// atomically.
+pub fn restore_shortcuts_vdf(
+    path: impl AsRef<Path>,
+    backup: impl AsRef<Path>,
+) -> Result<(), ShortcutError> {
+    let path = path.as_ref();
+    reject_parent_traversal(path)
+        .map_err(|_| ShortcutError::InvalidInput("shortcuts.vdf path must not use `..`"))?;
+    let backup = backup.as_ref();
+    reject_parent_traversal(backup)
+        .map_err(|_| ShortcutError::InvalidInput("backup path must not use `..`"))?;
+    let bytes = read_vdf_bytes(backup)?;
+    ShortcutsVdf::parse(&bytes)?;
+    stage_and_commit(path, "oot-shortcuts", |file| file.write_all(&bytes))?;
+    Ok(())
 }
 
 struct VdfReader<'a> {
@@ -1409,5 +1540,129 @@ mod tests {
             upsert_shortcut(&link, &spec),
             Err(ShortcutError::Io(_))
         ));
+    }
+
+    fn seeded_vdf(dir: &TempDir) -> (PathBuf, ShortcutSpec) {
+        let path = dir.0.join("shortcuts.vdf");
+        let spec = ShortcutSpec::for_executable("OOT", "/opt/oot/launcher");
+        let mut vdf = ShortcutsVdf::empty();
+        vdf.entries
+            .push(make_unrelated_entry("0", "Other A", "\"/opt/a/a\""));
+        vdf.upsert(&spec).unwrap();
+        vdf.entries
+            .push(make_unrelated_entry("7", "Other B", "\"/opt/b/b\""));
+        vdf.write_atomic(&path).unwrap();
+        (path, spec)
+    }
+
+    #[test]
+    fn remove_deletes_only_the_matching_entry_and_keeps_others_verbatim() {
+        let dir = TempDir::new();
+        let (path, spec) = seeded_vdf(&dir);
+        let mut vdf = ShortcutsVdf::read_file(&path).unwrap();
+        let before = vdf.entries.clone();
+        let outcome = vdf.remove(&spec).unwrap();
+        assert_eq!(outcome.removed, 1);
+        assert_eq!(outcome.app_id, spec.app_id().unwrap());
+        assert_eq!(vdf.entries.len(), 2);
+        assert_eq!(vdf.entries[0], before[0]);
+        assert_eq!(vdf.entries[1], before[2]);
+        assert_eq!(vdf.entries[1].index, "7");
+        let again = vdf.remove(&spec).unwrap();
+        assert_eq!(again.removed, 0);
+    }
+
+    #[test]
+    fn remove_shortcut_missing_file_is_a_noop_and_creates_nothing() {
+        let dir = TempDir::new();
+        let path = dir.0.join("shortcuts.vdf");
+        let spec = ShortcutSpec::for_executable("OOT", "/opt/oot/launcher");
+        let outcome = remove_shortcut(&path, &spec).unwrap();
+        assert_eq!(outcome.removed, 0);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn remove_shortcut_without_match_does_not_rewrite_or_back_up() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let other = ShortcutSpec::for_executable("Nope", "/opt/nope/nope");
+        assert_eq!(remove_shortcut(&path, &other).unwrap().removed, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn remove_shortcut_backs_up_original_bytes_before_replacing() {
+        let dir = TempDir::new();
+        let (path, spec) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let outcome = remove_shortcut(&path, &spec).unwrap();
+        assert_eq!(outcome.removed, 1);
+        let backup = outcome.backup.expect("backup path");
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert_ne!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(ShortcutsVdf::read_file(&path).unwrap().entries.len(), 2);
+    }
+
+    #[test]
+    fn restore_puts_the_backup_bytes_back() {
+        let dir = TempDir::new();
+        let (path, spec) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let backup = remove_shortcut(&path, &spec).unwrap().backup.unwrap();
+        restore_shortcuts_vdf(&path, &backup).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn restore_rejects_a_corrupt_backup_and_leaves_the_file_alone() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let bad = dir.0.join("shortcuts.vdf.oot-backup.99");
+        std::fs::write(&bad, b"not a vdf").unwrap();
+        assert!(restore_shortcuts_vdf(&path, &bad).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn successive_backups_never_overwrite_each_other() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let first = backup_shortcuts_vdf(&path).unwrap().unwrap();
+        let second = backup_shortcuts_vdf(&path).unwrap().unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+    }
+
+    #[test]
+    fn upsert_over_an_existing_file_leaves_a_backup() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let spec = ShortcutSpec::for_executable("New", "/opt/new/new");
+        upsert_shortcut(&path, &spec).unwrap();
+        let backups: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("oot-backup"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(backups[0].path()).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_preserves_the_original_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        let (path, spec) = seeded_vdf(&dir);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        remove_shortcut(&path, &spec).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
     }
 }
