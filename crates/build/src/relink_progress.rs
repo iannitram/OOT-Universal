@@ -201,10 +201,18 @@ fn redact_and_bound(text: &str) -> String {
             kept.push(word);
         }
     }
-    if found_path || path_tail {
-        kept.push(PATH_MARK);
+    let joined = kept.join(" ");
+    if !(found_path || path_tail) {
+        return truncate_on_char_boundary(&joined, MAX_LOG_TEXT_BYTES);
     }
-    truncate_on_char_boundary(&kept.join(" "), MAX_LOG_TEXT_BYTES)
+    // Reserve room for " <path>" so the length cut can never split the marker.
+    let room = MAX_LOG_TEXT_BYTES - PATH_MARK.len() - 1;
+    let head = truncate_on_char_boundary_str(&joined, room);
+    if kept.is_empty() {
+        PATH_MARK.to_owned()
+    } else {
+        format!("{head} {PATH_MARK}")
+    }
 }
 
 /// Cuts the text to at most [`MAX_LOG_TEXT_BYTES`] before it is split, so memory use does not

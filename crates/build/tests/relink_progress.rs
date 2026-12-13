@@ -416,3 +416,24 @@ fn path_word_split_by_the_length_cut_is_still_redacted() {
         other => panic!("expected Error, got {other:?}"),
     }
 }
+
+#[test]
+fn path_marker_is_never_cut_by_the_length_bound() {
+    for pad in (MAX_LOG_TEXT_BYTES - 12)..MAX_LOG_TEXT_BYTES {
+        for tail in ["a/b", "/", "jdoe/x", "~jdoe/game.nup", "C:\\x"] {
+            let pad_text = "x".repeat(pad);
+            for line in [
+                format!("@@error {pad_text} {tail}"),
+                format!("{pad_text} {tail}"),
+            ] {
+                let text = match parse(&line) {
+                    ProgressEvent::Error { text } | ProgressEvent::Log { text } => text,
+                    other => panic!("expected Error or Log, got {other:?}"),
+                };
+                assert!(text.ends_with(" <path>"), "pad {pad} tail {tail}: {text}");
+                assert!(text.len() <= MAX_LOG_TEXT_BYTES, "pad {pad}");
+                assert!(!text.contains("jdoe"), "{text}");
+            }
+        }
+    }
+}
