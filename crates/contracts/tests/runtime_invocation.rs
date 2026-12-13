@@ -52,7 +52,7 @@ fn explicit(w: u32, h: u32, cap: FrameCap, up: Upscaler, extras: bool) -> Settin
 }
 
 #[test]
-fn argv_is_image_and_user_only_and_never_carries_launch_config_flags() {
+fn argv_is_image_romfs_and_user_and_never_carries_launch_config_flags() {
     let inv = invocation(explicit(
         1920,
         1080,
@@ -445,5 +445,45 @@ fn apply_file_exact_is_idempotent() {
     let edits = [IniEdit::set("resolution", "1")];
     assert!(apply_file_exact(&path, &edits).unwrap());
     assert!(!apply_file_exact(&path, &edits).unwrap());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn apply_either(path: &Path, edits: &[IniEdit], exact: bool) -> bool {
+    if exact {
+        apply_file_exact(path, edits).unwrap()
+    } else {
+        apply_file(path, edits).unwrap()
+    }
+}
+
+#[test]
+fn apply_file_keeps_non_utf8_bytes_of_a_hand_edited_file() {
+    for exact in [false, true] {
+        let dir = scratch(if exact { "ansi-exact" } else { "ansi" });
+        let path = dir.join("relink_env.txt");
+        // Latin-1 note, as an ANSI-code-page editor would save it.
+        let original: &[u8] = b"# Fenstergr\xf6\xdfe\r\nHOS_FPS_CAP=30\r\nOTHER=caf\xe9\r\n";
+        fs::write(&path, original).unwrap();
+        let edits = [IniEdit::set("HOS_FPS_CAP", "60")];
+        assert!(apply_either(&path, &edits, exact));
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"# Fenstergr\xf6\xdfe\r\nHOS_FPS_CAP=60\r\nOTHER=caf\xe9\r\n".to_vec()
+        );
+        assert!(!apply_either(&path, &edits, exact));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn apply_file_writes_utf8_values_into_a_non_utf8_file_as_utf8() {
+    let dir = scratch("ansi-utf8-value");
+    let path = dir.join("relink_env.txt");
+    fs::write(&path, b"# \xf6\n").unwrap();
+    apply_file(&path, &[IniEdit::set("NOTE", "caf\u{e9}")]).unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"# \xf6\nNOTE=caf\xc3\xa9\n".to_vec()
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

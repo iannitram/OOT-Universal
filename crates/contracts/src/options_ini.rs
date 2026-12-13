@@ -148,14 +148,58 @@ pub fn apply_file_exact(path: &Path, edits: &[IniEdit]) -> io::Result<bool> {
     apply_file_with(path, edits, true)
 }
 
+/// Decodes bytes one char per byte (a leading UTF-8 byte-order mark becomes
+/// `U+FEFF`, which no single byte can map to), so a file in any code page can
+/// go through the text merge and come back byte for byte.
+fn widen(bytes: &[u8]) -> String {
+    let (bom, rest) = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        Some(rest) => (true, rest),
+        None => (false, bytes),
+    };
+    let mut out = String::with_capacity(bytes.len());
+    if bom {
+        out.push('\u{feff}');
+    }
+    out.extend(rest.iter().map(|&b| char::from(b)));
+    out
+}
+
+fn narrow(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\u{feff}' {
+            out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+        } else {
+            out.push(c as u32 as u8);
+        }
+    }
+    out
+}
+
 fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => Some(text),
+    // The runtime reads these files as raw bytes, so a hand-edited file in an
+    // ANSI code page is valid input and must survive unchanged.
+    let existing = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let merged = merge_with(existing.as_deref().unwrap_or(""), edits, exact);
-    if existing.as_deref() == Some(merged.as_str()) {
+    let merged: Vec<u8> = match existing.as_deref().map(std::str::from_utf8) {
+        None => merge_with("", edits, exact).into_bytes(),
+        Some(Ok(text)) => merge_with(text, edits, exact).into_bytes(),
+        Some(Err(_)) => {
+            let wide: Vec<IniEdit> = edits
+                .iter()
+                .map(|e| IniEdit {
+                    key: widen(e.key.as_bytes()),
+                    value: e.value.as_ref().map(|v| widen(v.as_bytes())),
+                })
+                .collect();
+            let text = widen(existing.as_deref().unwrap_or_default());
+            narrow(&merge_with(&text, &wide, exact))
+        }
+    };
+    if existing.as_deref() == Some(merged.as_slice()) {
         return Ok(false);
     }
 
@@ -165,7 +209,7 @@ fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bo
 
     let (temp, mut file) = create_temporary(path, name)?;
     let result = (|| {
-        file.write_all(merged.as_bytes())?;
+        file.write_all(&merged)?;
         file.sync_all()?;
         drop(file);
         if let Ok(meta) = fs::metadata(path) {
