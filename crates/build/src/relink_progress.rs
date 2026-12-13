@@ -189,18 +189,48 @@ fn log(line: &str) -> ProgressEvent {
 /// text. A host path can contain spaces, so the words after its first separator cannot be
 /// told apart from the path's own tail; dropping them is the only safe cut.
 fn redact_and_bound(text: &str) -> String {
-    // Cut first, so memory use does not grow with the input. A prefix keeps only text that
-    // comes before any later path word, so redaction stays safe.
-    let text = truncate_on_char_boundary_str(text, MAX_LOG_TEXT_BYTES);
+    let (prefix, path_tail) = bounded_prefix(text);
     let mut kept: Vec<&str> = Vec::new();
-    for word in text.split(' ') {
-        if is_path_word(word) {
-            kept.push(PATH_MARK);
-            break;
+    let mut found_path = false;
+    if !prefix.is_empty() {
+        for word in prefix.split(' ') {
+            if is_path_word(word) {
+                found_path = true;
+                break;
+            }
+            kept.push(word);
         }
-        kept.push(word);
+    }
+    if found_path || path_tail {
+        kept.push(PATH_MARK);
     }
     truncate_on_char_boundary(&kept.join(" "), MAX_LOG_TEXT_BYTES)
+}
+
+/// Cuts the text to at most [`MAX_LOG_TEXT_BYTES`] before it is split, so memory use does not
+/// grow with the input. When the cut splits a word whose full text is path-like, that partial
+/// word is dropped and the flag is true, so its first component is never kept in clear. Words
+/// before the cut are unchanged, so their redaction stays the same.
+fn bounded_prefix(text: &str) -> (&str, bool) {
+    let cut = truncate_on_char_boundary_str(text, MAX_LOG_TEXT_BYTES);
+    if cut.len() == text.len() || text.as_bytes()[cut.len()] == b' ' {
+        return (cut, false);
+    }
+    let word_start = cut.rfind(' ').map_or(0, |i| i + 1);
+    let rest = &text[cut.len()..];
+    let rest = &rest[..rest.find(' ').unwrap_or(rest.len())];
+    let partial = &cut[word_start..];
+    let mut head = partial.bytes().chain(rest.bytes());
+    let drive = matches!(
+        (head.next(), head.next()),
+        (Some(a), Some(b':')) if a.is_ascii_alphabetic()
+    );
+    let path_tail = drive || partial.contains(['/', '\\']) || rest.contains(['/', '\\']);
+    if path_tail {
+        (cut[..word_start].trim_end_matches(' '), true)
+    } else {
+        (cut, false)
+    }
 }
 
 const PATH_MARK: &str = "<path>";
@@ -226,4 +256,26 @@ fn truncate_on_char_boundary_str(text: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_of_huge_input_is_bounded_before_splitting() {
+        // This is what keeps the word list small; the public result is the same either way.
+        let line = "a ".repeat(4 * 1024 * 1024);
+        let (prefix, path_tail) = bounded_prefix(&line);
+        assert!(prefix.len() <= MAX_LOG_TEXT_BYTES);
+        assert!(!path_tail);
+    }
+
+    #[test]
+    fn word_split_by_the_cut_is_dropped_and_flagged_when_it_is_a_path() {
+        let text = format!("{} ~jdoe/game.nup", "x".repeat(MAX_LOG_TEXT_BYTES - 6));
+        let (prefix, path_tail) = bounded_prefix(&text);
+        assert_eq!(prefix.len(), MAX_LOG_TEXT_BYTES - 6);
+        assert!(path_tail);
+    }
 }
