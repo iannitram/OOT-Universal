@@ -138,10 +138,8 @@ impl RelayBackend for FakeBackend {
     fn push(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error> {
         self.push_calls += 1;
         self.push_modes.push(mode);
-        // Held is decided before a conflict or a push, like on a pull.
-        if self.held.is_some() && matches!(mode, TransferMode::Auto | TransferMode::KeepLocal) {
-            return Err("held elsewhere");
-        }
+        // The pinned CLI never reports Held for a push, so a held mark must
+        // not stop this fake either.
         if self.fail_push {
             return Err("network push failed");
         }
@@ -162,12 +160,9 @@ impl RelayBackend for FakeBackend {
         self.remote_rev = Some(next_rev.clone());
         Ok(TransferResult {
             revision: next_rev,
-            backup: matches!(
-                mode,
-                TransferMode::KeepLocal | TransferMode::KeepLocalAnyway
-            )
-            .then(|| self.relay_backup.clone())
-            .flatten(),
+            backup: matches!(mode, TransferMode::KeepLocal)
+                .then(|| self.relay_backup.clone())
+                .flatten(),
         })
     }
 }
@@ -832,11 +827,11 @@ fn anyway_launch_with_local_changes_still_pushes() {
         outcome,
         PreLaunchOutcome::PushedLocalAndLaunch { .. }
     ));
-    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+    assert_eq!(backend.push_modes, [TransferMode::Auto]);
 }
 
 #[test]
-fn keep_local_on_a_held_conflict_sends_resolve_together_with_anyway() {
+fn keep_local_on_a_held_conflict_pushes_with_a_plain_resolve() {
     let tree = Tree::new();
     let mut backend = FakeBackend::new(true);
     let (mut session, _) = held_remote(&tree, &mut backend);
@@ -849,7 +844,7 @@ fn keep_local_on_a_held_conflict_sends_resolve_together_with_anyway() {
         .resolve_conflict_anyway(&mut backend, ConflictResolution::KeepLocal)
         .unwrap();
 
-    assert_eq!(backend.push_modes, [TransferMode::KeepLocalAnyway]);
+    assert_eq!(backend.push_modes, [TransferMode::KeepLocal]);
     assert!(matches!(
         outcome,
         ResolutionOutcome::KeptLocal { relay_backup: Some(ref b), .. } if b == "history-4"
@@ -857,7 +852,7 @@ fn keep_local_on_a_held_conflict_sends_resolve_together_with_anyway() {
 }
 
 #[test]
-fn keep_local_without_anyway_refuses_when_a_hold_appeared_after_the_conflict() {
+fn keep_local_without_anyway_pushes_even_when_a_hold_appeared_after_the_conflict() {
     let tree = Tree::new();
     let mut backend = FakeBackend::new(true);
     let (mut session, _) = held_remote(&tree, &mut backend);
@@ -869,21 +864,13 @@ fn keep_local_without_anyway_refuses_when_a_hold_appeared_after_the_conflict() {
         device: "other-device".into(),
         since: "2026-12-11T20:00:00Z".into(),
     });
-    let before = session.state().clone();
 
     let outcome = session
         .resolve_conflict(&mut backend, ConflictResolution::KeepLocal)
         .unwrap();
 
-    assert_eq!(
-        outcome,
-        ResolutionOutcome::HeldElsewhere {
-            device: "other-device".into(),
-            since: "2026-12-11T20:00:00Z".into(),
-        }
-    );
-    assert_eq!(backend.push_calls, 0);
-    assert_eq!(session.state(), &before);
+    assert!(matches!(outcome, ResolutionOutcome::KeptLocal { .. }));
+    assert_eq!(backend.push_modes, [TransferMode::KeepLocal]);
 }
 
 #[test]
@@ -987,65 +974,32 @@ fn held_with_local_changes(tree: &Tree, backend: &mut FakeBackend) -> (SaveRelay
     (session, save_dir)
 }
 
-fn held_by_other() -> (String, String) {
-    (
-        "other-device".to_string(),
-        "2026-12-11T20:00:00Z".to_string(),
-    )
-}
-
 #[test]
-fn finish_session_while_held_reports_held_and_keeps_the_push_pending() {
+fn finish_session_while_held_still_pushes_because_push_is_never_held() {
     let tree = Tree::new();
     let mut backend = FakeBackend::new(true);
     let (mut session, _) = held_with_local_changes(&tree, &mut backend);
 
     let outcome = session.finish_session(&mut backend, true).unwrap();
 
-    let (device, since) = held_by_other();
-    assert_eq!(outcome, PostExitOutcome::HeldElsewhere { device, since });
-    assert_eq!(backend.push_calls, 0);
-    assert!(session.state().pending_push);
-}
-
-#[test]
-fn finish_session_anyway_pushes_with_the_anyway_mode() {
-    let tree = Tree::new();
-    let mut backend = FakeBackend::new(true);
-    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
-
-    let outcome = session.finish_session_anyway(&mut backend, true).unwrap();
-
     assert!(matches!(outcome, PostExitOutcome::Pushed { .. }));
-    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+    assert_eq!(backend.push_modes, [TransferMode::Auto]);
     assert!(!session.state().pending_push);
 }
 
 #[test]
-fn retry_pending_push_while_held_reports_held_and_stays_pending() {
+fn retry_pending_push_while_held_still_pushes_because_push_is_never_held() {
     let tree = Tree::new();
     let mut backend = FakeBackend::new(true);
     let (mut session, _) = held_with_local_changes(&tree, &mut backend);
+    backend.online = false;
     session.finish_session(&mut backend, true).unwrap();
+    assert!(session.state().pending_push);
+    backend.online = true;
 
     let outcome = session.retry_pending_push(&mut backend).unwrap();
 
-    let (device, since) = held_by_other();
-    assert_eq!(outcome, RetryOutcome::HeldElsewhere { device, since });
-    assert_eq!(backend.push_calls, 0);
-    assert!(session.state().pending_push);
-}
-
-#[test]
-fn retry_pending_push_anyway_pushes_with_the_anyway_mode() {
-    let tree = Tree::new();
-    let mut backend = FakeBackend::new(true);
-    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
-    session.finish_session(&mut backend, true).unwrap();
-
-    let outcome = session.retry_pending_push_anyway(&mut backend).unwrap();
-
     assert!(matches!(outcome, RetryOutcome::Pushed { .. }));
-    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+    assert_eq!(backend.push_modes, [TransferMode::Auto]);
     assert!(!session.state().pending_push);
 }
