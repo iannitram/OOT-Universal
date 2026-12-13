@@ -1,0 +1,259 @@
+use std::ffi::OsString;
+use std::fs;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+
+use oot_contracts::options_ini::{apply_file, merge, IniEdit};
+use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
+use oot_contracts::{FrameCap, Resolution, RuntimeLaunchConfig, Settings, Upscaler};
+
+const EXE: &str = "/opt/game/bin/relink";
+const USER: &str = "/data/oot-universal/saves";
+
+fn config(settings: Settings) -> RuntimeLaunchConfig {
+    RuntimeLaunchConfig::from_settings(&settings).unwrap()
+}
+
+fn invocation(settings: Settings) -> RuntimeInvocation {
+    RuntimeInvocation::new(&config(settings), Path::new(EXE), Path::new(USER)).unwrap()
+}
+
+fn env_value<'a>(inv: &'a RuntimeInvocation, key: &str) -> Option<&'a str> {
+    inv.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+fn explicit(w: u32, h: u32, cap: FrameCap, up: Upscaler, extras: bool) -> Settings {
+    Settings::new(
+        1,
+        Resolution::Explicit {
+            width: NonZeroU32::new(w).unwrap(),
+            height: NonZeroU32::new(h).unwrap(),
+        },
+        cap,
+        up,
+        extras,
+    )
+    .unwrap()
+}
+
+#[test]
+fn argv_is_image_and_user_only_and_never_carries_launch_config_flags() {
+    let inv = invocation(explicit(
+        1920,
+        1080,
+        FrameCap::Fps30,
+        Upscaler::PlatformDefault,
+        true,
+    ));
+    assert_eq!(
+        inv.args,
+        vec![
+            OsString::from("image.bin"),
+            OsString::from("--user"),
+            OsString::from(USER)
+        ]
+    );
+    assert_eq!(inv.executable, PathBuf::from(EXE));
+    assert_eq!(inv.cwd, PathBuf::from("/opt/game/bin"));
+    let flags = config(Settings::default()).to_args();
+    for arg in &inv.args {
+        assert!(!flags.iter().any(|f| OsString::from(f) == *arg));
+        assert!(!arg.to_string_lossy().starts_with("--resolution"));
+    }
+}
+
+#[test]
+fn default_settings_map_to_sixty_native_no_filter_and_update_check_off() {
+    let inv = invocation(Settings::default());
+    assert_eq!(env_value(&inv, "HOS_FPS_CAP"), Some("0"));
+    assert_eq!(env_value(&inv, "HOS_FPS_UNLOCKED"), Some("0"));
+    assert_eq!(env_value(&inv, "RELINK_NO_UPDATE_CHECK"), Some("1"));
+    assert_eq!(env_value(&inv, "HOS_WINDOW_SIZE"), None);
+    assert_eq!(
+        inv.options_ini_path,
+        PathBuf::from("/opt/game/bin/relink_options.ini")
+    );
+    assert_eq!(
+        inv.env_file_path,
+        PathBuf::from("/opt/game/bin/relink_env.txt")
+    );
+    assert!(inv
+        .options_ini_edits
+        .contains(&IniEdit::set("resolution", "1")));
+    assert!(inv
+        .options_ini_edits
+        .contains(&IniEdit::set("upscaling", "0")));
+    assert!(inv
+        .options_ini_edits
+        .contains(&IniEdit::set("frame_generation", "0")));
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::remove("HOS_WINDOW_SIZE")));
+}
+
+#[test]
+fn thirty_fps_explicit_size_and_filter_map_to_the_runtime_inputs() {
+    let inv = invocation(explicit(
+        1280,
+        800,
+        FrameCap::Fps30,
+        Upscaler::PlatformDefault,
+        false,
+    ));
+    assert_eq!(env_value(&inv, "HOS_FPS_CAP"), Some("30"));
+    assert_eq!(env_value(&inv, "HOS_FPS_UNLOCKED"), Some("0"));
+    assert_eq!(env_value(&inv, "HOS_WINDOW_SIZE"), Some("1280x800"));
+    assert!(inv
+        .options_ini_edits
+        .contains(&IniEdit::set("upscaling", "1")));
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::set("HOS_FPS_CAP", "30")));
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::set("HOS_WINDOW_SIZE", "1280x800")));
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::set("RELINK_NO_UPDATE_CHECK", "1")));
+}
+
+#[test]
+fn extras_enabled_leaves_frame_generation_alone_and_disabled_forces_it_off() {
+    let on = invocation(explicit(1280, 720, FrameCap::Fps60, Upscaler::Off, true));
+    assert!(!on
+        .options_ini_edits
+        .iter()
+        .any(|e| e.key == "frame_generation"));
+    let off = invocation(explicit(1280, 720, FrameCap::Fps60, Upscaler::Off, false));
+    assert!(off
+        .options_ini_edits
+        .contains(&IniEdit::set("frame_generation", "0")));
+}
+
+#[test]
+fn window_size_below_runtime_minimum_is_not_emitted() {
+    let inv = invocation(explicit(32, 720, FrameCap::Fps60, Upscaler::Off, false));
+    assert_eq!(env_value(&inv, "HOS_WINDOW_SIZE"), None);
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::remove("HOS_WINDOW_SIZE")));
+}
+
+#[test]
+fn relative_or_nameless_paths_are_rejected() {
+    let c = config(Settings::default());
+    assert_eq!(
+        RuntimeInvocation::new(&c, Path::new("relink"), Path::new(USER)).unwrap_err(),
+        InvocationError::RelativeExecutable
+    );
+    assert_eq!(
+        RuntimeInvocation::new(&c, Path::new(EXE), Path::new("saves")).unwrap_err(),
+        InvocationError::RelativeUserDir
+    );
+    assert_eq!(
+        RuntimeInvocation::new(&c, Path::new("/"), Path::new(USER)).unwrap_err(),
+        InvocationError::RelativeExecutable
+    );
+}
+
+const AUTHORED_INI: &str = "\
+# authored fixture\r\n\
+options_version=3\r\n\
+fullscreen=1\r\n\
+resolution=3\r\n\
+pad_a=4\r\n\
+key_a=65,0\r\n\
+upscaling=2\r\n\
+resolution=2\r\n\
+unknown_future_key=xyz\r\n";
+
+#[test]
+fn merge_preserves_unmanaged_lines_replaces_in_place_and_drops_duplicates() {
+    let merged = merge(
+        AUTHORED_INI,
+        &[
+            IniEdit::set("resolution", "1"),
+            IniEdit::set("upscaling", "0"),
+            IniEdit::set("frame_generation", "0"),
+        ],
+    );
+    assert_eq!(
+        merged,
+        "# authored fixture\r\noptions_version=3\r\nfullscreen=1\r\nresolution=1\r\npad_a=4\r\nkey_a=65,0\r\nupscaling=0\r\nunknown_future_key=xyz\r\nframe_generation=0\r\n"
+    );
+}
+
+#[test]
+fn merge_is_idempotent_and_remove_drops_every_copy() {
+    let edits = [
+        IniEdit::set("HOS_FPS_CAP", "30"),
+        IniEdit::remove("HOS_WINDOW_SIZE"),
+    ];
+    let once = merge(
+        "# note\nHOS_WINDOW_SIZE=640x480\nA=b\nHOS_WINDOW_SIZE=1x1",
+        &edits,
+    );
+    assert_eq!(once, "# note\nA=b\nHOS_FPS_CAP=30\n");
+    assert_eq!(merge(&once, &edits), once);
+}
+
+#[test]
+fn merge_into_empty_text_and_missing_trailing_newline() {
+    assert_eq!(merge("", &[IniEdit::set("a", "1")]), "a=1\n");
+    assert_eq!(merge("x=1", &[IniEdit::set("a", "1")]), "x=1\na=1\n");
+    assert_eq!(
+        merge("\u{feff}a=0\n", &[IniEdit::set("a", "1")]),
+        "\u{feff}a=1\n"
+    );
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oot-invocation-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn apply_file_writes_atomically_creates_missing_files_and_reports_changes() {
+    let dir = scratch("apply");
+    let path = dir.join("relink_options.ini");
+    let edits = [IniEdit::set("resolution", "1")];
+
+    assert!(apply_file(&path, &edits).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "resolution=1\n");
+    assert!(!apply_file(&path, &edits).unwrap());
+
+    fs::write(&path, "pad_b=7\nresolution=4\n").unwrap();
+    assert!(apply_file(&path, &edits).unwrap());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "pad_b=7\nresolution=1\n"
+    );
+
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, vec![OsString::from("relink_options.ini")]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn write_files_applies_both_files_beside_the_executable() {
+    let dir = scratch("write");
+    let exe = dir.join("relink");
+    let inv = RuntimeInvocation::new(&config(Settings::default()), &exe, Path::new(USER)).unwrap();
+    fs::write(dir.join("relink_options.ini"), "pad_a=2\n").unwrap();
+    inv.write_files().unwrap();
+    let ini = fs::read_to_string(dir.join("relink_options.ini")).unwrap();
+    assert!(ini.starts_with("pad_a=2\n"));
+    assert!(ini.contains("upscaling=0\n"));
+    let env = fs::read_to_string(dir.join("relink_env.txt")).unwrap();
+    assert!(env.contains("RELINK_NO_UPDATE_CHECK=1\n"));
+    assert!(env.contains("HOS_FPS_CAP=0\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}

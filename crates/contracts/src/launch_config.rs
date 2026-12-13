@@ -181,6 +181,10 @@ impl RuntimeLaunchConfig {
     }
 
     /// Returns deterministic CLI-style launch arguments in fixed order.
+    ///
+    /// These flags are a display and test form only. The pinned runtime takes
+    /// any unknown argv token as its image path, so they must never reach
+    /// process argv; use [`crate::relink_invocation::RuntimeInvocation`].
     pub fn to_args(self) -> Vec<String> {
         self.flags().into_iter().map(LaunchFlag::as_arg).collect()
     }
