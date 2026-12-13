@@ -9,9 +9,11 @@
 //! - Lines longer than [`MAX_PROGRESS_LINE_BYTES`] are never parsed as protocol; they become
 //!   log text, truncated.
 //! - Fractions and times must be finite. Fractions are clamped to `0..=1` as the emitter does.
-//! - Free text (stage, step, error and log text) has path-like words replaced by `<path>`.
+//! - Free text (stage, step, error and log text) is cut at the first path-like word, which
+//!   becomes `<path>`; the rest of the text is dropped, because a path may contain spaces.
 //!   Any word containing `/` or `\`, or starting with a drive letter, counts as a path.
-//!   This is deliberately conservative: a word such as `1/2` is also replaced.
+//!   This is deliberately conservative: a word such as `1/2` is also a cut point. A relative
+//!   path whose first component has a space (`My Games/x`) keeps that first component.
 //! - `@@done` never carries the folder: the parser does not keep it.
 //! - Unknown lines, and known lines with the wrong number of fields, are [`ProgressEvent::Log`].
 //!   The protocol's other lines (`@@plan`, `@@file`, `@@eta`, `@@check`) are log only here.
@@ -20,7 +22,7 @@
 pub const MAX_PROGRESS_LINE_BYTES: usize = 4096;
 
 /// Longest log text kept, in bytes, after truncation on a character boundary.
-const MAX_LOG_TEXT_BYTES: usize = 512;
+pub const MAX_LOG_TEXT_BYTES: usize = 512;
 
 /// The four stages the emitter announces with `@@stage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,14 +176,22 @@ fn log(line: &str) -> ProgressEvent {
     }
 }
 
+/// Keeps the words before the first path-like word, then `<path>`, and drops the rest of the
+/// text. A host path can contain spaces, so the words after its first separator cannot be
+/// told apart from the path's own tail; dropping them is the only safe cut.
 fn redact_and_bound(text: &str) -> String {
-    let redacted = text
-        .split(' ')
-        .map(|word| if is_path_word(word) { "<path>" } else { word })
-        .collect::<Vec<_>>()
-        .join(" ");
-    truncate_on_char_boundary(&redacted, MAX_LOG_TEXT_BYTES)
+    let mut kept: Vec<&str> = Vec::new();
+    for word in text.split(' ') {
+        if is_path_word(word) {
+            kept.push(PATH_MARK);
+            break;
+        }
+        kept.push(word);
+    }
+    truncate_on_char_boundary(&kept.join(" "), MAX_LOG_TEXT_BYTES)
 }
+
+const PATH_MARK: &str = "<path>";
 
 fn is_path_word(word: &str) -> bool {
     if word.contains('/') || word.contains('\\') {

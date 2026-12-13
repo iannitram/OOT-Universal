@@ -1,5 +1,5 @@
 use oot_build_probe::relink_progress::{
-    parse_progress_line, ProgressEvent, RelinkStage, MAX_PROGRESS_LINE_BYTES,
+    parse_progress_line, ProgressEvent, RelinkStage, MAX_LOG_TEXT_BYTES, MAX_PROGRESS_LINE_BYTES,
 };
 
 fn parse(line: &str) -> ProgressEvent {
@@ -273,4 +273,79 @@ fn overlong_log_text_is_truncated_on_a_char_boundary() {
     let text = log_text(&event);
     assert!(text.len() <= MAX_PROGRESS_LINE_BYTES);
     assert!(text.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn unix_path_with_spaces_is_fully_redacted() {
+    let event = parse(
+        "@@error Your copy of the game was not found at /home/fixture/My Games/Ocarina of Time (USA).nup.",
+    );
+    match event {
+        ProgressEvent::Error { text } => {
+            for leaked in ["fixture", "Games", "Ocarina", "Time", "USA", "nup"] {
+                assert!(
+                    !text.contains(leaked),
+                    "path fragment {leaked} leaked: {text}"
+                );
+            }
+            assert_eq!(text, "Your copy of the game was not found at <path>");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+#[test]
+fn windows_path_with_spaces_is_fully_redacted() {
+    let event =
+        parse("@@error The folder D:\\fixture\\My Games\\Zelda OoT.nup does not hold a game");
+    match event {
+        ProgressEvent::Error { text } => {
+            for leaked in ["fixture", "Games", "Zelda", "OoT", "nup", "hold"] {
+                assert!(
+                    !text.contains(leaked),
+                    "path fragment {leaked} leaked: {text}"
+                );
+            }
+            assert_eq!(text, "The folder <path>");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+#[test]
+fn exception_text_with_user_home_path_with_space_is_redacted() {
+    let event = parse(
+        "@@error The builder stopped on an error it did not expect: FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\Jane Doe'",
+    );
+    match event {
+        ProgressEvent::Error { text } => {
+            assert!(!text.contains("Jane"), "name leaked: {text}");
+            assert!(!text.contains("Doe"), "surname leaked: {text}");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+#[test]
+fn plain_log_line_with_spaced_path_is_redacted() {
+    let event = parse("cannot read /home/fixture/Save Folder/slot one.bin");
+    match event {
+        ProgressEvent::Log { text } => {
+            assert_eq!(text, "cannot read <path>");
+        }
+        other => panic!("expected Log, got {other:?}"),
+    }
+}
+
+#[test]
+fn log_text_bound_is_512_bytes_on_a_char_boundary() {
+    // One ASCII byte, then 2-byte characters: byte 512 falls inside a character,
+    // so the bound must walk back to the previous boundary (511 bytes).
+    let line = format!("a{}", "é".repeat(600));
+    let event = parse(&line);
+    let text = log_text(&event);
+    assert!(text.len() <= MAX_LOG_TEXT_BYTES, "len {}", text.len());
+    assert_eq!(text.len(), 511);
+    assert!(text.starts_with('a'));
+    assert!(text[1..].chars().all(|c| c == 'é'));
 }
