@@ -8,11 +8,13 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
+mod accept;
 mod compressed;
 mod npdm;
 mod resource_table;
 mod romfs_assets;
 
+pub use accept::{accept_nup, AcceptedArea, AcceptedCopy, AcceptedRecord};
 pub use npdm::{verify_nup_npdm, NPDM_VERIFY_MAX_LOGICAL_BYTES};
 
 pub use resource_table::{
@@ -391,6 +393,18 @@ fn verify_selected_resource_table_with<R: Read + Seek, T>(
 ) -> Result<(NupUpdate, ResourceTableRecord, [u8; 32], T), NupMetadataError> {
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
+    let (record, digest, inner) =
+        verify_resource_table_in_snapshot(reader, &snapshot, update, verify_inner)?;
+    Ok((update, record, digest, inner))
+}
+
+/// Verifies the selected RomFS table against an already checked TOC snapshot.
+fn verify_resource_table_in_snapshot<R: Read + Seek, T>(
+    reader: &mut R,
+    snapshot: &CheckedTocSnapshot,
+    update: NupUpdate,
+    verify_inner: impl FnOnce(&mut dyn Read) -> Result<(u64, [u8; 32], T), NupMetadataError>,
+) -> Result<(ResourceTableRecord, [u8; 32], T), NupMetadataError> {
     let record = resolve_resource_table(&snapshot.toc, &snapshot.layout, update)?;
     validate_resource_table_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
     if record.stored_size > RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES {
@@ -424,7 +438,7 @@ fn verify_selected_resource_table_with<R: Read + Seek, T>(
     if digest != record.sha256 {
         return Err(NupMetadataError::ResourceTableDigestMismatch);
     }
-    Ok((update, record, digest, inner_result))
+    Ok((record, digest, inner_result))
 }
 
 impl std::error::Error for NupMetadataError {
@@ -697,6 +711,19 @@ pub fn verify_nup_exefs<R: Read + Seek>(
 ) -> Result<NupExeFsVerification, NupMetadataError> {
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
+    verify_exefs_in_snapshot(reader, &snapshot, update).map(|(verification, _)| verification)
+}
+
+/// Verified ExeFS file names and records, modules first, then `main.npdm`.
+type ExeFsRecords = Vec<(Vec<u8>, MainRecord)>;
+
+/// Verifies the selected ExeFS against an already checked TOC snapshot and
+/// also returns each verified record (modules first, then `main.npdm`).
+fn verify_exefs_in_snapshot<R: Read + Seek>(
+    reader: &mut R,
+    snapshot: &CheckedTocSnapshot,
+    update: NupUpdate,
+) -> Result<(NupExeFsVerification, ExeFsRecords), NupMetadataError> {
     let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
     if !tree.reached[update.exefs_directory as usize] {
         return Err(NupMetadataError::Invalid(
@@ -807,7 +834,7 @@ pub fn verify_nup_exefs<R: Read + Seek>(
     let mut identity = None;
     let mut compressed_count = 0u32;
     let mut blocks = 0usize;
-    for (name, record) in modules {
+    for (name, record) in modules.iter().map(|(name, record)| (name, *record)) {
         reader.seek(SeekFrom::Start(record.offset))?;
         let result = if record.codec == 0 {
             stream_raw_main(reader, &record)?
@@ -862,7 +889,7 @@ pub fn verify_nup_exefs<R: Read + Seek>(
             "131,072 aggregate Zstandard blocks",
         )?;
     }
-    Ok(NupExeFsVerification {
+    let verification = NupExeFsVerification {
         identity: identity.ok_or(NupMetadataError::MissingMain)?,
         module_count: modules_count_excluding_npdm(count, npdm.is_some())?,
         compressed_module_count: compressed_count,
@@ -870,7 +897,12 @@ pub fn verify_nup_exefs<R: Read + Seek>(
         logical_bytes: logical,
         npdm_present: npdm.is_some(),
         npdm_validated: npdm.is_some(),
-    })
+    };
+    let mut records = modules;
+    if let Some(record) = npdm {
+        records.push((b"main.npdm".to_vec(), record));
+    }
+    Ok((verification, records))
 }
 
 fn modules_count_excluding_npdm(count: usize, npdm: bool) -> Result<u32, NupMetadataError> {
@@ -1074,6 +1106,7 @@ fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, 
 
 struct CheckedTocSnapshot {
     toc: Vec<u8>,
+    toc_sha256: [u8; 32],
     layout: TocLayout,
     physical_size: u64,
     blob_offset: u64,
@@ -1089,7 +1122,8 @@ fn read_checked_toc_snapshot<R: Read + Seek>(
     let mut toc = vec![0; toc_len];
     reader.seek(SeekFrom::Start(toc_offset))?;
     reader.read_exact(&mut toc)?;
-    if Sha256::digest(&toc)[..] != package_header[0x18..0x38] {
+    let toc_sha256: [u8; 32] = Sha256::digest(&toc).into();
+    if toc_sha256[..] != package_header[0x18..0x38] {
         return Err(NupMetadataError::DigestMismatch);
     }
     let toc_header: &[u8; TOC_HEADER_BYTES] = toc[..TOC_HEADER_BYTES]
@@ -1098,6 +1132,7 @@ fn read_checked_toc_snapshot<R: Read + Seek>(
     let layout = parse_toc_layout(toc_header, toc_size)?;
     Ok(CheckedTocSnapshot {
         toc,
+        toc_sha256,
         layout,
         physical_size,
         blob_offset,
