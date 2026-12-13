@@ -371,3 +371,31 @@ fn directions_map_consistently_and_are_inert_on_setup() {
     }
     assert_eq!(a.snapshot(), before);
 }
+
+#[test]
+fn verified_generation_starts_with_setup_ready_and_ignores_unsolicited_events() {
+    let mut a = app(true);
+    let attempt = a.snapshot().setup_attempt;
+    assert_eq!(a.snapshot().setup, SetupState::Ready { attempt });
+    assert_eq!(a.start(), None);
+
+    let before = a.snapshot();
+    for stage in [SetupStage::CopyVerification, SetupStage::SyntheticBuild] {
+        assert_eq!(
+            a.apply(AppEvent::Setup(SetupEvent::StageCompleted {
+                attempt,
+                stage
+            })),
+            None
+        );
+        assert_eq!(
+            a.apply(AppEvent::Setup(SetupEvent::Cancelled { attempt, stage })),
+            None
+        );
+    }
+    assert_eq!(a.snapshot(), before);
+
+    a.select_page(LauncherPage::Setup);
+    assert_eq!(a.press(Nav::Confirm), None);
+    assert_eq!(a.snapshot().setup, SetupState::Ready { attempt });
+}
