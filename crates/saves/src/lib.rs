@@ -8,9 +8,9 @@ pub mod snapshot;
 pub mod update;
 
 pub use session::{
-    ConflictResolution, ForbiddenCategory, PostExitOutcome, PreLaunchOutcome, RelayBackend,
+    ConflictResolution, ForbiddenCategory, HeldBy, PostExitOutcome, PreLaunchOutcome, RelayBackend,
     RelaySessionState, RemoteState, ResolutionOutcome, RetryOutcome, SaveRelaySession,
-    SessionError, SnapshotRecovery, TransferResult,
+    SessionError, SnapshotRecovery, TransferMode, TransferResult,
 };
 
 pub use session_store::{
