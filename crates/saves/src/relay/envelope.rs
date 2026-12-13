@@ -309,7 +309,7 @@ fn validate_id(id: &str) -> Result<(), EnvelopeError> {
     const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
     let numbered = |prefix: &str| {
         id.strip_prefix(prefix)
-            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
     };
     if DEVICES.contains(&id) || numbered("com") || numbered("lpt") {
         return Err(bad("reserved device name"));
