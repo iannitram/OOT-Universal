@@ -157,3 +157,32 @@ fn replaced_file_keeps_a_regular_files_mode_but_never_borrows_a_symlink_targets(
     assert_eq!(linked_mode & 0o7777, 0o600);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+// The Linux runtime learns its own folder from `readlink /proc/self/exe`, so a
+// symlinked executable belongs to the folder of its target.
+#[cfg(target_os = "linux")]
+#[test]
+fn symlinked_executable_uses_the_targets_game_folder() {
+    let root = scratch("linked-exe");
+    let real = root.join("real");
+    let bin = real.join("bin");
+    let links = root.join("links");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&links).unwrap();
+    fs::write(real.join("image.bin"), b"authored placeholder").unwrap();
+    fs::write(bin.join("relink"), b"").unwrap();
+    let link = links.join("relink");
+    std::os::unix::fs::symlink(bin.join("relink"), &link).unwrap();
+
+    let real = fs::canonicalize(&real).unwrap();
+    let inv = invocation(&link);
+    assert_eq!(inv.executable, link);
+    assert_eq!(inv.cwd, real);
+    assert_eq!(inv.args[2], real.join("romfs").into_os_string());
+    assert_eq!(inv.options_ini_path, real.join("relink_options.ini"));
+    assert_eq!(inv.env_file_path, real.join("relink_env.txt"));
+    inv.write_files().unwrap();
+    assert!(real.join("relink_env.txt").is_file());
+    assert!(!links.join("relink_env.txt").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
