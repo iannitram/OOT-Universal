@@ -1,8 +1,9 @@
 use oot_steam::{
     artwork_filename, enumerate_userdata, install_artwork, install_artwork_for_kind,
-    locate_steam_root, parse_loginusers, upsert_shortcut, ArtworkError, ArtworkExtension,
-    ArtworkKind, GameModeLaunchOptions, LocateError, ShortcutError, ShortcutSpec, ShortcutsVdf,
-    SteamLocateInput, UpsertAction, VdfField, VdfValue, MAX_LOGINUSERS_BYTES, MAX_VDF_BYTES,
+    locate_steam_root, parse_loginusers, read_loginusers, upsert_shortcut, ArtworkError,
+    ArtworkExtension, ArtworkKind, GameModeLaunchOptions, LocateError, ShortcutError, ShortcutSpec,
+    ShortcutsVdf, SteamLocateInput, UpsertAction, VdfField, VdfValue, MAX_LOGINUSERS_BYTES,
+    MAX_VDF_BYTES,
 };
 use std::{
     fs,
@@ -349,4 +350,58 @@ fn loginusers_is_bounded_and_rejects_garbage() {
         .unwrap()
         .is_empty());
     assert!(parse_loginusers(&[0xff, 0xfe]).is_err());
+}
+
+#[test]
+fn read_loginusers_absent_file_is_none() {
+    let tmp = TempSteamDir::new();
+    fs::create_dir_all(tmp.0.join("config")).unwrap();
+    assert_eq!(read_loginusers(&tmp.0).unwrap(), None);
+}
+
+#[test]
+fn read_loginusers_reads_present_file() {
+    let tmp = TempSteamDir::new();
+    fs::create_dir_all(tmp.0.join("config")).unwrap();
+    fs::write(tmp.0.join("config/loginusers.vdf"), LOGINUSERS).unwrap();
+    let users = read_loginusers(&tmp.0).unwrap().unwrap();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[1].account_name, "bob");
+}
+
+#[test]
+fn read_loginusers_enforces_size_cap_on_the_file_read() {
+    let tmp = TempSteamDir::new();
+    fs::create_dir_all(tmp.0.join("config")).unwrap();
+    let path = tmp.0.join("config/loginusers.vdf");
+    // Valid document padded with trailing whitespace: exactly at the cap parses,
+    // one byte over must be refused rather than truncated and accepted.
+    let mut doc = LOGINUSERS.as_bytes().to_vec();
+    doc.resize(MAX_LOGINUSERS_BYTES, b' ');
+    fs::write(&path, &doc).unwrap();
+    assert_eq!(read_loginusers(&tmp.0).unwrap().unwrap().len(), 2);
+    doc.resize(MAX_LOGINUSERS_BYTES + 1, b' ');
+    fs::write(&path, &doc).unwrap();
+    assert!(read_loginusers(&tmp.0).is_err());
+    doc.resize(MAX_LOGINUSERS_BYTES * 4, b' ');
+    fs::write(&path, &doc).unwrap();
+    assert!(read_loginusers(&tmp.0).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn read_loginusers_refuses_symlinked_file() {
+    let tmp = TempSteamDir::new();
+    fs::create_dir_all(tmp.0.join("config")).unwrap();
+    let real = tmp.0.join("real.vdf");
+    fs::write(&real, LOGINUSERS).unwrap();
+    std::os::unix::fs::symlink(&real, tmp.0.join("config/loginusers.vdf")).unwrap();
+    assert!(read_loginusers(&tmp.0).is_err());
+}
+
+#[test]
+fn read_loginusers_refuses_directory_in_place_of_file() {
+    let tmp = TempSteamDir::new();
+    fs::create_dir_all(tmp.0.join("config/loginusers.vdf")).unwrap();
+    assert!(read_loginusers(&tmp.0).is_err());
 }
