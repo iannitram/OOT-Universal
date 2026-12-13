@@ -8,7 +8,8 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One change to a flat key file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,15 +130,12 @@ pub fn apply_file(path: &Path, edits: &[IniEdit]) -> io::Result<bool> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".tmp-{}", std::process::id()));
-    let temp = path.with_file_name(temp_name);
 
+    let (temp, mut file) = create_temporary(path, name)?;
     let result = (|| {
-        let mut file = fs::File::create(&temp)?;
         file.write_all(merged.as_bytes())?;
         file.sync_all()?;
+        drop(file);
         if let Ok(meta) = fs::metadata(path) {
             fs::set_permissions(&temp, meta.permissions())?;
         }
@@ -147,4 +145,34 @@ pub fn apply_file(path: &Path, edits: &[IniEdit]) -> io::Result<bool> {
         let _ = fs::remove_file(&temp);
     }
     result.map(|()| true)
+}
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a fresh staging file beside `path`. `create_new` refuses an existing
+/// name or symlink, and the per-call sequence keeps concurrent callers apart.
+fn create_temporary(path: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf, fs::File)> {
+    for _ in 0..64 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = std::ffi::OsString::from(".");
+        temp_name.push(name);
+        temp_name.push(format!(".tmp-{}-{}", std::process::id(), sequence));
+        let temp = path.with_file_name(temp_name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not create a unique staging file",
+    ))
 }

@@ -257,3 +257,89 @@ fn write_files_applies_both_files_beside_the_executable() {
     assert!(env.contains("HOS_FPS_CAP=0\n"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn apply_file_never_follows_a_planted_symlink_at_the_old_temp_name() {
+    let dir = scratch("symlink");
+    let victim = dir.join("victim.txt");
+    fs::write(&victim, "keep me\n").unwrap();
+    let path = dir.join("relink_options.ini");
+    let planted = dir.join(format!(".relink_options.ini.tmp-{}", std::process::id()));
+    std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+    assert!(apply_file(&path, &[IniEdit::set("resolution", "1")]).unwrap());
+
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
+    assert!(!fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "resolution=1\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concurrent_apply_file_calls_on_one_path_never_corrupt_it() {
+    let dir = scratch("concurrent");
+    let path = dir.join("relink_options.ini");
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for n in 0..40 {
+                    let value = format!("{}", i * 100 + n);
+                    apply_file(&path, &[IniEdit::set("resolution", &value)]).unwrap();
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("resolution=") && text.ends_with('\n'));
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn inherited_overrides_are_cleared_from_the_process_environment() {
+    let native = invocation(Settings::default());
+    assert!(native.env_remove.contains(&"HOS_WINDOW_SIZE".to_owned()));
+    assert!(native.env_remove.contains(&"HOS_ENV_FILE".to_owned()));
+
+    let sized = invocation(explicit(1280, 800, FrameCap::Fps60, Upscaler::Off, false));
+    assert!(!sized.env_remove.contains(&"HOS_WINDOW_SIZE".to_owned()));
+    assert!(sized.env_remove.contains(&"HOS_ENV_FILE".to_owned()));
+    for inv in [&native, &sized] {
+        for key in &inv.env_remove {
+            assert_eq!(env_value(inv, key), None);
+        }
+    }
+}
+
+#[test]
+fn window_size_above_the_sane_maximum_is_not_emitted() {
+    for (w, h) in [
+        (3_000_000_000, 1080),
+        (60_000, 60_000),
+        (u32::MAX, u32::MAX),
+    ] {
+        let inv = invocation(explicit(w, h, FrameCap::Fps60, Upscaler::Off, false));
+        assert_eq!(env_value(&inv, "HOS_WINDOW_SIZE"), None, "{w}x{h}");
+        assert!(inv
+            .env_file_edits
+            .contains(&IniEdit::remove("HOS_WINDOW_SIZE")));
+        assert!(inv.env_remove.contains(&"HOS_WINDOW_SIZE".to_owned()));
+    }
+    let edge = invocation(explicit(
+        16384,
+        16384,
+        FrameCap::Fps60,
+        Upscaler::Off,
+        false,
+    ));
+    assert_eq!(env_value(&edge, "HOS_WINDOW_SIZE"), Some("16384x16384"));
+}

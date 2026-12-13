@@ -8,7 +8,9 @@
 //! Mapping (provisional, owner to confirm: R10 settings mapping, R11 update
 //! check):
 //! - Native resolution: render scale `resolution=1` (100%). Explicit sizes also
-//!   set `HOS_WINDOW_SIZE=<w>x<h>` (the runtime ignores sizes under 64).
+//!   set `HOS_WINDOW_SIZE=<w>x<h>` (the runtime ignores sizes under 64; sizes over 16384 are not emitted).
+//! - Inherited `HOS_ENV_FILE` (and `HOS_WINDOW_SIZE` when unwanted) are listed in
+//!   `env_remove` so the spawner clears them; `relink_env.txt` stays authoritative.
 //! - Upscaler off: `upscaling=0`; platform default: `upscaling=1` (Catmull-Rom).
 //! - 60 FPS: `HOS_FPS_CAP=0`, 30 FPS: `HOS_FPS_CAP=30`; `HOS_FPS_UNLOCKED=0`.
 //! - Extras off forces `frame_generation=0`; extras on leaves the key alone.
@@ -29,6 +31,13 @@ const OPTIONS_INI: &str = "relink_options.ini";
 const ENV_FILE: &str = "relink_env.txt";
 /// Smallest window side the runtime accepts (`host/display.c`).
 const MIN_WINDOW_SIDE: u32 = 64;
+/// Largest window side emitted. The runtime parses the size with `sscanf("%dx%d")`,
+/// so anything near `INT_MAX` is undefined behaviour; 16384 is the common GPU
+/// texture limit and far above any real display.
+const MAX_WINDOW_SIDE: u32 = 16384;
+/// Variables an inherited environment must not be allowed to set: the runtime
+/// reads `HOS_ENV_FILE` instead of `relink_env.txt` when it is present.
+const ALWAYS_REMOVED_ENV: &str = "HOS_ENV_FILE";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationError {
@@ -59,6 +68,9 @@ pub struct RuntimeInvocation {
     pub args: Vec<OsString>,
     /// Environment to set on the process, sorted by name.
     pub env: Vec<(String, String)>,
+    /// Variables to remove from the inherited environment before spawning,
+    /// sorted by name. Never overlaps `env`.
+    pub env_remove: Vec<String>,
     pub options_ini_path: PathBuf,
     pub options_ini_edits: Vec<IniEdit>,
     pub env_file_path: PathBuf,
@@ -109,7 +121,8 @@ impl RuntimeInvocation {
         ];
         match config.resolution() {
             LaunchResolution::Explicit { width, height }
-                if width.get() >= MIN_WINDOW_SIDE && height.get() >= MIN_WINDOW_SIDE =>
+                if (MIN_WINDOW_SIDE..=MAX_WINDOW_SIDE).contains(&width.get())
+                    && (MIN_WINDOW_SIDE..=MAX_WINDOW_SIDE).contains(&height.get()) =>
             {
                 env_file.push(IniEdit::set(
                     "HOS_WINDOW_SIZE",
@@ -125,6 +138,13 @@ impl RuntimeInvocation {
             .filter_map(|e| e.value.clone().map(|v| (e.key.clone(), v)))
             .collect();
         env.sort();
+        let mut env_remove: Vec<String> = env_file
+            .iter()
+            .filter(|e| e.value.is_none())
+            .map(|e| e.key.clone())
+            .collect();
+        env_remove.push(ALWAYS_REMOVED_ENV.to_owned());
+        env_remove.sort();
 
         Ok(Self {
             executable: executable.to_path_buf(),
@@ -137,6 +157,7 @@ impl RuntimeInvocation {
                 user_dir.as_os_str().to_owned(),
             ],
             env,
+            env_remove,
             options_ini_edits: options,
             env_file_edits: env_file,
         })
