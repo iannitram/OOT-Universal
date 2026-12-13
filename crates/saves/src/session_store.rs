@@ -484,12 +484,34 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Finish after the user chose to push although another device holds the save.
+    pub fn finish_session_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        exit_clean: bool,
+    ) -> Result<PostExitOutcome, PersistedSessionError<B::Error>> {
+        self.ensure_healthy()?;
+        let outcome = self.inner.finish_session_anyway(backend, exit_clean);
+        self.finish_transition(outcome)
+    }
+
     pub fn retry_pending_push<B: RelayBackend>(
         &mut self,
         backend: &mut B,
     ) -> Result<RetryOutcome, PersistedSessionError<B::Error>> {
         self.ensure_healthy()?;
         let outcome = self.inner.retry_pending_push(backend);
+        self.finish_transition(outcome)
+    }
+
+    /// Retry a pending push after the user chose to go on although another
+    /// device holds the save.
+    pub fn retry_pending_push_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<RetryOutcome, PersistedSessionError<B::Error>> {
+        self.ensure_healthy()?;
+        let outcome = self.inner.retry_pending_push_anyway(backend);
         self.finish_transition(outcome)
     }
 

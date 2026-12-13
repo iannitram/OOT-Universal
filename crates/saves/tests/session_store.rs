@@ -1,7 +1,7 @@
 use oot_saves::{
-    BackupLimits, HeldBy, PersistedSaveRelaySession, PersistedSessionError, PreLaunchOutcome,
-    RelayBackend, RelaySessionState, RemoteState, SessionStoreError, TransferMode, TransferResult,
-    MAX_REVISION_BYTES, MAX_SESSION_STORE_BYTES,
+    BackupLimits, HeldBy, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, RetryOutcome,
+    SessionStoreError, TransferMode, TransferResult, MAX_REVISION_BYTES, MAX_SESSION_STORE_BYTES,
 };
 use std::{
     collections::BTreeMap,
@@ -397,4 +397,71 @@ fn held_pre_launch_leaves_the_durable_record_unchanged_and_anyway_persists_the_p
     let reopened = open(&tree, &mut backend);
     assert_eq!(reopened.state().baseline.as_deref(), Some("r2"));
     assert!(reopened.state().dirty_session);
+}
+
+fn held_with_local_changes(tree: &Tree) -> (FakeBackend, PersistedSaveRelaySession) {
+    fs::create_dir_all(tree.path("saves")).unwrap();
+    fs::write(tree.path("saves").join("slot1.sav"), b"local").unwrap();
+    let mut backend = FakeBackend {
+        online: true,
+        local: Some("l2".into()),
+        remote: Some("r1".into()),
+        held: Some(HeldBy {
+            device: "other-device".into(),
+            since: "2026-12-11T20:00:00Z".into(),
+        }),
+        ..FakeBackend::default()
+    };
+    // Baseline equals the remote revision, so only the local side changed.
+    let seeded = RelaySessionState {
+        baseline: Some("r1".into()),
+        ..RelaySessionState::default()
+    };
+    fs::write(
+        tree.path("relay-state.json"),
+        oot_saves::encode_session_state(&seeded).unwrap(),
+    )
+    .unwrap();
+    let session = open(tree, &mut backend);
+    (backend, session)
+}
+
+#[test]
+fn held_finish_session_persists_pending_and_anyway_pushes() {
+    let tree = Tree::new();
+    let (mut backend, mut session) = held_with_local_changes(&tree);
+
+    let held = session.finish_session(&mut backend, true).unwrap();
+    assert!(matches!(held, PostExitOutcome::HeldElsewhere { .. }));
+    assert_eq!(backend.pushes, 0);
+    assert!(session.state().pending_push);
+
+    let pushed = session.finish_session_anyway(&mut backend, true).unwrap();
+    assert!(matches!(pushed, PostExitOutcome::Pushed { .. }));
+    assert_eq!(backend.modes, [TransferMode::Anyway]);
+    assert!(!session.state().pending_push);
+    drop(session);
+    let reopened = open(&tree, &mut backend);
+    assert!(!reopened.state().pending_push);
+}
+
+#[test]
+fn held_retry_pending_push_persists_pending_and_anyway_pushes() {
+    let tree = Tree::new();
+    let (mut backend, mut session) = held_with_local_changes(&tree);
+    session.finish_session(&mut backend, true).unwrap();
+    drop(session);
+    let mut session = open(&tree, &mut backend);
+    assert!(session.state().pending_push);
+
+    let held = session.retry_pending_push(&mut backend).unwrap();
+    assert!(matches!(held, RetryOutcome::HeldElsewhere { .. }));
+    assert_eq!(backend.pushes, 0);
+
+    let pushed = session.retry_pending_push_anyway(&mut backend).unwrap();
+    assert!(matches!(pushed, RetryOutcome::Pushed { .. }));
+    assert_eq!(backend.modes, [TransferMode::Anyway]);
+    drop(session);
+    let reopened = open(&tree, &mut backend);
+    assert!(!reopened.state().pending_push);
 }
