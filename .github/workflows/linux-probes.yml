@@ -4,6 +4,10 @@ on:
     paths:
       - 'tools/**'
       - 'crates/build/**'
+      - 'crates/contracts/**'
+      - 'crates/copy/**'
+      - 'src/**'
+      - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -13,6 +17,10 @@ on:
     paths:
       - 'tools/**'
       - 'crates/build/**'
+      - 'crates/contracts/**'
+      - 'crates/copy/**'
+      - 'src/**'
+      - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -45,8 +53,7 @@ jobs:
             tools/probes/android/run_android_shared_library.py tools/probes/android/test_run_android_shared_library.py \
             tools/probes/android/run_android_vulkan.py tools/probes/android/test_run_android_vulkan.py
           python3 -m ruff check --isolated \
-            tools/probes/android/run_android_storage.py tools/probes/android/test_run_android_storage.py \
-            --select F,E9
+            tools/probes/android/run_android_storage.py tools/probes/android/test_run_android_storage.py
 
       - name: Run the benchmark, SteamOS, package and Android runner suites
         run: >-
@@ -76,6 +83,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang
+          # The worker requires a regular-file clang++ beside the canonical clang;
+          # the distro ships clang++ as a symlink, so replace it with a copy.
+          clang_real="$(readlink -f /usr/bin/clang)"
+          sudo cp --remove-destination "$clang_real" "$(dirname "$clang_real")/clang++"
+          test -f "$(dirname "$clang_real")/clang++" && ! test -L "$(dirname "$clang_real")/clang++"
 
       - name: Fetch the pinned ProjectReLink revision
         run: git fetch --no-tags --depth=1 origin 16cba0845075868d211c63674156fa37401d852e
