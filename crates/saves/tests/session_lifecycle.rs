@@ -979,3 +979,73 @@ fn keep_remote_without_anyway_refuses_when_a_hold_appeared_after_the_conflict() 
     assert_eq!(session.state(), &before);
     assert_eq!(fs::read(save_dir.join("slot1.sav")).unwrap(), b"local-old");
 }
+
+fn held_with_local_changes(tree: &Tree, backend: &mut FakeBackend) -> (SaveRelaySession, PathBuf) {
+    let (session, save_dir) = held_remote(tree, backend);
+    backend.remote_rev = Some("r1".into());
+    backend.local_rev = Some("l2".into());
+    (session, save_dir)
+}
+
+fn held_by_other() -> (String, String) {
+    (
+        "other-device".to_string(),
+        "2026-12-11T20:00:00Z".to_string(),
+    )
+}
+
+#[test]
+fn finish_session_while_held_reports_held_and_keeps_the_push_pending() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
+
+    let outcome = session.finish_session(&mut backend, true).unwrap();
+
+    let (device, since) = held_by_other();
+    assert_eq!(outcome, PostExitOutcome::HeldElsewhere { device, since });
+    assert_eq!(backend.push_calls, 0);
+    assert!(session.state().pending_push);
+}
+
+#[test]
+fn finish_session_anyway_pushes_with_the_anyway_mode() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
+
+    let outcome = session.finish_session_anyway(&mut backend, true).unwrap();
+
+    assert!(matches!(outcome, PostExitOutcome::Pushed { .. }));
+    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+    assert!(!session.state().pending_push);
+}
+
+#[test]
+fn retry_pending_push_while_held_reports_held_and_stays_pending() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
+    session.finish_session(&mut backend, true).unwrap();
+
+    let outcome = session.retry_pending_push(&mut backend).unwrap();
+
+    let (device, since) = held_by_other();
+    assert_eq!(outcome, RetryOutcome::HeldElsewhere { device, since });
+    assert_eq!(backend.push_calls, 0);
+    assert!(session.state().pending_push);
+}
+
+#[test]
+fn retry_pending_push_anyway_pushes_with_the_anyway_mode() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_with_local_changes(&tree, &mut backend);
+    session.finish_session(&mut backend, true).unwrap();
+
+    let outcome = session.retry_pending_push_anyway(&mut backend).unwrap();
+
+    assert!(matches!(outcome, RetryOutcome::Pushed { .. }));
+    assert_eq!(backend.push_modes, [TransferMode::Anyway]);
+    assert!(!session.state().pending_push);
+}

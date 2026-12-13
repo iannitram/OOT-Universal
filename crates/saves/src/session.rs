@@ -176,6 +176,13 @@ pub enum PostExitOutcome {
     },
     DeferredOffline,
     PushFailedDeferred,
+    /// Another device holds the remote save, so the push was not attempted and
+    /// stays pending. The user can wait, or call
+    /// [`SaveRelaySession::finish_session_anyway`] to push regardless.
+    HeldElsewhere {
+        device: String,
+        since: String,
+    },
     CrashPreserved {
         backup: Option<SnapshotRecovery>,
     },
@@ -201,6 +208,13 @@ pub enum RetryOutcome {
         revision: String,
     },
     PushFailedDeferred,
+    /// Another device holds the remote save, so the push was not attempted and
+    /// stays pending. The user can wait, or call
+    /// [`SaveRelaySession::retry_pending_push_anyway`] to push regardless.
+    HeldElsewhere {
+        device: String,
+        since: String,
+    },
     Conflict {
         action: RelayAction,
         local: Option<String>,
@@ -486,6 +500,25 @@ impl SaveRelaySession {
         backend: &mut B,
         exit_clean: bool,
     ) -> Result<PostExitOutcome, SessionError<B::Error>> {
+        self.finish_session_with(backend, exit_clean, false)
+    }
+
+    /// Like [`finish_session`](Self::finish_session), but the user chose to go
+    /// on although another device holds the save: the push carries `--anyway`.
+    pub fn finish_session_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        exit_clean: bool,
+    ) -> Result<PostExitOutcome, SessionError<B::Error>> {
+        self.finish_session_with(backend, exit_clean, true)
+    }
+
+    fn finish_session_with<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        exit_clean: bool,
+        anyway: bool,
+    ) -> Result<PostExitOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
 
         if !exit_clean {
@@ -522,7 +555,20 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                match backend.push(&self.save_dir, TransferMode::Auto) {
+                let mode = match (remote.held, anyway) {
+                    (Some(held), false) => {
+                        // The relay would refuse this push (exit 6): say why
+                        // instead of reporting a generic network failure.
+                        self.state.pending_push = true;
+                        return Ok(PostExitOutcome::HeldElsewhere {
+                            device: held.device,
+                            since: held.since,
+                        });
+                    }
+                    (Some(_), true) => TransferMode::Anyway,
+                    (None, _) => TransferMode::Auto,
+                };
+                match backend.push(&self.save_dir, mode) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -558,6 +604,23 @@ impl SaveRelaySession {
         &mut self,
         backend: &mut B,
     ) -> Result<RetryOutcome, SessionError<B::Error>> {
+        self.retry_pending_push_with(backend, false)
+    }
+
+    /// Like [`retry_pending_push`](Self::retry_pending_push), but the user
+    /// chose to go on although another device holds the save.
+    pub fn retry_pending_push_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<RetryOutcome, SessionError<B::Error>> {
+        self.retry_pending_push_with(backend, true)
+    }
+
+    fn retry_pending_push_with<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        anyway: bool,
+    ) -> Result<RetryOutcome, SessionError<B::Error>> {
         if !self.state.pending_push {
             return Ok(RetryOutcome::NothingPending);
         }
@@ -588,7 +651,17 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                match backend.push(&self.save_dir, TransferMode::Auto) {
+                let mode = match (remote.held, anyway) {
+                    (Some(held), false) => {
+                        return Ok(RetryOutcome::HeldElsewhere {
+                            device: held.device,
+                            since: held.since,
+                        });
+                    }
+                    (Some(_), true) => TransferMode::Anyway,
+                    (None, _) => TransferMode::Auto,
+                };
+                match backend.push(&self.save_dir, mode) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
