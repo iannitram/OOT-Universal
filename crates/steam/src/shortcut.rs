@@ -719,8 +719,12 @@ impl ShortcutsVdf {
         let path = path.as_ref();
         reject_parent_traversal(path)
             .map_err(|_| ShortcutError::InvalidInput("shortcuts.vdf path must not use `..`"))?;
-        let _ = backup_shortcuts_vdf(path)?;
+        // Encode before backing up so a document that cannot be written leaves
+        // the backup set alone; prune only once the write has committed.
+        self.to_bytes()?;
+        let backup = make_backup(path)?;
         let _ = self.write_atomic_with(path, sync_dir)?;
+        prune_after(path, backup.as_deref());
         Ok(())
     }
 
@@ -1932,6 +1936,24 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read(&backups[0]).unwrap(), original);
         assert_ne!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn a_failing_write_atomic_neither_prunes_nor_adds_a_backup() {
+        let dir = TempDir::new();
+        let (path, _) = seeded_vdf(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_BACKUPS {
+            held.push(backup_shortcuts_vdf(&path).unwrap().unwrap());
+        }
+        let mut vdf = ShortcutsVdf::read_file(&path).unwrap();
+        let duplicate = vdf.entries[0].clone();
+        vdf.entries.push(duplicate);
+        assert!(vdf.write_atomic(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        held.sort();
+        assert_eq!(backup_files(&dir), held, "backup set changed");
     }
 
     #[test]
