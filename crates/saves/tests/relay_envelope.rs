@@ -255,7 +255,7 @@ fn command_must_match_the_request() {
 #[test]
 fn action_impossible_for_the_command_is_rejected() {
     let err = sync(
-        &envelope("pull", sync_data("pushed", json!(8))),
+        &envelope("pull", sync_data("deferred", Value::Null)),
         0,
         Command::Pull,
     )
@@ -268,6 +268,32 @@ fn action_impossible_for_the_command_is_rejected() {
     )
     .unwrap_err();
     assert!(matches!(err, EnvelopeError::InvalidField { .. }), "{err:?}");
+}
+
+#[test]
+fn pull_may_upload_and_push_may_download() {
+    // Upstream plans a launch as a push when only local changed (or the server is
+    // empty), and an exit as a pull when the local set is empty; both exit 0.
+    let report = sync(
+        &envelope("pull", sync_data("pushed", json!(8))),
+        0,
+        Command::Pull,
+    )
+    .unwrap();
+    let Decoded::Sync(report) = report else {
+        panic!()
+    };
+    assert_eq!(report.action, Action::Pushed);
+    let report = sync(
+        &envelope("push", sync_data("pulled", json!(8))),
+        0,
+        Command::Push,
+    )
+    .unwrap();
+    let Decoded::Sync(report) = report else {
+        panic!()
+    };
+    assert_eq!(report.action, Action::Pulled);
 }
 
 #[test]
