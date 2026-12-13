@@ -22,6 +22,11 @@
 //!   override the keys written here. They are removed from the process
 //!   environment and from `relink_env.txt` (the runtime sets that file's lines
 //!   itself, after the spawner's `env_remove`).
+//! - Renderer diagnostics (`RX_VK_WAIT_GPU`, `RX_VK_FAST_SYNC`, `RX_VK_FRAME_LOG`)
+//!   are hidden and off: [`RuntimeInvocation::new`] never touches them, and no
+//!   [`RuntimeLaunchConfig`] or settings field reaches them. Only
+//!   [`RuntimeInvocation::with_renderer_diagnostics`] writes them, for matched
+//!   captures of #159. Diagnostic only, not a fix.
 //! - `RELINK_NO_UPDATE_CHECK=1` keeps the base's own update offer off. With an
 //!   image on argv the runtime skips its update check anyway; this is a guard.
 
@@ -56,6 +61,8 @@ pub enum InvocationError {
     RelativeExecutable,
     /// The save folder path is relative.
     RelativeUserDir,
+    /// The frame log path is relative, not valid UTF-8 or contains a line break.
+    InvalidFrameLogPath,
 }
 
 impl fmt::Display for InvocationError {
@@ -63,11 +70,29 @@ impl fmt::Display for InvocationError {
         match self {
             Self::RelativeExecutable => f.write_str("runtime executable path must be absolute"),
             Self::RelativeUserDir => f.write_str("save folder path must be absolute"),
+            Self::InvalidFrameLogPath => {
+                f.write_str("frame log path must be absolute, valid UTF-8 and free of line breaks")
+            }
         }
     }
 }
 
 impl std::error::Error for InvocationError {}
+
+/// Hidden diagnostic switches for the Vulkan renderer. Not a setting: nothing
+/// in the launcher exposes it, and the default writes nothing.
+///
+/// `None` means the switch is cleared (its line is removed and it is dropped
+/// from the process environment); `Some` writes it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RendererDiagnostics {
+    /// `RX_VK_WAIT_GPU=<0|1>`.
+    pub wait_gpu: Option<bool>,
+    /// `RX_VK_FAST_SYNC=<0|1>`.
+    pub fast_sync: Option<bool>,
+    /// `RX_VK_FRAME_LOG=<absolute file>`: where the renderer writes its frame CSV.
+    pub frame_log: Option<PathBuf>,
+}
 
 /// Everything needed to start the pinned runtime with the player's settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,6 +214,52 @@ impl RuntimeInvocation {
             options_ini_edits: options,
             env_file_edits: env_file,
         })
+    }
+
+    /// Applies hidden renderer diagnostics. All three switches become managed:
+    /// each one is written when `Some` and removed when `None`, so a stale line
+    /// from an earlier capture cannot linger. Without this call none of them is
+    /// touched. The diagnostic lines are written to `relink_env.txt` and set
+    /// in the process environment, like the other runtime variables.
+    pub fn with_renderer_diagnostics(
+        mut self,
+        diagnostics: &RendererDiagnostics,
+    ) -> Result<Self, InvocationError> {
+        let frame_log = match &diagnostics.frame_log {
+            None => None,
+            Some(path) => {
+                let text = path.to_str().ok_or(InvocationError::InvalidFrameLogPath)?;
+                if !path.is_absolute() || text.contains(['\n', '\r']) {
+                    return Err(InvocationError::InvalidFrameLogPath);
+                }
+                Some(text.to_owned())
+            }
+        };
+        let flag = |on: bool| if on { "1" } else { "0" }.to_owned();
+        let switches = [
+            ("RX_VK_FAST_SYNC", diagnostics.fast_sync.map(flag)),
+            ("RX_VK_FRAME_LOG", frame_log),
+            ("RX_VK_WAIT_GPU", diagnostics.wait_gpu.map(flag)),
+        ];
+        for (key, value) in switches {
+            self.env_file_edits.retain(|e| e.key != key);
+            self.env.retain(|(k, _)| k != key);
+            self.env_remove.retain(|k| k != key);
+            match value {
+                Some(value) => {
+                    self.env_file_edits.push(IniEdit::set(key, &value));
+                    self.env.push((key.to_owned(), value));
+                }
+                None => {
+                    self.env_file_edits.push(IniEdit::remove(key));
+                    self.env_remove.push(key.to_owned());
+                }
+            }
+        }
+        self.env_file_edits.sort_by(|a, b| a.key.cmp(&b.key));
+        self.env.sort();
+        self.env_remove.sort();
+        Ok(self)
     }
 
     /// Merges the settings into `relink_options.ini` and `relink_env.txt`
