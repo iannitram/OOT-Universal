@@ -220,6 +220,10 @@ pub enum ResolutionOutcome {
         /// Relay history entry that preserves the replaced local save.
         relay_backup: Option<String>,
     },
+    /// Keeping the server save was refused because another device now holds
+    /// it. Nothing was pulled. The user can wait, or call
+    /// [`SaveRelaySession::resolve_conflict_anyway`] to go on regardless.
+    HeldElsewhere { device: String, since: String },
 }
 
 /// Errors returned by [`SaveRelaySession`].
@@ -603,10 +607,34 @@ impl SaveRelaySession {
     ///
     /// `KeepRemote` always takes a verified local backup first so the losing
     /// local save is preserved in `backup_root`.
+    ///
+    /// If another device holds the save, `KeepRemote` pulls nothing and
+    /// returns [`ResolutionOutcome::HeldElsewhere`]: choosing which side wins
+    /// is not consent to override a hold. Use
+    /// [`SaveRelaySession::resolve_conflict_anyway`] after the user opts in.
     pub fn resolve_conflict<B: RelayBackend>(
         &mut self,
         backend: &mut B,
         resolution: ConflictResolution,
+    ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
+        self.resolve_conflict_with(backend, resolution, false)
+    }
+
+    /// Like [`SaveRelaySession::resolve_conflict`], but the user has chosen to
+    /// go on even if another device holds the save (`--anyway`).
+    pub fn resolve_conflict_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        resolution: ConflictResolution,
+    ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
+        self.resolve_conflict_with(backend, resolution, true)
+    }
+
+    fn resolve_conflict_with<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        resolution: ConflictResolution,
+        anyway: bool,
     ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
         match resolution {
@@ -623,17 +651,21 @@ impl SaveRelaySession {
                 })
             }
             ConflictResolution::KeepRemote => {
-                // A held save would refuse a bare `--resolve` again, so pass
-                // `--anyway` along when the mark is still there.
+                // A held save refuses a bare `--resolve`; only pass
+                // `--anyway` when the user explicitly opted in.
                 let held = backend
                     .observe_remote()
                     .map_err(SessionError::Backend)?
-                    .held
-                    .is_some();
-                let mode = if held {
-                    TransferMode::KeepServerAnyway
-                } else {
-                    TransferMode::KeepServer
+                    .held;
+                let mode = match held {
+                    Some(held) if !anyway => {
+                        return Ok(ResolutionOutcome::HeldElsewhere {
+                            device: held.device,
+                            since: held.since,
+                        });
+                    }
+                    Some(_) => TransferMode::KeepServerAnyway,
+                    None => TransferMode::KeepServer,
                 };
                 let (transfer, local_backup) = self.pull_with_backup(backend, mode)?;
                 self.validate_scope()?;
