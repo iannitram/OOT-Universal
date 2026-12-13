@@ -98,9 +98,13 @@ impl RuntimeInvocation {
         executable: &Path,
         user_dir: &Path,
     ) -> Result<Self, InvocationError> {
-        let cwd = match (executable.is_absolute(), executable.parent()) {
-            (true, Some(parent)) if executable.file_name().is_some() => game_folder(parent),
-            _ => return Err(InvocationError::RelativeExecutable),
+        if !executable.is_absolute() || executable.file_name().is_none() {
+            return Err(InvocationError::RelativeExecutable);
+        }
+        let resolved = runtime_view_of(executable);
+        let cwd = match resolved.parent() {
+            Some(parent) => game_folder(parent),
+            None => return Err(InvocationError::RelativeExecutable),
         };
         if !user_dir.is_absolute() {
             return Err(InvocationError::RelativeUserDir);
@@ -212,6 +216,20 @@ impl RuntimeInvocation {
             self.env_file_path.clone()
         }
     }
+}
+
+/// The path the runtime sees for itself. On Linux it comes from
+/// `readlink /proc/self/exe`, which has every symlink resolved; a path that
+/// cannot be resolved (not there yet) is used as given. Other hosts report the
+/// path they were started with.
+#[cfg(target_os = "linux")]
+fn runtime_view_of(executable: &Path) -> PathBuf {
+    std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn runtime_view_of(executable: &Path) -> PathBuf {
+    executable.to_path_buf()
 }
 
 /// Mirrors `hos_game_path_a`: an executable in a folder named `bin` whose
