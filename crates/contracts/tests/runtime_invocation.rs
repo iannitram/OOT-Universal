@@ -65,7 +65,7 @@ fn argv_is_image_and_user_only_and_never_carries_launch_config_flags() {
         vec![
             OsString::from("image.bin"),
             OsString::from("--romfs"),
-            OsString::from("/opt/game/bin/romfs"),
+            exe_dir().join("romfs").into_os_string(),
             OsString::from("--user"),
             OsString::from(USER)
         ]
