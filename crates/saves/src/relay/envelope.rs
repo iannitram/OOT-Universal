@@ -463,9 +463,11 @@ fn sync_report(
     let action_text = data.string("action")?;
     let action = Action::parse(&action_text)
         .ok_or_else(|| data.invalid("action", &format!("unknown action {action_text:?}")))?;
+    // Pulled and pushed are valid for both commands: a launch uploads local-only
+    // changes and an exit downloads when the local set is empty or on keep-server.
     let allowed = match command {
-        Command::Pull => !matches!(action, Action::Pushed | Action::Deferred),
-        _ => !matches!(action, Action::Pulled | Action::Offline | Action::Held),
+        Command::Pull => action != Action::Deferred,
+        _ => !matches!(action, Action::Offline | Action::Held),
     };
     if !allowed {
         return Err(data.invalid(
