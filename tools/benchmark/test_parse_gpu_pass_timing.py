@@ -235,5 +235,72 @@ class ParserTests(unittest.TestCase):
                 validate_metadata(invalid)
 
 
+def host_prefixed(text, thread="render-1"):
+    return "".join(
+        f"[hos {thread}] {line}\n" if line else "\n" for line in text.splitlines()
+    )
+
+
+class HostPrefixTests(unittest.TestCase):
+    def test_opt_in_strip_matches_bare_log_output_exactly(self):
+        bare = MARKER + report()
+        self.assertEqual(
+            parse_log(host_prefixed(bare), host_log_prefix=True),
+            parse_log(bare),
+        )
+
+    def test_prefixed_log_is_rejected_without_the_opt_in(self):
+        with self.assertRaisesRegex(ValueError, "marker"):
+            parse_log(host_prefixed(MARKER + report()))
+
+    def test_empty_lines_are_allowed_between_prefixed_lines(self):
+        prefixed = host_prefixed(MARKER + report()).replace("\n[hos", "\n\n[hos", 1)
+        self.assertEqual(parse_log(prefixed, host_log_prefix=True), parse_log(MARKER + report()))
+
+    def test_mixed_prefixed_and_bare_lines_fail_closed(self):
+        lines = host_prefixed(MARKER + report()).splitlines(keepends=True)
+        lines[3] = lines[3].split("] ", 1)[1]
+        with self.assertRaisesRegex(ValueError, "mixed or bare"):
+            parse_log("".join(lines), host_log_prefix=True)
+
+    def test_bare_log_with_the_opt_in_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "no host-prefixed"):
+            parse_log(MARKER + report(), host_log_prefix=True)
+
+    def test_prefix_must_be_anchored_at_line_start(self):
+        text = "".join(
+            "junk[hos render-1] " + line + "\n" for line in (MARKER + report()).splitlines()
+        )
+        with self.assertRaisesRegex(ValueError, "host-prefixed|mixed or bare"):
+            parse_log(text, host_log_prefix=True)
+
+    def test_thread_token_is_bounded_and_simple(self):
+        for thread in ("two words", "x" * 65, "bad/thread"):
+            with self.subTest(thread=thread), self.assertRaisesRegex(ValueError, "host-prefixed|mixed or bare"):
+                parse_log(host_prefixed(MARKER + report(), thread=thread), host_log_prefix=True)
+        self.assertEqual(
+            parse_log(host_prefixed(MARKER + report(), thread="x" * 64), host_log_prefix=True),
+            parse_log(MARKER + report()),
+        )
+
+    def test_opt_in_with_no_prefixed_lines_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "no host-prefixed"):
+            parse_log("", host_log_prefix=True)
+
+    def test_cli_flag_strips_prefix_and_default_rejects_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            capture = Path(directory) / "prefixed.log"
+            capture.write_text(host_prefixed(MARKER + report()), encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as out:
+                main([str(capture), "--host-log-prefix"])
+            self.assertEqual(json.loads(out.getvalue()), parse_log(MARKER + report()))
+            with (
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                main([str(capture)])
+
+
 if __name__ == "__main__":
     unittest.main()
