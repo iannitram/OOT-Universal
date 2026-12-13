@@ -427,40 +427,34 @@ fn held_with_local_changes(tree: &Tree) -> (FakeBackend, PersistedSaveRelaySessi
 }
 
 #[test]
-fn held_finish_session_persists_pending_and_anyway_pushes() {
+fn held_finish_session_still_pushes_and_persists_the_result() {
     let tree = Tree::new();
     let (mut backend, mut session) = held_with_local_changes(&tree);
 
-    let held = session.finish_session(&mut backend, true).unwrap();
-    assert!(matches!(held, PostExitOutcome::HeldElsewhere { .. }));
-    assert_eq!(backend.pushes, 0);
-    assert!(session.state().pending_push);
-
-    let pushed = session.finish_session_anyway(&mut backend, true).unwrap();
+    let pushed = session.finish_session(&mut backend, true).unwrap();
     assert!(matches!(pushed, PostExitOutcome::Pushed { .. }));
-    assert_eq!(backend.modes, [TransferMode::Anyway]);
+    assert_eq!(backend.modes, [TransferMode::Auto]);
     assert!(!session.state().pending_push);
     drop(session);
     let reopened = open(&tree, &mut backend);
     assert!(!reopened.state().pending_push);
+    assert_eq!(reopened.state().baseline.as_deref(), Some("l2"));
 }
 
 #[test]
-fn held_retry_pending_push_persists_pending_and_anyway_pushes() {
+fn held_retry_pending_push_still_pushes_and_persists_the_result() {
     let tree = Tree::new();
     let (mut backend, mut session) = held_with_local_changes(&tree);
+    backend.online = false;
     session.finish_session(&mut backend, true).unwrap();
     drop(session);
     let mut session = open(&tree, &mut backend);
     assert!(session.state().pending_push);
+    backend.online = true;
 
-    let held = session.retry_pending_push(&mut backend).unwrap();
-    assert!(matches!(held, RetryOutcome::HeldElsewhere { .. }));
-    assert_eq!(backend.pushes, 0);
-
-    let pushed = session.retry_pending_push_anyway(&mut backend).unwrap();
+    let pushed = session.retry_pending_push(&mut backend).unwrap();
     assert!(matches!(pushed, RetryOutcome::Pushed { .. }));
-    assert_eq!(backend.modes, [TransferMode::Anyway]);
+    assert_eq!(backend.modes, [TransferMode::Auto]);
     drop(session);
     let reopened = open(&tree, &mut backend);
     assert!(!reopened.state().pending_push);

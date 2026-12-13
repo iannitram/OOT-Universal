@@ -48,16 +48,13 @@ pub enum TransferMode {
     KeepLocal,
     /// Explicit conflict resolution: take the server save (`--resolve keep-server`).
     KeepServer,
-    /// Pull or push although another device holds the save (`--anyway`).
+    /// Pull although another device holds the save (`--anyway`). The pinned
+    /// CLI only reports Held for a pull, so a push never carries this.
     Anyway,
     /// Explicit conflict resolution while another device holds the save
     /// (`--resolve keep-server --anyway`). The relay decides Held before it
     /// looks at a conflict, so `KeepServer` alone would be refused again.
     KeepServerAnyway,
-    /// Explicit conflict resolution while another device holds the save
-    /// (`--resolve keep-local --anyway`), for the same reason as
-    /// `KeepServerAnyway`.
-    KeepLocalAnyway,
 }
 
 /// Result of a completed pull or push transfer.
@@ -176,13 +173,6 @@ pub enum PostExitOutcome {
     },
     DeferredOffline,
     PushFailedDeferred,
-    /// Another device holds the remote save, so the push was not attempted and
-    /// stays pending. The user can wait, or call
-    /// [`SaveRelaySession::finish_session_anyway`] to push regardless.
-    HeldElsewhere {
-        device: String,
-        since: String,
-    },
     CrashPreserved {
         backup: Option<SnapshotRecovery>,
     },
@@ -208,13 +198,6 @@ pub enum RetryOutcome {
         revision: String,
     },
     PushFailedDeferred,
-    /// Another device holds the remote save, so the push was not attempted and
-    /// stays pending. The user can wait, or call
-    /// [`SaveRelaySession::retry_pending_push_anyway`] to push regardless.
-    HeldElsewhere {
-        device: String,
-        since: String,
-    },
     Conflict {
         action: RelayAction,
         local: Option<String>,
@@ -447,14 +430,9 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                // The go-anyway choice must reach the relay on a push too, or
-                // a held save refuses it (exit 6).
-                let mode = if remote.held.is_some() {
-                    TransferMode::Anyway
-                } else {
-                    TransferMode::Auto
-                };
-                match backend.push(&self.save_dir, mode) {
+                // A push is never held (the pinned CLI reports Held for a
+                // pull only), so it carries no `--anyway`.
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -500,25 +478,6 @@ impl SaveRelaySession {
         backend: &mut B,
         exit_clean: bool,
     ) -> Result<PostExitOutcome, SessionError<B::Error>> {
-        self.finish_session_with(backend, exit_clean, false)
-    }
-
-    /// Like [`finish_session`](Self::finish_session), but the user chose to go
-    /// on although another device holds the save: the push carries `--anyway`.
-    pub fn finish_session_anyway<B: RelayBackend>(
-        &mut self,
-        backend: &mut B,
-        exit_clean: bool,
-    ) -> Result<PostExitOutcome, SessionError<B::Error>> {
-        self.finish_session_with(backend, exit_clean, true)
-    }
-
-    fn finish_session_with<B: RelayBackend>(
-        &mut self,
-        backend: &mut B,
-        exit_clean: bool,
-        anyway: bool,
-    ) -> Result<PostExitOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
 
         if !exit_clean {
@@ -555,20 +514,9 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                let mode = match (remote.held, anyway) {
-                    (Some(held), false) => {
-                        // The relay would refuse this push (exit 6): say why
-                        // instead of reporting a generic network failure.
-                        self.state.pending_push = true;
-                        return Ok(PostExitOutcome::HeldElsewhere {
-                            device: held.device,
-                            since: held.since,
-                        });
-                    }
-                    (Some(_), true) => TransferMode::Anyway,
-                    (None, _) => TransferMode::Auto,
-                };
-                match backend.push(&self.save_dir, mode) {
+                // A held mark never stops a push (the pinned CLI reports Held
+                // for a pull only), so the push carries no `--anyway`.
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -604,23 +552,6 @@ impl SaveRelaySession {
         &mut self,
         backend: &mut B,
     ) -> Result<RetryOutcome, SessionError<B::Error>> {
-        self.retry_pending_push_with(backend, false)
-    }
-
-    /// Like [`retry_pending_push`](Self::retry_pending_push), but the user
-    /// chose to go on although another device holds the save.
-    pub fn retry_pending_push_anyway<B: RelayBackend>(
-        &mut self,
-        backend: &mut B,
-    ) -> Result<RetryOutcome, SessionError<B::Error>> {
-        self.retry_pending_push_with(backend, true)
-    }
-
-    fn retry_pending_push_with<B: RelayBackend>(
-        &mut self,
-        backend: &mut B,
-        anyway: bool,
-    ) -> Result<RetryOutcome, SessionError<B::Error>> {
         if !self.state.pending_push {
             return Ok(RetryOutcome::NothingPending);
         }
@@ -651,17 +582,7 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                let mode = match (remote.held, anyway) {
-                    (Some(held), false) => {
-                        return Ok(RetryOutcome::HeldElsewhere {
-                            device: held.device,
-                            since: held.since,
-                        });
-                    }
-                    (Some(_), true) => TransferMode::Anyway,
-                    (None, _) => TransferMode::Auto,
-                };
-                match backend.push(&self.save_dir, mode) {
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -694,10 +615,12 @@ impl SaveRelaySession {
     /// `KeepRemote` always takes a verified local backup first so the losing
     /// local save is preserved in `backup_root`.
     ///
-    /// If another device holds the save, either choice transfers nothing and
-    /// returns [`ResolutionOutcome::HeldElsewhere`]: choosing which side wins
-    /// is not consent to override a hold. Use
+    /// Keeping the server save is a pull, so while another device holds the
+    /// save it transfers nothing and returns
+    /// [`ResolutionOutcome::HeldElsewhere`]: choosing which side wins is not
+    /// consent to override a hold. Use
     /// [`SaveRelaySession::resolve_conflict_anyway`] after the user opts in.
+    /// Keeping the local save is a push, which the relay never holds.
     pub fn resolve_conflict<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -725,25 +648,10 @@ impl SaveRelaySession {
         self.validate_scope()?;
         match resolution {
             ConflictResolution::KeepLocal => {
-                // Same rule as KeepRemote: a held save refuses a bare
-                // `--resolve`, and picking a side is not consent to override
-                // the hold.
-                let held = backend
-                    .observe_remote()
-                    .map_err(SessionError::Backend)?
-                    .held;
-                let mode = match held {
-                    Some(held) if !anyway => {
-                        return Ok(ResolutionOutcome::HeldElsewhere {
-                            device: held.device,
-                            since: held.since,
-                        });
-                    }
-                    Some(_) => TransferMode::KeepLocalAnyway,
-                    None => TransferMode::KeepLocal,
-                };
+                // Only a pull can be held, so a keep-local resolution never
+                // waits on or overrides another device's mark.
                 let transfer = backend
-                    .push(&self.save_dir, mode)
+                    .push(&self.save_dir, TransferMode::KeepLocal)
                     .map_err(SessionError::Backend)?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
