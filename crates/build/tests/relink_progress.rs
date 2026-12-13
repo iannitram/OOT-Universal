@@ -387,3 +387,32 @@ fn overlong_spaced_input_is_cut_before_it_is_split() {
     let event = parse(&line);
     assert_eq!(log_text(&event).len(), MAX_LOG_TEXT_BYTES);
 }
+
+#[test]
+fn path_word_split_by_the_length_cut_is_still_redacted() {
+    // The first component of a relative or `~user` path must not survive the cut.
+    for (pad, word) in [
+        (MAX_LOG_TEXT_BYTES - 7, "~jdoeuser/game.nup"),
+        (MAX_LOG_TEXT_BYTES - 7, "jdoeuser/Documents/game.nup"),
+        (MAX_LOG_TEXT_BYTES - 7, "C:\\Users\\jdoe\\game.nup"),
+        (MAX_LOG_TEXT_BYTES - 8, "jdoeuser/x"),
+    ] {
+        let line = format!("@@error {} {word}", "x".repeat(pad));
+        let text = match parse(&line) {
+            ProgressEvent::Error { text } => text,
+            other => panic!("expected Error, got {other:?}"),
+        };
+        assert!(text.ends_with(" <path>"), "{text}");
+        assert!(!text.contains("jdoe") && !text.contains("C:"), "{text}");
+        assert!(text.len() <= MAX_LOG_TEXT_BYTES);
+    }
+    // A split word that is not a path is kept as far as the bound allows.
+    let line = format!("@@error {} plainword", "x".repeat(MAX_LOG_TEXT_BYTES - 6));
+    match parse(&line) {
+        ProgressEvent::Error { text } => assert!(
+            text.ends_with(" plain") && !text.contains("<path>"),
+            "{text}"
+        ),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
