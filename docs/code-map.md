@@ -12,6 +12,9 @@ The selected ProjectReLink tag still matches the ADR pin. Spec approval stays op
 ## Live critical-path audit — 2026-12-10
 
 Main at audit: `d43a6213f81ed91e525d826b980a1612647d3344`; #181 is merged.
+Checkpoint for this refresh: main `8fb99cb7` after #200 (see the
+[SteamOS rendering note](validation/steamos-rendering-2026-12-10.md)); main
+`b033768b` later adds only the Apple workflow split (#209).
 The December 9 inventory below remains built-main source. The current
 [phase handoff](validation/critical-path-2026-12-10.md) separates proposed PRs,
 actual device evidence and remaining gates. #159 is reopened because its closed
@@ -32,7 +35,7 @@ For later source additions, see [the December 9 integration checkpoint](validati
 | [Contracts: launcher focus](../crates/contracts/src/launcher_focus.rs), [tests](../crates/contracts/tests/launcher_focus.rs) | `LauncherFocus::handle`, `Effect::ApplySettings` | Models Continue and Settings with ordered controller actions. Back discards draft changes and restores focus. Apply emits the full validated settings value. |
 | [Continue session contracts](../crates/contracts/src/continue_session.rs) | `ContinueSession::start`, `apply`, `retry` | Requests pull before launch and push only after clean exit. A failed push retries with a fresh operation ID and no new pull or launch. Delayed completions cannot advance the session. Live save-relay, runtime and controller wiring remain open. |
 | [Contracts: setup progress](../crates/contracts/src/setup_progress.rs), [tests](../crates/contracts/tests/setup_progress.rs) | `SetupProgress::apply`, `retry`, `AttemptId` | Models copy verification and synthetic build in order. Attempt and stage checks reject stale events. Failure and cancellation allow explicit retry with a new ID. |
-| [Synthetic setup runner](../crates/build/src/setup.rs), [example](../crates/build/examples/setup.rs), [tests](../crates/build/tests/setup.rs) | `SetupRunner::run`, `SetupRunner::retry` | Checks the authored directory before build output, passes the owned snapshot to the staged build and reports typed progress. Windows Clang tests cover a verified generation. Other tests cover copy rejection, failed build, cancellation and a fresh retry attempt. |
+| [Synthetic setup runner](../crates/build/src/setup.rs), [example](../crates/build/examples/setup.rs), [tests](../crates/build/tests/setup.rs) | `SetupRunner::run`, `SetupRunner::run_keyed`, `SetupRunner::retry` | Checks the authored directory before build output, passes the owned snapshot to the staged build and reports typed progress. Windows Clang tests cover a verified generation. Other tests cover copy rejection, failed build, cancellation and a fresh retry attempt. |
 | [Settings codec](../crates/settings-codec/src/lib.rs), [file API](../crates/settings-codec/src/file.rs) | `encode`, `decode`, `file::read`, `file::write_atomic` | Bounds schema v1 JSON at 4,096 bytes and rejects invalid values or unknown fields. Writes stage and sync a sibling file before rename. The caller supplies a trusted destination. |
 | [Windows settings](../crates/settings-codec/src/windows_store.rs), [path tests](../crates/settings-codec/tests/windows_path.rs) | `load_current_user`, `save_current_user`, explicit Local AppData variants | Uses Local AppData with `OOT-Universal/settings.json`. A genuinely absent file yields defaults. Explicit save creates the app directory. |
 | [Linux settings](../crates/settings-codec/src/xdg_store.rs), [XDG resolver](../crates/settings-codec/src/xdg_path.rs) | `resolve_config_home`, `load_from_config_home`, `save_to_config_home`, current-user variants | Uses absolute `XDG_CONFIG_HOME` or falls back to `HOME/.config`, with `oot-universal/settings.json` underneath. An absent file yields defaults. A new app directory is requested with mode `0700` subject to umask. Existing permissions are preserved. |
@@ -99,6 +102,9 @@ iOS-device cross-checks. The iOS-simulator check was cancelled and the overall
 [workflow](https://github.com/iannitram/OOT-Universal/actions/runs/48394390812)
 reports failure; it is not all green. #189 already fixed the older Windows
 cfg-specific unused-import source failure. No job was manually started or retried.
+On post-A1 main `b033768b`, runs [49063028110](https://github.com/iannitram/OOT-Universal/actions/runs/49063028110)
+(`Rust checks`) and [49063028017](https://github.com/iannitram/OOT-Universal/actions/runs/49063028017) (`Rust checks (Apple)`)
+both succeeded. The December 10 run above is a dated snapshot of `d43a6213`.
 
 
 The Rust workflow runs on pull requests and pushes to `main`. The other workflows below filter pull requests and pushes by relevant files. Their linked runs establish the listed checks on their recorded commits.

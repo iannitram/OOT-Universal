@@ -4,7 +4,8 @@
 
 Starting main: `d43a6213f81ed91e525d826b980a1612647d3344`. A live fetch
 confirmed that head, no open PRs, and only main plus the two import branch
-heads in the active branch listing. Completed branches remain archived.
+heads in the active branch listing. Checkpoint for the map refresh: main
+`8fb99cb7`, after [#200](https://github.com/iannitram/OOT-Universal/pull/200) added the SteamOS rendering note. Completed branches remain archived.
 Selected base stays ProjectReLink v0.7.9.2,
 `16cba0845075868d211c63674156fa37401d852e`; Longshot is the comparison
 reference. SPEC.md is unapproved. Root agent/pipeline/spec/roadmap/code map,
@@ -39,7 +40,7 @@ both before each merge rather than treating this as lasting permission.
 
 ## Ownership and execution order
 
-Five fresh Luna builders each have a separate attached worktree and branch.
+Each active lane has its own worktree and branch.
 Five different Sol reviewers must inspect the actual diff/provenance/evidence,
 then re-review each final exact head after fixes. Reviewers do not implement
 the changes they approve. Lead alone edits ROADMAP.md, docs/code-map.md and
@@ -47,11 +48,11 @@ PEERS.md; those edits travel with the benchmark lane for independent review.
 
 | Lane | Issue | Owned source and evidence | Dependency |
 | --- | --- | --- | --- |
-| 1 rendering | #159 | tools/probes/steamos and scoped rendering note; renderer patch only after exact allocation and evidence | Quiet performance host, warm caches, matched stationary scene, compositor-native capture |
+| 1 rendering | #159 | tools/probes/steamos and scoped rendering note; renderer patch only after exact allocation and evidence | Quiet performance host (load below 1.5), warm caches, matched stationary scene, Wayland-native compositor capture ([#200 note](steamos-rendering-2026-12-10.md) recorded none) |
 | 2 profiling | #169 | New analysis/results and scoped profiling note; existing parse_gpu_pass_timing.py | Lane 1 runtime session ended; no concurrent host build |
 | 3 benchmark | #109 | Existing summarizer/validator and focused tests only for real defects; base-benchmark.md | Rendering result and independently verified exact Longshot install before measurements |
 | 4 copy | #197 | nup.rs, scoped NPDM module/tests and validation note | Existing selection/streaming limits; no crates/build overlap |
-| 5 Android | #198 | New app/compiler probe files only if justified; feasibility note | Public execution restrictions, actual app-usable toolchain and reconfirmed authorized tablet |
+| 5 Android (non-blocking for Linux/SteamOS) | #198 | New app/compiler probe files only if justified; feasibility note | Public execution restrictions, actual app-usable toolchain and reconfirmed authorized tablet |
 
 Runtime order is lane 1, then lane 2, then qualified lane 3. All builders and
 lead stop CPU builds, tests, compilation and extraction during capture windows.
@@ -63,6 +64,8 @@ may be used for Z13 runtime work.
 ## Remaining acceptance
 
 Rendering, GPU bottleneck attribution and benchmark FPS/soaks are independent.
+Rendering is open: #200 recorded no valid capture, so the next step is a
+Wayland-native capture path with host load below 1.5.
 The GPU profiler serializes replay, accumulates 120-present increments and
 prints/reset reports at 600 presents; it perturbs timing and excludes the
 present blit. It cannot establish normal-mode FPS or optimization improvement.
@@ -85,7 +88,7 @@ and actual game execution remain separate gates.
 
 Read this note and all five scoped lane notes, then refresh live main, PR heads,
 reviews, issue comments, CI, branch protection and rules. Use the canonical
-checkout and attached fresh worktrees in this chat; do not recreate an active
+checkout and a fresh worktree per lane; do not recreate an active
 lane or replace a requested model silently. Inspect private retained handoffs
 and provenance before using installed runtime output. Reconfirm current power,
 cache and device state; historical evidence is never a fresh pass.
