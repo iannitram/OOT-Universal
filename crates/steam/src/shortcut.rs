@@ -1,8 +1,7 @@
 //! Bounded binary Steam `shortcuts.vdf` parsing, serialization, and idempotent upsert.
 
 use crate::fs_util::{
-    ensure_real_dir, open_regular_file, reject_parent_traversal, stage_and_commit,
-    stage_and_commit_synced, sync_dir,
+    ensure_real_dir, open_regular_file, reject_parent_traversal, stage_and_commit_synced, sync_dir,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -712,7 +711,9 @@ impl ShortcutsVdf {
 
     /// Atomically writes this document to `path` via a sibling staging file and rename.
     pub fn write_atomic(&self, path: impl AsRef<Path>) -> Result<(), ShortcutError> {
-        self.write_atomic_with(path.as_ref(), sync_dir)??;
+        // A failed directory fsync after the rename is not an error here: the
+        // file was replaced. `upsert_shortcut` and `remove_shortcut` report it.
+        let _ = self.write_atomic_with(path.as_ref(), sync_dir)?;
         Ok(())
     }
 
@@ -1028,27 +1029,48 @@ fn prune_backups(dir: &Path, name: &str) {
     }
 }
 
+/// Result returned by [`restore_shortcuts_vdf`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreOutcome {
+    /// Backup of the file the restore replaced, `None` when there was none.
+    pub previous: Option<PathBuf>,
+    /// True when the file was replaced but the directory fsync afterwards failed.
+    pub sync_failed: bool,
+}
+
 /// Restores `path` from a backup made by [`backup_shortcuts_vdf`].
 ///
 /// The backup must parse as a valid `shortcuts.vdf`; otherwise `path` is left
 /// untouched. A restore is a replace, so the current file is backed up first
-/// (returned, `None` when there was no current file); then the backup bytes are
-/// written back verbatim and replace the file atomically.
+/// (`previous`, `None` when there was no current file); then the backup bytes
+/// are written back verbatim and replace the file atomically. A failed
+/// directory fsync after the rename is reported as `sync_failed` so `previous`
+/// is not lost.
 pub fn restore_shortcuts_vdf(
     path: impl AsRef<Path>,
     backup: impl AsRef<Path>,
-) -> Result<Option<PathBuf>, ShortcutError> {
-    let path = path.as_ref();
+) -> Result<RestoreOutcome, ShortcutError> {
+    restore_shortcuts_vdf_with(path.as_ref(), backup.as_ref(), sync_dir)
+}
+
+fn restore_shortcuts_vdf_with(
+    path: &Path,
+    backup: &Path,
+    sync: fn(&Path) -> io::Result<()>,
+) -> Result<RestoreOutcome, ShortcutError> {
     reject_parent_traversal(path)
         .map_err(|_| ShortcutError::InvalidInput("shortcuts.vdf path must not use `..`"))?;
-    let backup = backup.as_ref();
     reject_parent_traversal(backup)
         .map_err(|_| ShortcutError::InvalidInput("backup path must not use `..`"))?;
     let bytes = read_vdf_bytes(backup)?;
     ShortcutsVdf::parse(&bytes)?;
     let previous = backup_shortcuts_vdf(path)?;
-    stage_and_commit(path, "oot-shortcuts", |file| file.write_all(&bytes))?;
-    Ok(previous)
+    let synced =
+        stage_and_commit_synced(path, "oot-shortcuts", |file| file.write_all(&bytes), sync)?;
+    Ok(RestoreOutcome {
+        previous,
+        sync_failed: synced.is_err(),
+    })
 }
 
 struct VdfReader<'a> {
@@ -1831,6 +1853,7 @@ mod tests {
         let current = std::fs::read(&path).unwrap();
         let saved = restore_shortcuts_vdf(&path, &backup)
             .unwrap()
+            .previous
             .expect("current file backed up");
         assert_eq!(std::fs::read(&saved).unwrap(), current);
     }
@@ -1853,6 +1876,19 @@ mod tests {
         let outcome = upsert_shortcut_with(&path, &new, failing_sync).unwrap();
         assert!(outcome.sync_failed);
         assert!(outcome.backup.is_some());
+        assert_eq!(ShortcutsVdf::read_file(&path).unwrap().entries.len(), 3);
+    }
+
+    #[test]
+    fn a_failed_directory_sync_on_restore_still_returns_the_previous_backup() {
+        let dir = TempDir::new();
+        let (path, spec) = seeded_vdf(&dir);
+        let backup = remove_shortcut(&path, &spec).unwrap().backup.unwrap();
+        let current = std::fs::read(&path).unwrap();
+        let outcome = restore_shortcuts_vdf_with(&path, &backup, failing_sync).unwrap();
+        assert!(outcome.sync_failed);
+        let previous = outcome.previous.expect("current file backed up");
+        assert_eq!(std::fs::read(previous).unwrap(), current);
         assert_eq!(ShortcutsVdf::read_file(&path).unwrap().entries.len(), 3);
     }
 
