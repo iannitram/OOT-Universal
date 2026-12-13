@@ -8,6 +8,8 @@ mod copy;
 pub mod launch_config;
 pub mod launcher_focus;
 pub mod launcher_pages;
+pub mod options_ini;
+pub mod relink_invocation;
 mod settings;
 pub mod setup_progress;
 mod target;
