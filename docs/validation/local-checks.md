@@ -13,11 +13,22 @@ cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-The hosted `cross-check` job also runs `cargo check --locked --workspace --target TARGET`
-for `aarch64-linux-android`, `aarch64-apple-ios`, and
-`aarch64-apple-ios-sim`. Run a target check locally after installing that Rust
-target with `rustup target add TARGET`. The workflow assigns the iOS jobs to
-macOS. The current workspace has no target SDK dependencies for a Rust-only
+Hosted checks are split into two workflows. Both run on every push to main and
+every pull request:
+
+- `Rust checks` (`rust.yml`) gates `test` on `ubuntu-latest` and `windows-latest`
+  and `cross-check` for `aarch64-linux-android`.
+- `Rust checks (Apple)` (`rust-apple.yml`) gates `test` on `macos-latest` and
+  `cross-check` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` on
+  `macos-latest`.
+
+Each `cross-check` job runs `cargo check --locked --workspace --target TARGET`.
+Run a target check locally after installing that Rust target with
+`rustup target add TARGET`. The split exists because hosted macOS arm64 jobs can
+queue for hours and be cancelled before a runner is acquired, which otherwise
+reddens the Linux, Windows and Android result. No command was removed or
+weakened. A cancelled or never-started Apple job is still not a pass: the Apple
+legs are unproven for that commit until the job is re-run and succeeds. The current workspace has no target SDK dependencies for a Rust-only
 check, which can also run on Linux with the target standard library installed. Linking an
 iOS app requires the Apple SDK and toolchain. These checks establish Rust
 compilation only. Native linking, packaging, signing, installation and
