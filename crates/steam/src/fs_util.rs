@@ -133,6 +133,24 @@ pub(crate) fn stage_and_commit<F>(
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
+    stage_and_commit_synced(destination, staging_prefix, write_fn, sync_dir)?
+}
+
+/// Like [`stage_and_commit`], but separates "not committed" from "committed,
+/// directory fsync failed".
+///
+/// The outer error means the destination was not replaced. The inner result is
+/// the parent-directory fsync that runs after the rename: when it is an error
+/// the destination has already been replaced, only its durability is unproven.
+pub(crate) fn stage_and_commit_synced<F>(
+    destination: &Path,
+    staging_prefix: &str,
+    write_fn: F,
+    sync: fn(&Path) -> io::Result<()>,
+) -> io::Result<io::Result<()>>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -164,7 +182,7 @@ where
         let _ = fs::remove_file(&temporary_path);
         return Err(error);
     }
-    sync_dir(parent)
+    Ok(sync(parent))
 }
 
 /// Flushes a directory's entries (new, renamed or removed names) to disk.
@@ -219,6 +237,24 @@ fn create_temporary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_directory_sync_still_reports_the_commit() {
+        fn failing(_: &Path) -> io::Result<()> {
+            Err(io::Error::other("injected"))
+        }
+        let dir = scratch("synced");
+        let dest = dir.join("file");
+        fs::write(&dest, b"old").unwrap();
+        let status =
+            stage_and_commit_synced(&dest, "t", |f| io::Write::write_all(f, b"new"), failing)
+                .unwrap();
+        assert!(status.is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        let plain = stage_and_commit(&dest, "t", |f| io::Write::write_all(f, b"newer"));
+        assert!(plain.is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
