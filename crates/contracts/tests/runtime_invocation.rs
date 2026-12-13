@@ -7,8 +7,20 @@ use oot_contracts::options_ini::{apply_file, merge, IniEdit};
 use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
 use oot_contracts::{FrameCap, Resolution, RuntimeLaunchConfig, Settings, Upscaler};
 
+// Absolute paths in the host platform's own form: a leading `/` is not
+// absolute on Windows, where these tests also run.
+#[cfg(not(windows))]
 const EXE: &str = "/opt/game/bin/relink";
+#[cfg(not(windows))]
 const USER: &str = "/data/oot-universal/saves";
+#[cfg(windows)]
+const EXE: &str = r"C:\opt\game\bin\relink";
+#[cfg(windows)]
+const USER: &str = r"C:\data\oot-universal\saves";
+
+fn exe_dir() -> PathBuf {
+    Path::new(EXE).parent().unwrap().to_path_buf()
+}
 
 fn config(settings: Settings) -> RuntimeLaunchConfig {
     RuntimeLaunchConfig::from_settings(&settings).unwrap()
@@ -57,7 +69,7 @@ fn argv_is_image_and_user_only_and_never_carries_launch_config_flags() {
         ]
     );
     assert_eq!(inv.executable, PathBuf::from(EXE));
-    assert_eq!(inv.cwd, PathBuf::from("/opt/game/bin"));
+    assert_eq!(inv.cwd, exe_dir());
     let flags = config(Settings::default()).to_args();
     for arg in &inv.args {
         assert!(!flags.iter().any(|f| OsString::from(f) == *arg));
@@ -72,14 +84,8 @@ fn default_settings_map_to_sixty_native_no_filter_and_update_check_off() {
     assert_eq!(env_value(&inv, "HOS_FPS_UNLOCKED"), Some("0"));
     assert_eq!(env_value(&inv, "RELINK_NO_UPDATE_CHECK"), Some("1"));
     assert_eq!(env_value(&inv, "HOS_WINDOW_SIZE"), None);
-    assert_eq!(
-        inv.options_ini_path,
-        PathBuf::from("/opt/game/bin/relink_options.ini")
-    );
-    assert_eq!(
-        inv.env_file_path,
-        PathBuf::from("/opt/game/bin/relink_env.txt")
-    );
+    assert_eq!(inv.options_ini_path, exe_dir().join("relink_options.ini"));
+    assert_eq!(inv.env_file_path, exe_dir().join("relink_env.txt"));
     assert!(inv
         .options_ini_edits
         .contains(&IniEdit::set("resolution", "1")));
