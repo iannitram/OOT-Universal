@@ -1,6 +1,7 @@
 pub mod artwork;
 mod fs_util;
 pub mod locate;
+pub mod running;
 pub mod shortcut;
 
 pub use artwork::{
@@ -11,6 +12,10 @@ pub use locate::{
     enumerate_userdata, locate_steam_root, parse_loginusers, read_loginusers, LocateError,
     LoginUser, SteamInstall, SteamLocateInput, SteamUserdata, MAX_LOGINUSERS_BYTES,
     MAX_USERDATA_ENTRIES,
+};
+pub use running::{
+    guard_vdf_write, steam_running, FsSteamProbe, RunningError, RunningPolicy, SteamProbe,
+    WriteClearance,
 };
 pub use shortcut::{
     backup_shortcuts_vdf, compute_shortcut_appid, compute_shortcut_game_id, crc32, remove_shortcut,
