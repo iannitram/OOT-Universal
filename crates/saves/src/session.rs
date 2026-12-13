@@ -50,6 +50,10 @@ pub enum TransferMode {
     KeepServer,
     /// Pull although another device holds the save (`--anyway`).
     Anyway,
+    /// Explicit conflict resolution while another device holds the save
+    /// (`--resolve keep-server --anyway`). The relay decides Held before it
+    /// looks at a conflict, so `KeepServer` alone would be refused again.
+    KeepServerAnyway,
 }
 
 /// Result of a completed pull or push transfer.
@@ -364,6 +368,19 @@ impl SaveRelaySession {
             remote.online,
         );
 
+        // The relay decides Held before any sync decision for a launch, so
+        // another device's mark blocks every online launch (clean, push, pull
+        // or conflict) until the user waits or chooses to go on anyway.
+        if remote.online && !anyway {
+            if let Some(held) = remote.held.clone() {
+                return Ok(PreLaunchOutcome::HeldElsewhere {
+                    device: held.device,
+                    since: held.since,
+                    crash_backup,
+                });
+            }
+        }
+
         match decision.action {
             RelayAction::DeferOffline => {
                 self.state.dirty_session = true;
@@ -389,17 +406,11 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Remote } => {
-                let mut mode = TransferMode::Auto;
-                if let Some(held) = remote.held {
-                    if !anyway {
-                        return Ok(PreLaunchOutcome::HeldElsewhere {
-                            device: held.device,
-                            since: held.since,
-                            crash_backup,
-                        });
-                    }
-                    mode = TransferMode::Anyway;
-                }
+                let mode = if remote.held.is_some() {
+                    TransferMode::Anyway
+                } else {
+                    TransferMode::Auto
+                };
                 let (transfer, pre_pull_backup) = self.pull_with_backup(backend, mode)?;
                 self.validate_scope()?;
                 self.state.baseline = Some(transfer.revision.clone());
@@ -612,8 +623,19 @@ impl SaveRelaySession {
                 })
             }
             ConflictResolution::KeepRemote => {
-                let (transfer, local_backup) =
-                    self.pull_with_backup(backend, TransferMode::KeepServer)?;
+                // A held save would refuse a bare `--resolve` again, so pass
+                // `--anyway` along when the mark is still there.
+                let held = backend
+                    .observe_remote()
+                    .map_err(SessionError::Backend)?
+                    .held
+                    .is_some();
+                let mode = if held {
+                    TransferMode::KeepServerAnyway
+                } else {
+                    TransferMode::KeepServer
+                };
+                let (transfer, local_backup) = self.pull_with_backup(backend, mode)?;
                 self.validate_scope()?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
