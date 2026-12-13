@@ -657,14 +657,20 @@ mod tests {
         for name in names {
             touch(&grid, name);
         }
-        let keep = [
+        let mut keep = vec![
             "2147488309.png",
             "2147488308.webp",
             "2147488308_banner.png",
-            "2147488308.PNG",
             "notes.txt",
         ];
-        for name in keep {
+        // An upper-case extension is a different file only where names are
+        // case-sensitive (Linux, where Steam's grid lives). On a
+        // case-insensitive volume it is the allowlisted slot itself, so
+        // creating it there would overwrite the file under test.
+        if !grid.join("2147488308.PNG").exists() {
+            keep.push("2147488308.PNG");
+        }
+        for name in keep.iter().copied() {
             touch(&grid, name);
         }
         let removed = remove_artwork(&grid, SAMPLE_APP_ID).unwrap();
