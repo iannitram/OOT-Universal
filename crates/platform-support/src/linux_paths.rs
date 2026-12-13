@@ -73,20 +73,27 @@ pub fn resolve_linux_save_root(
     xdg_data_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Result<PathBuf, LinuxSavePathError> {
+    Ok(resolve_linux_data_home(xdg_data_home, home)?
+        .join("oot-universal")
+        .join("saves"))
+}
+
+/// Resolve the validated XDG data home (`XDG_DATA_HOME`, else
+/// `$HOME/.local/share`) from explicit values, with the same rules as
+/// [`resolve_linux_save_root`].
+pub fn resolve_linux_data_home(
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf, LinuxSavePathError> {
     if let Some(xdg) = xdg_data_home {
         if !xdg.is_empty() {
-            let base = validate_linux_base_dir(xdg)?;
-            return Ok(base.join("oot-universal").join("saves"));
+            return validate_linux_base_dir(xdg);
         }
     }
 
     let home = home.ok_or(LinuxSavePathError::MissingHome)?;
     let base = validate_linux_base_dir(home)?;
-    Ok(base
-        .join(".local")
-        .join("share")
-        .join("oot-universal")
-        .join("saves"))
+    Ok(base.join(".local").join("share"))
 }
 
 fn validate_linux_base_dir(raw: &OsStr) -> Result<PathBuf, LinuxSavePathError> {
