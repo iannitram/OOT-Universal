@@ -199,7 +199,6 @@ fn times_line_rejects_non_finite_and_negative_values() {
 #[test]
 fn done_line_never_exposes_the_folder() {
     assert_eq!(parse("@@done /srv/fixture/build/out"), ProgressEvent::Done);
-    assert_eq!(parse("@@done"), ProgressEvent::Done);
     assert_eq!(parse("@@done D:\\fixture\\out"), ProgressEvent::Done);
 }
 
@@ -246,7 +245,7 @@ fn unknown_lines_are_log_only() {
 
 #[test]
 fn trailing_line_endings_are_ignored() {
-    assert_eq!(parse("@@done\r"), ProgressEvent::Done);
+    assert_eq!(parse("@@done /srv/fixture/out\r"), ProgressEvent::Done);
     assert_eq!(
         parse("@@progress 0.5\r\n"),
         ProgressEvent::Progress { fraction: 0.5 }
@@ -348,4 +347,43 @@ fn log_text_bound_is_512_bytes_on_a_char_boundary() {
     assert_eq!(text.len(), 511);
     assert!(text.starts_with('a'));
     assert!(text[1..].chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn done_and_error_without_their_argument_are_log_lines() {
+    assert_eq!(log_text(&parse("@@done")), "@@done");
+    assert_eq!(log_text(&parse("@@done ")), "@@done ");
+    assert_eq!(log_text(&parse("@@error")), "@@error");
+    assert_eq!(log_text(&parse("@@error ")), "@@error ");
+}
+
+#[test]
+fn otherwise_valid_overlong_protocol_lines_are_log_not_protocol() {
+    let padding = "x".repeat(MAX_PROGRESS_LINE_BYTES);
+    for line in [
+        format!("@@done {padding}"),
+        format!("@@stage read {padding}"),
+        format!("@@error {padding}"),
+        format!("progress 0.5 {padding}"),
+    ] {
+        let event = parse(&line);
+        let text = log_text(&event);
+        assert!(text.len() <= MAX_LOG_TEXT_BYTES, "len {}", text.len());
+        assert!(
+            text.starts_with('@') || text.starts_with("progress"),
+            "{text}"
+        );
+    }
+    // Exactly at the bound the line is still protocol.
+    let at_bound = format!("@@done {}", "x".repeat(MAX_PROGRESS_LINE_BYTES - 7));
+    assert_eq!(at_bound.len(), MAX_PROGRESS_LINE_BYTES);
+    assert_eq!(parse(&at_bound), ProgressEvent::Done);
+}
+
+#[test]
+fn overlong_spaced_input_is_cut_before_it_is_split() {
+    // 8 MiB of one-letter words must give the bounded log text.
+    let line = "a ".repeat(4 * 1024 * 1024);
+    let event = parse(&line);
+    assert_eq!(log_text(&event).len(), MAX_LOG_TEXT_BYTES);
 }

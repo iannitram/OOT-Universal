@@ -15,7 +15,9 @@
 //!   This is deliberately conservative: a word such as `1/2` is also a cut point. A relative
 //!   path whose first component has a space (`My Games/x`) keeps that first component.
 //! - `@@done` never carries the folder: the parser does not keep it.
-//! - Unknown lines, and known lines with the wrong number of fields, are [`ProgressEvent::Log`].
+//! - Unknown lines, and known lines with a missing argument (`@@done`, `@@error`)
+//!   or the wrong number of fields, are [`ProgressEvent::Log`]. `@@done` accepts any
+//!   non-empty folder, spaces included.
 //!   The protocol's other lines (`@@plan`, `@@file`, `@@eta`, `@@check`) are log only here.
 
 /// Longest line, in bytes, that is parsed as protocol. Longer lines become truncated log text.
@@ -86,11 +88,18 @@ fn parse_at_line(rest: &str, whole: &str) -> ProgressEvent {
             },
             None => log(whole),
         },
-        "error" => ProgressEvent::Error {
-            text: redact_and_bound(args.unwrap_or("")),
+        "error" => match args {
+            Some(text) if !text.is_empty() => ProgressEvent::Error {
+                text: redact_and_bound(text),
+            },
+            _ => log(whole),
         },
         "times" => parse_times(args.unwrap_or(""), whole),
-        "done" => ProgressEvent::Done,
+        // The folder may contain spaces, so any non-empty argument is accepted; it is dropped.
+        "done" => match args {
+            Some(folder) if !folder.is_empty() => ProgressEvent::Done,
+            _ => log(whole),
+        },
         _ => log(whole),
     }
 }
@@ -180,6 +189,9 @@ fn log(line: &str) -> ProgressEvent {
 /// text. A host path can contain spaces, so the words after its first separator cannot be
 /// told apart from the path's own tail; dropping them is the only safe cut.
 fn redact_and_bound(text: &str) -> String {
+    // Cut first, so memory use does not grow with the input. A prefix keeps only text that
+    // comes before any later path word, so redaction stays safe.
+    let text = truncate_on_char_boundary_str(text, MAX_LOG_TEXT_BYTES);
     let mut kept: Vec<&str> = Vec::new();
     for word in text.split(' ') {
         if is_path_word(word) {
@@ -202,12 +214,16 @@ fn is_path_word(word: &str) -> bool {
 }
 
 fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> String {
+    truncate_on_char_boundary_str(text, max_bytes).to_owned()
+}
+
+fn truncate_on_char_boundary_str(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
-        return text.to_owned();
+        return text;
     }
     let mut end = max_bytes;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    text[..end].to_owned()
+    &text[..end]
 }
