@@ -225,7 +225,10 @@ fn slot_identity_is_validated_and_suffixed() {
         "a/b",
         "con",
         "nul",
+        "com0",
         "com1",
+        "lpt0",
+        "lpt9",
         &"a".repeat(65),
     ] {
         assert!(effective_game(bad, None).is_err(), "{bad:?}");
