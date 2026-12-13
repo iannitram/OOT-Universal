@@ -4,5 +4,6 @@ pub mod apple_cpu;
 pub mod desktop_exec;
 #[cfg(target_os = "linux")]
 pub mod linux_launch;
+pub mod linux_install;
 pub mod linux_paths;
 pub mod macos_links;
