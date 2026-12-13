@@ -476,3 +476,20 @@ fn live_runner_is_signalled_once_and_reaped() {
     .unwrap();
     assert_eq!(signalled, vec![pid]);
 }
+
+#[test]
+fn donor_commit_is_recorded_in_peers_imported_code_table() {
+    let source = include_str!("../linux_launch.rs");
+    let peers = include_str!("../../../../PEERS.md");
+    let donor = source
+        .split("Adapted from RedTunic ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .expect("donor commit in the file header");
+    assert_eq!(donor.len(), 40);
+    let row = peers
+        .lines()
+        .find(|line| line.starts_with("| `linux_launch") && line.contains(donor))
+        .expect("PEERS.md Imported code row for linux_launch at the donor commit");
+    assert!(row.contains("GPL-3.0-or-later"));
+}
