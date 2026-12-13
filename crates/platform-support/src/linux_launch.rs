@@ -224,6 +224,10 @@ impl From<io::Error> for LaunchError {
 /// Cancellation is checked before spawning and while awaiting handoff. Once
 /// target permission is sent, ownership transfers through the returned handle;
 /// later cancellation belongs to the caller. No target is launched twice.
+///
+/// The host process must ignore SIGPIPE (Rust binaries do by default). A
+/// closed gate then surfaces as `DirectReason::GateClosed` instead of killing
+/// the host when the permission write fails.
 pub fn spawn_cancellable(
     spec: &LaunchSpec,
     options: &ScopeOptions,
@@ -375,13 +379,38 @@ fn direct(
     })
 }
 
-fn stop_runner(mut child: Child, timeout: Duration) -> Result<(), LaunchError> {
+fn stop_runner(child: Child, timeout: Duration) -> Result<(), LaunchError> {
+    stop_runner_with(child, timeout, kill_group)
+}
+
+fn kill_group(pgid: i32) -> i32 {
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
     }
     const SIGKILL: i32 = 9;
+    unsafe { kill(-pgid, SIGKILL) }
+}
+
+fn stop_runner_with(
+    mut child: Child,
+    timeout: Duration,
+    signal_group: impl FnOnce(i32) -> i32,
+) -> Result<(), LaunchError> {
+    // A runner that already exited has been reaped by try_wait, so its pid (and
+    // process group id) may belong to an unrelated process by now; never signal
+    // it. This mirrors the donor, which only killpg()s while poll() is None.
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(source) => {
+            return Err(LaunchError::RunnerCleanup {
+                source,
+                runner: child,
+            })
+        }
+    }
     // The runner was put in its own process group, never the launcher's group.
-    let result = unsafe { kill(-(child.id() as i32), SIGKILL) };
+    let result = signal_group(child.id() as i32);
     if result != 0 {
         let source = io::Error::last_os_error();
         if source.raw_os_error() != Some(3) {

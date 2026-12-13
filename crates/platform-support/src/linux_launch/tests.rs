@@ -432,3 +432,47 @@ fn request_and_cgroup_input_limits_fail_before_launch() {
     ));
     assert_eq!(fixture.count(), 0);
 }
+
+#[test]
+fn reaped_runner_is_never_signalled_by_process_group() {
+    let _guard = FIXTURES.lock().unwrap_or_else(|error| error.into_inner());
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    // try_wait reaps the child and caches the status, exactly as the handoff
+    // loop does before it breaks with RunnerExited.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "authored runner did not exit");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut signalled = Vec::new();
+    stop_runner_with(child, Duration::from_secs(1), |pgid| {
+        signalled.push(pgid);
+        0
+    })
+    .unwrap();
+    assert!(
+        signalled.is_empty(),
+        "signalled a reaped pgid: {signalled:?}"
+    );
+}
+
+#[test]
+fn live_runner_is_signalled_once_and_reaped() {
+    let _guard = FIXTURES.lock().unwrap_or_else(|error| error.into_inner());
+    let child = Command::new("/bin/sh")
+        .args(["-c", "exec sleep 30"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let mut signalled = Vec::new();
+    stop_runner_with(child, Duration::from_secs(2), |pgid| {
+        signalled.push(pgid);
+        kill_group(pgid)
+    })
+    .unwrap();
+    assert_eq!(signalled, vec![pid]);
+}
