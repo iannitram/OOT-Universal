@@ -14,8 +14,8 @@ pub use locate::{
 };
 pub use shortcut::{
     backup_shortcuts_vdf, compute_shortcut_appid, compute_shortcut_game_id, crc32, remove_shortcut,
-    restore_shortcuts_vdf, upsert_shortcut, GameModeLaunchOptions, RemoveOutcome, ShortcutEntry,
-    ShortcutError, ShortcutSpec, ShortcutsVdf, UpsertAction, UpsertOutcome, VdfField, VdfValue,
-    MAX_BACKUPS, MAX_LAUNCH_OPTIONS_BYTES, MAX_MAP_FIELDS, MAX_SHORTCUT_ENTRIES, MAX_STRING_BYTES,
-    MAX_VDF_BYTES, MAX_VDF_DEPTH,
+    restore_shortcuts_vdf, upsert_shortcut, GameModeLaunchOptions, RemoveOutcome, RestoreOutcome,
+    ShortcutEntry, ShortcutError, ShortcutSpec, ShortcutsVdf, UpsertAction, UpsertOutcome,
+    VdfField, VdfValue, MAX_BACKUPS, MAX_LAUNCH_OPTIONS_BYTES, MAX_MAP_FIELDS,
+    MAX_SHORTCUT_ENTRIES, MAX_STRING_BYTES, MAX_VDF_BYTES, MAX_VDF_DEPTH,
 };

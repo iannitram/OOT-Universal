@@ -125,6 +125,11 @@ pub(crate) fn check_destination_regular_or_absent(path: &Path) -> io::Result<()>
     }
 }
 
+/// Atomically replaces `destination`; `Err` always means it was not replaced.
+///
+/// The parent-directory fsync after the rename is best effort here: a failure
+/// does not turn a committed write into an error. Callers that need to report
+/// it use [`stage_and_commit_synced`].
 pub(crate) fn stage_and_commit<F>(
     destination: &Path,
     staging_prefix: &str,
@@ -133,7 +138,20 @@ pub(crate) fn stage_and_commit<F>(
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
-    stage_and_commit_synced(destination, staging_prefix, write_fn, sync_dir)?
+    stage_and_commit_lenient(destination, staging_prefix, write_fn, sync_dir)
+}
+
+fn stage_and_commit_lenient<F>(
+    destination: &Path,
+    staging_prefix: &str,
+    write_fn: F,
+    sync: fn(&Path) -> io::Result<()>,
+) -> io::Result<()>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    let _ = stage_and_commit_synced(destination, staging_prefix, write_fn, sync)?;
+    Ok(())
 }
 
 /// Like [`stage_and_commit`], but separates "not committed" from "committed,
@@ -253,6 +271,19 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"new");
         let plain = stage_and_commit(&dest, "t", |f| io::Write::write_all(f, b"newer"));
         assert!(plain.is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plain_commit_stays_ok_when_only_the_directory_sync_fails() {
+        fn failing(_: &Path) -> io::Result<()> {
+            Err(io::Error::other("injected"))
+        }
+        let dir = scratch("lenient");
+        let dest = dir.join("file");
+        fs::write(&dest, b"old").unwrap();
+        stage_and_commit_lenient(&dest, "t", |f| io::Write::write_all(f, b"new"), failing).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
         let _ = fs::remove_dir_all(&dir);
     }
 
