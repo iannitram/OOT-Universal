@@ -80,6 +80,11 @@ printed active, span, gap, recording, and program total is zero; missing rows
 cannot hide positive work. Tests use authored minimal synthetic grammar
 fixtures; those fixtures are not game logs or measurements.
 
+The first bounded capture under this procedure is recorded in
+[`steamos-gpu-profiling-2026-12-10.md`](steamos-gpu-profiling-2026-12-10.md).
+It did not use `--metadata`, did not meet the load gate, and is diagnostic
+evidence only.
+
 ## Reading the report
 
 The producer accumulates five calls to `gprof_report(120)` before emitting a
