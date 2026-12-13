@@ -75,7 +75,7 @@ marked as such; none has been inferred.
 | Field | Value |
 | --- | --- |
 | Build revision | `16cba0845075868d211c63674156fa37401d852e` plus the retained #151 portability patch (as above) |
-| Device model | Z13, as named in `ROADMAP.md`. The exact device string was not recorded in this run. |
+| Device model | Not recorded (owner-supplied). Other runs are not provenance for this capture. |
 | RADV / driver version | Not recorded |
 | Mesa version | Not recorded |
 | Profiling setting | `RX_VK_PASS_TIMING=1` (marker present in the capture log) |
