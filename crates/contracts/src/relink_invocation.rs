@@ -3,7 +3,10 @@
 //! The runtime's argv is `[image.bin] [--romfs <dir>] [--user <dir>] [--trace]
 //! [--prepare-shaders]`; any other token is taken as the image path. Settings
 //! therefore travel as `relink_options.ini` keys, `relink_env.txt` lines and
-//! process environment, and argv carries only the image and the save folder.
+//! process environment, and argv carries only the image, the RomFS folder and
+//! the save folder. `--romfs` must be explicit: the runtime defaults it to
+//! `<exe dir>/romfs` only when no image is given, and OoT's `MountRom` is fatal
+//! without it (`host/nn_fs.c`).
 //!
 //! Mapping (provisional, owner to confirm: R10 settings mapping, R11 update
 //! check):
@@ -13,8 +16,14 @@
 //!   `env_remove` so the spawner clears them; `relink_env.txt` stays authoritative.
 //! - Upscaler off: `upscaling=0`; platform default: `upscaling=1` (Catmull-Rom).
 //! - 60 FPS: `HOS_FPS_CAP=0`, 30 FPS: `HOS_FPS_CAP=30`; `HOS_FPS_UNLOCKED=0`.
-//! - Extras off forces `frame_generation=0`; extras on leaves the key alone.
-//! - `RELINK_NO_UPDATE_CHECK=1` keeps the base's own update offer off.
+//! - Extras off forces `frame_generation=0` and drops `RX_VK_FRAMEGEN_MULT`;
+//!   extras on leaves both alone. `RX_VK_UPSCALE` and `HOS_DYNRES` are always
+//!   dropped: the runtime applies those after the ini, so left set they would
+//!   override the keys written here. They are removed from the process
+//!   environment and from `relink_env.txt` (the runtime sets that file's lines
+//!   itself, after the spawner's `env_remove`).
+//! - `RELINK_NO_UPDATE_CHECK=1` keeps the base's own update offer off. With an
+//!   image on argv the runtime skips its update check anyway; this is a guard.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -22,11 +31,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::launch_config::{LaunchFrameCap, LaunchResolution, LaunchUpscaler};
-use crate::options_ini::{apply_file, IniEdit};
+use crate::options_ini::{apply_file, apply_file_exact, IniEdit};
 use crate::RuntimeLaunchConfig;
 
 /// Image name the runtime opens, relative to its working folder.
 pub const IMAGE_NAME: &str = "image.bin";
+/// RomFS folder beside the executable.
+const ROMFS_DIR: &str = "romfs";
 const OPTIONS_INI: &str = "relink_options.ini";
 const ENV_FILE: &str = "relink_env.txt";
 /// Smallest window side the runtime accepts (`host/display.c`).
@@ -64,7 +75,7 @@ pub struct RuntimeInvocation {
     pub executable: PathBuf,
     /// The executable's folder: the runtime finds its image and both files here.
     pub cwd: PathBuf,
-    /// `image.bin --user <save folder>` and nothing else.
+    /// `image.bin --romfs <folder>/romfs --user <save folder>` and nothing else.
     pub args: Vec<OsString>,
     /// Environment to set on the process, sorted by name.
     pub env: Vec<(String, String)>,
@@ -131,6 +142,12 @@ impl RuntimeInvocation {
             }
             _ => env_file.push(IniEdit::remove("HOS_WINDOW_SIZE")),
         }
+        // The runtime applies these after the ini, so a stale one would win.
+        env_file.push(IniEdit::remove("HOS_DYNRES"));
+        env_file.push(IniEdit::remove("RX_VK_UPSCALE"));
+        if !config.base_extras() {
+            env_file.push(IniEdit::remove("RX_VK_FRAMEGEN_MULT"));
+        }
         env_file.sort_by(|a, b| a.key.cmp(&b.key));
 
         let mut env: Vec<(String, String)> = env_file
@@ -146,6 +163,8 @@ impl RuntimeInvocation {
         env_remove.push(ALWAYS_REMOVED_ENV.to_owned());
         env_remove.sort();
 
+        let romfs = cwd.join(ROMFS_DIR);
+
         Ok(Self {
             executable: executable.to_path_buf(),
             options_ini_path: cwd.join(OPTIONS_INI),
@@ -153,6 +172,8 @@ impl RuntimeInvocation {
             cwd,
             args: vec![
                 OsString::from(IMAGE_NAME),
+                OsString::from("--romfs"),
+                romfs.into_os_string(),
                 OsString::from("--user"),
                 user_dir.as_os_str().to_owned(),
             ],
@@ -167,7 +188,7 @@ impl RuntimeInvocation {
     /// beside the executable, each replaced atomically. Run before starting
     /// the process; the runtime reads both at startup.
     pub fn write_files(&self) -> io::Result<()> {
-        apply_file(&self.options_ini_path, &self.options_ini_edits)?;
+        apply_file_exact(&self.options_ini_path, &self.options_ini_edits)?;
         apply_file(&self.env_file_path, &self.env_file_edits)?;
         Ok(())
     }
