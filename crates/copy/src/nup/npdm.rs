@@ -111,16 +111,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     }
     let main = main.ok_or(NupMetadataError::MissingMain)?;
     let record = selected.ok_or(NupMetadataError::MissingNpdm)?;
-    if record.logical_size < NPDM_META_HEADER_BYTES as u64
-        || record.logical_size > NPDM_VERIFY_MAX_LOGICAL_BYTES
-    {
-        return Err(NupMetadataError::NpdmLimit(
-            "64 MiB and a 0x80-byte META header",
-        ));
-    }
-    if record.stored_size > NPDM_VERIFY_MAX_STORED_BYTES {
-        return Err(NupMetadataError::NpdmLimit("64 MiB stored input"));
-    }
+    check_record_limits(&record)?;
 
     validate_main_extent(&main, snapshot.blob_offset, snapshot.physical_size)?;
     let mut nso_header = [0; super::NSO_HEADER_BYTES];
@@ -137,17 +128,58 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     }
     let identity = verify_nso_identity(update, nso_header)?;
 
+    let (streamed, _) = verify_record(
+        reader,
+        &record,
+        update.program_id,
+        NPDM_VERIFY_MAX_BLOCKS,
+        "65,536 NPDM Zstandard blocks",
+    )?;
+    Ok(NupNpdmVerification {
+        identity,
+        logical_size: streamed.logical_size,
+        stored_size: record.stored_size,
+        sha256: streamed.sha256,
+    })
+}
+
+/// Per-record NPDM size limits, checked from the TOC before any payload read.
+pub(super) fn check_record_limits(record: &MainRecord) -> Result<(), NupMetadataError> {
+    if record.logical_size < NPDM_META_HEADER_BYTES as u64
+        || record.logical_size > NPDM_VERIFY_MAX_LOGICAL_BYTES
+    {
+        return Err(NupMetadataError::NpdmLimit(
+            "64 MiB and a 0x80-byte META header",
+        ));
+    }
+    if record.stored_size > NPDM_VERIFY_MAX_STORED_BYTES {
+        return Err(NupMetadataError::NpdmLimit("64 MiB stored input"));
+    }
+    Ok(())
+}
+
+/// Streams one `main.npdm` record (raw or Zstandard) through SHA-256 and checks
+/// its size, digest and public META/ACI0 structure. Returns the streamed result
+/// and the Zstandard blocks consumed, so a caller can charge them to a larger
+/// budget. `block_limit` is the most blocks this record may use.
+pub(super) fn verify_record<R: Read + Seek>(
+    reader: &mut R,
+    record: &MainRecord,
+    program_id: u64,
+    block_limit: usize,
+    block_limit_description: &'static str,
+) -> Result<(super::StreamedMain, usize), NupMetadataError> {
     reader.seek(SeekFrom::Start(record.offset))?;
     let mut capture = NpdmCapture::default();
     let streamed = if record.codec == 0 {
-        stream_raw(reader, &record, &mut capture)?
+        stream_raw(reader, record, &mut capture)?
     } else {
         compressed::verify_main_with_observer(
             reader,
             record.stored_size,
             record.logical_size,
-            NPDM_VERIFY_MAX_BLOCKS,
-            "65,536 NPDM Zstandard blocks",
+            block_limit,
+            block_limit_description,
             |offset, bytes| capture.observe(offset, bytes),
         )?
     };
@@ -163,14 +195,10 @@ pub fn verify_nup_npdm<R: Read + Seek>(
         capture.meta,
         capture.aci0_header,
         record.logical_size,
-        update.program_id,
+        program_id,
     )?;
-    Ok(NupNpdmVerification {
-        identity,
-        logical_size: streamed.logical_size,
-        stored_size: record.stored_size,
-        sha256: streamed.sha256,
-    })
+    let blocks = streamed.blocks;
+    Ok((streamed, blocks))
 }
 
 fn stream_raw<R: Read>(
