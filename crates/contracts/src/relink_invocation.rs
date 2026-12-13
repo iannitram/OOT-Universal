@@ -73,7 +73,10 @@ impl std::error::Error for InvocationError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeInvocation {
     pub executable: PathBuf,
-    /// The executable's folder: the runtime finds its image and both files here.
+    /// The game folder, as the runtime resolves it (`hos_game_path_a`): the
+    /// executable's folder, or the folder above when the executable sits in a
+    /// `bin` folder and `image.bin` exists in that parent (the packaged
+    /// layout). The runtime finds its image and both files here.
     pub cwd: PathBuf,
     /// `image.bin --romfs <folder>/romfs --user <save folder>` and nothing else.
     pub args: Vec<OsString>,
@@ -96,7 +99,7 @@ impl RuntimeInvocation {
         user_dir: &Path,
     ) -> Result<Self, InvocationError> {
         let cwd = match (executable.is_absolute(), executable.parent()) {
-            (true, Some(parent)) if executable.file_name().is_some() => parent.to_path_buf(),
+            (true, Some(parent)) if executable.file_name().is_some() => game_folder(parent),
             _ => return Err(InvocationError::RelativeExecutable),
         };
         if !user_dir.is_absolute() {
@@ -189,7 +192,40 @@ impl RuntimeInvocation {
     /// the process; the runtime reads both at startup.
     pub fn write_files(&self) -> io::Result<()> {
         apply_file_exact(&self.options_ini_path, &self.options_ini_edits)?;
-        apply_file(&self.env_file_path, &self.env_file_edits)?;
+        apply_file(&self.env_file_target(), &self.env_file_edits)?;
         Ok(())
+    }
+
+    /// The file the runtime will read for the environment lines: it tries
+    /// `relink_env.txt` and falls back to `relink_env.txt.txt` (an editor that
+    /// hides extensions) only when the first is missing.
+    fn env_file_target(&self) -> PathBuf {
+        if self.env_file_path.exists() {
+            return self.env_file_path.clone();
+        }
+        let mut fallback = self.env_file_path.clone().into_os_string();
+        fallback.push(".txt");
+        let fallback = PathBuf::from(fallback);
+        if fallback.is_file() {
+            fallback
+        } else {
+            self.env_file_path.clone()
+        }
+    }
+}
+
+/// Mirrors `hos_game_path_a`: an executable in a folder named `bin` whose
+/// parent holds `image.bin` belongs to the parent's game folder.
+fn game_folder(exe_dir: &Path) -> PathBuf {
+    let is_bin = exe_dir.file_name().is_some_and(|n| {
+        if cfg!(windows) {
+            n.to_string_lossy().eq_ignore_ascii_case("bin")
+        } else {
+            n == "bin"
+        }
+    });
+    match exe_dir.parent() {
+        Some(parent) if is_bin && parent.join(IMAGE_NAME).exists() => parent.to_path_buf(),
+        _ => exe_dir.to_path_buf(),
     }
 }
