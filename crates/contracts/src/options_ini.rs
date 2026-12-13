@@ -179,10 +179,9 @@ fn narrow(text: &str) -> Vec<u8> {
 fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
     // The runtime reads these files as raw bytes, so a hand-edited file in an
     // ANSI code page is valid input and must survive unchanged.
-    let existing = match fs::read(path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+    let (existing, inherited) = match read_existing(path)? {
+        Some((bytes, permissions)) => (Some(bytes), permissions),
+        None => (None, None),
     };
     let merged: Vec<u8> = match existing.as_deref().map(std::str::from_utf8) {
         None => merge_with("", edits, exact).into_bytes(),
@@ -210,17 +209,63 @@ fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bo
     let (temp, mut file) = create_temporary(path, name)?;
     let result = (|| {
         file.write_all(&merged)?;
+        // Through the open handle, never by name: a swapped-in symlink must not
+        // receive the chmod.
+        if let Some(permissions) = inherited {
+            file.set_permissions(permissions)?;
+        }
         file.sync_all()?;
         drop(file);
-        if let Ok(meta) = fs::metadata(path) {
-            fs::set_permissions(&temp, meta.permissions())?;
-        }
         fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result.map(|()| true)
+}
+
+/// Largest existing file read for a merge. Real files are a few hundred bytes.
+pub const MAX_EXISTING_BYTES: u64 = 1024 * 1024;
+
+/// Reads the existing file, bounded. Refuses anything that is not a regular
+/// file (a FIFO would block, a device never ends) and anything over
+/// [`MAX_EXISTING_BYTES`]. Also returns the permissions to carry over, taken
+/// only when the path itself is a regular file, never from a symlink's target,
+/// with the setuid, setgid and sticky bits cleared.
+fn read_existing(path: &Path) -> io::Result<Option<(Vec<u8>, Option<fs::Permissions>)>> {
+    use std::io::Read;
+    let refuse = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(refuse("existing settings path is not a regular file"))
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(refuse("existing settings path is not a regular file"));
+    }
+    if meta.len() > MAX_EXISTING_BYTES {
+        return Err(refuse("existing settings file is too large"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_EXISTING_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_EXISTING_BYTES {
+        return Err(refuse("existing settings file is too large"));
+    }
+    let own = match fs::symlink_metadata(path) {
+        Ok(link) if link.file_type().is_file() => Some(link.permissions()),
+        _ => None,
+    };
+    #[cfg(unix)]
+    let own = own.map(|p| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(p.mode() & 0o777)
+    });
+    Ok(Some((bytes, own)))
 }
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
