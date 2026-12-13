@@ -143,10 +143,17 @@ where
 
     ensure_real_dir(parent)?;
     check_destination_regular_or_absent(destination)?;
+    let existing_permissions = fs::metadata(destination).ok().map(|m| m.permissions());
 
     let (temporary_path, mut temporary) =
         create_temporary(parent, destination_name, staging_prefix)?;
-    let write_result = write_fn(&mut temporary).and_then(|()| temporary.sync_all());
+    let write_result = write_fn(&mut temporary)
+        .and_then(|()| match &existing_permissions {
+            // Keep the replaced file's mode; brand-new files stay owner-only.
+            Some(permissions) => temporary.set_permissions(permissions.clone()),
+            None => Ok(()),
+        })
+        .and_then(|()| temporary.sync_all());
     drop(temporary);
     if let Err(error) = write_result {
         let _ = fs::remove_file(&temporary_path);
@@ -157,7 +164,21 @@ where
         let _ = fs::remove_file(&temporary_path);
         return Err(error);
     }
-    Ok(())
+    sync_dir(parent)
+}
+
+/// Flushes a directory's entries (new, renamed or removed names) to disk.
+///
+/// Only checks that the directory exists on platforms where directories cannot
+/// be opened for syncing.
+#[cfg(unix)]
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    fs::metadata(path).map(|_| ())
 }
 
 fn create_temporary(
@@ -193,4 +214,51 @@ fn create_temporary(
         io::ErrorKind::AlreadyExists,
         "could not allocate a unique staging file",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "oot-steam-fsutil-{tag}-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn sync_dir_succeeds_on_a_real_directory_and_fails_on_a_missing_one() {
+        let dir = scratch("sync");
+        sync_dir(&dir).unwrap();
+        assert!(sync_dir(&dir.join("missing")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_and_commit_keeps_existing_mode_and_defaults_new_files_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        let existing = dir.join("existing");
+        fs::write(&existing, b"old").unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o664)).unwrap();
+        stage_and_commit(&existing, "t", |f| io::Write::write_all(f, b"new")).unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o664
+        );
+
+        let fresh = dir.join("fresh");
+        stage_and_commit(&fresh, "t", |f| io::Write::write_all(f, b"x")).unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
