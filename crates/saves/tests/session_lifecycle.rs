@@ -97,8 +97,9 @@ impl RelayBackend for FakeBackend {
     fn pull(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error> {
         self.pull_calls += 1;
         self.pull_modes.push(mode);
-        // The real CLI answers exit 6 again unless told --anyway.
-        if self.held.is_some() && mode == TransferMode::Auto {
+        // The real CLI decides Held before it looks at a conflict, so only
+        // `--anyway` (alone or with `--resolve`) gets past another device's mark.
+        if self.held.is_some() && matches!(mode, TransferMode::Auto | TransferMode::KeepServer) {
             return Err("held elsewhere");
         }
         if self.fail_pull {
@@ -125,9 +126,12 @@ impl RelayBackend for FakeBackend {
         self.local_rev = Some(rev.clone());
         Ok(TransferResult {
             revision: rev,
-            backup: matches!(mode, TransferMode::KeepServer)
-                .then(|| self.relay_backup.clone())
-                .flatten(),
+            backup: matches!(
+                mode,
+                TransferMode::KeepServer | TransferMode::KeepServerAnyway
+            )
+            .then(|| self.relay_backup.clone())
+            .flatten(),
         })
     }
 
@@ -763,18 +767,93 @@ fn pre_launch_anyway_pulls_held_save_after_verified_backup() {
 }
 
 #[test]
-fn held_mark_does_not_block_a_local_push() {
+fn held_mark_blocks_a_launch_that_would_push_local_changes() {
     let tree = Tree::new();
     let mut backend = FakeBackend::new(true);
     let (mut session, _) = held_remote(&tree, &mut backend);
-    // Remote unchanged since the baseline, local changed: a push, not a pull.
+    // Remote unchanged since the baseline, local changed: would push and launch.
+    backend.remote_rev = Some("r1".into());
+    backend.local_rev = Some("l2".into());
+    let before = session.state().clone();
+
+    let outcome = session.pre_launch(&mut backend).unwrap();
+
+    assert!(matches!(outcome, PreLaunchOutcome::HeldElsewhere { .. }));
+    assert_eq!(backend.push_calls, 0);
+    assert_eq!(session.state(), &before);
+}
+
+#[test]
+fn held_mark_blocks_a_launch_when_both_sides_already_agree() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_remote(&tree, &mut backend);
+    backend.remote_rev = Some("r1".into());
+    let before = session.state().clone();
+
+    let outcome = session.pre_launch(&mut backend).unwrap();
+
+    assert!(matches!(outcome, PreLaunchOutcome::HeldElsewhere { .. }));
+    assert_eq!(session.state(), &before);
+}
+
+#[test]
+fn held_mark_takes_precedence_over_a_conflict() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_remote(&tree, &mut backend);
+    backend.local_rev = Some("l2".into());
+    let before = session.state().clone();
+
+    let outcome = session.pre_launch(&mut backend).unwrap();
+
+    assert!(matches!(outcome, PreLaunchOutcome::HeldElsewhere { .. }));
+    assert_eq!(session.state(), &before);
+}
+
+#[test]
+fn anyway_launch_with_local_changes_still_pushes() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, _) = held_remote(&tree, &mut backend);
     backend.remote_rev = Some("r1".into());
     backend.local_rev = Some("l2".into());
 
-    let outcome = session.pre_launch(&mut backend).unwrap();
+    let outcome = session.pre_launch_anyway(&mut backend).unwrap();
+
     assert!(matches!(
         outcome,
         PreLaunchOutcome::PushedLocalAndLaunch { .. }
     ));
     assert_eq!(backend.push_modes, [TransferMode::Auto]);
+}
+
+#[test]
+fn keep_remote_on_a_held_conflict_sends_resolve_together_with_anyway() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, save_dir) = held_remote(&tree, &mut backend);
+    backend.local_rev = Some("l2".into());
+    backend.relay_backup = Some("history-9".into());
+
+    let conflict = session.pre_launch_anyway(&mut backend).unwrap();
+    assert!(matches!(conflict, PreLaunchOutcome::Conflict { .. }));
+    let outcome = session
+        .resolve_conflict(&mut backend, ConflictResolution::KeepRemote)
+        .unwrap();
+
+    assert_eq!(backend.pull_modes, [TransferMode::KeepServerAnyway]);
+    match outcome {
+        ResolutionOutcome::KeptRemote {
+            revision,
+            local_backup,
+            relay_backup,
+        } => {
+            assert_eq!(revision, "r2");
+            assert!(local_backup.is_some());
+            assert_eq!(relay_backup.as_deref(), Some("history-9"));
+        }
+        other => panic!("expected KeptRemote, got {other:?}"),
+    }
+    assert_eq!(fs::read(save_dir.join("slot1.sav")).unwrap(), b"remote-new");
 }
