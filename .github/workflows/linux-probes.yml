@@ -83,6 +83,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang
+          # The worker refuses a symlinked compiler and needs a regular-file
+          # clang++ beside clang. Debian ships clang++ as a symlink, so resolve
+          # the real driver and place a regular copy next to it.
+          clang_real="$(readlink -f /usr/bin/clang)"
+          sudo cp --remove-destination "$clang_real" "$(dirname "$clang_real")/clang++"
+          echo "OOT_BUILD_TEST_COMPILER=$clang_real" >> "$GITHUB_ENV"
           # The worker requires a regular-file clang++ beside the canonical clang;
           # the distro ships clang++ as a symlink, so replace it with a copy.
           clang_real="$(readlink -f /usr/bin/clang)"
@@ -93,6 +99,4 @@ jobs:
         run: git fetch --no-tags --depth=1 origin 16cba0845075868d211c63674156fa37401d852e
 
       - name: Build, verify, tamper-check and clean up the emitted shared library
-        env:
-          OOT_BUILD_TEST_COMPILER: /usr/bin/clang
         run: cargo test --locked -p oot-build-probe --test relink_so -- --ignored
