@@ -91,9 +91,11 @@ marked as such; none has been inferred.
   differ clearly from windows 3–7 (0.78–0.83 ms/frame; top m-category
   53.8–54.8%). The scene is therefore not treated as stationary across the run, and
   windows 1–2 are not averaged with windows 3–7 as a steady state.
-- Upload (`kind: u`) rows show `ms_per_frame` of 0.0 (rounded to three
-  decimals) while their `share_of_active_pct` is non-zero. Read those shares
-  as the parser's relative figures, not as millisecond values.
+- Upload (`kind: u`) rows exist only in windows 1-3. Their `ms_per_frame`
+  is tiny and rounded to three decimals: most are 0.0, the largest are 0.001
+  (window 2) and 0.003 (window 3), while their `share_of_active_pct` ranges
+  from 0.0 to 86.6. Read those shares as the parser's relative figures, not
+  as millisecond values. Windows 4-7 have no upload rows.
 
 ## Known parser gap
 
