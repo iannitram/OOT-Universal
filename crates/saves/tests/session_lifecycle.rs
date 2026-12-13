@@ -839,7 +839,7 @@ fn keep_remote_on_a_held_conflict_sends_resolve_together_with_anyway() {
     let conflict = session.pre_launch_anyway(&mut backend).unwrap();
     assert!(matches!(conflict, PreLaunchOutcome::Conflict { .. }));
     let outcome = session
-        .resolve_conflict(&mut backend, ConflictResolution::KeepRemote)
+        .resolve_conflict_anyway(&mut backend, ConflictResolution::KeepRemote)
         .unwrap();
 
     assert_eq!(backend.pull_modes, [TransferMode::KeepServerAnyway]);
@@ -856,4 +856,37 @@ fn keep_remote_on_a_held_conflict_sends_resolve_together_with_anyway() {
         other => panic!("expected KeptRemote, got {other:?}"),
     }
     assert_eq!(fs::read(save_dir.join("slot1.sav")).unwrap(), b"remote-new");
+}
+
+#[test]
+fn keep_remote_without_anyway_refuses_when_a_hold_appeared_after_the_conflict() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend::new(true);
+    let (mut session, save_dir) = held_remote(&tree, &mut backend);
+    backend.held = None;
+    backend.local_rev = Some("l2".into());
+
+    let conflict = session.pre_launch(&mut backend).unwrap();
+    assert!(matches!(conflict, PreLaunchOutcome::Conflict { .. }));
+    backend.held = Some(HeldBy {
+        device: "other-device".into(),
+        since: "2026-12-11T20:00:00Z".into(),
+    });
+    let before = session.state().clone();
+
+    let outcome = session
+        .resolve_conflict(&mut backend, ConflictResolution::KeepRemote)
+        .unwrap();
+
+    assert_eq!(
+        outcome,
+        ResolutionOutcome::HeldElsewhere {
+            device: "other-device".into(),
+            since: "2026-12-11T20:00:00Z".into(),
+        }
+    );
+    assert_eq!(backend.pull_calls, 0);
+    assert!(backend.pull_modes.is_empty());
+    assert_eq!(session.state(), &before);
+    assert_eq!(fs::read(save_dir.join("slot1.sav")).unwrap(), b"local-old");
 }

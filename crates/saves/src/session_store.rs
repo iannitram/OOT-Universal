@@ -503,6 +503,16 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    pub fn resolve_conflict_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        resolution: crate::ConflictResolution,
+    ) -> Result<ResolutionOutcome, PersistedSessionError<B::Error>> {
+        self.ensure_healthy()?;
+        let outcome = self.inner.resolve_conflict_anyway(backend, resolution);
+        self.finish_transition(outcome)
+    }
+
     fn ensure_healthy<E>(&self) -> Result<(), PersistedSessionError<E>> {
         if self.recovery_required {
             Err(PersistedSessionError::RecoveryRequired)
