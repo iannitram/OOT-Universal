@@ -6,7 +6,7 @@ use oot_contracts::continue_session::{
 use oot_contracts::launcher_focus::{
     Action as FocusAction, Effect as FocusEffect, Focus, LauncherFocus,
 };
-use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupProgress, SetupState};
+use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupProgress, SetupStage, SetupState};
 use oot_contracts::{
     AboutEffect, AboutSummary, AboutViewModel, LauncherPage, PageNavAction, PageSwitcher,
     SaveSyncStatus, SavesEffect, SavesViewModel, Settings,
@@ -63,13 +63,23 @@ impl App {
         } else {
             LauncherPage::Setup
         };
+        let mut setup = SetupProgress::new();
+        if generation_verified {
+            // No setup runs for an already verified generation: settle the
+            // model at Ready so it neither shows phantom work nor accepts
+            // completions nobody asked for.
+            let attempt = setup.attempt();
+            for stage in [SetupStage::CopyVerification, SetupStage::SyntheticBuild] {
+                setup.apply(SetupEvent::StageCompleted { attempt, stage });
+            }
+        }
         Self {
             pages: PageSwitcher::new(initial),
             focus: LauncherFocus::new(settings),
             saves,
             about: AboutViewModel::new(about),
             session: ContinueSession::new(),
-            setup: SetupProgress::new(),
+            setup,
             generation_verified,
         }
     }
