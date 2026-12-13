@@ -177,6 +177,7 @@ mod win32 {
 }
 
 mod cache_key;
+pub mod relink_progress;
 #[cfg(target_os = "linux")]
 mod relink_so;
 pub mod setup;
