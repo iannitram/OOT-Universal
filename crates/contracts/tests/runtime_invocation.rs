@@ -594,3 +594,71 @@ fn renderer_diagnostics_reject_unusable_frame_log_paths() {
         assert_eq!(err, InvocationError::InvalidFrameLogPath);
     }
 }
+
+#[test]
+fn prepare_shaders_builds_exact_argv_env_and_cwd() {
+    let dir = scratch("prepare-shaders-bin");
+    let bin_dir = dir.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::write(dir.join("image.bin"), b"img").unwrap();
+    let exe = bin_dir.join("relink");
+    let user = dir.join("cache");
+
+    let inv = RuntimeInvocation::prepare_shaders(&exe, &user).unwrap();
+    assert_eq!(inv.executable, exe);
+    assert_eq!(inv.cwd, dir);
+    assert_eq!(
+        inv.args,
+        vec![
+            OsString::from("image.bin"),
+            OsString::from("--romfs"),
+            dir.join("romfs").into_os_string(),
+            OsString::from("--user"),
+            user.into_os_string(),
+            OsString::from("--prepare-shaders"),
+        ]
+    );
+    assert_eq!(env_value(&inv, "RELINK_NO_UPDATE_CHECK"), Some("1"));
+    assert!(inv.env_remove.contains(&"HOS_ENV_FILE".to_owned()));
+    assert!(inv.env_remove.contains(&"HOS_DYNRES".to_owned()));
+    assert!(inv.env_remove.contains(&"RX_VK_UPSCALE".to_owned()));
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn prepare_shaders_validates_bounded_paths_without_host_leaks() {
+    let exe_err =
+        RuntimeInvocation::prepare_shaders(Path::new("relink"), Path::new(USER)).unwrap_err();
+    assert_eq!(exe_err, InvocationError::RelativeExecutable);
+    assert!(!exe_err.to_string().contains("relink"));
+
+    let user_err =
+        RuntimeInvocation::prepare_shaders(Path::new(EXE), Path::new("cache")).unwrap_err();
+    assert_eq!(user_err, InvocationError::RelativeUserDir);
+    assert!(!user_err.to_string().contains("cache"));
+
+    let traversal_exe = PathBuf::from(EXE).join("..").join("secret");
+    let trav_err = RuntimeInvocation::prepare_shaders(&traversal_exe, Path::new(USER)).unwrap_err();
+    assert_eq!(trav_err, InvocationError::InvalidPath);
+    assert!(!trav_err.to_string().contains("secret"));
+
+    let traversal_user = PathBuf::from(USER).join("..").join("escape");
+    let trav_user_err =
+        RuntimeInvocation::prepare_shaders(Path::new(EXE), &traversal_user).unwrap_err();
+    assert_eq!(trav_user_err, InvocationError::InvalidPath);
+    assert!(!trav_user_err.to_string().contains("escape"));
+
+    let newline_user = PathBuf::from(format!("{USER}\nRELINK_NO_UPDATE_CHECK=0"));
+    assert_eq!(
+        RuntimeInvocation::prepare_shaders(Path::new(EXE), &newline_user).unwrap_err(),
+        InvocationError::InvalidPath
+    );
+
+    let overlong_seg = "a".repeat(4200);
+    let overlong_user = Path::new(USER).join(overlong_seg);
+    assert_eq!(
+        RuntimeInvocation::prepare_shaders(Path::new(EXE), &overlong_user).unwrap_err(),
+        InvocationError::InvalidPath
+    );
+}

@@ -352,6 +352,16 @@ impl SavesViewModel {
         self.ensure_valid_focus();
     }
 
+    /// Replaces the local backup list and keeps selection and focus valid.
+    pub fn set_backups(&mut self, backups: Vec<SaveBackupSummary>) {
+        self.backups = backups;
+        if self.selected_backup >= self.backups.len() {
+            self.selected_backup = 0;
+        }
+        self.pending_restore_confirm = None;
+        self.ensure_valid_focus();
+    }
+
     /// Selects a backup index if within bounds. Returns whether it was valid.
     pub fn select_backup(&mut self, index: usize) -> bool {
         if index >= self.backups.len() {
