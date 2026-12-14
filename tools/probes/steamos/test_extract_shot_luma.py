@@ -1,5 +1,6 @@
 import csv
 import io
+import os
 import shutil
 import struct
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import extract_shot_luma as extractor
 
@@ -19,6 +21,19 @@ def write_gray_png(path, width, height, pixel):
     rows = b"".join(b"\x00" + bytes(pixel(x, y) for x in range(width)) for y in range(height))
     path.write_bytes(b"\x89PNG\r\n\x1a\n"
                      + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def write_color_png(path, width, height, rgba, alpha=False):
+    """Write an authored 8-bit RGB or RGBA PNG; rgba is a constant (r, g, b, a) tuple."""
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+    pixel = bytes(rgba if alpha else rgba[:3])
+    rows = (b"\x00" + pixel * width) * height
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8,
+                                                  6 if alpha else 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
@@ -106,6 +121,27 @@ class ExtractTests(unittest.TestCase):
             extractor.write_csv(out, [(0, 0.0, 1.0, 1.0)])
         self.assertEqual(out.read_text(encoding="utf-8"), "keep")
 
+    def test_write_csv_failure_leaves_no_partial_file(self):
+        out = self.root / "luma.csv"
+        patched = mock.patch.object(extractor.csv, "writer", side_effect=OSError("disk full"))
+        with patched, self.assertRaises(ValueError):
+            extractor.write_csv(out, [(0, 0.0, 1.0, 1.0)])
+        self.assertEqual(list(self.root.iterdir()), [])
+        extractor.write_csv(out, [(0, 0.0, 1.0, 1.0)])
+        self.assertTrue(out.exists())
+
+    @unittest.skipUnless(os.path.exists("/dev/zero"), "needs a Unix character device")
+    def test_read_flash_count_refuses_non_regular_log(self):
+        with self.assertRaises(ValueError):
+            extractor.read_flash_count("/dev/zero")
+
+    def test_read_flash_count_caps_bytes_actually_read(self):
+        log = self.root / "r.log"
+        log.write_text("vk: flash at present\n" * 10, encoding="utf-8")
+        with mock.patch.object(extractor, "MAX_LOG_BYTES", 50), self.assertRaises(ValueError):
+            extractor.read_flash_count(log)
+        self.assertEqual(extractor.read_flash_count(log), 10)
+
     def test_cli_refuses_without_writing_on_error(self):
         out = self.root / "luma.csv"
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
@@ -128,6 +164,18 @@ class FfmpegTests(unittest.TestCase):
             self.assertAlmostEqual(rows[0][3], 200.0, delta=3.0)
             self.assertAlmostEqual(rows[1][2], 100.0, delta=3.0)
             self.assertAlmostEqual(rows[1][3], 100.0, delta=3.0)
+
+    def test_rgb_and_rgba_shots_use_full_range_luma(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            write_color_png(root / "s_0.png", 16, 16, (0, 0, 0, 255))
+            write_color_png(root / "s_1.png", 16, 16, (255, 255, 255, 255), alpha=True)
+            write_color_png(root / "s_2.png", 16, 16, (128, 128, 128, 255))
+            rows = extractor.extract(root, (8, 8, 0, 0), 1, 60.0)
+            self.assertAlmostEqual(rows[0][2], 0.0, delta=1.0)
+            self.assertAlmostEqual(rows[1][2], 255.0, delta=1.0)
+            self.assertAlmostEqual(rows[1][3], 255.0, delta=1.0)
+            self.assertAlmostEqual(rows[2][2], 128.0, delta=1.0)
 
 
 if __name__ == "__main__":
