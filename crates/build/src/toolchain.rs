@@ -28,6 +28,14 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_REQUIRED_FREE_BYTES: u64 = 60 * 1024 * 1024 * 1024;
 /// The LLVM major version the owner ruled for the user Flatpak extension.
 pub const DEFAULT_MIN_LLVM_MAJOR: u32 = 22;
+/// Default Flatpak remote for user-level SDK provisioning (R5).
+pub const DEFAULT_FLATPAK_REMOTE: &str = "flathub";
+/// Default Freedesktop SDK branch ruled for Linux provisioning (R5).
+pub const DEFAULT_FLATPAK_BRANCH: &str = "26.08";
+/// User Flatpak SDK ref ruled for Linux provisioning (R5).
+pub const FLATPAK_SDK_REF: &str = "org.freedesktop.Sdk//26.08";
+/// User Flatpak LLVM 22 extension ref ruled for Linux provisioning (R5).
+pub const FLATPAK_LLVM_EXTENSION_REF: &str = "org.freedesktop.Sdk.Extension.llvm22//26.08";
 /// Python modules the pinned build needs.
 pub const REQUIRED_PYTHON_MODULES: [&str; 4] = ["capstone", "lz4", "numpy", "zstandard"];
 /// Named by the pinned README, but at the pinned commit only the `nx2/test_insn.py`,
@@ -201,6 +209,49 @@ impl ToolchainFailure {
     pub fn problems(&self) -> &[ToolchainProblem] {
         &self.problems
     }
+
+    /// Whether any reported problem points to a missing or broken user Flatpak SDK.
+    pub fn needs_flatpak_sdk(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::ToolMissing(Tool::Python3 | Tool::PkgConfig)
+                    | ToolchainProblem::ToolFailed(Tool::Python3 | Tool::PkgConfig, _)
+                    | ToolchainProblem::PythonNotVersion3(_)
+                    | ToolchainProblem::Sdl2Missing
+                    | ToolchainProblem::FfmpegMissing(_)
+            )
+        })
+    }
+
+    /// Whether any reported problem points to a missing, outdated, or mismatched LLVM extension.
+    pub fn needs_llvm_extension(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::ToolMissing(Tool::Clang | Tool::ClangPlusPlus | Tool::Lld)
+                    | ToolchainProblem::ToolFailed(
+                        Tool::Clang | Tool::ClangPlusPlus | Tool::Lld,
+                        _
+                    )
+                    | ToolchainProblem::LlvmTooOld { .. }
+                    | ToolchainProblem::LlvmVersionMismatch { .. }
+            )
+        })
+    }
+
+    /// Whether any reported problem requires creating or populating the isolated Python venv.
+    pub fn needs_python_venv(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::PythonModulesMissing(_)
+                    | ToolchainProblem::ToolMissing(Tool::Python3)
+                    | ToolchainProblem::ToolFailed(Tool::Python3, _)
+                    | ToolchainProblem::PythonNotVersion3(_)
+            )
+        })
+    }
 }
 
 impl fmt::Display for ToolchainFailure {
@@ -276,24 +327,83 @@ impl ToolchainSpec {
     }
 
     /// Tool directories of the user Flatpak install of `org.freedesktop.Sdk` and its
-    /// `llvm22` extension under `data_home` (normally `$XDG_DATA_HOME`). Provisional: the
-    /// layout is the Flatpak on-disk one and is not yet checked on a device.
-    pub fn flatpak_user_dirs(data_home: &Path, arch: &str, branch: &str) -> Vec<PathBuf> {
-        [
-            "org.freedesktop.Sdk.Extension.llvm22",
-            "org.freedesktop.Sdk",
-        ]
-        .iter()
-        .map(|id| {
-            data_home
-                .join("flatpak/runtime")
-                .join(id)
-                .join(arch)
-                .join(branch)
-                .join("active/files/bin")
-        })
-        .collect()
+    /// `llvm22` extension under `data_home` (normally `$XDG_DATA_HOME`), returning `None` if
+    /// `arch` or `branch` is not a safe single path component. Provisional: the layout is the
+    /// Flatpak on-disk one and is not yet checked on a device.
+    pub fn try_flatpak_user_dirs(
+        data_home: &Path,
+        arch: &str,
+        branch: &str,
+    ) -> Option<Vec<PathBuf>> {
+        if !is_safe_flatpak_component(arch) || !is_safe_flatpak_component(branch) {
+            return None;
+        }
+        Some(
+            [
+                "org.freedesktop.Sdk.Extension.llvm22",
+                "org.freedesktop.Sdk",
+            ]
+            .iter()
+            .map(|id| {
+                data_home
+                    .join("flatpak/runtime")
+                    .join(id)
+                    .join(arch)
+                    .join(branch)
+                    .join("active/files/bin")
+            })
+            .collect(),
+        )
     }
+
+    /// Tool directories of the user Flatpak install of `org.freedesktop.Sdk` and its
+    /// `llvm22` extension under `data_home` (normally `$XDG_DATA_HOME`). Returns an empty
+    /// list if `arch` or `branch` is invalid (such as `.`, `..`, or path separators).
+    /// Provisional: the layout is the Flatpak on-disk one and is not yet checked on a device.
+    pub fn flatpak_user_dirs(data_home: &Path, arch: &str, branch: &str) -> Vec<PathBuf> {
+        Self::try_flatpak_user_dirs(data_home, arch, branch).unwrap_or_default()
+    }
+
+    /// Prepends an isolated Python venv `bin` directory ahead of [`Self::try_flatpak_user_dirs`]
+    /// so [`probe_toolchain`] resolves the venv's `python3` before the SDK's system `python3`.
+    /// Returns `None` if `venv_bin` contains `..`/NUL/is empty or if `arch`/`branch` is invalid.
+    pub fn flatpak_user_dirs_with_venv(
+        venv_bin: &Path,
+        data_home: &Path,
+        arch: &str,
+        branch: &str,
+    ) -> Option<Vec<PathBuf>> {
+        if !is_safe_dir_arg(venv_bin) || !is_safe_dir_arg(data_home) {
+            return None;
+        }
+        let mut dirs = vec![venv_bin.to_path_buf()];
+        dirs.extend(Self::try_flatpak_user_dirs(data_home, arch, branch)?);
+        Some(dirs)
+    }
+
+    /// Inserts a directory at the front of `search_dirs`.
+    pub fn prepend_search_dir(&mut self, dir: PathBuf) {
+        self.search_dirs.insert(0, dir);
+    }
+}
+
+fn is_safe_flatpak_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn is_safe_dir_arg(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    !bytes.is_empty()
+        && !bytes.contains(&0)
+        && !path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
 }
 
 /// Run every check. Returns the report, or all problems found.
