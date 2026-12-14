@@ -243,29 +243,30 @@ impl NupMetadataError {
         use oot_contracts::setup_progress::CopyRefusalReason;
         match self {
             Self::SourceNotRegular | Self::SourceChanged => CopyRefusalReason::FileChanged,
-            Self::Invalid(_) => CopyRefusalReason::WrongGame,
+            Self::Invalid("expected a NUP v1 header") => CopyRefusalReason::WrongGame,
             Self::MissingUpdate | Self::DuplicateUpdate => CopyRefusalReason::WrongUpdate,
-            Self::UnsupportedCodec { .. }
-            | Self::UnsupportedResourceTableCodec { .. }
-            | Self::UnsupportedResourceTableVersion { .. }
+            Self::UnsupportedResourceTableVersion { .. }
             | Self::InvalidNsoMagic(_)
             | Self::InvalidExeFsModuleMagic(_)
             | Self::UnsupportedBuildId(_) => CopyRefusalReason::WrongBuild,
             Self::MissingMain
-            | Self::ShortCompressedPrefix
-            | Self::ShortCompressedMainHeader
             | Self::MissingRequiredResourceAsset
             | Self::MissingResourceTable
             | Self::RomFsAssetMissing
             | Self::MissingNpdm => CopyRefusalReason::Incomplete,
             Self::Io(_)
+            | Self::Invalid(_)
             | Self::TocTooLarge
             | Self::DigestMismatch
             | Self::DuplicateMain
+            | Self::UnsupportedCodec { .. }
+            | Self::UnsupportedResourceTableCodec { .. }
             | Self::CompressedMain(_)
             | Self::CompressedPrefix(_)
             | Self::CompressedPrefixLimit(_)
             | Self::MainVerificationLimit(_)
+            | Self::ShortCompressedPrefix
+            | Self::ShortCompressedMainHeader
             | Self::MainDigestMismatch
             | Self::MainTrailingData
             | Self::MainLogicalSizeMismatch

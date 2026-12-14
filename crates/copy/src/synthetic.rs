@@ -244,6 +244,44 @@ pub enum FixtureDirectoryError {
     Acceptance(OwnedSyntheticAcceptanceError),
 }
 
+impl FixtureDirectoryError {
+    /// Maps a synthetic fixture error to a plain user-facing refusal reason.
+    pub fn refusal_reason(&self) -> oot_contracts::setup_progress::CopyRefusalReason {
+        use crate::IdentityMismatch;
+        use oot_contracts::setup_progress::CopyRefusalReason;
+        let map_identity = |id: &UnsupportedIdentity| match id.mismatch() {
+            IdentityMismatch::ProgramId { .. } => CopyRefusalReason::WrongGame,
+            IdentityMismatch::Version { .. } => CopyRefusalReason::WrongUpdate,
+            IdentityMismatch::BuildId { .. } => CopyRefusalReason::WrongBuild,
+        };
+        match self {
+            Self::Identity(id) => map_identity(id),
+            Self::InvalidPath { .. } => CopyRefusalReason::FileChanged,
+            Self::Io { source, .. } => {
+                if source.kind() == io::ErrorKind::NotFound {
+                    CopyRefusalReason::Incomplete
+                } else {
+                    CopyRefusalReason::Damaged
+                }
+            }
+            Self::Acceptance(OwnedSyntheticAcceptanceError::Validation(err)) => match err {
+                SyntheticAcceptanceError::UnsupportedIdentity(id) => map_identity(id),
+                SyntheticAcceptanceError::MissingAsset(_) => CopyRefusalReason::Incomplete,
+                SyntheticAcceptanceError::TooManyAssets { .. }
+                | SyntheticAcceptanceError::AssetNameTooLong { .. }
+                | SyntheticAcceptanceError::AssetTooLarge { .. }
+                | SyntheticAcceptanceError::UnknownAsset
+                | SyntheticAcceptanceError::DuplicateAsset(_)
+                | SyntheticAcceptanceError::CorruptAsset(_) => CopyRefusalReason::Damaged,
+            },
+            Self::Acceptance(
+                OwnedSyntheticAcceptanceError::Decode { .. }
+                | OwnedSyntheticAcceptanceError::Io { .. },
+            ) => CopyRefusalReason::Damaged,
+        }
+    }
+}
+
 impl fmt::Display for FixtureDirectoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
