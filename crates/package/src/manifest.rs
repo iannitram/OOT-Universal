@@ -104,6 +104,7 @@ impl PackageManifest {
                 ));
             }
             let rule = validate_member_name(path)?;
+            // Enforce canonical strict lexicographical ordering to reject duplicates/reordering.
             if let Some(prev) = &prev_path {
                 if path <= prev.as_str() {
                     return Err(PackageError::InvalidManifest(
@@ -114,6 +115,7 @@ impl PackageManifest {
             prev_path = Some(path.to_owned());
 
             let mode_str = parse_kv(lines.next(), &format!("file.{idx}.mode"))?;
+            // Require exact 4-digit octal modes matching the member's allowlist rule.
             if mode_str.len() != 4 || !mode_str.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
                 return Err(PackageError::InvalidManifest("invalid file mode format"));
             }
@@ -177,6 +179,7 @@ impl PackageManifest {
     }
 }
 
+/// Parses one `key=value` manifest line, rejecting missing lines or mismatched keys.
 fn parse_kv<'a>(line: Option<&'a str>, expected_key: &str) -> Result<&'a str, PackageError> {
     let line = line.ok_or(PackageError::InvalidManifest("missing expected field"))?;
     let (key, value) = line
@@ -188,6 +191,7 @@ fn parse_kv<'a>(line: Option<&'a str>, expected_key: &str) -> Result<&'a str, Pa
     Ok(value)
 }
 
+/// Parses an unsigned decimal integer in canonical form (no leading zeros or signs).
 fn parse_canonical_decimal(s: &str) -> Option<u64> {
     if s == "0" {
         return Some(0);
@@ -199,10 +203,13 @@ fn parse_canonical_decimal(s: &str) -> Option<u64> {
     s.parse().ok()
 }
 
+/// Cross-checks parsed manifest entries against extracted archive members (exact path set, mode,
+/// byte length, SHA-256 digest, embedded NOTICE match, and square PNG IHDR dimensions).
 pub(crate) fn verify_manifest_matches_members(
     manifest: &PackageManifest,
     members: &BTreeMap<String, (u32, Vec<u8>)>,
 ) -> Result<BTreeMap<String, VerifiedMember>, PackageError> {
+    // Reject any archive member (other than the manifest itself) not pinned by the manifest.
     for path in members.keys() {
         if path != MANIFEST_MEMBER && !manifest.entries.contains_key(path) {
             return Err(PackageError::UnexpectedMember(path.clone()));

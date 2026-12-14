@@ -60,6 +60,7 @@ pub struct BackupLimits {
 }
 
 impl Default for BackupLimits {
+    /// Returns the default backup traversal bounds (`DEFAULT_MAX_*`).
     fn default() -> Self {
         Self {
             max_entries: DEFAULT_MAX_ENTRIES,
@@ -113,6 +114,7 @@ pub enum BackupError {
 }
 
 impl fmt::Display for BackupError {
+    /// Formats a human-readable snapshot backup, verification, or restore error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "backup I/O error: {error}"),
@@ -152,6 +154,7 @@ impl fmt::Display for BackupError {
 }
 
 impl std::error::Error for BackupError {
+    /// Returns the underlying OS I/O error when wrapped in `BackupError::Io`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -161,6 +164,7 @@ impl std::error::Error for BackupError {
 }
 
 impl From<io::Error> for BackupError {
+    /// Wraps an OS I/O error in `BackupError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -403,6 +407,8 @@ impl Receipt {
     }
 }
 
+/// Stages a backup of `save_dir` under `backup_root`, verifies both staged copy and source,
+/// publishes `generation-<id>`, writes `receipt`, and cleans up the previous generation on success.
 fn back_up_with(
     save_dir: &Path,
     backup_root: &Path,
@@ -454,6 +460,8 @@ fn back_up_with(
     }
 }
 
+/// Copies `plan` into `staging`, verifies both `staging` and `save_dir` against the computed
+/// receipt, renames `staging` to `generation_path`, and atomically writes `receipt`.
 #[allow(clippy::too_many_arguments)]
 fn stage_verify_publish(
     save_dir: &Path,
@@ -492,6 +500,7 @@ fn stage_verify_publish(
         entries,
     };
 
+    // Verify the staged copy first, then re-verify `save_dir` to detect concurrent mutation.
     io.before_verify(staging)?;
     verify_tree(staging, &receipt, limits)?;
     verify_tree(save_dir, &receipt, limits).map_err(|error| match error {
@@ -499,6 +508,7 @@ fn stage_verify_publish(
         other => other,
     })?;
 
+    // Publish the generation directory before replacing the pointer `receipt` file.
     io.before_publish(generation_path)?;
     if fs::symlink_metadata(generation_path).is_ok() {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, "generation exists").into());
@@ -510,6 +520,8 @@ fn stage_verify_publish(
     Ok(receipt)
 }
 
+/// Atomically publishes `receipt` via an exclusive (`0o600`) temporary file, `sync_all`, and
+/// `rename` over `backup_root/receipt`.
 fn write_receipt(backup_root: &Path, id: &str, receipt: &Receipt) -> Result<(), BackupError> {
     let encoded = receipt.encode();
     let mut created = None;
@@ -547,6 +559,8 @@ fn write_receipt(backup_root: &Path, id: &str, receipt: &Receipt) -> Result<(), 
     Ok(())
 }
 
+/// Creates a unique `update-<id>` subdirectory under `backup_root` after validating that
+/// `save_dir` and `backup_root` are non-overlapping real directories.
 pub(crate) fn create_update_backup_root(
     save_dir: &Path,
     backup_root: &Path,
@@ -559,6 +573,7 @@ pub(crate) fn create_update_backup_root(
     create_unique_dir(backup_root, "update").map(|(path, _)| path)
 }
 
+/// Allocates a new private directory `<root>/<prefix>-<id>`, retrying on name collision.
 fn create_unique_dir(root: &Path, prefix: &str) -> Result<(PathBuf, String), BackupError> {
     for _ in 0..CREATE_ATTEMPTS {
         let id = next_id();
@@ -576,6 +591,7 @@ fn create_unique_dir(root: &Path, prefix: &str) -> Result<(PathBuf, String), Bac
     .into())
 }
 
+/// Generates a hex `<pid>-<nanos>-<seq>` identifier for staging, generation, and update dirs.
 fn next_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -585,6 +601,7 @@ fn next_id() -> String {
     format!("{:x}-{nanos:x}-{sequence:x}", std::process::id())
 }
 
+/// Creates a directory on Unix with owner-only `0o700` permissions.
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -592,11 +609,13 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
     builder.mode(0o700).create(path)
 }
 
+/// Creates a directory on non-Unix hosts using default platform permissions.
 #[cfg(not(unix))]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir(path)
 }
 
+/// Validates that a receipt generation name matches `generation-<lower/digit/hyphen>`.
 fn valid_generation_name(name: &str) -> bool {
     match name.strip_prefix("generation-") {
         Some(id) => {
@@ -612,6 +631,7 @@ fn valid_generation_name(name: &str) -> bool {
 
 // ---- path checks ----
 
+/// Requires `path` to be absolute and free of `..` parent-directory components.
 pub(crate) fn require_absolute(path: &Path) -> Result<(), BackupError> {
     if path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir)) {
         Ok(())
@@ -636,6 +656,7 @@ pub(crate) fn require_real_dir(path: &Path) -> Result<(), BackupError> {
     }
 }
 
+/// Canonicalizes both directories and rejects pairs where one is nested inside the other.
 pub(crate) fn require_not_nested(first: &Path, second: &Path) -> Result<(), BackupError> {
     let a = fs::canonicalize(first)?;
     let b = fs::canonicalize(second)?;
@@ -648,10 +669,12 @@ pub(crate) fn require_not_nested(first: &Path, second: &Path) -> Result<(), Back
     Ok(())
 }
 
+/// Returns `true` if `metadata` describes a symbolic link or a Windows reparse point.
 pub(crate) fn is_link_like(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink() || is_reparse_point(metadata)
 }
 
+/// Checks Windows `FILE_ATTRIBUTE_REPARSE_POINT` (0x400) so junctions/symlinks are refused.
 #[cfg(windows)]
 fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -659,6 +682,7 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Non-Windows stub: non-Windows platforms report symlinks via `FileType::is_symlink`.
 #[cfg(not(windows))]
 fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
@@ -668,6 +692,8 @@ fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
 
 const RESERVED_DEVICE_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
+/// Validates a single portable filename component across Linux, macOS, and Windows (no
+/// separators, colons, control chars, trailing dots/spaces, or Windows reserved device names).
 pub(crate) fn validate_name(name: &str, max_bytes: usize) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("name is empty");
@@ -725,6 +751,7 @@ fn validate_rel_path(path: &str, limits: &BackupLimits) -> Result<usize, BackupE
     Ok(depth)
 }
 
+/// Joins `prefix` and `name` with `/` while omitting a leading slash at the root.
 fn join_rel(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.to_owned()
@@ -733,6 +760,7 @@ fn join_rel(prefix: &str, name: &str) -> String {
     }
 }
 
+/// Resolves a `/`-separated receipt-relative path `rel` onto `root`.
 fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
     let mut path = root.to_owned();
     for component in rel.split('/') {
@@ -749,6 +777,8 @@ struct Scanned {
     len: u64,
 }
 
+/// Walks `root` within `limits`, rejecting symlinks, special files, invalid names, and
+/// case-folded sibling collisions, and returns entries sorted by relative path.
 fn scan(root: &Path, limits: &BackupLimits) -> Result<Vec<Scanned>, BackupError> {
     let mut out = Vec::new();
     let mut total = 0u64;
@@ -757,6 +787,8 @@ fn scan(root: &Path, limits: &BackupLimits) -> Result<Vec<Scanned>, BackupError>
     Ok(out)
 }
 
+/// Recursively walks one directory level, enforcing UTF-8 names, depth/entry/size caps, and
+/// case-insensitive sibling uniqueness.
 fn scan_dir(
     dir: &Path,
     prefix: &str,
@@ -882,17 +914,21 @@ fn open_regular(path: &Path, rel: &str) -> Result<fs::File, BackupError> {
     Ok(file)
 }
 
+/// Confirms on Unix that the opened handle still refers to the same `(dev, ino)` as `before`.
 #[cfg(unix)]
 fn same_file_identity(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     before.dev() == opened.dev() && before.ino() == opened.ino()
 }
 
+/// Non-Unix stub: Windows uses `FILE_FLAG_OPEN_REPARSE_POINT` at open time.
 #[cfg(not(unix))]
 fn same_file_identity(_before: &fs::Metadata, _opened: &fs::Metadata) -> bool {
     true
 }
 
+/// Streams `file` up to `limits.max_file_bytes` and `limits.max_total_bytes`, feeding `sink` and
+/// returning `(byte_len, sha256)`.
 fn read_limited(
     file: fs::File,
     rel: &str,
@@ -929,6 +965,8 @@ fn read_limited(
     Ok((len, hasher.finish()))
 }
 
+/// Copies `source` to a brand-new `destination` (`0o600` on Unix when `private` is true),
+/// fsyncs it, and returns `(byte_len, sha256)`.
 fn copy_file(
     source: &Path,
     destination: &Path,
@@ -953,6 +991,7 @@ fn copy_file(
     Ok(result)
 }
 
+/// Computes `(byte_len, sha256)` for an existing regular file without modifying disk.
 fn hash_file(
     path: &Path,
     rel: &str,
@@ -1015,6 +1054,8 @@ fn verify_tree(root: &Path, receipt: &Receipt, limits: &BackupLimits) -> Result<
     Ok(())
 }
 
+/// Copies verified directories and files from `generation` into an empty `dest`, confirming
+/// every copied file's length and SHA-256 match `receipt`.
 fn copy_out(
     generation: &Path,
     dest: &Path,
@@ -1042,6 +1083,7 @@ fn copy_out(
     Ok(())
 }
 
+/// Best-effort cleanup of `dir` contents after a failed restore, without following symlinks.
 fn clear_dir(dir: &Path) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -1060,10 +1102,13 @@ fn clear_dir(dir: &Path) {
 
 // ---- hex ----
 
+/// Encodes a 32-byte digest as 64 lowercase hexadecimal ASCII characters.
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Decodes 64 lowercase hexadecimal characters into a 32-byte digest, rejecting uppercase or
+/// malformed input.
 fn unhex(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 {
         return None;

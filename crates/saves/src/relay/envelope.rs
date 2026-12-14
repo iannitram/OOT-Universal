@@ -35,6 +35,7 @@ pub enum Command {
 }
 
 impl Command {
+    /// Returns the CLI subcommand name (`"pull"`, `"push"`, or `"status"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pull => "pull",
@@ -58,6 +59,7 @@ pub enum Action {
 }
 
 impl Action {
+    /// Parses the upstream `action` string reported by `save-relay --json`.
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "noop" => Self::Noop,
@@ -95,6 +97,7 @@ pub enum Decision {
 }
 
 impl Decision {
+    /// Parses the upstream `would` decision string from `save-relay status --json`.
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "noop" => Self::Noop,
@@ -198,6 +201,7 @@ pub enum FailureClass {
 }
 
 impl FailureClass {
+    /// Maps an upstream failure exit code (1, 2, 4, or 5) to its [`FailureClass`].
     fn from_exit(exit: i32) -> Option<Self> {
         match exit {
             1 => Some(Self::Local),
@@ -247,6 +251,7 @@ pub enum EnvelopeError {
 }
 
 impl fmt::Display for EnvelopeError {
+    /// Formats a human-readable envelope validation error or upstream CLI failure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { len, max } => write!(f, "envelope is {len} bytes, limit {max}"),
@@ -289,6 +294,8 @@ pub fn effective_game(id: &str, slot: Option<u8>) -> Result<String, EnvelopeErro
     }
 }
 
+/// Validates a base game identifier (lowercase ASCII/digits/hyphens, 1..=64 bytes, not a
+/// Windows reserved device name).
 fn validate_id(id: &str) -> Result<(), EnvelopeError> {
     let bad = |reason: &str| EnvelopeError::InvalidField {
         path: "game".into(),
@@ -398,6 +405,7 @@ pub fn decode(
     }
 }
 
+/// Constructs [`EnvelopeError::ExitMismatch`] when the JSON envelope disagrees with `exit_code`.
 fn mismatch(exit_code: i32, reason: &str) -> EnvelopeError {
     EnvelopeError::ExitMismatch {
         exit_code,
@@ -424,6 +432,7 @@ fn expected_exit_for(code: &str) -> Option<i32> {
     })
 }
 
+/// Decodes an `ok: false` failure envelope and confirms `error.code` agrees with `exit_code`.
 fn failure(root: &Obj, exit_code: i32) -> Result<EnvelopeError, EnvelopeError> {
     let error = Obj::new(root.req("error")?, "error")?;
     let code = error.string("code")?;
@@ -454,6 +463,7 @@ fn failure(root: &Obj, exit_code: i32) -> Result<EnvelopeError, EnvelopeError> {
     })
 }
 
+/// Decodes `data` for `pull` or `push`, enforcing action/command and revision invariants.
 fn sync_report(
     data: &Obj,
     command: Command,
@@ -509,6 +519,7 @@ fn sync_report(
     })
 }
 
+/// Decodes `data` for `status`, preserving any opaque `pending` choice object verbatim.
 fn status_report(data: &Obj, expected_game: &str) -> Result<StatusReport, EnvelopeError> {
     let game = data.game(expected_game)?;
     let service = data.string("service")?;
@@ -535,6 +546,7 @@ fn status_report(data: &Obj, expected_game: &str) -> Result<StatusReport, Envelo
     })
 }
 
+/// Decodes `data.counts` (`uploaded`, `downloaded`, `deleted`), checking `u32` bounds.
 fn counts(obj: &Obj) -> Result<Counts, EnvelopeError> {
     let field = |key: &str| -> Result<u32, EnvelopeError> {
         let n = obj.u64(key)?;
@@ -554,6 +566,7 @@ struct Obj<'a> {
 }
 
 impl<'a> Obj<'a> {
+    /// Wraps a JSON value as an [`Obj`] at `path`, failing if `value` is not a JSON object.
     fn new(value: &'a Value, path: &str) -> Result<Self, EnvelopeError> {
         match value {
             Value::Object(map) => Ok(Self {
@@ -571,6 +584,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Formats the dotted JSON path for `key` under this object for error reporting.
     fn at(&self, key: &str) -> String {
         if self.path.is_empty() {
             key.to_owned()
@@ -579,6 +593,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Builds [`EnvelopeError::InvalidField`] anchored at `self.at(key)`.
     fn invalid(&self, key: &str, reason: &str) -> EnvelopeError {
         EnvelopeError::InvalidField {
             path: self.at(key),
@@ -586,12 +601,15 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Looks up a required key (present even if JSON `null`), failing with `MissingField` if
+    /// absent.
     fn req(&self, key: &str) -> Result<&'a Value, EnvelopeError> {
         self.map
             .get(key)
             .ok_or_else(|| EnvelopeError::MissingField { path: self.at(key) })
     }
 
+    /// Reads a required JSON string field.
     fn string(&self, key: &str) -> Result<String, EnvelopeError> {
         match self.req(key)? {
             Value::String(s) => Ok(s.clone()),
@@ -599,6 +617,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Reads a required non-empty JSON string field.
     fn nonempty(&self, key: &str) -> Result<String, EnvelopeError> {
         let s = self.string(key)?;
         if s.is_empty() {
@@ -607,6 +626,7 @@ impl<'a> Obj<'a> {
         Ok(s)
     }
 
+    /// Reads a required JSON boolean field.
     fn boolean(&self, key: &str) -> Result<bool, EnvelopeError> {
         match self.req(key)? {
             Value::Bool(b) => Ok(*b),
@@ -614,6 +634,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Reads a required unsigned integer (`u64`) field.
     fn u64(&self, key: &str) -> Result<u64, EnvelopeError> {
         self.req(key)?
             .as_u64()
@@ -631,6 +652,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Reads a required key whose value is either `null` or a JSON string.
     fn opt_string(&self, key: &str) -> Result<Option<String>, EnvelopeError> {
         match self.req(key)? {
             Value::Null => Ok(None),
@@ -647,6 +669,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Reads a required key holding `null` or a [`Side`] object (`device`, `time`, `revision`).
     fn opt_side(&self, key: &str) -> Result<Option<Side>, EnvelopeError> {
         match self.req(key)? {
             Value::Null => Ok(None),
@@ -661,6 +684,7 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Reads an optional `#[serde(default)]` [`Held`] object (`device`, `since`).
     fn opt_held(&self, key: &str) -> Result<Option<Held>, EnvelopeError> {
         Ok(match self.optional_obj(key)? {
             None => None,
@@ -671,6 +695,7 @@ impl<'a> Obj<'a> {
         })
     }
 
+    /// Reads an optional `#[serde(default)]` history [`Card`] object.
     fn opt_card(&self, key: &str) -> Result<Option<Card>, EnvelopeError> {
         let Some(card) = self.optional_obj(key)? else {
             return Ok(None);
@@ -701,6 +726,7 @@ impl<'a> Obj<'a> {
         }))
     }
 
+    /// Reads `data.game` and verifies it matches `expected` (including any `-slot-<n>` suffix).
     fn game(&self, expected: &str) -> Result<String, EnvelopeError> {
         let actual = self.string("game")?;
         if actual != expected {

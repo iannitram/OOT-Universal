@@ -39,6 +39,7 @@ pub enum StoreError {
 }
 
 impl fmt::Display for StoreError {
+    /// Formats a human-readable session store I/O, codec, path, or durability error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "session store I/O error: {error}"),
@@ -55,12 +56,14 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {}
 
 impl From<io::Error> for StoreError {
+    /// Wraps an OS I/O error in `StoreError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<CodecError> for StoreError {
+    /// Wraps a `CodecError` in `StoreError::Codec`.
     fn from(error: CodecError) -> Self {
         Self::Codec(error)
     }
@@ -76,6 +79,7 @@ pub enum CodecError {
 }
 
 impl fmt::Display for CodecError {
+    /// Formats a human-readable session-state JSON encoding/decoding error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { limit } => write!(f, "session state exceeds {limit} bytes"),
@@ -109,16 +113,20 @@ struct StoredStateInput {
 }
 
 impl<'de> Deserialize<'de> for StoredStateInput {
+    /// Strictly deserializes a session-state JSON object, rejecting missing, unknown, or
+    /// duplicate keys.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct StateVisitor;
 
         impl<'de> serde::de::Visitor<'de> for StateVisitor {
             type Value = StoredStateInput;
 
+            /// Describes the expected JSON object shape for serde error messages.
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a session state JSON object")
             }
 
+            /// Parses map entries while forbidding duplicate or unknown fields.
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -173,6 +181,7 @@ impl<'de> Deserialize<'de> for StoredStateInput {
                 })
             }
 
+            /// Rejects JSON arrays with a type mismatch against the expected object.
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
                 self,
                 _sequence: A,
@@ -231,6 +240,7 @@ pub fn decode(bytes: &[u8]) -> Result<RelaySessionState, CodecError> {
     Ok(state)
 }
 
+/// Validates session state field bounds (revision length <= `MAX_REVISION_BYTES`).
 fn validate_state(state: &RelaySessionState) -> Result<(), CodecError> {
     if state
         .baseline
@@ -273,6 +283,8 @@ pub fn write_atomic(path: impl AsRef<Path>, state: &RelaySessionState) -> Result
     })
 }
 
+/// Writes `bytes` to an exclusive sibling temp file, fsyncs it, runs `publish` (rename), and
+/// fsyncs the parent directory on Unix.
 fn write_encoded_atomic(
     path: &Path,
     bytes: &[u8],
@@ -312,6 +324,7 @@ fn write_encoded_atomic(
     Ok(())
 }
 
+/// Ensures an existing state file metadata entry refers to a regular file (not a symlink/dir).
 fn require_regular(metadata: &fs::Metadata) -> Result<(), StoreError> {
     if metadata.is_file() {
         Ok(())
@@ -322,6 +335,7 @@ fn require_regular(metadata: &fs::Metadata) -> Result<(), StoreError> {
     }
 }
 
+/// Checks that `path` is either a regular file or a missing leaf under a directory ancestor.
 fn reject_nonregular_existing(path: &Path) -> Result<(), StoreError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => require_regular(&metadata),
@@ -330,6 +344,7 @@ fn reject_nonregular_existing(path: &Path) -> Result<(), StoreError> {
     }
 }
 
+/// Walks ancestors upward to confirm a missing state path sits beneath an existing directory.
 fn ensure_missing_leaf(path: &Path) -> Result<(), StoreError> {
     if let Some(parent) = path
         .parent()
@@ -347,6 +362,8 @@ fn ensure_missing_leaf(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Exclusively creates (`create_new`, `0o600` on Unix) a temporary session staging file in
+/// `parent`.
 fn create_temporary(parent: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf, File)> {
     for _ in 0..CREATE_ATTEMPTS {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -394,6 +411,7 @@ pub enum PersistedSessionError<E = std::convert::Infallible> {
 }
 
 impl<E: fmt::Debug> fmt::Display for PersistedSessionError<E> {
+    /// Formats a human-readable persisted session, store, or poisoned-recovery error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Session(error) => error.fmt(f),
@@ -493,10 +511,12 @@ impl PersistedSaveRelaySession {
         self.inner.state()
     }
 
+    /// Returns `true` if a prior lifecycle or persistence failure poisoned this instance.
     pub fn recovery_required(&self) -> bool {
         self.recovery_required
     }
 
+    /// Runs [`SaveRelaySession::pre_launch`] and atomically persists the resulting state.
     pub fn pre_launch<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -516,6 +536,7 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Runs [`SaveRelaySession::finish_session`] and atomically persists the resulting state.
     pub fn finish_session<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -534,6 +555,7 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Runs [`SaveRelaySession::retry_pending_push`] and atomically persists the resulting state.
     pub fn retry_pending_push<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -543,6 +565,7 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Runs [`SaveRelaySession::resolve_conflict`] and atomically persists the resulting state.
     pub fn resolve_conflict<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -553,6 +576,8 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Runs [`SaveRelaySession::resolve_conflict_anyway`] and atomically persists the resulting
+    /// state.
     pub fn resolve_conflict_anyway<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -563,6 +588,7 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Rejects operations once this instance has been poisoned by an earlier error.
     fn ensure_healthy<E>(&self) -> Result<(), PersistedSessionError<E>> {
         if self.recovery_required {
             Err(PersistedSessionError::RecoveryRequired)
@@ -571,6 +597,7 @@ impl PersistedSaveRelaySession {
         }
     }
 
+    /// Persists the updated state after a transition, poisoning this instance on any failure.
     fn finish_transition<T, E>(
         &mut self,
         outcome: Result<T, SessionError<E>>,
@@ -589,11 +616,14 @@ impl PersistedSaveRelaySession {
         Ok(value)
     }
 
+    /// Writes the inner session state atomically to `self.state_path`.
     fn persist(&self) -> Result<(), StoreError> {
         write_atomic(&self.state_path, self.inner.state())
     }
 }
 
+/// Ensures `state_path` resolves outside and non-overlapping with `save_dir` and is not a
+/// symlink or directory.
 fn validate_separate_path(save_dir: &Path, state_path: &Path) -> Result<(), StoreError> {
     let save = normalize_for_compare(save_dir)?;
     let state_parent = state_path
@@ -614,6 +644,8 @@ fn validate_separate_path(save_dir: &Path, state_path: &Path) -> Result<(), Stor
     Ok(())
 }
 
+/// Canonicalizes the longest existing prefix of `path` and reattaches missing trailing
+/// components so non-existent paths can still be compared accurately across symlinks.
 pub(crate) fn normalize_for_compare(path: &Path) -> Result<PathBuf, StoreError> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()

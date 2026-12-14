@@ -59,10 +59,12 @@ enum Command {
     },
 }
 
+/// Consumes the next CLI argument for `flag`, returning a user-facing error if missing.
 fn take_val(raw: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     raw.next().ok_or_else(|| format!("{flag} requires a value"))
 }
 
+/// Parses `oot-install` subcommand and flag arguments into a typed `Command`.
 fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
     let sub = raw.next().ok_or("missing subcommand")?;
     match sub.as_str() {
@@ -198,6 +200,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
     }
 }
 
+/// Reads a regular input file up to `limit` bytes, rejecting symlinks and oversized payloads.
 fn read_input_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -208,6 +211,7 @@ fn read_input_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         return Err(format!("{} exceeds {limit} byte limit", path.display()));
     }
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Cap the read at `limit + 1` bytes so concurrent appends cannot cause unbounded allocation.
     let mut buf = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut buf)
@@ -218,6 +222,7 @@ fn read_input_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+/// Resolves the per-user Linux install layout from CLI overrides or `XDG_DATA_HOME`/`HOME`.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn resolve_layout(
     xdg_data_home: Option<&PathBuf>,
@@ -230,6 +235,7 @@ fn resolve_layout(
     LinuxInstallLayout::resolve(xdg_ref, home_ref).map_err(|e| e.to_string())
 }
 
+/// Executes the parsed `oot-install` subcommand and prints key-value summary output.
 fn run(cmd: Command) -> Result<(), String> {
     match cmd {
         Command::Package {
@@ -378,6 +384,7 @@ fn run(cmd: Command) -> Result<(), String> {
     }
 }
 
+/// CLI entry point: exits 2 on invalid arguments, 1 on runtime failure, and 0 on success.
 fn main() -> ExitCode {
     let cmd = match parse(std::env::args().skip(1)) {
         Ok(cmd) => cmd,

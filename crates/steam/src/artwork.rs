@@ -34,6 +34,7 @@ pub enum ArtworkKind {
 }
 
 impl ArtworkKind {
+    /// Returns the Steam `grid/` filename suffix for this artwork slot.
     fn suffix(self) -> &'static str {
         match self {
             Self::Grid => "",
@@ -61,6 +62,7 @@ impl ArtworkExtension {
         }
     }
 
+    /// Parses a strictly lowercase `"png"` or `"jpg"` extension string.
     fn from_strict_str(ext: &str) -> Option<Self> {
         match ext {
             "png" => Some(Self::Png),
@@ -93,6 +95,7 @@ pub enum ArtworkError {
 }
 
 impl fmt::Display for ArtworkError {
+    /// Formats a human-readable Steam artwork validation or I/O error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "artwork I/O error: {error}"),
@@ -123,6 +126,7 @@ impl fmt::Display for ArtworkError {
 }
 
 impl std::error::Error for ArtworkError {
+    /// Returns the underlying I/O error for `Io` or `RemovedUnsynced`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -133,6 +137,7 @@ impl std::error::Error for ArtworkError {
 }
 
 impl From<io::Error> for ArtworkError {
+    /// Wraps a standard I/O error in `ArtworkError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -366,6 +371,7 @@ pub struct ArtworkSet {
 }
 
 impl ArtworkSet {
+    /// Pairs each artwork slot kind with its configured source file path.
     fn slots(&self) -> [(ArtworkKind, &Path); 5] {
         [
             (ArtworkKind::Grid, &self.grid),
@@ -553,6 +559,8 @@ pub fn remove_artwork(
     remove_artwork_with(grid_dir.as_ref(), app_id, sync_dir)
 }
 
+/// Removes all allowlisted `grid/` artwork files for `app_id`, invoking `sync` on `grid_dir`
+/// if any file was deleted.
 fn remove_artwork_with(
     grid_dir: &Path,
     app_id: u32,
@@ -624,6 +632,7 @@ const ARTWORK_KINDS: [ArtworkKind; 5] = [
     ArtworkKind::Icon,
 ];
 
+/// Verifies that `app_id` has the non-Steam shortcut high bit (`0x8000_0000`) set.
 fn require_shortcut_app_id(app_id: u32) -> Result<(), ArtworkError> {
     if app_id & SHORTCUT_APPID_HIGH_BIT == 0 {
         return Err(ArtworkError::InvalidAppId(app_id));
@@ -663,6 +672,8 @@ fn read_header(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// Verifies the leading magic signature for `ext`, rejects empty or oversized streams, and
+/// streams `source` into `staging` in bounded chunks.
 fn copy_bounded(
     mut source: impl Read,
     staging: &mut fs::File,
@@ -674,6 +685,7 @@ fn copy_bounded(
         return Err(ArtworkError::EmptySource);
     }
     check_magic(&header[..header_len], ext)?;
+    // Re-prepend the inspected header bytes and cap total read at `MAX_ARTWORK_BYTES + 1`.
     let mut reader = io::Cursor::new(header[..header_len].to_vec())
         .chain(source)
         .take(MAX_ARTWORK_BYTES + 1);

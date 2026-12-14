@@ -85,6 +85,7 @@ pub enum RegisterError {
 }
 
 impl fmt::Display for RegisterError {
+    /// Formats a human-readable Steam shortcut registration, removal, or status error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Running(error) => write!(f, "{error}"),
@@ -98,6 +99,7 @@ impl fmt::Display for RegisterError {
 }
 
 impl std::error::Error for RegisterError {
+    /// Returns the underlying running-guard, locate, shortcut, or artwork error when present.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Running(error) => Some(error),
@@ -110,12 +112,14 @@ impl std::error::Error for RegisterError {
 }
 
 impl From<RunningError> for RegisterError {
+    /// Wraps a `RunningError` in `RegisterError::Running`.
     fn from(error: RunningError) -> Self {
         Self::Running(error)
     }
 }
 
 impl From<LocateError> for RegisterError {
+    /// Wraps a `LocateError` in `RegisterError::Locate`.
     fn from(error: LocateError) -> Self {
         Self::Locate(error)
     }
@@ -200,6 +204,8 @@ struct UserPlan {
     vdf: ShortcutsVdf,
 }
 
+/// Enumerates Steam `userdata` accounts under `registration.steam_root` and applies the
+/// optional `--user` filter.
 fn select_users(registration: &Registration) -> Result<Vec<SteamUserdata>, RegisterError> {
     let mut users = enumerate_userdata(&registration.steam_root)?;
     if let Some(wanted) = registration.user {
@@ -214,6 +220,7 @@ fn select_users(registration: &Registration) -> Result<Vec<SteamUserdata>, Regis
     Ok(users)
 }
 
+/// Computes the per-user `grid/<appid>_icon.png` path referenced by the shortcut's `icon` field.
 fn icon_path(grid_dir: &Path, app_id: u32) -> Result<PathBuf, ArtworkError> {
     Ok(grid_dir.join(artwork_filename(
         app_id,
@@ -268,6 +275,8 @@ pub fn register(
     probe: &dyn SteamProbe,
     allow_running: bool,
 ) -> Result<RegisterReport, RegisterError> {
+    // Pre-validate every account's `shortcuts.vdf` upsert and `grid/` PNG slots in memory before
+    // writing any file on disk.
     let clearance = guard_vdf_write(probe, policy(allow_running))?;
     let (app_id, plans) = plan_users(registration)?;
     for plan in &plans {
@@ -323,6 +332,8 @@ pub fn unregister(
     probe: &dyn SteamProbe,
     allow_running: bool,
 ) -> Result<UnregisterReport, RegisterError> {
+    // Check running guard, parse every account's VDF, and verify `grid/` PNG/JPG slots before
+    // removing shortcuts or artwork from disk.
     let clearance = guard_vdf_write(probe, policy(allow_running))?;
     let (app_id, plans) = plan_users(registration)?;
     for plan in &plans {
@@ -398,6 +409,8 @@ pub fn status(
     })
 }
 
+/// Computes whether a user's `shortcuts.vdf` is absent, up to date, or outdated relative to
+/// `plan.spec` without mutating disk.
 fn state_of(plan: &UserPlan) -> Result<ShortcutState, ShortcutError> {
     if plan.vdf.clone().remove(&plan.spec)?.removed == 0 {
         return Ok(ShortcutState::Absent);
@@ -408,6 +421,7 @@ fn state_of(plan: &UserPlan) -> Result<ShortcutState, ShortcutError> {
     })
 }
 
+/// Maps `--allow-running` to the Steam running-client guard policy.
 fn policy(allow_running: bool) -> RunningPolicy {
     if allow_running {
         RunningPolicy::Override

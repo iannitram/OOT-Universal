@@ -30,6 +30,7 @@ pub struct FsSteamProbe {
 }
 
 impl FsSteamProbe {
+    /// Creates a filesystem probe with explicit paths for `steam.pid` and `/proc`.
     pub fn new(pid_file: impl Into<PathBuf>, proc_root: impl Into<PathBuf>) -> Self {
         Self {
             pid_file: pid_file.into(),
@@ -43,6 +44,7 @@ impl FsSteamProbe {
     }
 }
 
+/// Reads up to `MAX_PROBE_BYTES` from `path`, returning `Ok(None)` if the file is absent.
 fn read_small(path: &Path) -> io::Result<Option<String>> {
     use std::io::Read;
     let file = match fs::File::open(path) {
@@ -56,10 +58,12 @@ fn read_small(path: &Path) -> io::Result<Option<String>> {
 }
 
 impl SteamProbe for FsSteamProbe {
+    /// Reads `<home>/.steam/steam.pid` if present.
     fn read_pid_file(&self) -> io::Result<Option<String>> {
         read_small(&self.pid_file)
     }
 
+    /// Reads `<proc_root>/<pid>/comm` if the process still exists.
     fn read_comm(&self, pid: u32) -> io::Result<Option<String>> {
         read_small(&self.proc_root.join(pid.to_string()).join("comm"))
     }
@@ -74,6 +78,7 @@ pub enum RunningError {
 }
 
 impl fmt::Display for RunningError {
+    /// Formats a human-readable running-Steam guard error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SteamRunning => write!(
@@ -86,6 +91,7 @@ impl fmt::Display for RunningError {
 }
 
 impl std::error::Error for RunningError {
+    /// Returns the underlying I/O error for `RunningError::Io`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
@@ -95,6 +101,7 @@ impl std::error::Error for RunningError {
 }
 
 impl From<io::Error> for RunningError {
+    /// Wraps an I/O probe error in `RunningError::Io`.
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }

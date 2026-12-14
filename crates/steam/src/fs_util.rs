@@ -9,10 +9,12 @@ use std::{
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const CREATE_ATTEMPTS: usize = 128;
 
+/// Returns `true` if `metadata` is a symlink or a Windows reparse point.
 pub(crate) fn is_link_like(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink() || is_reparse_point(metadata)
 }
 
+/// Checks Windows `FILE_ATTRIBUTE_REPARSE_POINT` (0x400) so junctions/symlinks are rejected.
 #[cfg(windows)]
 fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -20,22 +22,26 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Non-Windows stub: non-Windows platforms expose symlinks via `FileType::is_symlink`.
 #[cfg(not(windows))]
 fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// Confirms on Unix that the opened handle matches the pre-open `(dev, ino)` pair.
 #[cfg(unix)]
 pub(crate) fn same_file_identity(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     before.dev() == opened.dev() && before.ino() == opened.ino()
 }
 
+/// Non-Unix stub: Windows relies on `FILE_FLAG_OPEN_REPARSE_POINT` at open time.
 #[cfg(not(unix))]
 pub(crate) fn same_file_identity(_before: &fs::Metadata, _opened: &fs::Metadata) -> bool {
     true
 }
 
+/// Rejects empty paths and any `..` parent-traversal component.
 pub(crate) fn reject_parent_traversal(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() {
         return Err(io::Error::new(
@@ -55,6 +61,7 @@ pub(crate) fn reject_parent_traversal(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Opens a regular file without following symlinks, re-verifying file identity on the open handle.
 pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
     let before = fs::symlink_metadata(path)?;
     if is_link_like(&before) || !before.is_file() {
@@ -68,9 +75,11 @@ pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        // `FILE_FLAG_OPEN_REPARSE_POINT` prevents following junctions/symlinks on open.
         options.custom_flags(0x0020_0000);
     }
     let file = options.open(path)?;
+    // Re-check handle metadata against `before` to prevent TOCTOU symlink swaps.
     let opened = file.metadata()?;
     if is_link_like(&opened) || !opened.is_file() || !same_file_identity(&before, &opened) {
         return Err(io::Error::new(
@@ -81,11 +90,13 @@ pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Ensures `path` exists as a real non-symlink directory, creating parent directories if needed.
 pub(crate) fn ensure_real_dir(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => verify_real_dir(&metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(path)?;
+            // Re-stat with `symlink_metadata` after creation to catch concurrent replacement.
             let metadata = fs::symlink_metadata(path)?;
             verify_real_dir(&metadata)
         }
@@ -93,6 +104,7 @@ pub(crate) fn ensure_real_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Checks that `metadata` describes an actual directory and not a symlink or non-directory.
 fn verify_real_dir(metadata: &fs::Metadata) -> io::Result<()> {
     if is_link_like(metadata) {
         return Err(io::Error::new(
@@ -109,6 +121,7 @@ fn verify_real_dir(metadata: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+/// Ensures `destination` is either absent or a real regular file (refusing symlinks/directories).
 pub(crate) fn check_destination_regular_or_absent(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -141,6 +154,8 @@ where
     stage_and_commit_lenient(destination, staging_prefix, write_fn, sync_dir)
 }
 
+/// Internal helper for [`stage_and_commit`] that commits via [`stage_and_commit_synced`] and
+/// discards a post-rename directory fsync error.
 fn stage_and_commit_lenient<F>(
     destination: &Path,
     staging_prefix: &str,
@@ -181,6 +196,7 @@ where
     check_destination_regular_or_absent(destination)?;
     let existing_permissions = fs::metadata(destination).ok().map(|m| m.permissions());
 
+    // Stage into a unique temporary file, preserve permissions if replacing, sync, then rename.
     let (temporary_path, mut temporary) =
         create_temporary(parent, destination_name, staging_prefix)?;
     let write_result = write_fn(&mut temporary)
@@ -212,11 +228,14 @@ pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// Non-Unix directory-sync fallback: checks that `path` exists via `metadata`.
 #[cfg(not(unix))]
 pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     fs::metadata(path).map(|_| ())
 }
 
+/// Exclusively creates (`create_new`, `0o600` on Unix) a uniquely named staging file in `parent`,
+/// skipping names that collide case-insensitively with `destination_name`.
 fn create_temporary(
     parent: &Path,
     destination_name: &OsStr,

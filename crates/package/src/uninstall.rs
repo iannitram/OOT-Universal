@@ -34,6 +34,7 @@ pub enum UninstallError {
 }
 
 impl fmt::Display for UninstallError {
+    /// Formats a human-readable uninstall failure message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Layout(e) => write!(f, "{e}"),
@@ -49,6 +50,7 @@ impl fmt::Display for UninstallError {
 }
 
 impl std::error::Error for UninstallError {
+    /// Returns the underlying layout, desktop, Steam, or I/O error if wrapped.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Layout(e) => Some(e),
@@ -61,30 +63,35 @@ impl std::error::Error for UninstallError {
 }
 
 impl From<LinuxInstallError> for UninstallError {
+    /// Wraps a `LinuxInstallError` in `UninstallError::Layout`.
     fn from(e: LinuxInstallError) -> Self {
         Self::Layout(e)
     }
 }
 
 impl From<DesktopEntryError> for UninstallError {
+    /// Wraps a `DesktopEntryError` in `UninstallError::Desktop`.
     fn from(e: DesktopEntryError) -> Self {
         Self::Desktop(e)
     }
 }
 
 impl From<RegisterError> for UninstallError {
+    /// Wraps a Steam `RegisterError` in `UninstallError::Steam`.
     fn from(e: RegisterError) -> Self {
         Self::Steam(e)
     }
 }
 
 impl From<std::io::Error> for UninstallError {
+    /// Wraps a standard I/O error in `UninstallError::Io`.
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
     }
 }
 
 impl From<DirCheckFailure> for UninstallError {
+    /// Maps a directory safety-check failure into the corresponding `UninstallError`.
     fn from(e: DirCheckFailure) -> Self {
         match e {
             DirCheckFailure::Symlink(p) => Self::SymlinkedPath(p),
@@ -113,12 +120,14 @@ pub fn uninstall(
     layout: &LinuxInstallLayout,
     steam: Option<(&SteamUninstallOptions, &dyn SteamProbe)>,
 ) -> Result<UninstallOutcome, UninstallError> {
+    // Guard against misconfigured layouts where `app_root` and the saves directory overlap.
     let saves_dir = resolve_linux_save_root(Some(layout.data_home().as_os_str()), None)
         .map_err(LinuxInstallError::DataHome)?;
     if saves_dir.starts_with(layout.app_root()) || layout.app_root().starts_with(&saves_dir) {
         return Err(UninstallError::SaveLayoutOverlap);
     }
 
+    // Pre-validate every path to be removed so symlinked or unexpected entries fail before edits.
     if let Some(oot_dir) = layout.app_root().parent() {
         check_real_dir_if_present(oot_dir)?;
     }
@@ -157,6 +166,7 @@ pub fn uninstall(
     })
 }
 
+/// Verifies that `path`, if present, is a symlink (used for the `current` link).
 fn check_symlink_if_present(path: &Path) -> Result<(), UninstallError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.file_type().is_symlink() => {
@@ -168,6 +178,7 @@ fn check_symlink_if_present(path: &Path) -> Result<(), UninstallError> {
     }
 }
 
+/// Verifies that `path`, if present, is a real regular file rather than a symlink or directory.
 fn check_regular_file_if_present(path: &Path) -> Result<(), UninstallError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if is_link_like(&meta) || !meta.is_file() => {
@@ -179,6 +190,7 @@ fn check_regular_file_if_present(path: &Path) -> Result<(), UninstallError> {
     }
 }
 
+/// Removes the `current` symlink if present, returning whether a link was deleted.
 fn remove_symlink_if_present(path: &Path) -> Result<bool, UninstallError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -191,6 +203,7 @@ fn remove_symlink_if_present(path: &Path) -> Result<bool, UninstallError> {
     }
 }
 
+/// Removes a regular file if present without following symlinks, returning whether it existed.
 fn remove_file_if_present(path: &Path) -> Result<bool, UninstallError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !is_link_like(&meta) && meta.is_file() => {
@@ -203,6 +216,8 @@ fn remove_file_if_present(path: &Path) -> Result<bool, UninstallError> {
     }
 }
 
+/// Removes `versions/` recursively after checking it is a real directory, returning sorted
+/// valid version names that were present.
 fn remove_versions_dir(versions_dir: &Path) -> Result<Vec<String>, UninstallError> {
     match fs::symlink_metadata(versions_dir) {
         Ok(meta) if is_link_like(&meta) => {
@@ -231,6 +246,7 @@ fn remove_versions_dir(versions_dir: &Path) -> Result<Vec<String>, UninstallErro
     Ok(versions)
 }
 
+/// Pre-checks that `.desktop` and hicolor icon paths are either absent or removable regular files.
 fn check_desktop_paths_removable(layout: &LinuxInstallLayout) -> Result<(), UninstallError> {
     let mut owned = vec![layout.desktop_file().to_path_buf()];
     for size in ICON_SIZES {
@@ -247,6 +263,7 @@ fn check_desktop_paths_removable(layout: &LinuxInstallLayout) -> Result<(), Unin
     Ok(())
 }
 
+/// Removes leftover atomic temp symlinks/files created under `app_root` by interrupted installs.
 fn cleanup_app_root_temps(app_root: &Path) -> Result<(), UninstallError> {
     match fs::symlink_metadata(app_root) {
         Ok(meta) if !is_link_like(&meta) && meta.is_dir() => {}
@@ -277,6 +294,7 @@ fn cleanup_app_root_temps(app_root: &Path) -> Result<(), UninstallError> {
     Ok(())
 }
 
+/// Removes `dir` only if it is empty, ignoring `NotFound`.
 fn remove_dir_if_empty(dir: &Path) -> Result<(), UninstallError> {
     match fs::remove_dir(dir) {
         Ok(()) => Ok(()),

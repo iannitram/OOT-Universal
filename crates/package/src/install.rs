@@ -46,6 +46,7 @@ pub enum InstallError {
 }
 
 impl fmt::Display for InstallError {
+    /// Formats a human-readable install or rollback failure message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Package(e) => write!(f, "{e}"),
@@ -69,6 +70,7 @@ impl fmt::Display for InstallError {
 }
 
 impl std::error::Error for InstallError {
+    /// Returns the underlying package, layout, desktop, or I/O error if wrapped.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Package(e) => Some(e),
@@ -81,24 +83,28 @@ impl std::error::Error for InstallError {
 }
 
 impl From<PackageError> for InstallError {
+    /// Wraps a `PackageError` in `InstallError::Package`.
     fn from(e: PackageError) -> Self {
         Self::Package(e)
     }
 }
 
 impl From<LinuxInstallError> for InstallError {
+    /// Wraps a `LinuxInstallError` in `InstallError::Layout`.
     fn from(e: LinuxInstallError) -> Self {
         Self::Layout(e)
     }
 }
 
 impl From<DesktopEntryError> for InstallError {
+    /// Wraps a `DesktopEntryError` in `InstallError::Desktop`.
     fn from(e: DesktopEntryError) -> Self {
         Self::Desktop(e)
     }
 }
 
 impl From<std::io::Error> for InstallError {
+    /// Wraps a standard I/O error in `InstallError::Io`.
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
     }
@@ -170,6 +176,9 @@ pub fn install_verified_package(
     install_verified_package_with_state_writer(layout, package, write_state_atomic)
 }
 
+/// Stages `package` into a hidden directory, swaps it into place (backing up any existing
+/// version directory), flips the `current` symlink, persists install state via `write_state`,
+/// and writes desktop/icon entries, rolling back on any failure.
 fn install_verified_package_with_state_writer<F>(
     layout: &LinuxInstallLayout,
     package: &VerifiedPackage,
@@ -189,6 +198,7 @@ where
     };
 
     let target_dir = layout.version_dir(&package.app_version)?;
+    // Use PID + monotonic sequence for per-attempt staging/backup directories under `versions/`.
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging_dir = layout.versions_dir().join(format!(
         ".staging-{}-{}-{seq}",
@@ -206,11 +216,13 @@ where
         return Err(err);
     }
 
+    // Fail before mutating `target_dir` if a desktop or icon destination is a directory.
     if let Err(err) = check_desktop_targets_replaceable(layout) {
         let _ = fs::remove_dir_all(&staging_dir);
         return Err(err);
     }
 
+    // Reject symlinks or regular files at `target_dir` before moving any existing install aside.
     let had_target = match fs::symlink_metadata(&target_dir) {
         Ok(meta) if is_link_like(&meta) => {
             let _ = fs::remove_dir_all(&staging_dir);
@@ -235,6 +247,7 @@ where
         }
     }
 
+    // Swap staged tree into `target_dir`; restore the backup directory if the rename fails.
     if let Err(err) = fs::rename(&staging_dir, &target_dir) {
         if had_target {
             let _ = fs::rename(&backup_dir, &target_dir);
@@ -243,6 +256,7 @@ where
         return Err(err.into());
     }
 
+    // Point `current` at the newly installed version, restoring `target_dir` on failure.
     if let Err(err) = activate_version(layout, &package.app_version) {
         restore_target_dir(&target_dir, &backup_dir, had_target);
         return Err(err.into());
@@ -264,6 +278,7 @@ where
         .versions
         .insert(package.app_version.clone(), build_version_record(package));
 
+    // Persist install state; on failure revert `current` and `target_dir` before returning.
     if let Err(err) = write_state(layout.state_file(), &state) {
         rollback_activation_and_target(
             layout,
@@ -281,6 +296,7 @@ where
     } else {
         pkg_icons
     };
+    // Write desktop entry and icons; on failure revert state file, `current`, and `target_dir`.
     let desktop_files = match install_desktop_entry(layout, &icon_refs) {
         Ok(files) => files,
         Err(err) => {
@@ -303,6 +319,7 @@ where
         }
     };
 
+    // Commit complete: discard the temporary backup of an overwritten version.
     if had_target {
         let _ = fs::remove_dir_all(&backup_dir);
     }
@@ -317,6 +334,8 @@ where
     })
 }
 
+/// Pre-checks that `.desktop` and hicolor icon destination paths are not directories so
+/// desktop integration will not fail after activating a version.
 fn check_desktop_targets_replaceable(layout: &LinuxInstallLayout) -> Result<(), InstallError> {
     let mut paths = vec![layout.desktop_file().to_path_buf()];
     for size in ICON_SIZES {
@@ -335,6 +354,7 @@ fn check_desktop_targets_replaceable(layout: &LinuxInstallLayout) -> Result<(), 
     Ok(())
 }
 
+/// Best-effort cleanup/restore of `target_dir` from `backup_dir` during a failed install.
 fn restore_target_dir(target_dir: &Path, backup_dir: &Path, had_target: bool) {
     if had_target {
         let _ = fs::remove_dir_all(target_dir);
@@ -344,6 +364,8 @@ fn restore_target_dir(target_dir: &Path, backup_dir: &Path, had_target: bool) {
     }
 }
 
+/// Best-effort rollback of both the `current` symlink and `target_dir` after state or desktop
+/// installation fails.
 fn rollback_activation_and_target(
     layout: &LinuxInstallLayout,
     previous_active: Option<&str>,
@@ -436,6 +458,7 @@ pub fn read_install_status(layout: &LinuxInstallLayout) -> Result<InstallStatus,
 }
 
 impl From<DirCheckFailure> for InstallError {
+    /// Maps a directory safety-check failure into the corresponding `InstallError`.
     fn from(e: DirCheckFailure) -> Self {
         match e {
             DirCheckFailure::Symlink(p) => Self::SymlinkedPath(p),
@@ -445,6 +468,7 @@ impl From<DirCheckFailure> for InstallError {
     }
 }
 
+/// Ensures the parent app directory, `app_root`, and `versions/` exist as real directories.
 fn ensure_install_dirs(layout: &LinuxInstallLayout) -> Result<(), InstallError> {
     let oot_dir = layout
         .app_root()
@@ -456,6 +480,7 @@ fn ensure_install_dirs(layout: &LinuxInstallLayout) -> Result<(), InstallError> 
     Ok(())
 }
 
+/// Verifies that if `current` already exists it is a symlink rather than a directory or file.
 fn check_current_link_usable(layout: &LinuxInstallLayout) -> Result<(), InstallError> {
     match fs::symlink_metadata(layout.current_link()) {
         Ok(meta) if !meta.file_type().is_symlink() => {
@@ -467,6 +492,7 @@ fn check_current_link_usable(layout: &LinuxInstallLayout) -> Result<(), InstallE
     }
 }
 
+/// Writes all verified package members and `package.manifest` into `staging_dir`.
 fn stage_package_tree(staging_dir: &Path, package: &VerifiedPackage) -> Result<(), InstallError> {
     fs::create_dir_all(staging_dir)?;
     for member in package.members.values() {
@@ -476,6 +502,7 @@ fn stage_package_tree(staging_dir: &Path, package: &VerifiedPackage) -> Result<(
     Ok(())
 }
 
+/// Creates parent subdirectories and atomically writes one staged member file with `mode`.
 fn write_staged_member(
     root: &Path,
     rel_path: &str,
@@ -490,6 +517,7 @@ fn write_staged_member(
     Ok(())
 }
 
+/// Converts a `VerifiedPackage` into the `InstalledVersionRecord` persisted in `install-state.json`.
 fn build_version_record(package: &VerifiedPackage) -> InstalledVersionRecord {
     let files = package
         .members
@@ -508,6 +536,7 @@ fn build_version_record(package: &VerifiedPackage) -> InstalledVersionRecord {
     }
 }
 
+/// Reads and validates `install-state.json` if present, returning `None` when missing.
 fn read_state_optional(path: &Path) -> Result<Option<InstallState>, InstallError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if is_link_like(&meta) => {
@@ -526,6 +555,7 @@ fn read_state_optional(path: &Path) -> Result<Option<InstallState>, InstallError
             "unsupported install-state.json format_version",
         ));
     }
+    // Validate every recorded version string before trusting them in filesystem paths.
     validate_version(&state.active_version)?;
     for hist in &state.history {
         validate_version(hist)?;
@@ -536,6 +566,7 @@ fn read_state_optional(path: &Path) -> Result<Option<InstallState>, InstallError
     Ok(Some(state))
 }
 
+/// Serializes `state` as pretty JSON and atomically replaces `path`.
 fn write_state_atomic(path: &Path, state: &InstallState) -> Result<(), InstallError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|_| InstallError::InvalidState("failed to serialize install-state.json"))?;
@@ -543,6 +574,8 @@ fn write_state_atomic(path: &Path, state: &InstallState) -> Result<(), InstallEr
     Ok(())
 }
 
+/// Verifies one installed file on disk without following symlinks in intermediate directories or
+/// the target file, checking permissions, byte size, and SHA-256 digest.
 fn verify_installed_file(
     dir: &Path,
     rel_path: &str,
@@ -558,6 +591,7 @@ fn verify_installed_file(
             reason: "invalid recorded relative path",
         });
     }
+    // Walk each intermediate directory with `symlink_metadata` so symlinks cannot escape `dir`.
     let mut cursor = dir.to_path_buf();
     let parts: Vec<&str> = rel_path.split('/').collect();
     for dir_part in &parts[..parts.len() - 1] {
@@ -612,6 +646,8 @@ fn verify_installed_file(
     Ok(bytes)
 }
 
+/// Verifies a previously installed version directory against its recorded manifest and file hashes
+/// before allowing a rollback to activate it.
 fn verify_installed_version_dir(
     dir: &Path,
     record: &InstalledVersionRecord,
@@ -672,6 +708,7 @@ fn verify_installed_version_dir(
     Ok(())
 }
 
+/// Loads valid hicolor PNG icons from an installed version directory `dir`.
 fn load_version_icons(dir: &Path) -> Vec<(u32, Vec<u8>)> {
     let mut out = Vec::new();
     for size in ICON_SIZES {

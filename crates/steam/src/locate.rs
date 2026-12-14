@@ -26,6 +26,7 @@ pub struct SteamLocateInput {
 }
 
 impl SteamLocateInput {
+    /// Creates root-discovery inputs from an optional home directory and explicit root override.
     pub fn new(home: Option<PathBuf>, override_root: Option<PathBuf>) -> Self {
         Self {
             home,
@@ -70,6 +71,7 @@ pub enum LocateError {
 }
 
 impl fmt::Display for LocateError {
+    /// Formats a human-readable Steam root or `loginusers.vdf` discovery error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "Steam discovery I/O error: {e}"),
@@ -86,6 +88,7 @@ impl fmt::Display for LocateError {
 }
 
 impl std::error::Error for LocateError {
+    /// Returns the underlying I/O error for `LocateError::Io`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
@@ -95,17 +98,20 @@ impl std::error::Error for LocateError {
 }
 
 impl From<io::Error> for LocateError {
+    /// Wraps a standard I/O error in `LocateError::Io`.
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
 }
 
+/// Returns `true` when `<root>/userdata` exists as a real non-symlink directory.
 fn has_userdata(root: &Path) -> bool {
     fs::symlink_metadata(root.join("userdata"))
         .map(|m| m.is_dir() && !is_link_like(&m))
         .unwrap_or(false)
 }
 
+/// Detects whether `path` contains an `app/com.valvesoftware.Steam` Flatpak component pair.
 fn is_flatpak_path(path: &Path) -> bool {
     let mut comps = path.components().map(|c| c.as_os_str());
     while let Some(c) = comps.next() {
@@ -116,6 +122,7 @@ fn is_flatpak_path(path: &Path) -> bool {
     false
 }
 
+/// Checks both the raw path and its canonicalized target to catch symlinks into Flatpak Steam.
 fn flatpak_root(path: &Path) -> bool {
     is_flatpak_path(path) || fs::canonicalize(path).is_ok_and(|c| is_flatpak_path(&c))
 }
@@ -199,6 +206,7 @@ pub fn read_loginusers(root: &Path) -> Result<Option<Vec<LoginUser>>, LocateErro
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    // Bound the read at `MAX_LOGINUSERS_BYTES + 1` so `parse_loginusers` rejects oversized files.
     let mut bytes = Vec::new();
     (&mut file)
         .take(MAX_LOGINUSERS_BYTES as u64 + 1)
@@ -219,6 +227,7 @@ enum Tok {
     Close,
 }
 
+/// Tokenizes Valve KeyValues (text VDF) into quoted strings, `{`, and `}`, skipping `//` comments.
 fn tokenize(text: &str) -> Result<Vec<Tok>, LocateError> {
     let bad = LocateError::InvalidLoginUsers;
     let mut toks = Vec::new();
@@ -258,6 +267,7 @@ fn tokenize(text: &str) -> Result<Vec<Tok>, LocateError> {
     Ok(toks)
 }
 
+/// Recursively parses a KeyValues map up to `MAX_LOGINUSERS_DEPTH` nesting levels.
 fn parse_map(
     toks: &[Tok],
     pos: &mut usize,
@@ -317,6 +327,7 @@ pub fn parse_loginusers(bytes: &[u8]) -> Result<Vec<LoginUser>, LocateError> {
         let Ok(id64) = key.parse::<u64>() else {
             continue;
         };
+        // SteamID64 = STEAM_ID64_BASE + 32-bit account ID; skip non-individual or zero IDs.
         let Some(account) = id64
             .checked_sub(STEAM_ID64_BASE)
             .and_then(|a| u32::try_from(a).ok())

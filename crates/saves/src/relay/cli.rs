@@ -97,6 +97,7 @@ pub enum RelayCliError {
 }
 
 impl fmt::Display for RelayCliError {
+    /// Formats a human-readable `save-relay` CLI invocation or envelope error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath(why) => write!(f, "invalid path: {why}"),
@@ -236,6 +237,7 @@ impl SaveRelayCli {
         self
     }
 
+    /// Verifies `save_dir` matches the single directory this adapter was constructed for.
     fn check_dir(&self, save_dir: &Path) -> Result<(), RelayCliError> {
         if save_dir == self.saves_dir {
             Ok(())
@@ -244,6 +246,8 @@ impl SaveRelayCli {
         }
     }
 
+    /// Spawns `<exe>` with a cleared environment (allowing only `ENV_ALLOWLIST` + `extra_env`),
+    /// collects bounded stdout within `self.timeout`, and decodes the JSON envelope.
     fn run(
         &self,
         command: Command,
@@ -265,6 +269,7 @@ impl SaveRelayCli {
         if anyway {
             process.arg("--anyway");
         }
+        // Clear inherited environment variables, copying only the explicit allowlist + overrides.
         process
             .env_clear()
             .stdin(Stdio::null())
@@ -291,6 +296,7 @@ impl SaveRelayCli {
         })
     }
 
+    /// Executes `save-relay status --json` and validates that a status report is returned.
     fn fetch_status(&self) -> Result<StatusReport, RelayCliError> {
         match self.run(Command::Status, None, false)? {
             Decoded::Status(report) => Ok(*report),
@@ -334,6 +340,7 @@ impl SaveRelayCli {
         Ok(report)
     }
 
+    /// Invalidates any cached status, checks `save_dir`, and executes a `pull` or `push`.
     fn transfer(
         &mut self,
         command: Command,
@@ -355,15 +362,18 @@ impl SaveRelayCli {
 impl RelayBackend for SaveRelayCli {
     type Error = RelayCliError;
 
+    /// Maps the local side of a shared `save-relay status` probe to an opaque revision token.
     fn observe_local(&mut self, save_dir: &Path) -> Result<Option<String>, RelayCliError> {
         self.check_dir(save_dir)?;
         Ok(local_token(&self.status_for(true)?))
     }
 
+    /// Maps the remote side of a shared `save-relay status` probe to [`RemoteState`].
     fn observe_remote(&mut self) -> Result<RemoteState, RelayCliError> {
         Ok(remote_state(&self.status_for(false)?))
     }
 
+    /// Runs `save-relay pull` with optional `--resolve` / `--anyway` flags for `mode`.
     fn pull(
         &mut self,
         save_dir: &Path,
@@ -379,6 +389,7 @@ impl RelayBackend for SaveRelayCli {
         self.transfer(Command::Pull, save_dir, resolve, anyway)
     }
 
+    /// Runs `save-relay push` with optional `--resolve` flags for `mode` (never `--anyway`).
     fn push(
         &mut self,
         save_dir: &Path,
@@ -394,10 +405,12 @@ impl RelayBackend for SaveRelayCli {
     }
 }
 
+/// Formats a numeric relay revision as canonical decimal text.
 fn revision_text(revision: u64) -> String {
     revision.to_string()
 }
 
+/// Extracts the decimal server revision token from a [`StatusReport`], if present.
 fn server_token(report: &StatusReport) -> Option<String> {
     report
         .server
@@ -446,6 +459,7 @@ fn remote_token(report: &StatusReport) -> Option<String> {
     })
 }
 
+/// Converts a [`StatusReport`] into the [`RemoteState`] consumed by `SaveRelaySession`.
 fn remote_state(report: &StatusReport) -> RemoteState {
     let online = report.reachable && report.would != Decision::Offline;
     RemoteState {
@@ -458,6 +472,8 @@ fn remote_state(report: &StatusReport) -> RemoteState {
     }
 }
 
+/// Converts a decoded [`SyncReport`] into [`TransferResult`] or a typed error (`Offline`,
+/// `Deferred`, `Conflict`, `Held`), ensuring uncompleted syncs never advance the session baseline.
 fn transfer_result(report: SyncReport) -> Result<TransferResult, RelayCliError> {
     match report.action {
         Action::Noop | Action::Adopted | Action::Pulled | Action::Pushed => {
@@ -574,6 +590,7 @@ thread_local! {
     static LOOP_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Terminates and reaps a timed-out or flooding child process to avoid leaving zombies.
 fn kill(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
