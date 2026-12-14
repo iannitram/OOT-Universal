@@ -122,6 +122,7 @@ fn apply_persists_atomically_and_regenerates_invocation() {
     assert_eq!(reloaded.invocation(), &inv);
 }
 
+#[cfg(unix)]
 #[test]
 fn android_files_dir_store_round_trips_settings() {
     let dir = TempDir::new("android");
