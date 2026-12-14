@@ -463,6 +463,24 @@ impl PersistedSaveRelaySession {
                 "lock was taken for a different save directory",
             ));
         }
+        // The state file must sit beside the lock file and be a different
+        // file: the atomic rename that publishes state would otherwise swap
+        // the locked inode for an unlocked one.
+        let state_parent = state_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let state_leaf = state_path
+            .file_name()
+            .ok_or(StoreError::InvalidPath("state path has no file name"))?;
+        let state_resolved = fs::canonicalize(state_parent)?.join(state_leaf);
+        if state_resolved == lock.lock_path()
+            || state_resolved.parent() != lock.lock_path().parent()
+        {
+            return Err(StoreError::InvalidPath(
+                "state file must be a different file in the lock file's directory",
+            ));
+        }
         let mut session = Self::open(save_dir, backup_root, state_path, limits)?;
         session._lock = Some(lock);
         Ok(session)

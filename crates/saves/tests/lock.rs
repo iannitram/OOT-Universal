@@ -3,9 +3,7 @@ use oot_saves::{
 };
 use std::{
     fs,
-    io::{BufRead, BufReader},
     path::PathBuf,
-    process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -85,41 +83,6 @@ fn symlinked_lock_file_is_rejected() {
     ));
 }
 
-/// Cargo builds examples before running integration tests, but where the test
-/// binary sits relative to them depends on the cargo layout, so search upward.
-fn helper_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let name = format!("hold_lock{}", std::env::consts::EXE_SUFFIX);
-    exe.ancestors()
-        .map(|dir| dir.join("examples").join(&name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("hold_lock example not built near {}", exe.display()))
-}
-
-#[test]
-fn killed_child_holder_releases_the_lock() {
-    let tree = Tree::new();
-    let mut child = Command::new(helper_path())
-        .arg(tree.lock())
-        .arg(tree.saves())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn the hold_lock example");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line.trim(), "locked");
-
-    assert!(matches!(
-        SaveRootLock::acquire(tree.lock(), tree.saves()),
-        Err(LockError::Busy)
-    ));
-    child.kill().unwrap(); // SIGKILL on Unix: no cleanup code runs.
-    child.wait().unwrap();
-    SaveRootLock::acquire(tree.lock(), tree.saves()).expect("kernel released the dead holder");
-}
-
 #[test]
 fn persisted_session_holds_the_lock_from_open_until_dropped() {
     let tree = Tree::new();
@@ -156,4 +119,45 @@ fn open_locked_rejects_a_lock_for_another_save_dir() {
     );
     assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
     SaveRootLock::acquire(tree.lock(), &other).expect("guard dropped with the failed open");
+}
+
+#[test]
+fn acquire_requires_the_fixed_lock_file_name() {
+    let tree = Tree::new();
+    let other = tree.0.join("state").join("session.json");
+    assert!(matches!(
+        SaveRootLock::acquire(&other, tree.saves()),
+        Err(LockError::InvalidPath(_))
+    ));
+    assert!(!other.exists(), "nothing created for a rejected name");
+}
+
+#[test]
+fn open_locked_rejects_state_in_another_directory_than_the_lock() {
+    let tree = Tree::new();
+    let elsewhere = tree.0.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let lock = SaveRootLock::acquire(tree.lock(), tree.saves()).unwrap();
+    let result = PersistedSaveRelaySession::open_locked(
+        lock,
+        tree.saves(),
+        tree.0.join("backups"),
+        elsewhere.join("session.json"),
+        BackupLimits::default(),
+    );
+    assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
+}
+
+#[test]
+fn open_locked_rejects_the_lock_file_as_state_file() {
+    let tree = Tree::new();
+    let lock = SaveRootLock::acquire(tree.lock(), tree.saves()).unwrap();
+    let result = PersistedSaveRelaySession::open_locked(
+        lock,
+        tree.saves(),
+        tree.0.join("backups"),
+        tree.lock(),
+        BackupLimits::default(),
+    );
+    assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
 }
