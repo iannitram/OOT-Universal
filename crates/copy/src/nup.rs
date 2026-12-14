@@ -6,24 +6,41 @@
 use crate::{SUPPORTED_BUILD_ID, SUPPORTED_PROGRAM_ID, SUPPORTED_VERSION};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod accept;
 mod compressed;
 mod npdm;
 mod resource_table;
+mod romfs_all;
 mod romfs_assets;
 
+#[cfg(unix)]
+pub(crate) use accept::nofollow_flag;
 pub use accept::{
-    accept_nup, accept_nup_file, accept_nup_stable, AcceptedArea, AcceptedCopy, AcceptedRecord,
-    SourceFingerprint, StableSource,
+    accept_nup, accept_nup_file, accept_nup_file_with_options, accept_nup_stable,
+    accept_nup_stable_with_options, accept_nup_with_options, AcceptedArea, AcceptedCopy,
+    AcceptedRecord, FileSource, SourceFingerprint, StableSource,
 };
+pub(crate) use accept::{
+    blame_change, identity as file_identity, is_reparse_point, open_read_only, AcceptedSourceRecord,
+};
+pub(crate) use compressed::{stream_zstd_to_writer, StreamWriteError};
 pub use npdm::{verify_nup_npdm, NPDM_VERIFY_MAX_LOGICAL_BYTES};
+pub(crate) use romfs_all::validate_portable_segment;
 
 pub use resource_table::{
     crc32_ieee, verify_resource_table_contents, ResourceTableContentsSummary,
     RESOURCE_TABLE_CONTENT_MAX_BYTES, RESOURCE_TABLE_FORMAT_VERSION, RESOURCE_TABLE_HEADER_BYTES,
     RESOURCE_TABLE_MAX_ENTRIES, RESOURCE_TABLE_MAX_ENTRY_BODY_BYTES, RESOURCE_TABLE_MAX_PATH_BYTES,
+};
+pub use romfs_all::{
+    verify_nup_romfs_all, NupRomFsAllVerification, RomFsByteBudget, RomFsVerifyProgress,
+    ROMFS_ALL_DEFAULT_MAX_LOGICAL_BYTES, ROMFS_ALL_DEFAULT_MAX_STORED_BYTES,
+    ROMFS_ALL_MAX_BLOCKS_PER_RECORD, ROMFS_ALL_MAX_DEPTH, ROMFS_ALL_MAX_FILES,
+    ROMFS_ALL_MAX_PATH_BYTES, ROMFS_ALL_MAX_RECORD_LOGICAL_BYTES,
+    ROMFS_ALL_MAX_RECORD_STORED_BYTES, ROMFS_ALL_MAX_WINDOW_BYTES,
 };
 pub use romfs_assets::{
     verify_nup_romfs_assets, NupRomFsAssetsVerification, ROMFS_ASSETS_MAX_AGGREGATE_LOGICAL_BYTES,
@@ -228,6 +245,14 @@ pub enum NupMetadataError {
     RomFsAssetSizeMismatch,
     RomFsAssetDigestMismatch,
     RomFsAssetFrame(io::Error),
+    RomFsAllLimit(&'static str),
+    RomFsAllInvalidPath,
+    RomFsAllPathCollision,
+    RomFsAllUnsafeRecord,
+    RomFsAllSizeMismatch,
+    RomFsAllDigestMismatch,
+    RomFsAllFrame(io::Error),
+    Cancelled,
     MissingNpdm,
     DuplicateNpdm,
     NpdmLimit(&'static str),
@@ -253,6 +278,7 @@ impl NupMetadataError {
             | Self::MissingRequiredResourceAsset
             | Self::MissingResourceTable
             | Self::RomFsAssetMissing
+            | Self::Cancelled
             | Self::MissingNpdm => CopyRefusalReason::Incomplete,
             Self::Io(_)
             | Self::Invalid(_)
@@ -297,6 +323,13 @@ impl NupMetadataError {
             | Self::RomFsAssetSizeMismatch
             | Self::RomFsAssetDigestMismatch
             | Self::RomFsAssetFrame(_)
+            | Self::RomFsAllLimit(_)
+            | Self::RomFsAllInvalidPath
+            | Self::RomFsAllPathCollision
+            | Self::RomFsAllUnsafeRecord
+            | Self::RomFsAllSizeMismatch
+            | Self::RomFsAllDigestMismatch
+            | Self::RomFsAllFrame(_)
             | Self::DuplicateNpdm
             | Self::NpdmLimit(_)
             | Self::NpdmDigestMismatch
@@ -391,6 +424,14 @@ impl fmt::Display for NupMetadataError {
             Self::RomFsAssetSizeMismatch => f.write_str("requested RomFS asset size does not match its NUP record"),
             Self::RomFsAssetDigestMismatch => f.write_str("requested RomFS asset SHA-256 does not match its NUP record"),
             Self::RomFsAssetFrame(error) => write!(f, "cannot verify requested RomFS asset frame: {error}"),
+            Self::RomFsAllLimit(limit) => write!(f, "selected RomFS exceeds the {limit} limit"),
+            Self::RomFsAllInvalidPath => f.write_str("selected RomFS contains an unsafe or non-portable path"),
+            Self::RomFsAllPathCollision => f.write_str("selected RomFS contains paths that collide on a portable filesystem"),
+            Self::RomFsAllUnsafeRecord => f.write_str("selected RomFS contains an invalid or overlapping file record"),
+            Self::RomFsAllSizeMismatch => f.write_str("selected RomFS file size does not match its NUP record"),
+            Self::RomFsAllDigestMismatch => f.write_str("selected RomFS file SHA-256 does not match its NUP record"),
+            Self::RomFsAllFrame(error) => write!(f, "cannot verify selected RomFS file frame: {error}"),
+            Self::Cancelled => f.write_str("verification cancelled"),
             Self::MissingNpdm => f.write_str("selected ExeFS has no direct main.npdm file"),
             Self::DuplicateNpdm => f.write_str("selected ExeFS has ambiguous main.npdm metadata"),
             Self::NpdmLimit(limit) => write!(f, "selected ExeFS main.npdm exceeds the {limit} limit"),
@@ -528,7 +569,9 @@ impl std::error::Error for NupMetadataError {
             Self::Io(error)
             | Self::CompressedMain(error)
             | Self::CompressedPrefix(error)
-            | Self::ResourceTableFrame(error) => Some(error),
+            | Self::ResourceTableFrame(error)
+            | Self::RomFsAssetFrame(error)
+            | Self::RomFsAllFrame(error) => Some(error),
             _ => None,
         }
     }
@@ -1185,15 +1228,15 @@ fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, 
     })
 }
 
-struct CheckedTocSnapshot {
-    toc: Vec<u8>,
-    toc_sha256: [u8; 32],
+pub(crate) struct CheckedTocSnapshot {
+    pub toc: Vec<u8>,
+    pub toc_sha256: [u8; 32],
     layout: TocLayout,
-    physical_size: u64,
+    pub physical_size: u64,
     blob_offset: u64,
 }
 
-fn read_checked_toc_snapshot<R: Read + Seek>(
+pub(crate) fn read_checked_toc_snapshot<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<CheckedTocSnapshot, NupMetadataError> {
     let (package_header, physical_size, toc_offset, toc_size, blob_offset) =
@@ -1262,34 +1305,82 @@ fn stream_raw_main<R: Read>(
     reader: &mut R,
     record: &MainRecord,
 ) -> Result<StreamedMain, NupMetadataError> {
-    let mut source = reader.take(record.stored_size);
+    let never = AtomicBool::new(false);
+    match stream_raw_to_writer(
+        reader,
+        &mut io::sink(),
+        record.stored_size,
+        record.logical_size,
+        &never,
+        |_, _| {},
+    ) {
+        Ok(streamed) => Ok(streamed),
+        Err(compressed::StreamWriteError::Metadata(error)) => Err(error),
+        Err(compressed::StreamWriteError::Write(error)) => Err(NupMetadataError::Io(error)),
+        Err(compressed::StreamWriteError::Cancelled) => Err(NupMetadataError::Cancelled),
+    }
+}
+
+pub(crate) fn stream_raw_to_writer<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    stored_size: u64,
+    logical_size: u64,
+    cancelled: &AtomicBool,
+    mut observe: impl FnMut(u64, &[u8]),
+) -> Result<StreamedMain, compressed::StreamWriteError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(compressed::StreamWriteError::Cancelled);
+    }
+    if stored_size != logical_size {
+        return Err(compressed::StreamWriteError::Metadata(
+            NupMetadataError::MainLogicalSizeMismatch,
+        ));
+    }
+    let mut source = reader.take(stored_size);
     let mut hasher = Sha256::new();
     let mut header = [0; NSO_HEADER_BYTES];
     let mut buffer = [0; MAIN_VERIFY_BUFFER_BYTES];
-    let mut logical_size = 0u64;
+    let mut read_total = 0u64;
     loop {
-        let remaining = record.logical_size.saturating_sub(logical_size);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(compressed::StreamWriteError::Cancelled);
+        }
+        let remaining = logical_size.saturating_sub(read_total);
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
             .min(buffer.len());
-        let count = source.read(&mut buffer[..request])?;
+        let count = source
+            .read(&mut buffer[..request])
+            .map_err(|e| compressed::StreamWriteError::Metadata(NupMetadataError::Io(e)))?;
         if count == 0 {
             break;
         }
-        let new_size = logical_size + count as u64;
-        if new_size > record.logical_size {
-            return Err(NupMetadataError::MainLogicalSizeMismatch);
+        let new_size = read_total + count as u64;
+        if new_size > logical_size {
+            return Err(compressed::StreamWriteError::Metadata(
+                NupMetadataError::MainLogicalSizeMismatch,
+            ));
         }
-        copy_prefix(&mut header, logical_size, &buffer[..count]);
+        copy_prefix(&mut header, read_total, &buffer[..count]);
+        observe(read_total, &buffer[..count]);
         hasher.update(&buffer[..count]);
-        logical_size = new_size;
+        writer
+            .write_all(&buffer[..count])
+            .map_err(compressed::StreamWriteError::Write)?;
+        read_total = new_size;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(compressed::StreamWriteError::Cancelled);
+        }
     }
-    if logical_size != record.logical_size {
-        return Err(NupMetadataError::MainLogicalSizeMismatch);
+    if read_total != logical_size {
+        return Err(compressed::StreamWriteError::Metadata(
+            NupMetadataError::MainLogicalSizeMismatch,
+        ));
     }
     Ok(StreamedMain {
         header,
-        logical_size,
+        logical_size: read_total,
         sha256: hasher.finalize().into(),
         blocks: 0,
     })
