@@ -895,6 +895,262 @@ Confirm
             })
         }));
     }
+
+    #[test]
+    fn linux_import_legacy_saves_imports_once_prints_summary_and_refuses_repeat() {
+        let dir = TempDir::new("linux-legacy-import");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let legacy = data.join("relink");
+        fs::create_dir_all(legacy.join("cache")).unwrap();
+        fs::write(legacy.join("slot1.sav"), b"legacy-hero-save").unwrap();
+        fs::write(legacy.join("cache/shader.bin"), b"skip-me").unwrap();
+
+        // Running without --import-legacy-saves must NEVER touch legacy saves or create backups.
+        let dry_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--print-state")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert!(dry_out.status.success());
+        assert!(!data.join("oot-universal/saves/slot1.sav").exists());
+        assert!(!state
+            .join("oot-universal/legacy-relink-import.json")
+            .exists());
+
+        // Explicit --import-legacy-saves imports once and prints structured summary without host paths.
+        let import_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--import-legacy-saves")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert!(
+            import_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&import_out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&import_out.stdout);
+        assert!(stdout.contains("legacy_import.files=1"), "{stdout}");
+        assert!(stdout.contains("legacy_import.bytes=16"), "{stdout}");
+        assert!(stdout.contains("legacy_import.skipped=1"), "{stdout}");
+        assert!(
+            !stdout.contains(&dir.0.to_string_lossy().to_string()),
+            "summary must not leak host path: {stdout}"
+        );
+        assert_eq!(
+            fs::read(data.join("oot-universal/saves/slot1.sav")).unwrap(),
+            b"legacy-hero-save"
+        );
+        assert_eq!(
+            fs::read(data.join("oot-universal/save-backups/legacy-relink-import/slot1.sav"))
+                .unwrap(),
+            b"legacy-hero-save"
+        );
+        assert!(data.join("relink/slot1.sav").is_file());
+
+        // Second invocation fails closed (AlreadyImported).
+        let repeat_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--import-legacy-saves")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert!(!repeat_out.status.success());
+    }
+
+    #[test]
+    fn linux_saves_effects_execute_backup_restore_and_retry_sync() {
+        let dir = TempDir::new("linux-saves-fx");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let saves = data.join("oot-universal/saves");
+        let backups = data.join("oot-universal/save-backups");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot1.sav"), b"save-v1").unwrap();
+
+        // 1. Navigate to Saves page -> Slot(0) -> Confirm -> Backup -> Confirm -> executes BackupSlot!
+        let backup_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--print-state")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .args([
+                "--nav", "PagePrev", "--nav", "PagePrev", "--nav", "Confirm", "--nav", "Confirm",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            backup_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&backup_out.stderr)
+        );
+        let backup_stdout = String::from_utf8_lossy(&backup_out.stdout);
+        assert!(backups.join("receipt").is_file());
+        assert!(
+            backup_stdout.contains("saves_action=backup:1"),
+            "{backup_stdout}"
+        );
+
+        // 2. Modify live save, then navigate to Saves -> Restore (two-step Confirm) -> restores save-v1!
+        fs::write(saves.join("slot1.sav"), b"save-v2-corrupted").unwrap();
+        let restore_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--print-state")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .args([
+                "--nav", "PagePrev", "--nav", "PagePrev", "--nav", "Down", "--nav", "Down",
+                "--nav", "Confirm", "--nav", "Confirm",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            restore_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&restore_out.stderr)
+        );
+        let restore_stdout = String::from_utf8_lossy(&restore_out.stdout);
+        assert_eq!(fs::read(saves.join("slot1.sav")).unwrap(), b"save-v1");
+        assert!(
+            restore_stdout.contains("saves_action=restore:1"),
+            "{restore_stdout}"
+        );
+
+        // 3. Seed pending_push in session state -> RetrySync runs against LocalOnlyBackend -> OfflineDeferred!
+        let sess_path = state.join("oot-universal/save-session.json");
+        fs::create_dir_all(sess_path.parent().unwrap()).unwrap();
+        let sess_state = oot_saves::RelaySessionState {
+            pending_push: true,
+            ..Default::default()
+        };
+        oot_saves::write_session_state_atomic(&sess_path, &sess_state).unwrap();
+
+        let retry_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--print-state")
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .args([
+                "--nav", "PagePrev", "--nav", "PagePrev", "--nav", "Down", "--nav", "Down",
+                "--nav", "Down", "--nav", "Confirm",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            retry_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&retry_out.stderr)
+        );
+        let retry_stdout = String::from_utf8_lossy(&retry_out.stdout);
+        assert!(
+            retry_stdout.contains("continue_card.sync_status=OfflineDeferred"),
+            "{retry_stdout}"
+        );
+        assert!(
+            retry_stdout.contains("saves_action=retry:OfflineDeferred"),
+            "{retry_stdout}"
+        );
+    }
+
+    #[test]
+    fn linux_production_setup_rejects_missing_config_and_auto_setup_stays_synthetic() {
+        let dir = TempDir::new("linux-prod-cli");
+        let nup = dir.0.join("copy.nup");
+        fs::write(&nup, b"not-a-real-nup").unwrap();
+
+        // Missing production setup paths fail closed with InvalidConfig (never silent synthetic fallback).
+        let err = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                production_setup: true,
+                setup_nup: Some(nup),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            HeadlessError::Setup(oot_launcher::services::SetupServiceError::InvalidConfig(_))
+        ));
+
+        // --auto-setup without --production-setup preserves synthetic setup behavior.
+        let syn = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                auto_setup: true,
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert!(syn.snapshot.generation_verified);
+        assert_eq!(syn.snapshot.page, LauncherPage::Continue);
+    }
+}
+
+#[test]
+fn headless_browse_copy_drives_file_picker_and_selects_file() {
+    let dir = TempDir::new("browse-copy");
+    let sub = dir.0.join("games");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("oot.nup"), b"nup-bytes").unwrap();
+
+    // Setup starts on PrimaryAction -> Up moves to SelectCopy -> Confirm emits BrowseCopy ->
+    // FilePicker opens at dir.0 with `[games/]` -> Confirm enters `games/` with `[oot.nup]` ->
+    // Confirm selects `oot.nup`!
+    let selected = oot_launcher::headless::run_headless(
+        &HeadlessConfig {
+            browse_root: Some(dir.0.clone()),
+            cli_navs: vec![
+                Nav::Up,      // PrimaryAction -> SelectCopy
+                Nav::Confirm, // BrowseCopy -> opens FilePicker at dir.0
+                Nav::Confirm, // Enter `games`
+                Nav::Confirm, // Select `oot.nup`
+            ],
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(selected.selected_copy_file.as_deref(), Some("oot.nup"));
+    let state_txt = render_state(&selected);
+    assert!(
+        state_txt.contains("selected_copy_file=oot.nup"),
+        "{state_txt}"
+    );
+    assert!(
+        !state_txt.contains(&dir.0.to_string_lossy().to_string()),
+        "rendered state must never leak host path: {state_txt}"
+    );
+
+    // Pressing Back at root cancels FilePicker cleanly without selecting a file.
+    let cancelled = oot_launcher::headless::run_headless(
+        &HeadlessConfig {
+            browse_root: Some(dir.0.clone()),
+            cli_navs: vec![
+                Nav::Up,      // PrimaryAction -> SelectCopy
+                Nav::Confirm, // BrowseCopy -> opens FilePicker
+                Nav::Back,    // Cancel at root
+            ],
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(cancelled.selected_copy_file, None);
 }
 
 #[test]
@@ -999,4 +1255,278 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
         "{non_deck_out}"
     );
     assert!(non_deck_out.contains("page=Setup"), "{non_deck_out}");
+}
+
+#[test]
+fn headless_error_redacts_host_paths_including_spaces_and_colons_and_validates_user_dir() {
+    use oot_launcher::headless::{parse_args, redact_host_paths};
+
+    for leaked in [
+        "cannot open /home/Private Person/My Saves/slot1.sav: Permission denied",
+        "/tmp/dir with spaces/evil: secret_token",
+        "invalid layout: C:\\Users\\PrivateUser\\AppData\\Local\\saves",
+        "failed at ~/secret_folder/saves",
+    ] {
+        let layout_msg = HeadlessError::Layout(leaked.to_owned()).to_string();
+        let saves_msg = HeadlessError::Saves(leaked.to_owned()).to_string();
+        for rendered in [&layout_msg, &saves_msg, &redact_host_paths(leaked)] {
+            assert!(!rendered.contains("Private"), "leaked token in: {rendered}");
+            assert!(!rendered.contains("secret"), "leaked token in: {rendered}");
+            assert!(!rendered.contains('/'), "leaked slash in: {rendered}");
+            assert!(!rendered.contains('\\'), "leaked backslash in: {rendered}");
+        }
+    }
+
+    // Path-free messages and CLI flag names stay intact.
+    assert_eq!(
+        HeadlessError::Layout("--user-dir must be a non-root absolute path".to_owned()).to_string(),
+        "save layout error: --user-dir must be a non-root absolute path"
+    );
+
+    let dir = TempDir::new("user-dir-cli");
+    let traversal = format!("{}{}..", dir.0.display(), std::path::MAIN_SEPARATOR);
+    for bad in [
+        vec!["--user-dir", "relative/saves"],
+        vec!["--user-dir", traversal.as_str()],
+        vec!["--user-dir", "--print-state"],
+        vec!["--user-dir", ""],
+    ] {
+        assert!(
+            matches!(
+                parse_args(bad.iter().copied().map(str::to_owned)),
+                Err(HeadlessError::Usage(_))
+            ),
+            "expected Usage error for {bad:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_pr295_regressions {
+    use super::*;
+    use oot_contracts::continue_session::{
+        Effect as SessionEffect, Event as SessionEvent, Exit as SessionExit, PullResult,
+        SessionError, State as SessionState,
+    };
+    use oot_contracts::{LauncherPage, SaveSyncStatus};
+    use oot_launcher::headless::{
+        build_production_setup_service, execute_saves_effect, resolve_linux_layout_for_config,
+        run_linux_session_push_blocking, HeadlessConfig, HeadlessError,
+    };
+    use oot_launcher::services::SetupServiceError;
+    use oot_launcher::{AppEffect, AppEvent, Nav};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn linux_patch_manifest_refuses_symlink_and_special_file() {
+        let dir = TempDir::new("manifest-symlink");
+        let extracted = dir.0.join("extracted");
+        let git_dir = dir.0.join("git");
+        let patch_dir = dir.0.join("patches");
+        let staging = dir.0.join("staging");
+        let out = dir.0.join("out");
+        let cpm = dir.0.join("cpm");
+        let work = dir.0.join("work");
+        let bin = dir.0.join("bin");
+        for d in [
+            &extracted, &git_dir, &patch_dir, &staging, &out, &cpm, &work, &bin,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let real_manifest = dir.0.join("real.manifest");
+        fs::write(
+            &real_manifest,
+            format!("pin={}\n", "16cba0845075868d211c63674156fa37401d852e"),
+        )
+        .unwrap();
+        let link_manifest = dir.0.join("link.manifest");
+        symlink(&real_manifest, &link_manifest).unwrap();
+
+        let base_cfg = HeadlessConfig {
+            production_setup: true,
+            extracted_dir: Some(extracted),
+            git_dir: Some(git_dir),
+            patch_dir: Some(patch_dir),
+            patch_manifest: Some(link_manifest),
+            source_staging_root: Some(staging),
+            output_root: Some(out),
+            rx_cpm: Some(cpm),
+            toolchain_work_dir: Some(work),
+            tool_search_dirs: vec![bin],
+            ..HeadlessConfig::default()
+        };
+        let err = build_production_setup_service(&base_cfg, None).unwrap_err();
+        assert!(matches!(
+            err,
+            HeadlessError::Setup(SetupServiceError::InvalidConfig(_))
+        ));
+
+        // Directory or special file (e.g. /dev/null) is also refused before reading.
+        let mut dev_cfg = base_cfg;
+        dev_cfg.patch_manifest = Some(PathBuf::from("/dev/null"));
+        let dev_err = build_production_setup_service(&dev_cfg, None).unwrap_err();
+        assert!(matches!(
+            dev_err,
+            HeadlessError::Setup(SetupServiceError::InvalidConfig(_))
+        ));
+    }
+
+    #[test]
+    fn linux_restore_backup_stages_beside_user_dir_and_preserves_0700_mode() {
+        let dir = TempDir::new("restore-0700");
+        let data = dir.0.join("xdg-data");
+        let state = dir.0.join("xdg-state");
+        let custom_parent = dir.0.join("separate-mount/container");
+        let custom_saves = custom_parent.join("saves");
+        fs::create_dir_all(&custom_saves).unwrap();
+        fs::write(custom_saves.join("slot1.sav"), b"golden-save").unwrap();
+
+        let cfg = HeadlessConfig {
+            data_home: Some(data.clone()),
+            state_home: Some(state),
+            user_dir: Some(custom_saves.clone()),
+            ..HeadlessConfig::default()
+        };
+        let layout = resolve_linux_layout_for_config(&cfg).unwrap().unwrap();
+        assert_eq!(layout.saves, custom_saves);
+
+        execute_saves_effect(
+            oot_contracts::SavesEffect::BackupSlot { slot_index: 0 },
+            SaveSyncStatus::Synced,
+            Some(&layout),
+        )
+        .unwrap();
+
+        fs::write(custom_saves.join("slot1.sav"), b"corrupted").unwrap();
+        execute_saves_effect(
+            oot_contracts::SavesEffect::RestoreBackup { backup_index: 0 },
+            SaveSyncStatus::Synced,
+            Some(&layout),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read(custom_saves.join("slot1.sav")).unwrap(),
+            b"golden-save"
+        );
+        let mode = fs::symlink_metadata(&custom_saves)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o700,
+            "restored saves dir must preserve 0700 mode, got {mode:o}"
+        );
+
+        // Symlinked --user-dir is rejected cleanly with redacted Display.
+        let link_saves = dir.0.join("symlink-saves");
+        symlink(&custom_saves, &link_saves).unwrap();
+        let bad_cfg = HeadlessConfig {
+            data_home: Some(data),
+            state_home: Some(dir.0.join("xdg-state-2")),
+            user_dir: Some(link_saves),
+            ..HeadlessConfig::default()
+        };
+        let err = resolve_linux_layout_for_config(&bad_cfg).unwrap_err();
+        assert!(matches!(err, HeadlessError::Layout(_)));
+        assert!(!err.to_string().contains('/'));
+    }
+
+    #[test]
+    fn linux_session_push_retry_handles_push_effect_and_recovers_failed_push_state() {
+        let dir = TempDir::new("session-push-retry");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let cfg = HeadlessConfig {
+            data_home: Some(data),
+            state_home: Some(state.clone()),
+            ..HeadlessConfig::default()
+        };
+        let layout = resolve_linux_layout_for_config(&cfg).unwrap().unwrap();
+        layout.ensure_layout().unwrap();
+        fs::write(layout.saves.join("slot1.sav"), b"post-exit-save").unwrap();
+
+        let sess_state = oot_saves::RelaySessionState {
+            pending_push: true,
+            ..Default::default()
+        };
+        oot_saves::write_session_state_atomic(&layout.session_state, &sess_state).unwrap();
+
+        // Walk an `App` into `SessionError::PushFailed`, press Confirm -> emits `SessionEffect::Push`.
+        let about = oot_contracts::AboutSummary::new(
+            "0.1.0",
+            oot_contracts::CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA").unwrap(),
+            oot_contracts::TargetProfile::new(
+                oot_contracts::Architecture::X86_64,
+                oot_contracts::TargetPlatform::Linux,
+            )
+            .unwrap(),
+            oot_contracts::LicenseInfo::gpl_v3_default(),
+        )
+        .unwrap();
+        let saves_vm =
+            oot_contracts::SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::PendingPush);
+        let mut app =
+            oot_launcher::App::new(oot_contracts::Settings::default(), saves_vm, about, true);
+
+        let Some(AppEffect::Session(SessionEffect::Pull { operation: pull_op })) =
+            app.press(Nav::Confirm)
+        else {
+            panic!("expected Pull");
+        };
+        let Some(AppEffect::Session(SessionEffect::Launch {
+            operation: launch_op,
+        })) = app.apply(AppEvent::Session(SessionEvent::PullCompleted {
+            operation: pull_op,
+            result: PullResult::Usable,
+        }))
+        else {
+            panic!("expected Launch");
+        };
+        app.apply(AppEvent::Session(SessionEvent::LaunchCompleted {
+            operation: launch_op,
+        }));
+        let Some(AppEffect::Session(SessionEffect::Push { operation: push_op })) =
+            app.apply(AppEvent::Session(SessionEvent::Exited {
+                operation: launch_op,
+                outcome: SessionExit::Clean,
+            }))
+        else {
+            panic!("expected Push");
+        };
+        app.apply(AppEvent::Session(SessionEvent::PushFailed {
+            operation: push_op,
+        }));
+        assert_eq!(
+            app.snapshot().session,
+            SessionState::Failed {
+                error: SessionError::PushFailed
+            }
+        );
+
+        // Retrying Continue from PushFailed emits SessionEffect::Push (NOT Pull).
+        let Some(AppEffect::Session(SessionEffect::Push {
+            operation: retry_push_op,
+        })) = app.press(Nav::Confirm)
+        else {
+            panic!("expected retry Push effect");
+        };
+        let outcome = run_linux_session_push_blocking(&layout, retry_push_op);
+        assert_eq!(
+            outcome.event,
+            SessionEvent::PushCompleted {
+                operation: retry_push_op
+            }
+        );
+        assert_eq!(outcome.sync_status, SaveSyncStatus::OfflineDeferred);
+        app.apply(AppEvent::Session(outcome.event));
+        app.apply(AppEvent::SyncStatus(outcome.sync_status));
+        assert_eq!(app.snapshot().session, SessionState::Idle);
+        assert_eq!(
+            app.snapshot().continue_card.sync_status,
+            SaveSyncStatus::OfflineDeferred
+        );
+        assert_eq!(app.snapshot().page, LauncherPage::Continue);
+    }
 }
