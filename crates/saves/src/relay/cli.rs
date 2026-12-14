@@ -426,14 +426,20 @@ fn local_token(report: &StatusReport) -> Option<String> {
         .map(revision_text)
 }
 
-/// The opaque remote revision `decide` sees. When the CLI says `conflict` the token is
+/// The opaque remote revision `decide` sees. When the CLI says `conflict` (or `held` with a
+/// conflicting push pending) the token is
 /// synthetic, so it can equal neither the session baseline nor the local token. The session
 /// baseline can sit at the server revision while the CLI's own last-synced record lags (after
 /// an adopt, which never runs the CLI); a plain token would then look like a clean push and
 /// the CLI would refuse it, hiding the conflict.
 fn remote_token(report: &StatusReport) -> Option<String> {
     let token = server_token(report)?;
-    Some(if report.would == Decision::Conflict {
+    // A held status hides the CLI's own plan, but a push with local changes and a server
+    // revision past the last-synced record is the CLI's conflict case.
+    let hidden_conflict = report.would == Decision::Held
+        && report.local_changed
+        && report.server.as_ref().and_then(|side| side.revision) != report.last_synced_revision;
+    Some(if report.would == Decision::Conflict || hidden_conflict {
         format!("conflict-{token}")
     } else {
         token
@@ -809,6 +815,36 @@ mod tests {
             let row = Row {
                 name: "conflict after adopt",
                 would: Decision::Conflict,
+                server: Some(5),
+                local: None,
+                local_present: true,
+                last,
+                local_changed: true,
+                baseline: Some("5"),
+                expect: RelayAction::ResolveConflict,
+            };
+            let report = report(&row);
+            let local = local_token(&report);
+            let remote = remote_state(&report);
+            let got = decide(
+                local.as_deref(),
+                remote.revision.as_deref(),
+                row.baseline,
+                remote.online,
+            );
+            assert_eq!(got.action, row.expect, "last synced {last:?}");
+        }
+    }
+
+    /// A held status hides the CLI's underlying plan. With local changes and a server
+    /// revision past the CLI's last-synced record, the push the session would try is a
+    /// conflict, so it must surface as one rather than as a deferred push.
+    #[test]
+    fn held_status_with_both_sides_changed_still_surfaces_the_conflict() {
+        for last in [None, Some(4)] {
+            let row = Row {
+                name: "held after adopt",
+                would: Decision::Held,
                 server: Some(5),
                 local: None,
                 local_present: true,
