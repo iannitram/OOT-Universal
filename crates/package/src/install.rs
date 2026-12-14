@@ -22,7 +22,7 @@ use crate::fs_util::{
 };
 use crate::{
     icon_member_path, sha256_hex, PackageError, VerifiedPackage, EMBEDDED_NOTICE, LAUNCHER_MEMBER,
-    MANIFEST_MEMBER, MAX_ARCHIVE_BYTES, NOTICE_MEMBER,
+    MANIFEST_MEMBER, MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES, NOTICE_MEMBER,
 };
 
 const STATE_FORMAT_VERSION: u32 = 1;
@@ -167,6 +167,17 @@ pub fn install_verified_package(
     layout: &LinuxInstallLayout,
     package: &VerifiedPackage,
 ) -> Result<InstallOutcome, InstallError> {
+    install_verified_package_with_state_writer(layout, package, write_state_atomic)
+}
+
+fn install_verified_package_with_state_writer<F>(
+    layout: &LinuxInstallLayout,
+    package: &VerifiedPackage,
+    write_state: F,
+) -> Result<InstallOutcome, InstallError>
+where
+    F: FnOnce(&Path, &InstallState) -> Result<(), InstallError>,
+{
     validate_version(&package.app_version)?;
     ensure_install_dirs(layout)?;
     check_current_link_usable(layout)?;
@@ -195,19 +206,10 @@ pub fn install_verified_package(
         return Err(err);
     }
 
-    let pkg_icons = package.icons();
-    let icon_refs: Vec<(u32, &[u8])> = if pkg_icons.is_empty() {
-        AUTHORED_HICOLOR_ICONS.to_vec()
-    } else {
-        pkg_icons
-    };
-    let desktop_files = match install_desktop_entry(layout, &icon_refs) {
-        Ok(files) => files,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(err.into());
-        }
-    };
+    if let Err(err) = check_desktop_targets_replaceable(layout) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
 
     let had_target = match fs::symlink_metadata(&target_dir) {
         Ok(meta) if is_link_like(&meta) => {
@@ -242,16 +244,11 @@ pub fn install_verified_package(
     }
 
     if let Err(err) = activate_version(layout, &package.app_version) {
-        if had_target {
-            let _ = fs::remove_dir_all(&target_dir);
-            let _ = fs::rename(&backup_dir, &target_dir);
-        } else {
-            let _ = fs::remove_dir_all(&target_dir);
-        }
+        restore_target_dir(&target_dir, &backup_dir, had_target);
         return Err(err.into());
     }
 
-    let mut state = existing_state.unwrap_or_else(|| InstallState {
+    let mut state = existing_state.clone().unwrap_or_else(|| InstallState {
         format_version: STATE_FORMAT_VERSION,
         active_version: package.app_version.clone(),
         history: Vec::new(),
@@ -267,7 +264,44 @@ pub fn install_verified_package(
         .versions
         .insert(package.app_version.clone(), build_version_record(package));
 
-    write_state_atomic(layout.state_file(), &state)?;
+    if let Err(err) = write_state(layout.state_file(), &state) {
+        rollback_activation_and_target(
+            layout,
+            previous_active.as_deref(),
+            &target_dir,
+            &backup_dir,
+            had_target,
+        );
+        return Err(err);
+    }
+
+    let pkg_icons = package.icons();
+    let icon_refs: Vec<(u32, &[u8])> = if pkg_icons.is_empty() {
+        AUTHORED_HICOLOR_ICONS.to_vec()
+    } else {
+        pkg_icons
+    };
+    let desktop_files = match install_desktop_entry(layout, &icon_refs) {
+        Ok(files) => files,
+        Err(err) => {
+            match &existing_state {
+                Some(prev_state) => {
+                    let _ = write_state_atomic(layout.state_file(), prev_state);
+                }
+                None => {
+                    let _ = fs::remove_file(layout.state_file());
+                }
+            }
+            rollback_activation_and_target(
+                layout,
+                previous_active.as_deref(),
+                &target_dir,
+                &backup_dir,
+                had_target,
+            );
+            return Err(err.into());
+        }
+    };
 
     if had_target {
         let _ = fs::remove_dir_all(&backup_dir);
@@ -281,6 +315,56 @@ pub fn install_verified_package(
         exec_path: layout.exec_path().to_owned(),
         desktop_files,
     })
+}
+
+fn check_desktop_targets_replaceable(layout: &LinuxInstallLayout) -> Result<(), InstallError> {
+    let mut paths = vec![layout.desktop_file().to_path_buf()];
+    for size in ICON_SIZES {
+        paths.push(layout.icon_path(size)?);
+    }
+    for path in paths {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                return Err(DesktopEntryError::NotARegularFile(path).into());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn restore_target_dir(target_dir: &Path, backup_dir: &Path, had_target: bool) {
+    if had_target {
+        let _ = fs::remove_dir_all(target_dir);
+        let _ = fs::rename(backup_dir, target_dir);
+    } else {
+        let _ = fs::remove_dir_all(target_dir);
+    }
+}
+
+fn rollback_activation_and_target(
+    layout: &LinuxInstallLayout,
+    previous_active: Option<&str>,
+    target_dir: &Path,
+    backup_dir: &Path,
+    had_target: bool,
+) {
+    if had_target {
+        restore_target_dir(target_dir, backup_dir, true);
+    }
+    match previous_active {
+        Some(prev) => {
+            let _ = activate_version(layout, prev);
+        }
+        None => {
+            let _ = fs::remove_file(layout.current_link());
+        }
+    }
+    if !had_target {
+        let _ = fs::remove_dir_all(target_dir);
+    }
 }
 
 /// Atomically rolls `current` back to the previous verified version recorded in
@@ -459,6 +543,75 @@ fn write_state_atomic(path: &Path, state: &InstallState) -> Result<(), InstallEr
     Ok(())
 }
 
+fn verify_installed_file(
+    dir: &Path,
+    rel_path: &str,
+    expected_mode: u32,
+    expected_size: Option<u64>,
+    expected_sha256: &str,
+    max_bytes: usize,
+    version: &str,
+) -> Result<Vec<u8>, InstallError> {
+    if !is_safe_relative_ascii_path(rel_path) {
+        return Err(InstallError::CorruptPreviousVersion {
+            version: version.to_owned(),
+            reason: "invalid recorded relative path",
+        });
+    }
+    let mut cursor = dir.to_path_buf();
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    for dir_part in &parts[..parts.len() - 1] {
+        cursor.push(dir_part);
+        match fs::symlink_metadata(&cursor) {
+            Ok(m) if !is_link_like(&m) && m.is_dir() => {}
+            _ => {
+                return Err(InstallError::CorruptPreviousVersion {
+                    version: version.to_owned(),
+                    reason: "intermediate directory missing or symlinked",
+                })
+            }
+        }
+    }
+    let target = dir.join(rel_path);
+    let meta = fs::symlink_metadata(&target).map_err(|_| InstallError::CorruptPreviousVersion {
+        version: version.to_owned(),
+        reason: "installed file is missing",
+    })?;
+    if is_link_like(&meta) || !meta.is_file() {
+        return Err(InstallError::CorruptPreviousVersion {
+            version: version.to_owned(),
+            reason: "installed file is not a regular file",
+        });
+    }
+    if meta.permissions().mode() & 0o777 != expected_mode {
+        return Err(InstallError::CorruptPreviousVersion {
+            version: version.to_owned(),
+            reason: "installed file permissions changed",
+        });
+    }
+    let bytes = read_regular_bounded(&target, max_bytes).map_err(|_| {
+        InstallError::CorruptPreviousVersion {
+            version: version.to_owned(),
+            reason: "installed file unreadable or oversized",
+        }
+    })?;
+    if let Some(size) = expected_size {
+        if bytes.len() as u64 != size {
+            return Err(InstallError::CorruptPreviousVersion {
+                version: version.to_owned(),
+                reason: "installed file size mismatch",
+            });
+        }
+    }
+    if sha256_hex(&bytes) != expected_sha256 {
+        return Err(InstallError::CorruptPreviousVersion {
+            version: version.to_owned(),
+            reason: "installed file digest mismatch",
+        });
+    }
+    Ok(bytes)
+}
+
 fn verify_installed_version_dir(
     dir: &Path,
     record: &InstalledVersionRecord,
@@ -474,59 +627,28 @@ fn verify_installed_version_dir(
         }
     }
 
+    verify_installed_file(
+        dir,
+        MANIFEST_MEMBER,
+        0o644,
+        None,
+        &record.manifest_sha256,
+        MAX_MANIFEST_BYTES,
+        version,
+    )?;
+
     let mut has_launcher = false;
     let mut has_notice = false;
     for file in &record.files {
-        if !is_safe_relative_ascii_path(&file.path) {
-            return Err(InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "invalid recorded relative path",
-            });
-        }
-        let mut cursor = dir.to_path_buf();
-        let parts: Vec<&str> = file.path.split('/').collect();
-        for dir_part in &parts[..parts.len() - 1] {
-            cursor.push(dir_part);
-            match fs::symlink_metadata(&cursor) {
-                Ok(m) if !is_link_like(&m) && m.is_dir() => {}
-                _ => {
-                    return Err(InstallError::CorruptPreviousVersion {
-                        version: version.clone(),
-                        reason: "intermediate directory missing or symlinked",
-                    })
-                }
-            }
-        }
-        let target = dir.join(&file.path);
-        let meta =
-            fs::symlink_metadata(&target).map_err(|_| InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "installed file is missing",
-            })?;
-        if is_link_like(&meta) || !meta.is_file() {
-            return Err(InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "installed file is not a regular file",
-            });
-        }
-        if meta.permissions().mode() & 0o777 != file.mode {
-            return Err(InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "installed file permissions changed",
-            });
-        }
-        let bytes = read_regular_bounded(&target, MAX_ARCHIVE_BYTES).map_err(|_| {
-            InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "installed file unreadable or oversized",
-            }
-        })?;
-        if bytes.len() as u64 != file.size || sha256_hex(&bytes) != file.sha256 {
-            return Err(InstallError::CorruptPreviousVersion {
-                version: version.clone(),
-                reason: "installed file digest mismatch",
-            });
-        }
+        let bytes = verify_installed_file(
+            dir,
+            &file.path,
+            file.mode,
+            Some(file.size),
+            &file.sha256,
+            MAX_ARCHIVE_BYTES,
+            version,
+        )?;
         if file.path == LAUNCHER_MEMBER {
             has_launcher = true;
         }
@@ -561,4 +683,90 @@ fn load_version_icons(dir: &Path) -> Vec<(u32, Vec<u8>)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{build_package_bytes, verify_package_bytes, PackageInput};
+    use std::sync::atomic::AtomicUsize;
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "oot-install-unit-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn layout(&self) -> LinuxInstallLayout {
+            LinuxInstallLayout::resolve(Some(self.0.as_os_str()), None).unwrap()
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn verified_pkg(version: &str, body: &[u8]) -> VerifiedPackage {
+        let bytes = build_package_bytes(&PackageInput::new(version, body.to_vec())).unwrap();
+        verify_package_bytes(&bytes).unwrap()
+    }
+
+    fn has_hidden_temp_entries(dir: &Path) -> bool {
+        fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).any(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with(".staging-") || s.starts_with(".backup-")
+        })
+    }
+
+    #[test]
+    fn state_write_failure_rolls_back_fresh_install_and_update_without_leaks() {
+        let fail_state = |_: &Path, _: &InstallState| -> Result<(), InstallError> {
+            Err(InstallError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected state write failure",
+            )))
+        };
+
+        // Case 1: fresh install state write failure cleans up current, version dir, and desktop.
+        let s1 = TempRoot::new("fresh-state-fail");
+        let l1 = s1.layout();
+        let pkg_v1 = verified_pkg("0.1.0", b"v1");
+        assert!(install_verified_package_with_state_writer(&l1, &pkg_v1, fail_state).is_err());
+        assert!(fs::symlink_metadata(l1.current_link()).is_err());
+        assert!(!l1.version_dir("0.1.0").unwrap().exists());
+        assert!(!l1.desktop_file().exists());
+        assert!(!has_hidden_temp_entries(l1.versions_dir()));
+
+        // Case 2: update state write failure restores previous current, removes v2, keeps desktop untouched.
+        let s2 = TempRoot::new("update-state-fail");
+        let l2 = s2.layout();
+        install_verified_package(&l2, &pkg_v1).unwrap();
+        let pkg_v2 = verified_pkg("0.2.0", b"v2");
+        assert!(install_verified_package_with_state_writer(&l2, &pkg_v2, fail_state).is_err());
+        assert_eq!(current_version(&l2).unwrap().as_deref(), Some("0.1.0"));
+        assert_eq!(fs::read(l2.exec_path()).unwrap(), b"v1");
+        assert!(!l2.version_dir("0.2.0").unwrap().exists());
+        assert!(!has_hidden_temp_entries(l2.versions_dir()));
+        assert_eq!(
+            read_install_status(&l2).unwrap().active_version.as_deref(),
+            Some("0.1.0")
+        );
+
+        // Case 3: reinstall of same version restores backup_dir and leaves no .backup-* dir.
+        let pkg_v1_new = verified_pkg("0.1.0", b"v1-corrupt-new");
+        assert!(install_verified_package_with_state_writer(&l2, &pkg_v1_new, fail_state).is_err());
+        assert_eq!(current_version(&l2).unwrap().as_deref(), Some("0.1.0"));
+        assert_eq!(fs::read(l2.exec_path()).unwrap(), b"v1");
+        assert!(!has_hidden_temp_entries(l2.versions_dir()));
+    }
 }

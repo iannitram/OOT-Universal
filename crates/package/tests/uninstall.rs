@@ -244,6 +244,76 @@ fn uninstall_refuses_running_steam_before_removing_anything() {
 }
 
 #[test]
+fn uninstall_refuses_symlinked_or_dir_desktop_and_icons_before_mutating_steam() {
+    for case in ["desktop_symlink", "desktop_dir", "icon_symlink"] {
+        let s = Scratch::new(&format!("bad-desktop-{case}"));
+        let layout = s.layout();
+        let save_file = seed_saves(&s.saves_dir());
+        s.install_version("0.1.0");
+        s.steam_user(1001);
+
+        let reg = Registration::new(&s.steam_root, layout.exec_path());
+        register(&reg, &IDLE, false).unwrap();
+
+        match case {
+            "desktop_symlink" => {
+                let target = s.root.join("outside.desktop");
+                fs::write(&target, b"keep-outside").unwrap();
+                fs::remove_file(layout.desktop_file()).unwrap();
+                std::os::unix::fs::symlink(&target, layout.desktop_file()).unwrap();
+            }
+            "desktop_dir" => {
+                fs::remove_file(layout.desktop_file()).unwrap();
+                fs::create_dir(layout.desktop_file()).unwrap();
+            }
+            "icon_symlink" => {
+                let icon = layout.icon_path(128).unwrap();
+                let target = s.root.join("outside.png");
+                fs::write(&target, b"keep-outside").unwrap();
+                fs::remove_file(&icon).unwrap();
+                std::os::unix::fs::symlink(&target, &icon).unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let opts = SteamUninstallOptions {
+            steam_root: s.steam_root.clone(),
+            user: None,
+            allow_running: false,
+        };
+        let err = uninstall(&layout, Some((&opts, &IDLE))).unwrap_err();
+        assert!(
+            matches!(err, UninstallError::Desktop(_)),
+            "{case}: got {err:?}"
+        );
+        // Steam shortcut and artwork must remain completely untouched.
+        let st = status(&reg, &IDLE).unwrap();
+        assert_eq!(st.users[0].state, ShortcutState::Registered, "{case}");
+        assert!(st.users[0].artwork_complete, "{case}");
+        // Installed app and saves must also remain untouched.
+        assert!(layout.current_link().exists(), "{case}");
+        assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+    }
+}
+
+#[test]
+fn uninstall_cleans_up_leftover_current_tmp_symlink_in_app_root() {
+    let s = Scratch::new("leftover-tmp");
+    let layout = s.layout();
+    let save_file = seed_saves(&s.saves_dir());
+    s.install_version("0.1.0");
+
+    let stale_tmp = layout.app_root().join(".current.99999.tmp");
+    std::os::unix::fs::symlink("versions/0.1.0", &stale_tmp).unwrap();
+
+    let outcome = uninstall(&layout, None).unwrap();
+    assert!(!stale_tmp.exists());
+    assert!(!layout.app_root().exists());
+    assert!(outcome.removed_current_link);
+    assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+}
+
+#[test]
 fn cli_uninstall_removes_install_and_steam_shortcut_while_keeping_saves() {
     let s = Scratch::new("cli-uninstall");
     let layout = s.layout();

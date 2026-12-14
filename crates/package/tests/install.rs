@@ -12,7 +12,8 @@ use oot_package::install::{
     install_package_file, read_install_status, rollback_version, InstallError,
 };
 use oot_package::{
-    write_package_file, PackageInput, EMBEDDED_NOTICE, LAUNCHER_MEMBER, NOTICE_MEMBER,
+    write_package_file, PackageInput, EMBEDDED_NOTICE, LAUNCHER_MEMBER, MANIFEST_MEMBER,
+    NOTICE_MEMBER,
 };
 use oot_platform_support::linux_install::{current_version, LinuxInstallLayout};
 use oot_platform_support::linux_paths::resolve_linux_save_root;
@@ -178,6 +179,66 @@ fn rollback_refuses_corrupt_previous_version_and_preserves_current() {
     );
     assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.2.0"));
     assert_eq!(fs::read(layout.exec_path()).unwrap(), b"launcher-v2");
+}
+
+#[test]
+fn rollback_refuses_tampered_symlinked_or_missing_package_manifest() {
+    for case in ["tamper", "symlink", "delete", "bad_mode"] {
+        let s = Scratch::new(&format!("manifest-{case}"));
+        let layout = s.layout();
+        let tar_v1 = s.build_tar("0.1.0", b"launcher-v1");
+        let tar_v2 = s.build_tar("0.2.0", b"launcher-v2");
+
+        install_package_file(&layout, &tar_v1).unwrap();
+        install_package_file(&layout, &tar_v2).unwrap();
+
+        let manifest_path = layout.version_dir("0.1.0").unwrap().join(MANIFEST_MEMBER);
+        match case {
+            "tamper" => fs::write(&manifest_path, b"tampered manifest").unwrap(),
+            "symlink" => {
+                let target = s.root.join("other-manifest");
+                fs::write(&target, fs::read(&manifest_path).unwrap()).unwrap();
+                fs::remove_file(&manifest_path).unwrap();
+                std::os::unix::fs::symlink(&target, &manifest_path).unwrap();
+            }
+            "delete" => fs::remove_file(&manifest_path).unwrap(),
+            "bad_mode" => {
+                fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let err = rollback_version(&layout).unwrap_err();
+        assert!(
+            matches!(err, InstallError::CorruptPreviousVersion { .. }),
+            "{case}: got {err:?}"
+        );
+        assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.2.0"));
+        assert_eq!(fs::read(layout.exec_path()).unwrap(), b"launcher-v2");
+    }
+}
+
+#[test]
+fn failed_desktop_entry_write_leaves_previous_install_and_current_untouched() {
+    let s = Scratch::new("desktop-fail");
+    let layout = s.layout();
+    let tar_v1 = s.build_tar("0.1.0", b"launcher-v1");
+    let tar_v2 = s.build_tar("0.2.0", b"launcher-v2");
+
+    install_package_file(&layout, &tar_v1).unwrap();
+    // Put a directory in place of .desktop so install_desktop_entry fails.
+    fs::remove_file(layout.desktop_file()).unwrap();
+    fs::create_dir(layout.desktop_file()).unwrap();
+
+    let err = install_package_file(&layout, &tar_v2).unwrap_err();
+    assert!(matches!(err, InstallError::Desktop(_)), "{err:?}");
+    assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.1.0"));
+    assert_eq!(fs::read(layout.exec_path()).unwrap(), b"launcher-v1");
+    assert!(!layout.version_dir("0.2.0").unwrap().exists());
+
+    let status = read_install_status(&layout).unwrap();
+    assert_eq!(status.active_version.as_deref(), Some("0.1.0"));
+    assert_eq!(status.previous_version, None);
 }
 
 #[test]
