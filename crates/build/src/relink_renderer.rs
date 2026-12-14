@@ -467,26 +467,37 @@ pub(crate) fn validate_host_sandbox_paths(
     sandbox: &RendererSandbox,
 ) -> Result<(), BuildError> {
     let python = normalize_plain_absolute(python, "python must be an absolute path without '..'")?;
-    if let Some(parent) = python.parent() {
-        check_existing_ancestors_not_symlink(
-            parent,
-            "python parent path must not traverse symlinks",
-        )?;
+    let is_direct = matches!(sandbox, RendererSandbox::Direct);
+    if is_direct {
+        if let Some(parent) = python.parent() {
+            check_existing_ancestors_not_symlink(
+                parent,
+                "python parent path must not traverse symlinks",
+            )?;
+        }
     }
-    for (paths, msg) in [
-        (tool_path, "tool_path entries must not traverse symlinks"),
+    for (paths, msg, check_host) in [
+        (
+            tool_path,
+            "tool_path entries must not traverse symlinks",
+            is_direct,
+        ),
         (
             pkg_config_path,
             "pkg_config_path entries must not traverse symlinks",
+            is_direct,
         ),
         (
             read_only_dirs,
             "read_only_dirs entries must not traverse symlinks",
+            true,
         ),
     ] {
         for dir in paths {
             let normalized = normalize_plain_absolute(dir, msg)?;
-            check_existing_ancestors_not_symlink(&normalized, msg)?;
+            if check_host {
+                check_existing_ancestors_not_symlink(&normalized, msg)?;
+            }
         }
     }
     if let RendererSandbox::Flatpak {
