@@ -25,6 +25,6 @@ Verified on Linux (SteamOS x86_64) against `origin/main` (`baa85d658060`) using 
    - Verified `slot0.sav` survived intact with identical SHA-256 `339d0ee3250a2dff94d018c61530f8641de47e5983cf12173132a37fdb356e00`.
 7. **Headless Slint UI + `gilrs` Tests (`E8` / `E9` / `E10`)**:
    - `env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked -p oot-launcher-ui` passed with no display server: `input_map` 10 passed, `ui_headless` 6 passed, 0 failed.
-8. **`#159` / `#169` Authored Diagnostic Suites (`G2`–`G4`)**:
+8. **`#159` / `#169` Authored Diagnostic Suites**:
    - `PYTHONPATH=tools/benchmark:tools/probes/steamos python3 -m unittest discover -s tools/benchmark`: 84 tests passed (`OK`).
    - `PYTHONPATH=tools/benchmark:tools/probes/steamos python3 -m unittest discover -s tools/probes/steamos`: 48 tests passed (`OK`).
