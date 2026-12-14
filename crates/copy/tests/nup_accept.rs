@@ -419,3 +419,20 @@ fn refuses_a_tampered_toc() {
         Err(NupMetadataError::DigestMismatch)
     ));
 }
+
+#[test]
+fn records_the_checked_required_assets_in_the_token() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    let with_asset = accept_nup(&mut Cursor::new(bytes.clone()), &[REQUIRED]).unwrap();
+    assert_eq!(with_asset.required_assets(), [REQUIRED]);
+
+    let none = accept_nup(&mut Cursor::new(bytes.clone()), &[]).unwrap();
+    assert!(none.required_assets().is_empty());
+    // Skipping the asset gate must be visible in the digest.
+    assert_ne!(none.accepted_digest(), with_asset.accepted_digest());
+
+    // Order and duplicates do not change the recorded set.
+    let again = accept_nup(&mut Cursor::new(bytes), &[REQUIRED, REQUIRED]).unwrap();
+    assert_eq!(again.required_assets(), [REQUIRED]);
+    assert_eq!(again.accepted_digest(), with_asset.accepted_digest());
+}
