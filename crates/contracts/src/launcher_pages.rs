@@ -160,6 +160,9 @@ pub enum SaveSyncStatus {
     Syncing,
     PendingPush,
     OfflineDeferred,
+    /// Another device has the save open. The user can wait and retry, or pull anyway.
+    HeldElsewhere,
+    /// The two sides diverged. Nothing changes until the user explicitly keeps one side.
     Conflict,
     Failed(SaveSyncFailure),
 }
@@ -169,7 +172,7 @@ impl SaveSyncStatus {
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
-            Self::OfflineDeferred | Self::Conflict | Self::Failed(_)
+            Self::OfflineDeferred | Self::HeldElsewhere | Self::Conflict | Self::Failed(_)
         )
     }
 }
@@ -736,6 +739,14 @@ mod tests {
         vm.set_sync_status(SaveSyncStatus::Synced);
         assert!(!vm.focus_order().contains(&SavesFocus::Retry));
         assert_ne!(vm.focus(), SavesFocus::Retry);
+    }
+
+    #[test]
+    fn held_elsewhere_is_retryable_so_the_user_can_wait_and_check_again() {
+        assert!(SaveSyncStatus::HeldElsewhere.is_retryable());
+        let vm = SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::HeldElsewhere);
+        assert_eq!(vm.focus(), SavesFocus::Retry);
+        assert!(!SaveSyncStatus::Synced.is_retryable());
     }
 
     #[test]

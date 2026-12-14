@@ -1,7 +1,7 @@
 use oot_saves::{
-    BackupLimits, PersistedSaveRelaySession, PersistedSessionError, RelayBackend,
-    RelaySessionState, RemoteState, SessionStoreError, TransferResult, MAX_REVISION_BYTES,
-    MAX_SESSION_STORE_BYTES,
+    BackupLimits, HeldBy, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, RetryOutcome,
+    SessionStoreError, TransferMode, TransferResult, MAX_REVISION_BYTES, MAX_SESSION_STORE_BYTES,
 };
 use std::{
     collections::BTreeMap,
@@ -45,6 +45,8 @@ struct FakeBackend {
     pulls: usize,
     remote_observations: usize,
     fail_remote_observation: bool,
+    held: Option<HeldBy>,
+    modes: Vec<TransferMode>,
     files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -63,24 +65,37 @@ impl RelayBackend for FakeBackend {
         Ok(RemoteState {
             online: self.online,
             revision: self.remote.clone(),
+            held: self.held.clone(),
         })
     }
 
-    fn pull(&mut self, save_dir: &Path) -> Result<TransferResult, Self::Error> {
+    fn pull(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error> {
         self.pulls += 1;
+        self.modes.push(mode);
         fs::create_dir_all(save_dir).map_err(|_| "create save directory")?;
         for (name, bytes) in &self.files {
             fs::write(save_dir.join(name), bytes).map_err(|_| "write fake save")?;
         }
         let revision = self.remote.clone().unwrap_or_else(|| "remote".into());
-        Ok(TransferResult { revision })
+        Ok(TransferResult {
+            revision,
+            backup: None,
+        })
     }
 
-    fn push(&mut self, _save_dir: &Path) -> Result<TransferResult, Self::Error> {
+    fn push(
+        &mut self,
+        _save_dir: &Path,
+        mode: TransferMode,
+    ) -> Result<TransferResult, Self::Error> {
         self.pushes += 1;
+        self.modes.push(mode);
         let revision = self.local.clone().unwrap_or_else(|| "local".into());
         self.remote = Some(revision.clone());
-        Ok(TransferResult { revision })
+        Ok(TransferResult {
+            revision,
+            backup: None,
+        })
     }
 }
 
@@ -353,4 +368,94 @@ fn post_transfer_store_failure_blocks_replay_in_same_instance() {
     ));
     assert_eq!(backend.pushes, 1);
     assert_eq!(backend.remote_observations, observations_before_retry);
+}
+
+#[test]
+fn held_pre_launch_leaves_the_durable_record_unchanged_and_anyway_persists_the_pull() {
+    let tree = Tree::new();
+    let mut backend = FakeBackend {
+        online: true,
+        remote: Some("r2".into()),
+        held: Some(HeldBy {
+            device: "other-device".into(),
+            since: "2026-12-11T20:00:00Z".into(),
+        }),
+        ..FakeBackend::default()
+    };
+    let mut session = open(&tree, &mut backend);
+
+    let held = session.pre_launch(&mut backend).unwrap();
+    assert!(matches!(held, PreLaunchOutcome::HeldElsewhere { .. }));
+    assert_eq!(backend.pulls, 0);
+    assert_eq!(session.state(), &RelaySessionState::default());
+
+    let pulled = session.pre_launch_anyway(&mut backend).unwrap();
+    assert!(matches!(pulled, PreLaunchOutcome::PulledAndLaunch { .. }));
+    assert_eq!(backend.modes, [TransferMode::Anyway]);
+    drop(session);
+
+    let reopened = open(&tree, &mut backend);
+    assert_eq!(reopened.state().baseline.as_deref(), Some("r2"));
+    assert!(reopened.state().dirty_session);
+}
+
+fn held_with_local_changes(tree: &Tree) -> (FakeBackend, PersistedSaveRelaySession) {
+    fs::create_dir_all(tree.path("saves")).unwrap();
+    fs::write(tree.path("saves").join("slot1.sav"), b"local").unwrap();
+    let mut backend = FakeBackend {
+        online: true,
+        local: Some("l2".into()),
+        remote: Some("r1".into()),
+        held: Some(HeldBy {
+            device: "other-device".into(),
+            since: "2026-12-11T20:00:00Z".into(),
+        }),
+        ..FakeBackend::default()
+    };
+    // Baseline equals the remote revision, so only the local side changed.
+    let seeded = RelaySessionState {
+        baseline: Some("r1".into()),
+        ..RelaySessionState::default()
+    };
+    fs::write(
+        tree.path("relay-state.json"),
+        oot_saves::encode_session_state(&seeded).unwrap(),
+    )
+    .unwrap();
+    let session = open(tree, &mut backend);
+    (backend, session)
+}
+
+#[test]
+fn held_finish_session_still_pushes_and_persists_the_result() {
+    let tree = Tree::new();
+    let (mut backend, mut session) = held_with_local_changes(&tree);
+
+    let pushed = session.finish_session(&mut backend, true).unwrap();
+    assert!(matches!(pushed, PostExitOutcome::Pushed { .. }));
+    assert_eq!(backend.modes, [TransferMode::Auto]);
+    assert!(!session.state().pending_push);
+    drop(session);
+    let reopened = open(&tree, &mut backend);
+    assert!(!reopened.state().pending_push);
+    assert_eq!(reopened.state().baseline.as_deref(), Some("l2"));
+}
+
+#[test]
+fn held_retry_pending_push_still_pushes_and_persists_the_result() {
+    let tree = Tree::new();
+    let (mut backend, mut session) = held_with_local_changes(&tree);
+    backend.online = false;
+    session.finish_session(&mut backend, true).unwrap();
+    drop(session);
+    let mut session = open(&tree, &mut backend);
+    assert!(session.state().pending_push);
+    backend.online = true;
+
+    let pushed = session.retry_pending_push(&mut backend).unwrap();
+    assert!(matches!(pushed, RetryOutcome::Pushed { .. }));
+    assert_eq!(backend.modes, [TransferMode::Auto]);
+    drop(session);
+    let reopened = open(&tree, &mut backend);
+    assert!(!reopened.state().pending_push);
 }
