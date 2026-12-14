@@ -154,6 +154,7 @@ mod tests {
     }
 }
 
+pub mod extract;
 pub mod nup;
 pub mod synthetic;
 pub mod zstd_decode;
