@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import tempfile
+import threading
 import unittest
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
@@ -135,6 +136,29 @@ class ExtractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extractor.read_flash_count("/dev/zero")
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_read_flash_count_refuses_fifo_without_blocking(self):
+        fifo = self.root / "r.log"
+        os.mkfifo(fifo)
+        outcome = []
+
+        def attempt():
+            try:
+                extractor.read_flash_count(fifo)
+                outcome.append("read")
+            except ValueError:
+                outcome.append("refused")
+
+        worker = threading.Thread(target=attempt, daemon=True)
+        worker.start()
+        worker.join(5)
+        hung = worker.is_alive()
+        if hung:  # release the blocked open() so the thread can end
+            os.close(os.open(fifo, os.O_WRONLY))
+            worker.join(5)
+        self.assertFalse(hung, "read_flash_count blocked opening a FIFO")
+        self.assertEqual(outcome, ["refused"])
+
     def test_read_flash_count_caps_bytes_actually_read(self):
         log = self.root / "r.log"
         log.write_text("vk: flash at present\n" * 10, encoding="utf-8")
@@ -176,6 +200,32 @@ class FfmpegTests(unittest.TestCase):
             self.assertAlmostEqual(rows[1][2], 255.0, delta=1.0)
             self.assertAlmostEqual(rows[1][3], 255.0, delta=1.0)
             self.assertAlmostEqual(rows[2][2], 128.0, delta=1.0)
+
+    @unittest.skipIf(os.name == "nt", "file names with ':' are invalid on Windows")
+    def test_protocol_looking_file_name_is_read_as_a_file(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            write_gray_png(root / "s_0.png", 16, 16, lambda x, y: 200)
+            write_gray_png(root / "concat:s_0.png", 16, 16, lambda x, y: 10)
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                rows = extractor.extract(".", (4, 4, 0, 0), 1, 60.0)
+            finally:
+                os.chdir(previous)
+            self.assertEqual(sorted(round(row[2]) for row in rows), [10, 200])
+
+
+class CommandTests(unittest.TestCase):
+    def test_ffmpeg_command_pins_file_protocol_and_image_demuxer(self):
+        done = mock.Mock(returncode=0, stdout="lavfi.signalstats.YAVG=1.0\n", stderr="")
+        with mock.patch.object(extractor.subprocess, "run", return_value=done) as run:
+            extractor.ffmpeg_luma(Path("concat:s_0.png"), None)
+        command = run.call_args.args[0]
+        source = command[command.index("-i") + 1]
+        self.assertTrue(source.startswith("file:"), source)
+        self.assertTrue(os.path.isabs(source[len("file:"):]), source)
+        self.assertEqual(command[command.index("-f") + 1], "image2")
 
 
 if __name__ == "__main__":
