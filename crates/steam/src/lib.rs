@@ -5,8 +5,9 @@ pub mod running;
 pub mod shortcut;
 
 pub use artwork::{
-    artwork_filename, install_artwork, install_artwork_for_kind, remove_artwork,
-    validate_artwork_filename, ArtworkError, ArtworkExtension, ArtworkKind, MAX_ARTWORK_BYTES,
+    artwork_filename, install_artwork, install_artwork_for_kind, install_artwork_set,
+    install_authored_artwork_set, remove_artwork, validate_artwork_filename, ArtworkError,
+    ArtworkExtension, ArtworkKind, ArtworkSet, AUTHORED_HICOLOR_ICONS, MAX_ARTWORK_BYTES,
 };
 pub use locate::{
     enumerate_userdata, locate_steam_root, parse_loginusers, read_loginusers, LocateError,
