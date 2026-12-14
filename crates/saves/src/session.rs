@@ -547,6 +547,15 @@ impl SaveRelaySession {
         }
     }
 
+    /// Ends a session whose game never started. The saves are exactly as
+    /// `pre_launch` left them, so this only clears the dirty flag; it observes
+    /// nothing, pushes nothing, and keeps any pending push for the next retry.
+    pub fn abandon_launch<E>(&mut self) -> Result<(), SessionError<E>> {
+        self.validate_scope()?;
+        self.state.dirty_session = false;
+        Ok(())
+    }
+
     /// Retry a previously deferred push when connectivity may have returned.
     pub fn retry_pending_push<B: RelayBackend>(
         &mut self,

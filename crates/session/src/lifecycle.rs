@@ -299,13 +299,10 @@ fn session<B: RelayBackend>(
             run.fail(error);
             run.apply(Event::LaunchFailed { operation: launch });
             // The game never ran, so the saves are as the pre-launch step left
-            // them: finish as a clean session to clear the dirty flag.
-            match saves.finish_session(backend, true) {
-                Ok(outcome) => {
-                    run.report.sync_status = status_after(&outcome);
-                    run.report.post_exit = Some(outcome);
-                }
-                Err(error) => run.fail(error.into()),
+            // them. This is not a clean exit: clear the dirty flag, push nothing,
+            // and leave the launch error as the status.
+            if let Err(error) = saves.abandon_launch::<B::Error>() {
+                run.fail(error.into());
             }
             return;
         }

@@ -10,7 +10,7 @@ use oot_platform_support::linux_paths::{resolve_linux_save_layout, LinuxSaveLayo
 use oot_saves::{
     read_session_state, BackupLimits, LocalOnlyBackend, LockError, PostExitOutcome,
     PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, RetryOutcome, SaveRootLock,
-    TransferResult,
+    TransferMode, TransferResult,
 };
 use oot_session::{
     classify_exit, run_continue, ExitClass, RunError, SessionReport, SessionRequest,
@@ -368,10 +368,10 @@ impl RelayBackend for Scripted {
     fn observe_remote(&mut self) -> Result<RemoteState, Self::Error> {
         self.remote.clone()
     }
-    fn pull(&mut self, _: &Path) -> Result<TransferResult, Self::Error> {
+    fn pull(&mut self, _: &Path, _: TransferMode) -> Result<TransferResult, Self::Error> {
         Err("no pull")
     }
-    fn push(&mut self, _: &Path) -> Result<TransferResult, Self::Error> {
+    fn push(&mut self, _: &Path, _: TransferMode) -> Result<TransferResult, Self::Error> {
         Err("no push")
     }
 }
@@ -385,6 +385,7 @@ fn a_conflict_stops_before_launch_and_reports_conflict() {
         remote: Ok(RemoteState {
             online: true,
             revision: Some("R".into()),
+            held: None,
         }),
     };
     let (report, flow) = fx.run(&mut backend);
@@ -438,4 +439,152 @@ fn a_flow_that_is_not_idle_is_refused_without_touching_anything() {
         Some(RunError::Flow(FlowError::Busy))
     ));
     assert!(!fx.game().join("ran.txt").exists());
+}
+
+/// Backend whose observations follow a script (the last entry repeats) and that
+/// counts and optionally fails pushes.
+struct Sequenced {
+    local: Vec<&'static str>,
+    remote: Vec<&'static str>,
+    local_seen: usize,
+    remote_seen: usize,
+    push_ok: bool,
+    pushes: usize,
+}
+
+impl Sequenced {
+    fn new(local: &[&'static str], remote: &[&'static str], push_ok: bool) -> Self {
+        Self {
+            local: local.to_vec(),
+            remote: remote.to_vec(),
+            local_seen: 0,
+            remote_seen: 0,
+            push_ok,
+            pushes: 0,
+        }
+    }
+}
+
+fn nth(items: &[&'static str], seen: &mut usize) -> String {
+    let value = items[(*seen).min(items.len() - 1)];
+    *seen += 1;
+    value.to_owned()
+}
+
+impl RelayBackend for Sequenced {
+    type Error = &'static str;
+    fn observe_local(&mut self, _: &Path) -> Result<Option<String>, Self::Error> {
+        Ok(Some(nth(&self.local, &mut self.local_seen)))
+    }
+    fn observe_remote(&mut self) -> Result<RemoteState, Self::Error> {
+        Ok(RemoteState {
+            online: true,
+            revision: Some(nth(&self.remote, &mut self.remote_seen)),
+            held: None,
+        })
+    }
+    fn pull(&mut self, _: &Path, _: TransferMode) -> Result<TransferResult, Self::Error> {
+        Err("no pull")
+    }
+    fn push(&mut self, _: &Path, _: TransferMode) -> Result<TransferResult, Self::Error> {
+        self.pushes += 1;
+        if self.push_ok {
+            Ok(TransferResult {
+                revision: "pushed".to_owned(),
+                backup: None,
+            })
+        } else {
+            Err("relay down")
+        }
+    }
+}
+
+#[test]
+fn a_launch_failure_never_pushes_and_keeps_the_launch_error_status() {
+    let fx = Fixture::new("exit 0");
+    // The first run agrees with the relay and records the baseline.
+    let (first, _) = fx.run(&mut Sequenced::new(&["A"], &["A"], true));
+    assert!(first.error.is_none(), "{:?}", first.error);
+    fs::remove_file(&fx.runtime).unwrap();
+
+    // The local save changed since: the pre-launch push fails and stays pending.
+    let mut backend = Sequenced::new(&["B"], &["A"], false);
+    let (report, flow) = fx.run(&mut backend);
+    assert!(matches!(
+        report.pre_launch,
+        Some(PreLaunchOutcome::LaunchWithPendingPush { .. })
+    ));
+    assert!(matches!(report.error, Some(RunError::Launch(_))));
+    assert_eq!(kinds(&report.events), ["pull-ok", "launch-failed"]);
+    assert_eq!(
+        flow.state(),
+        State::Failed {
+            error: FlowError::LaunchFailed
+        }
+    );
+    // Only the pre-launch push ran; the failed launch is not a clean exit.
+    assert_eq!(backend.pushes, 1);
+    assert!(report.post_exit.is_none());
+    assert_eq!(
+        report.sync_status,
+        SaveSyncStatus::Failed(SaveSyncFailure::StorageError)
+    );
+    let state = fx.durable();
+    assert!(!state.dirty_session);
+    assert!(state.pending_push);
+}
+
+#[test]
+fn a_failed_post_exit_push_is_a_push_failure() {
+    let fx = Fixture::new("exit 0");
+    let (first, _) = fx.run(&mut Sequenced::new(&["A"], &["A"], true));
+    assert!(first.error.is_none(), "{:?}", first.error);
+
+    // Agreed before launch; the game changed the save; the push then fails.
+    let mut backend = Sequenced::new(&["A", "B"], &["A"], false);
+    let (report, flow) = fx.run(&mut backend);
+    assert_eq!(report.post_exit, Some(PostExitOutcome::PushFailedDeferred));
+    assert_eq!(
+        kinds(&report.events),
+        ["pull-ok", "launch-ok", "exit-clean", "push-failed"]
+    );
+    assert_eq!(
+        report.sync_status,
+        SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable)
+    );
+    assert_eq!(
+        flow.state(),
+        State::Failed {
+            error: FlowError::PushFailed
+        }
+    );
+    assert_eq!(backend.pushes, 1);
+    assert!(fx.durable().pending_push);
+}
+
+#[test]
+fn a_post_exit_conflict_is_a_push_failure_and_reports_conflict() {
+    let fx = Fixture::new("exit 0");
+    let (first, _) = fx.run(&mut Sequenced::new(&["A"], &["A"], true));
+    assert!(first.error.is_none(), "{:?}", first.error);
+
+    // The relay moved while the game ran and the local save changed too.
+    let mut backend = Sequenced::new(&["A", "B"], &["A", "C"], true);
+    let (report, flow) = fx.run(&mut backend);
+    assert!(matches!(
+        report.post_exit,
+        Some(PostExitOutcome::Conflict { .. })
+    ));
+    assert_eq!(
+        kinds(&report.events),
+        ["pull-ok", "launch-ok", "exit-clean", "push-failed"]
+    );
+    assert_eq!(report.sync_status, SaveSyncStatus::Conflict);
+    assert_eq!(
+        flow.state(),
+        State::Failed {
+            error: FlowError::PushFailed
+        }
+    );
+    assert_eq!(backend.pushes, 0);
 }
