@@ -6,8 +6,8 @@
 //! happened but its directory entry durability could not be confirmed.
 
 use crate::{
-    BackupLimits, PostExitOutcome, PreLaunchOutcome, RelayBackend, RelaySessionState,
-    ResolutionOutcome, RetryOutcome, SaveRelaySession, SessionError,
+    lock::SaveRootLock, BackupLimits, PostExitOutcome, PreLaunchOutcome, RelayBackend,
+    RelaySessionState, ResolutionOutcome, RetryOutcome, SaveRelaySession, SessionError,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -382,6 +382,8 @@ pub struct PersistedSaveRelaySession {
     inner: SaveRelaySession,
     state_path: PathBuf,
     recovery_required: bool,
+    // Held for the wrapper's whole life: released on drop, after the last write.
+    _lock: Option<SaveRootLock>,
 }
 
 #[derive(Debug)]
@@ -441,7 +443,29 @@ impl PersistedSaveRelaySession {
             inner,
             state_path,
             recovery_required: false,
+            _lock: None,
         })
+    }
+
+    /// Like [`open`](Self::open), but takes ownership of the save-root lock so
+    /// it is held from before the state is read until the wrapper is dropped.
+    /// The lock must be for the same save directory. On any error it is
+    /// released with the failed open.
+    pub fn open_locked(
+        lock: SaveRootLock,
+        save_dir: PathBuf,
+        backup_root: PathBuf,
+        state_path: PathBuf,
+        limits: BackupLimits,
+    ) -> Result<Self, StoreError> {
+        if normalize_for_compare(&save_dir)? != lock.save_dir() {
+            return Err(StoreError::InvalidPath(
+                "lock was taken for a different save directory",
+            ));
+        }
+        let mut session = Self::open(save_dir, backup_root, state_path, limits)?;
+        session._lock = Some(lock);
+        Ok(session)
     }
 
     /// Current in-memory lifecycle state. If [`recovery_required`](Self::recovery_required)
@@ -544,7 +568,7 @@ fn validate_separate_path(save_dir: &Path, state_path: &Path) -> Result<(), Stor
     Ok(())
 }
 
-fn normalize_for_compare(path: &Path) -> Result<PathBuf, StoreError> {
+pub(crate) fn normalize_for_compare(path: &Path) -> Result<PathBuf, StoreError> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
