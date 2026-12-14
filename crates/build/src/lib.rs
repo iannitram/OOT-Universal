@@ -177,6 +177,8 @@ mod win32 {
 }
 
 mod cache_key;
+#[cfg(target_os = "linux")]
+mod relink_game;
 pub mod relink_progress;
 #[cfg(target_os = "linux")]
 mod relink_so;
@@ -189,6 +191,11 @@ pub use cache_key::{
     compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
     CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
     CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS,
+};
+#[cfg(target_os = "linux")]
+pub use relink_game::{
+    publish_relink_game_generation, verify_relink_game_generation, GameArtifactRecord,
+    GameFileRecord, RELINK_GAME_ARTIFACT_ID,
 };
 #[cfg(target_os = "linux")]
 pub use relink_so::{build_relink_so, verify_relink_so_generation};
@@ -371,6 +378,12 @@ pub enum VerifyError {
     InvalidSharedLibraryManifest(&'static str),
     #[cfg(target_os = "linux")]
     InvalidSharedLibrary(&'static str),
+    #[cfg(target_os = "linux")]
+    UnexpectedGameEntries,
+    #[cfg(target_os = "linux")]
+    InvalidGameManifest(&'static str),
+    #[cfg(target_os = "linux")]
+    InvalidGameExecutable(&'static str),
 }
 
 /// Failure while enumerating the trusted build root for a cache lookup.
@@ -443,6 +456,18 @@ impl std::fmt::Display for VerifyError {
             #[cfg(target_os = "linux")]
             Self::InvalidSharedLibrary(reason) => {
                 write!(f, "invalid Linux shared library: {reason}")
+            }
+            #[cfg(target_os = "linux")]
+            Self::UnexpectedGameEntries => {
+                write!(f, "game generation contains unexpected entries")
+            }
+            #[cfg(target_os = "linux")]
+            Self::InvalidGameManifest(reason) => {
+                write!(f, "invalid game manifest: {reason}")
+            }
+            #[cfg(target_os = "linux")]
+            Self::InvalidGameExecutable(reason) => {
+                write!(f, "invalid Linux game executable: {reason}")
             }
         }
     }
@@ -997,6 +1022,30 @@ pub(crate) fn verify_relink_so_generation_inner(
 
 #[cfg(target_os = "linux")]
 fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
+    validate_linux_elf(path, ElfRole::SharedObject)
+}
+
+/// What a verified ELF file is for. A shared object names no interpreter; a
+/// PIE executable must name one.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElfRole {
+    SharedObject,
+    PieExecutable,
+}
+
+#[cfg(target_os = "linux")]
+impl ElfRole {
+    fn invalid(self, reason: &'static str) -> VerifyError {
+        match self {
+            Self::SharedObject => VerifyError::InvalidSharedLibrary(reason),
+            Self::PieExecutable => VerifyError::InvalidGameExecutable(reason),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn validate_linux_elf(path: &Path, role: ElfRole) -> Result<(), VerifyError> {
     use std::io::Seek;
 
     const ELF_HEADER_SIZE: usize = 64;
@@ -1011,25 +1060,19 @@ fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
     let mut header = [0_u8; ELF_HEADER_SIZE];
     file.read_exact(&mut header)?;
     if &header[..4] != b"\x7fELF" {
-        return Err(VerifyError::InvalidSharedLibrary("ELF magic is missing"));
+        return Err(role.invalid("ELF magic is missing"));
     }
     if header[4] != 2 || header[5] != 1 || header[6] != 1 {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "expected 64-bit little-endian ELF",
-        ));
+        return Err(role.invalid("expected 64-bit little-endian ELF"));
     }
     if u16::from_le_bytes([header[16], header[17]]) != 3
         || u16::from_le_bytes([header[18], header[19]]) != 62
         || u32::from_le_bytes([header[20], header[21], header[22], header[23]]) != 1
     {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "expected x86-64 shared-object identity",
-        ));
+        return Err(role.invalid("expected x86-64 shared-object identity"));
     }
     if u16::from_le_bytes([header[52], header[53]]) as usize != ELF_HEADER_SIZE {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "ELF header size is incomplete",
-        ));
+        return Err(role.invalid("ELF header size is incomplete"));
     }
     let program_header_size = u16::from_le_bytes([header[54], header[55]]);
     let program_header_count = u16::from_le_bytes([header[56], header[57]]);
@@ -1042,31 +1085,23 @@ fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
         || program_header_count > MAX_PROGRAM_HEADERS
         || program_header_offset < ELF_HEADER_SIZE as u64
     {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "program-header table shape is invalid",
-        ));
+        return Err(role.invalid("program-header table shape is invalid"));
     }
     let table_bytes = u64::from(program_header_size)
         .checked_mul(u64::from(program_header_count))
-        .ok_or(VerifyError::InvalidSharedLibrary(
-            "program-header table size overflow",
-        ))?;
-    let table_end =
-        program_header_offset
-            .checked_add(table_bytes)
-            .ok_or(VerifyError::InvalidSharedLibrary(
-                "program-header table extent overflow",
-            ))?;
+        .ok_or(role.invalid("program-header table size overflow"))?;
+    let table_end = program_header_offset
+        .checked_add(table_bytes)
+        .ok_or(role.invalid("program-header table extent overflow"))?;
     if table_end > file_size {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "program-header table is truncated",
-        ));
+        return Err(role.invalid("program-header table is truncated"));
     }
     file.seek(std::io::SeekFrom::Start(program_header_offset))?;
     let mut table = vec![0_u8; table_bytes as usize];
     file.read_exact(&mut table)?;
     let mut has_load = false;
     let mut has_dynamic = false;
+    let mut has_interp = false;
     for program_header in table.as_chunks::<56>().0 {
         let kind = u32::from_le_bytes([
             program_header[0],
@@ -1074,50 +1109,53 @@ fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
             program_header[2],
             program_header[3],
         ]);
-        let file_offset = u64::from_le_bytes(program_header[8..16].try_into().map_err(|_| {
-            VerifyError::InvalidSharedLibrary("program-header file offset is truncated")
-        })?);
-        let segment_file_size =
-            u64::from_le_bytes(program_header[32..40].try_into().map_err(|_| {
-                VerifyError::InvalidSharedLibrary("program-header file size is truncated")
-            })?);
-        let segment_memory_size =
-            u64::from_le_bytes(program_header[40..48].try_into().map_err(|_| {
-                VerifyError::InvalidSharedLibrary("program-header memory size is truncated")
-            })?);
-        let segment_end =
-            file_offset
-                .checked_add(segment_file_size)
-                .ok_or(VerifyError::InvalidSharedLibrary(
-                    "program segment extent overflow",
-                ))?;
+        let file_offset = u64::from_le_bytes(
+            program_header[8..16]
+                .try_into()
+                .map_err(|_| role.invalid("program-header file offset is truncated"))?,
+        );
+        let segment_file_size = u64::from_le_bytes(
+            program_header[32..40]
+                .try_into()
+                .map_err(|_| role.invalid("program-header file size is truncated"))?,
+        );
+        let segment_memory_size = u64::from_le_bytes(
+            program_header[40..48]
+                .try_into()
+                .map_err(|_| role.invalid("program-header memory size is truncated"))?,
+        );
+        let segment_end = file_offset
+            .checked_add(segment_file_size)
+            .ok_or(role.invalid("program segment extent overflow"))?;
         if kind != 0 && segment_end > file_size {
-            return Err(VerifyError::InvalidSharedLibrary(
-                "program segment extent is truncated",
-            ));
+            return Err(role.invalid("program segment extent is truncated"));
         }
         match kind {
             PT_LOAD => {
                 if segment_memory_size < segment_file_size {
-                    return Err(VerifyError::InvalidSharedLibrary(
-                        "load segment memory extent is smaller than file extent",
-                    ));
+                    return Err(
+                        role.invalid("load segment memory extent is smaller than file extent")
+                    );
                 }
                 has_load = true;
             }
             PT_DYNAMIC => has_dynamic = true,
             PT_INTERP => {
-                return Err(VerifyError::InvalidSharedLibrary(
-                    "executable interpreter segment is not a shared library",
-                ));
+                if role == ElfRole::SharedObject {
+                    return Err(
+                        role.invalid("executable interpreter segment is not a shared library")
+                    );
+                }
+                has_interp = true;
             }
             _ => {}
         }
     }
     if !has_load || !has_dynamic {
-        return Err(VerifyError::InvalidSharedLibrary(
-            "shared-object load or dynamic segment is missing",
-        ));
+        return Err(role.invalid("shared-object load or dynamic segment is missing"));
+    }
+    if role == ElfRole::PieExecutable && !has_interp {
+        return Err(role.invalid("executable interpreter segment is missing"));
     }
     Ok(())
 }
