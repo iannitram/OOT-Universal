@@ -842,3 +842,154 @@ fn file_picker_modal_scrolls_cancels_and_blocks_background_callbacks() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn apply_completed_session_batch_skips_duplicate_push_refreshes_slots_and_drains_final_gamepad_events(
+) {
+    use oot_contracts::{SaveBackupSummary, SaveSlotSummary, SaveSyncFailure};
+    use oot_launcher_ui::apply_completed_session_batch;
+    use std::collections::VecDeque;
+
+    init_headless_slint();
+    let empty_win = MainWindow::new().unwrap();
+    let rec: Rc<RefCell<Vec<AppEffect>>> = Rc::new(RefCell::new(Vec::new()));
+    let rec_for_cb = Rc::clone(&rec);
+    let empty_app = App::new(
+        Settings::default(),
+        SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
+        sample_about(),
+        true,
+    );
+    let empty_ctrl = LauncherUiController::bind(empty_win, empty_app, move |fx| {
+        rec_for_cb.borrow_mut().push(fx);
+    });
+    assert_eq!(empty_ctrl.window().get_saves_slot_count(), 0);
+    assert_eq!(empty_ctrl.window().get_saves_backup_count(), 0);
+
+    // 1. Trigger Continue -> emits exactly 1 `SessionEffect::Pull`.
+    let Some(AppEffect::Session(SessionEffect::Pull { operation: pull_op })) =
+        empty_ctrl.dispatch_nav(Nav::Confirm)
+    else {
+        panic!("expected SessionEffect::Pull");
+    };
+    assert_eq!(rec.borrow().len(), 1);
+
+    // Compute the exact correlated OperationIds via a mirror `App`.
+    let mut mirror = App::new(
+        Settings::default(),
+        SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
+        sample_about(),
+        true,
+    );
+    let Some(AppEffect::Session(SessionEffect::Pull {
+        operation: mirror_pull,
+    })) = mirror.press(Nav::Confirm)
+    else {
+        panic!("mirror pull");
+    };
+    assert_eq!(mirror_pull, pull_op);
+    let Some(AppEffect::Session(SessionEffect::Launch {
+        operation: launch_op,
+    })) = mirror.apply(AppEvent::Session(SessionEvent::PullCompleted {
+        operation: pull_op,
+        result: PullResult::Usable,
+    }))
+    else {
+        panic!("mirror launch");
+    };
+    let _ = mirror.apply(AppEvent::Session(SessionEvent::LaunchCompleted {
+        operation: launch_op,
+    }));
+    let Some(AppEffect::Session(SessionEffect::Push { operation: push_op })) =
+        mirror.apply(AppEvent::Session(SessionEvent::Exited {
+            operation: launch_op,
+            outcome: SessionExit::Clean,
+        }))
+    else {
+        panic!("mirror push");
+    };
+
+    // 2. Apply completed worker batch ending in `PushFailed` + `StorageError` and newly created save slot/backup.
+    let slots = vec![SaveSlotSummary {
+        slot_id: "local".to_owned(),
+        display_name: "Local Save".to_owned(),
+        progress_summary: String::new(),
+        last_device: String::new(),
+        updated_at_utc: String::new(),
+        has_backup: true,
+    }];
+    let backups = vec![SaveBackupSummary {
+        backup_id: "gen-0001".to_owned(),
+        slot_id: "local".to_owned(),
+        created_at_utc: String::new(),
+        verified: true,
+    }];
+    apply_completed_session_batch(
+        &empty_ctrl,
+        [
+            SessionEvent::PullCompleted {
+                operation: pull_op,
+                result: PullResult::Usable,
+            },
+            SessionEvent::LaunchCompleted {
+                operation: launch_op,
+            },
+            SessionEvent::Exited {
+                operation: launch_op,
+                outcome: SessionExit::Clean,
+            },
+            SessionEvent::PushFailed { operation: push_op },
+        ],
+        SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+        Some(1_700_000_900),
+        slots,
+        backups,
+    );
+
+    // Intermediate `SessionEvent::Exited` MUST NOT emit a duplicate `SessionEffect::Push`!
+    assert_eq!(
+        rec.borrow().len(),
+        1,
+        "completed session batch replay must not trigger duplicate on_effect Push"
+    );
+    assert_eq!(
+        empty_ctrl.snapshot().session,
+        SessionState::Failed {
+            error: oot_contracts::continue_session::SessionError::PushFailed
+        }
+    );
+    assert_eq!(
+        empty_ctrl.snapshot().saves.sync_status,
+        SaveSyncStatus::Failed(SaveSyncFailure::StorageError)
+    );
+    assert_eq!(empty_ctrl.window().get_saves_slot_count(), 1);
+    assert_eq!(empty_ctrl.window().get_saves_backup_count(), 1);
+    assert_eq!(empty_ctrl.window().get_saves_selected_slot(), 0);
+    assert_eq!(empty_ctrl.window().get_saves_selected_backup(), 0);
+
+    // Pressing Confirm now explicitly dispatches a user-requested retry `SessionEffect::Push`.
+    let retry_fx = empty_ctrl.dispatch_nav(Nav::Confirm);
+    assert!(matches!(
+        retry_fx,
+        Some(AppEffect::Session(SessionEffect::Push { .. }))
+    ));
+    assert_eq!(rec.borrow().len(), 2);
+
+    // 3. Simulate a `< 16 ms` session where inputs arrived before exit without an intervening paused tick:
+    // calling `drain_pending_events` before clearing `paused_flag` discards pre-exit South presses.
+    let paused_flag = Arc::new(AtomicBool::new(true));
+    let mut poller =
+        GamepadPoller::with_pause_flag(GamepadConfig::default(), Arc::clone(&paused_flag));
+    let south = Button::South.to_nec().unwrap();
+    let mut queue: VecDeque<(usize, EventType)> = VecDeque::from(vec![
+        (0, EventType::ButtonPressed(Button::South, south)),
+        (0, EventType::ButtonReleased(Button::South, south)),
+    ]);
+    poller.drain_pending_events(|| queue.pop_front());
+    paused_flag.store(false, Ordering::Release);
+    let post_exit_navs =
+        poller.poll_events_for_session(SessionState::Idle, Duration::from_millis(32), || {
+            queue.pop_front()
+        });
+    assert!(post_exit_navs.is_empty());
+}

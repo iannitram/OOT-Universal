@@ -101,12 +101,16 @@ pub struct Snapshot {
     pub steam: SteamSnapshot,
 }
 
-/// Provisional (R15): inspects a save directory's entries via filesystem
+/// Provisional (R15): inspects a save directory tree via filesystem
 /// metadata `mtime` only, without ever opening or parsing save file contents.
 ///
-/// Reads at most 256 direct directory entries, refuses a symlinked `save_dir`
-/// root or non-directory path, and ignores symlinked entries inside `save_dir`.
+/// Traverses up to 16 directory levels and at most 1,024 total entries without
+/// following symlinks, refuses a symlinked `save_dir` root or non-directory path,
+/// and ignores symlinked entries inside `save_dir`.
 pub fn read_latest_save_mtime_unix_secs(save_dir: &Path) -> io::Result<Option<u64>> {
+    const MAX_SAVE_SCAN_DEPTH: usize = 16;
+    const MAX_SAVE_SCAN_ENTRIES: usize = 1024;
+
     match fs::symlink_metadata(save_dir) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(io::Error::new(
@@ -125,29 +129,54 @@ pub fn read_latest_save_mtime_unix_secs(save_dir: &Path) -> io::Result<Option<u6
         Err(err) => return Err(err),
     }
 
-    let entries = fs::read_dir(save_dir)?;
     let mut latest: Option<u64> = None;
-    for entry in entries.take(256) {
-        let Ok(entry) = entry else {
-            continue;
+    let mut visited: usize = 0;
+    let mut stack = vec![(save_dir.to_path_buf(), 0usize)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(_) if depth > 0 => continue,
+            Err(err) => return Err(err),
         };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
+        for entry in entries {
+            if visited >= MAX_SAVE_SCAN_ENTRIES {
+                return Ok(latest);
+            }
+            visited += 1;
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if depth < MAX_SAVE_SCAN_DEPTH {
+                    stack.push((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let Ok(duration) = modified.duration_since(UNIX_EPOCH) else {
+                continue;
+            };
+            let secs = duration.as_secs();
+            latest = Some(latest.map_or(secs, |prev| prev.max(secs)));
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let Ok(duration) = modified.duration_since(UNIX_EPOCH) else {
-            continue;
-        };
-        let secs = duration.as_secs();
-        latest = Some(latest.map_or(secs, |prev| prev.max(secs)));
     }
     Ok(latest)
 }

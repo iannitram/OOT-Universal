@@ -505,27 +505,48 @@ impl GamepadPoller {
         self.poll_for_session(SessionState::Idle, now)
     }
 
-    /// Polls gamepad events only when not paused and not in [`SessionState::Running`].
-    ///
-    /// While paused, drains queued `gilrs` hardware events so in-game button
-    /// presses never accumulate and replay onto the launcher on exit, and resets
-    /// held/repeat state upon resuming.
-    pub fn poll_for_session(&mut self, session: SessionState, now: Duration) -> Vec<Nav> {
-        if self.is_paused(session) {
-            self.was_paused = true;
-            self.mapper.reset();
-            if let Some(gilrs) = self.gilrs.as_mut() {
-                for _ in 0..MAX_DRAINED_WHILE_PAUSED {
-                    if gilrs.next_event().is_none() {
-                        break;
-                    }
+    /// Drains up to [`MAX_DRAINED_WHILE_PAUSED`] queued `gilrs` hardware events,
+    /// resets held/repeat state, and clears the `was_paused` transition marker.
+    pub fn drain_pending(&mut self) {
+        self.was_paused = false;
+        self.mapper.reset();
+        if let Some(gilrs) = self.gilrs.as_mut() {
+            for _ in 0..MAX_DRAINED_WHILE_PAUSED {
+                if gilrs.next_event().is_none() {
+                    break;
                 }
             }
+        }
+    }
+
+    /// Deterministic variant of [`Self::drain_pending`] using caller-supplied events.
+    pub fn drain_pending_events<F>(&mut self, mut next_event: F)
+    where
+        F: FnMut() -> Option<(usize, EventType)>,
+    {
+        self.was_paused = false;
+        self.mapper.reset();
+        for _ in 0..MAX_DRAINED_WHILE_PAUSED {
+            if next_event().is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Polls gamepad events only when not paused and not in [`SessionState::Running`].
+    ///
+    /// While paused (and on the `was_paused -> active` transition if [`Self::drain_pending`]
+    /// was not already called), drains queued `gilrs` hardware events so in-game button
+    /// presses never accumulate and replay onto the launcher on exit.
+    pub fn poll_for_session(&mut self, session: SessionState, now: Duration) -> Vec<Nav> {
+        if self.is_paused(session) {
+            self.drain_pending();
+            self.was_paused = true;
             return Vec::new();
         }
         if self.was_paused {
-            self.was_paused = false;
-            self.mapper.reset();
+            self.drain_pending();
+            return Vec::new();
         }
         let Some(gilrs) = self.gilrs.as_mut() else {
             return Vec::new();
@@ -540,19 +561,14 @@ impl GamepadPoller {
         &mut self,
         session: SessionState,
         now: Duration,
-        mut next_event: F,
+        next_event: F,
     ) -> Vec<Nav>
     where
         F: FnMut() -> Option<(usize, EventType)>,
     {
         if self.is_paused(session) {
+            self.drain_pending_events(next_event);
             self.was_paused = true;
-            self.mapper.reset();
-            for _ in 0..MAX_DRAINED_WHILE_PAUSED {
-                if next_event().is_none() {
-                    break;
-                }
-            }
             return Vec::new();
         }
         if self.was_paused {

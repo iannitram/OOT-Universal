@@ -33,8 +33,8 @@ mod desktop {
     use oot_contracts::continue_session::{Effect as SessionEffect, Event as SessionEvent};
     use oot_contracts::setup_progress::{AttemptId, SetupEvent};
     use oot_contracts::{
-        AboutSummary, Architecture, CopyIdentity, LaunchMode, LicenseInfo, SaveSyncStatus,
-        Settings, TargetPlatform, TargetProfile, ToolchainConsent,
+        AboutSummary, Architecture, CopyIdentity, LaunchMode, LicenseInfo, SaveBackupSummary,
+        SaveSlotSummary, SaveSyncStatus, Settings, TargetPlatform, TargetProfile, ToolchainConsent,
     };
     use oot_launcher::file_picker::{FilePicker, FilePickerEffect, PickerEntryKind, PickerLimits};
     use oot_launcher::headless::{
@@ -44,8 +44,9 @@ mod desktop {
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
-        prepare_linux_session_invocation, resolve_linux_layout_for_config,
-        run_linux_session_blocking, run_linux_session_push_blocking,
+        prepare_linux_session_invocation, read_saves_slots_and_backups,
+        resolve_linux_layout_for_config, run_linux_session_blocking,
+        run_linux_session_push_blocking,
     };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
@@ -53,8 +54,8 @@ mod desktop {
     use oot_launcher::{read_latest_save_mtime_unix_secs, AppEffect, AppEvent};
     use oot_launcher_ui::input::{GamepadConfig, GamepadPoller};
     use oot_launcher_ui::{
-        apply_production_setup_error, build_app_from_config, sync_picker_to_window,
-        LauncherUiController, MainWindow,
+        apply_completed_session_batch, apply_production_setup_error, build_app_from_config,
+        sync_picker_to_window, LauncherUiController, MainWindow,
     };
     use slint::{ComponentHandle, Timer, TimerMode};
 
@@ -62,6 +63,8 @@ mod desktop {
         events: Vec<SessionEvent>,
         sync_status: SaveSyncStatus,
         mtime: Option<u64>,
+        slots: Vec<SaveSlotSummary>,
+        backups: Vec<SaveBackupSummary>,
         resume_gamepad: bool,
     }
 
@@ -349,10 +352,16 @@ mod desktop {
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
                                 let _ = tx.send(SessionCompletion {
                                     events: report.events,
                                     sync_status: report.sync_status,
                                     mtime,
+                                    slots,
+                                    backups,
                                     resume_gamepad: true,
                                 });
                             })
@@ -384,10 +393,16 @@ mod desktop {
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
                                 let outcome = run_linux_session_push_blocking(&layout, operation);
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
                                 let _ = tx.send(SessionCompletion {
                                     events: vec![outcome.event],
                                     sync_status: outcome.sync_status,
                                     mtime: outcome.mtime,
+                                    slots,
+                                    backups,
                                     resume_gamepad: false,
                                 });
                             })
@@ -429,7 +444,9 @@ mod desktop {
                         layout_for_fx.as_ref().as_ref(),
                     ) {
                         Ok(res) => {
-                            ctrl.with_app(|a| a.set_saves_backups(res.backups));
+                            ctrl.with_app(|a| {
+                                a.set_saves_slots_and_backups(res.slots, res.backups)
+                            });
                             ctrl.apply_event(AppEvent::SyncStatus(res.sync_status));
                             ctrl.apply_event(AppEvent::SaveMtime(res.latest_mtime));
                         }
@@ -529,12 +546,18 @@ mod desktop {
         let poll_timer = Timer::default();
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
             while let Ok(done) = session_rx.try_recv() {
-                for ev in done.events {
-                    controller_for_poll.apply_event(AppEvent::Session(ev));
-                }
-                controller_for_poll.apply_event(AppEvent::SyncStatus(done.sync_status));
-                controller_for_poll.apply_event(AppEvent::SaveMtime(done.mtime));
+                apply_completed_session_batch(
+                    &controller_for_poll,
+                    done.events,
+                    done.sync_status,
+                    done.mtime,
+                    done.slots,
+                    done.backups,
+                );
                 if done.resume_gamepad {
+                    // Drain any controller events buffered during gameplay (including `< 16 ms`
+                    // sessions or final-window inputs right before exit) BEFORE unpausing.
+                    poller.borrow_mut().drain_pending();
                     paused_for_poll.store(false, Ordering::Release);
                 }
             }

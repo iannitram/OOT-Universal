@@ -489,7 +489,7 @@ impl LauncherUiController {
         let core = Rc::new(ControllerCore {
             app: RefCell::new(app),
             pending_effects: RefCell::new(VecDeque::new()),
-            draining: Cell::new(false),
+            draining: Cell<bool>::new(false),
             on_effect: RefCell::new(Some(Box::new(on_effect))),
             nav_interceptor: RefCell::new(None),
         });
@@ -638,4 +638,25 @@ impl LauncherUiController {
         let snapshot = self.core.app.borrow().snapshot();
         sync_snapshot_to_window(&self.window, &snapshot);
     }
+}
+
+/// Applies a completed background session batch directly to [`App`] and projects the final
+/// [`Snapshot`] onto [`MainWindow`] without re-dispatching intermediate [`AppEffect`]s
+/// (preventing duplicate post-exit `SessionEffect::Push` workers).
+pub fn apply_completed_session_batch(
+    controller: &LauncherUiController,
+    events: impl IntoIterator<Item = oot_contracts::continue_session::Event>,
+    sync_status: oot_contracts::SaveSyncStatus,
+    mtime: Option<u64>,
+    slots: Vec<oot_contracts::SaveSlotSummary>,
+    backups: Vec<oot_contracts::SaveBackupSummary>,
+) {
+    controller.with_app(|app| {
+        for ev in events {
+            let _ = app.apply(AppEvent::Session(ev));
+        }
+        let _ = app.apply(AppEvent::SyncStatus(sync_status));
+        let _ = app.apply(AppEvent::SaveMtime(mtime));
+        app.set_saves_slots_and_backups(slots, backups);
+    });
 }

@@ -181,6 +181,15 @@ impl App {
         self.saves.set_backups(backups);
     }
 
+    /// Replaces both Saves page slot and backup summaries after save or session updates.
+    pub fn set_saves_slots_and_backups(
+        &mut self,
+        slots: Vec<oot_contracts::SaveSlotSummary>,
+        backups: Vec<SaveBackupSummary>,
+    ) {
+        self.saves.set_slots_and_backups(slots, backups);
+    }
+
     /// Opens a page directly, for adapters such as tabs. Returns whether the
     /// page changed.
     pub fn select_page(&mut self, page: LauncherPage) -> bool {
