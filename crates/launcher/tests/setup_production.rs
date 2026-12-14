@@ -1,0 +1,1194 @@
+//! Integration tests for `ProductionSetupService` (E6, Issue #288).
+//!
+//! Uses authored synthetic NUPs, local temporary git repositories, and fake
+//! toolchain/provisioning/build scripts only; never touches any owner game
+//! copy, real Steam install, or network.
+
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use oot_build_probe::provision::ProvisionSpec;
+use oot_build_probe::relink_source::{FileHash, PatchEntry, PatchManifest};
+use oot_build_probe::toolchain::ToolchainSpec;
+use oot_build_probe::{
+    verify_keyed_relink_game_generation, verify_relink_game_generation, GameRetentionPolicy,
+    GameSandbox,
+};
+use oot_contracts::setup_progress::{
+    CopyRefusalReason, ProductionSetupStage, SetupEvent, SetupFailure, SetupStage, SetupState,
+};
+use oot_contracts::{
+    AboutSummary, Architecture, CopyIdentity, LauncherPage, LicenseInfo, SaveSyncStatus,
+    SavesViewModel, Settings, TargetPlatform, TargetProfile, ToolchainConsent,
+};
+use oot_copy::nup::crc32_ieee;
+use oot_launcher::services::{
+    ProductionSetupConfig, ProductionSetupService, SetupRequest, SetupService, SetupServiceError,
+    SetupUpdate, ShaderPrepContext, ShaderPrepError, ShaderPrepHook, ShaderPrepReport,
+};
+use oot_launcher::{App, AppEffect, AppEvent};
+use sha2::{Digest, Sha256};
+
+const PROGRAM: u64 = 0x0400_4860_24de_c000;
+const VERSION: u32 = 131_072;
+const BUILD: [u8; 4] = [0xe0, 0xf3, 0xcc, 0xfa];
+const HEADER: usize = 0x80;
+const TOC_HEADER: usize = 0x30;
+const TITLE: usize = 0x40;
+const DIR: usize = 24;
+const FILE: usize = 80;
+const TABLE: &[u8] = b"ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
+const REQUIRED_ASSET: &str = "Pack/sub/data.bin";
+
+static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!(
+            "oot-prod-setup-{prefix}-{}-{}-{seq}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir.canonicalize().unwrap())
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn put32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put64(bytes: &mut [u8], at: usize, value: u64) {
+    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn raw_zstd_frame(payload: &[u8]) -> Vec<u8> {
+    assert!(payload.len() <= 255);
+    let mut out = Vec::with_capacity(9 + payload.len());
+    out.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+    out.push(0x20);
+    out.push(payload.len() as u8);
+    let block_hdr = ((payload.len() as u32) << 3) | 1;
+    out.extend_from_slice(&block_hdr.to_le_bytes()[..3]);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn npdm() -> Vec<u8> {
+    let mut bytes = vec![0; 0x200];
+    bytes[..4].copy_from_slice(b"META");
+    put32(&mut bytes, 0x70, 0x80);
+    put32(&mut bytes, 0x74, 0x40);
+    put32(&mut bytes, 0x78, 0xc0);
+    put32(&mut bytes, 0x7c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"ACI0");
+    put64(&mut bytes, 0x90, PROGRAM);
+    bytes
+}
+
+fn nso(build: [u8; 4], extra: u8) -> Vec<u8> {
+    let mut bytes = vec![extra; 256];
+    bytes[..4].copy_from_slice(b"NSO0");
+    bytes[0x40..0x44].copy_from_slice(&build);
+    bytes
+}
+
+fn restbl(names: &[(&[u8], u32)]) -> Vec<u8> {
+    let mut out = b"RESTBL".to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&64u32.to_le_bytes());
+    let crc = [(crc32_ieee(b"authored/crc.bin"), 4096u32)];
+    out.extend_from_slice(&(crc.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(names.len() as u32).to_le_bytes());
+    for (c, s) in crc {
+        out.extend_from_slice(&c.to_le_bytes());
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    for &(name, size) in names {
+        let mut slot = vec![0u8; 64];
+        slot[..name.len()].copy_from_slice(name);
+        out.extend_from_slice(&slot);
+        out.extend_from_slice(&size.to_le_bytes());
+    }
+    out
+}
+
+fn assemble_authored_nup(salt: u8) -> Vec<u8> {
+    struct DirSpec {
+        name: &'static [u8],
+        children: Vec<u32>,
+    }
+    struct FileSpec {
+        name: &'static [u8],
+        bytes: Vec<u8>,
+    }
+    let table_inner = restbl(&[(REQUIRED_ASSET.as_bytes(), 128)]);
+    let table_bytes = raw_zstd_frame(&table_inner);
+    let dirs = [
+        DirSpec {
+            name: b"root",
+            children: vec![1, 2],
+        },
+        DirSpec {
+            name: b"exefs",
+            children: vec![7, 8, 9],
+        },
+        DirSpec {
+            name: b"romfs",
+            children: vec![3, 5],
+        },
+        DirSpec {
+            name: b"System",
+            children: vec![4],
+        },
+        DirSpec {
+            name: b"Resource",
+            children: vec![10],
+        },
+        DirSpec {
+            name: b"Pack",
+            children: vec![6],
+        },
+        DirSpec {
+            name: b"sub",
+            children: vec![11],
+        },
+    ];
+    let files = [
+        FileSpec {
+            name: b"main",
+            bytes: nso(BUILD, 0x11),
+        },
+        FileSpec {
+            name: b"main.npdm",
+            bytes: npdm(),
+        },
+        FileSpec {
+            name: b"sdk",
+            bytes: nso([1, 2, 3, 4], salt),
+        },
+        FileSpec {
+            name: TABLE,
+            bytes: table_bytes,
+        },
+        FileSpec {
+            name: b"data.bin",
+            bytes: format!("authored-data-{salt}").into_bytes(),
+        },
+    ];
+
+    let mut names = Vec::new();
+    let mut dir_names = Vec::with_capacity(dirs.len());
+    for d in &dirs {
+        dir_names.push((names.len(), d.name.len()));
+        names.extend_from_slice(d.name);
+    }
+    let mut file_names = Vec::with_capacity(files.len());
+    for f in &files {
+        file_names.push((names.len(), f.name.len()));
+        names.extend_from_slice(f.name);
+    }
+    let children: Vec<u32> = dirs
+        .iter()
+        .flat_map(|d| d.children.iter().copied())
+        .collect();
+    let dirs_at = TOC_HEADER + TITLE;
+    let files_at = dirs_at + dirs.len() * DIR;
+    let children_at = files_at + files.len() * FILE;
+    let names_at = children_at + children.len() * 4;
+    let toc_size = names_at + names.len();
+    let blob = (HEADER + toc_size).next_multiple_of(16);
+    let mut bytes = vec![0; blob];
+    let mut extents = Vec::with_capacity(files.len());
+    for f in &files {
+        let at = bytes.len().next_multiple_of(16);
+        bytes.resize(at, 0);
+        extents.push((at as u64, f.bytes.len() as u64));
+        bytes.extend_from_slice(&f.bytes);
+    }
+
+    bytes[..4].copy_from_slice(b"NUP\x01");
+    put64(&mut bytes, 8, HEADER as u64);
+    put64(&mut bytes, 16, toc_size as u64);
+    put64(&mut bytes, 0x38, blob as u64);
+    let total_len = bytes.len() as u64;
+    put64(&mut bytes, 0x40, total_len);
+
+    let toc = HEADER;
+    bytes[toc..toc + 4].copy_from_slice(b"TOC\x01");
+    put32(&mut bytes, toc + 4, 1);
+    put64(&mut bytes, toc + 8, dirs.len() as u64);
+    put64(&mut bytes, toc + 16, files.len() as u64);
+    put64(&mut bytes, toc + 24, names_at as u64);
+    put64(&mut bytes, toc + 32, names.len() as u64);
+
+    let title = toc + TOC_HEADER;
+    put64(&mut bytes, title, PROGRAM);
+    put32(&mut bytes, title + 8, 0);
+    put32(&mut bytes, title + 12, 1);
+    put32(&mut bytes, title + 16, 2);
+    put32(&mut bytes, title + 20, VERSION);
+
+    let mut first = 0u32;
+    for (i, d) in dirs.iter().enumerate() {
+        let off = toc + dirs_at + i * DIR;
+        let (no, nl) = dir_names[i];
+        put32(&mut bytes, off, no as u32);
+        put32(&mut bytes, off + 4, nl as u32);
+        put32(&mut bytes, off + 8, first);
+        put32(&mut bytes, off + 12, d.children.len() as u32);
+        first += d.children.len() as u32;
+    }
+    for (i, &c) in children.iter().enumerate() {
+        put32(&mut bytes, toc + children_at + i * 4, c);
+    }
+    bytes[toc + names_at..toc + names_at + names.len()].copy_from_slice(&names);
+    for (i, f) in files.iter().enumerate() {
+        let off = toc + files_at + i * FILE;
+        let (no, nl) = file_names[i];
+        let (offset, size) = extents[i];
+        let digest: [u8; 32] = Sha256::digest(&f.bytes).into();
+        put32(&mut bytes, off, no as u32);
+        put32(&mut bytes, off + 4, nl as u32);
+        put64(&mut bytes, off + 8, size);
+        put64(&mut bytes, off + 16, offset);
+        put64(&mut bytes, off + 24, size);
+        bytes[off + 32..off + 64].copy_from_slice(&digest);
+        bytes[off + 64] = 0;
+    }
+    let digest = Sha256::digest(&bytes[HEADER..HEADER + toc_size]);
+    bytes[0x18..0x38].copy_from_slice(&digest);
+    bytes
+}
+
+/// Minimal 64-bit little-endian x86-64 ET_DYN with PT_LOAD and PT_DYNAMIC,
+/// plus PT_INTERP when `interp` is true.
+fn elf(interp: bool, salt: u8) -> Vec<u8> {
+    let kinds: &[u32] = if interp { &[3, 1, 2] } else { &[1, 2] };
+    let table_end = 64 + 56 * kinds.len();
+    let total = table_end + 16;
+    let mut bytes = vec![0_u8; total];
+    bytes[..4].copy_from_slice(b"\x7fELF");
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    bytes[16..18].copy_from_slice(&3_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56_u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&(kinds.len() as u16).to_le_bytes());
+    for (index, kind) in kinds.iter().enumerate() {
+        let at = 64 + 56 * index;
+        bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+        bytes[at + 32..at + 40].copy_from_slice(&(total as u64).to_le_bytes());
+        bytes[at + 40..at + 48].copy_from_slice(&(total as u64).to_le_bytes());
+    }
+    bytes[total - 1] = salt;
+    bytes
+}
+
+fn host_tool(name: &str) -> PathBuf {
+    let path_var = std::env::var_os("PATH").expect("PATH must be set");
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("required host POSIX utility `{name}` not found on PATH");
+}
+
+fn write_exec(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn write_exec_bytes(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+struct ProductionFixture {
+    root: TempDir,
+    nup_path: PathBuf,
+    extracted_dir: PathBuf,
+    git_dir: PathBuf,
+    patch_dir: PathBuf,
+    patch_manifest: PatchManifest,
+    source_staging_root: PathBuf,
+    output_root: PathBuf,
+    toolchain: ToolchainSpec,
+    provision: ProvisionSpec,
+    relink_bin: PathBuf,
+    relink_vk_so: PathBuf,
+    image_bin: PathBuf,
+    provision_log: PathBuf,
+}
+
+impl ProductionFixture {
+    fn new(prefix: &str, python_initially_ready: bool, build_should_fail: bool) -> Self {
+        let root = TempDir::new(prefix);
+        let base = root.0.clone();
+
+        // 1. Authored synthetic NUP
+        let nup_path = base.join("authored.nup");
+        fs::write(&nup_path, assemble_authored_nup(0x33)).unwrap();
+        let extracted_dir = base.join("extracted");
+
+        // 2. Fake local git repo + patch series
+        let repo = base.join("relink-repo");
+        fs::create_dir_all(repo.join("nx2")).unwrap();
+        git(&repo, &["init", "-q"]);
+        let donor_make_game = "# authored donor make_game\nVERSION = 1\n";
+        let patched_make_game = "# authored donor make_game\nVERSION = 2\n";
+        let patch_text = "diff --git a/nx2/make_game.py b/nx2/make_game.py\n\
+--- a/nx2/make_game.py\n\
++++ b/nx2/make_game.py\n\
+@@ -1,2 +1,2 @@\n \
+# authored donor make_game\n\
+-VERSION = 1\n\
++VERSION = 2\n";
+        fs::write(repo.join("nx2/make_game.py"), donor_make_game).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "authored pin"]);
+        let pin = git(&repo, &["rev-parse", "HEAD"]);
+
+        let patch_dir = base.join("patches");
+        fs::create_dir_all(&patch_dir).unwrap();
+        fs::write(patch_dir.join("0001-game.patch"), patch_text).unwrap();
+        let patch_manifest = PatchManifest {
+            pin,
+            patches: vec![PatchEntry {
+                name: "0001-game.patch".to_owned(),
+                sha256: sha_hex(patch_text.as_bytes()),
+                before: vec![FileHash {
+                    path: "nx2/make_game.py".to_owned(),
+                    sha256: sha_hex(donor_make_game.as_bytes()),
+                }],
+                after: vec![FileHash {
+                    path: "nx2/make_game.py".to_owned(),
+                    sha256: sha_hex(patched_make_game.as_bytes()),
+                }],
+            }],
+        };
+
+        // 3. Authored ELF & image outputs for fake make_game.py
+        let relink_bin = base.join("authored-relink");
+        write_exec_bytes(&relink_bin, &elf(true, 1));
+        let relink_vk_so = base.join("authored-relink_vk.so");
+        fs::write(&relink_vk_so, elf(false, 2)).unwrap();
+        let image_bin = base.join("authored-image.bin");
+        fs::write(&image_bin, b"authored game image payload").unwrap();
+
+        // 4. Fake toolchain scripts
+        let bin_dir = base.join("toolchain-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let clang_script = "case \"$1\" in\n\
+            --version) echo 'clang version 22.1.8 (https://github.com/llvm/llvm-project abcdef)'; echo 'InstalledDir: /private/host/bin';;\n\
+            -dumpmachine) echo x86_64-unknown-linux-gnu;;\n\
+            *) exit 3;;\n\
+        esac";
+        write_exec(&bin_dir.join("clang"), clang_script);
+        write_exec(&bin_dir.join("clang++"), clang_script);
+        write_exec(&bin_dir.join("ld.lld"), "echo 'LLD 22.1.8'");
+        write_exec(
+            &bin_dir.join("pkg-config"),
+            "case \"$2\" in sdl2) echo 2.32.74;; *) echo 60.26.103;; esac",
+        );
+        write_exec(
+            &bin_dir.join("df"),
+            "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n\
+             echo 'fake 999999999 1 80000000 1% /fake'",
+        );
+
+        let mkdir_bin = host_tool("mkdir");
+        let cp_bin = host_tool("cp");
+        let chmod_bin = host_tool("chmod");
+        let game_runner_body = if build_should_fail {
+            "echo 'synthetic compile error at /home/secret/private.cpp' >&2\nexit 17".to_owned()
+        } else {
+            format!(
+                "out_dir=\"\"\n\
+                 while [ $# -gt 0 ]; do\n\
+                   case \"$1\" in\n\
+                     --out) out_dir=\"$2\"; shift 2;;\n\
+                     *) shift;;\n\
+                   esac\n\
+                 done\n\
+                 printf '@@stage read Reading /secret/home/alice/game.nup\\n'\n\
+                 printf '@@progress 0.5\\n'\n\
+                 printf 'progress 0.250 Translating /home/bob/work/module\\n'\n\
+                 printf '@@stage compile Compiling /secret/src/unit.cpp\\n'\n\
+                 printf 'progress 0.750 Linking runtime\\n'\n\
+                 printf '@@times 4.0 2.5 -1\\n'\n\
+                 printf '@@done /secret/out dir\\n'\n\
+                 '{}' -p \"$out_dir/romfs/Pack\"\n\
+                 '{}' '{}' \"$out_dir/relink\"\n\
+                 '{}' 0755 \"$out_dir/relink\"\n\
+                 '{}' '{}' \"$out_dir/relink_vk.so\"\n\
+                 '{}' '{}' \"$out_dir/image.bin\"\n\
+                 printf 'built-asset' > \"$out_dir/romfs/Pack/asset.bin\"\n",
+                mkdir_bin.display(),
+                cp_bin.display(),
+                relink_bin.display(),
+                chmod_bin.display(),
+                cp_bin.display(),
+                relink_vk_so.display(),
+                cp_bin.display(),
+                image_bin.display(),
+            )
+        };
+
+        let python_body = |ready: bool| -> String {
+            let probe_out = if ready {
+                "echo 'ok '\"$m\"''"
+            } else {
+                "echo 'missing '\"$m\"''"
+            };
+            format!(
+                "if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-c\" ]; then\n\
+                   echo 'python 3 14'\n\
+                   shift 3\n\
+                   for m in \"$@\"; do\n\
+                     if [ \"$m\" = \"unicorn\" ]; then\n\
+                       echo \"missing $m\"\n\
+                     else\n\
+                       {probe_out}\n\
+                     fi\n\
+                   done\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"venv\" ]; then\n\
+                   venv_target=\"$5\"\n\
+                   '{}' -p \"$venv_target/bin\"\n\
+                   '{}' \"$0\" \"$venv_target/bin/python3\"\n\
+                   '{}' 0755 \"$venv_target/bin/python3\"\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"pip\" ]; then\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-u\" ] && [ \"${{3:-}}\" = \"nx2/make_game.py\" ]; then\n\
+                   {game_runner_body}\n\
+                   exit 0\n\
+                 fi\n\
+                 exit 2",
+                mkdir_bin.display(),
+                cp_bin.display(),
+                chmod_bin.display(),
+            )
+        };
+
+        // Keep provisioning log and write a clean base python3 + pip-installed venv python3.
+        let provision_log = base.join("provision-invocations.log");
+        let base_python = bin_dir.join("python3");
+        let ready_python_path = base.join("ready-python3");
+        write_exec(&ready_python_path, &python_body(true));
+        if python_initially_ready {
+            write_exec(&base_python, &python_body(true));
+        } else {
+            let log_escaped = provision_log.display().to_string();
+            let ready_escaped = ready_python_path.display().to_string();
+            let venv_body = format!(
+                "if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-c\" ]; then\n\
+                   echo 'python 3 14'\n\
+                   shift 3\n\
+                   for m in \"$@\"; do echo \"missing $m\"; done\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"venv\" ]; then\n\
+                   printf 'venv\\n' >> '{log_escaped}'\n\
+                   venv_target=\"$5\"\n\
+                   mkdir -p \"$venv_target/bin\"\n\
+                   cp '{ready_escaped}' \"$venv_target/bin/python3\"\n\
+                   chmod 0755 \"$venv_target/bin/python3\"\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"pip\" ]; then\n\
+                   printf 'pip\\n' >> '{log_escaped}'\n\
+                   exit 0\n\
+                 fi\n\
+                 exit 2"
+            );
+            write_exec(&base_python, &venv_body);
+        }
+
+        let flatpak_script = base.join("fake-flatpak");
+        write_exec(
+            &flatpak_script,
+            &format!(
+                "printf 'flatpak %s\\n' \"$*\" >> '{}'\n",
+                provision_log.display()
+            ),
+        );
+
+        let cpm = base.join("cpm");
+        for rel in [
+            "vk/include/vulkan/vulkan.h",
+            "sp/include/spirv/unified1/spirv.h",
+            "vma/include/vk_mem_alloc.h",
+        ] {
+            let p = cpm.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "").unwrap();
+        }
+        let cpuinfo = base.join("cpuinfo");
+        fs::write(&cpuinfo, "flags : fpu sse4_2 avx avx2 bmi2\n").unwrap();
+        let work_dir = base.join("work");
+        fs::create_dir_all(&work_dir).unwrap();
+
+        let mut toolchain = ToolchainSpec::new(vec![bin_dir.clone()], cpm, work_dir);
+        toolchain.cpuinfo_path = cpuinfo;
+        toolchain.tool_timeout = Duration::from_secs(10);
+
+        let mut provision = ProvisionSpec::new(
+            flatpak_script,
+            base.join("home"),
+            base.join("data_home"),
+            base.join("venv/env"),
+            base.join("provision-logs"),
+        );
+        provision.python = Some(base_python);
+        provision.tool_path = vec![bin_dir.clone(), PathBuf::from("/usr/bin")];
+
+        Self {
+            root,
+            nup_path,
+            extracted_dir,
+            git_dir: repo.join(".git"),
+            patch_dir,
+            patch_manifest,
+            source_staging_root: base.join("source-staging"),
+            output_root: base.join("generations"),
+            toolchain,
+            provision,
+            relink_bin,
+            relink_vk_so,
+            image_bin,
+            provision_log,
+        }
+    }
+
+    fn config(&self, with_provision: bool) -> ProductionSetupConfig {
+        let mut cfg = ProductionSetupConfig::new(
+            self.extracted_dir.clone(),
+            self.toolchain.clone(),
+            self.git_dir.clone(),
+            self.patch_manifest.clone(),
+            self.patch_dir.clone(),
+            self.source_staging_root.clone(),
+            self.output_root.clone(),
+        );
+        cfg.nup_path = Some(self.nup_path.clone());
+        cfg.required_assets = vec![REQUIRED_ASSET.to_owned()];
+        cfg.sandbox = GameSandbox::Direct;
+        cfg.jobs = 2;
+        cfg.build_deadline = Duration::from_secs(20);
+        if with_provision {
+            cfg.provision = Some(self.provision.clone());
+        }
+        cfg
+    }
+}
+
+#[derive(Debug)]
+struct RecordingShaderHook {
+    seen_contexts: Vec<ShaderPrepContext>,
+    fail_with: Option<ShaderPrepError>,
+}
+
+impl RecordingShaderHook {
+    fn succeed() -> Self {
+        Self {
+            seen_contexts: Vec::new(),
+            fail_with: None,
+        }
+    }
+
+    fn failing(err: ShaderPrepError) -> Self {
+        Self {
+            seen_contexts: Vec::new(),
+            fail_with: Some(err),
+        }
+    }
+}
+
+impl ShaderPrepHook for RecordingShaderHook {
+    fn prepare_shaders(
+        &mut self,
+        context: &ShaderPrepContext,
+        on_progress: &mut dyn FnMut(u16, &str),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ShaderPrepReport, ShaderPrepError> {
+        if cancelled() {
+            return Err(ShaderPrepError::Cancelled);
+        }
+        assert!(
+            context.generation_dir.is_dir(),
+            "shader hook must receive an existing verified generation dir"
+        );
+        assert!(
+            verify_relink_game_generation(&context.generation_dir).is_ok(),
+            "generation must already verify before shader hook runs"
+        );
+        self.seen_contexts.push(context.clone());
+        on_progress(500, "Warming graphics pipeline shaders...");
+        if let Some(err) = &self.fail_with {
+            return Err(err.clone());
+        }
+        on_progress(1000, "Shader warmup complete.");
+        Ok(ShaderPrepReport {
+            warmed_pipelines: 12,
+            summary: "Warmed 12 shader pipelines.".to_owned(),
+        })
+    }
+}
+
+fn unverified_app() -> App {
+    let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA").unwrap();
+    let target = TargetProfile::new(Architecture::X86_64, TargetPlatform::Linux).unwrap();
+    let about = AboutSummary::new("0.1.0", copy, target, LicenseInfo::gpl_v3_default()).unwrap();
+    let saves = SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced);
+    App::new(Settings::default(), saves, about, false)
+}
+
+fn assert_no_host_paths(updates: &[SetupUpdate], forbidden_fragments: &[&str]) {
+    for u in updates {
+        assert!(
+            !u.status_message.contains('/')
+                && !u.status_message.contains('\\')
+                && !u.status_message.contains('~'),
+            "status_message leaked path syntax: {:?}",
+            u.status_message
+        );
+        for frag in forbidden_fragments {
+            assert!(
+                !u.status_message.contains(frag),
+                "status_message leaked forbidden fragment `{frag}`: {:?}",
+                u.status_message
+            );
+        }
+    }
+}
+
+fn seed_prior_generation(output_root: &Path, fx: &ProductionFixture, label: &str) -> PathBuf {
+    fs::create_dir_all(output_root).unwrap();
+    let gen_dir = output_root.join(format!("generation-{label}"));
+    fs::create_dir_all(&gen_dir).unwrap();
+    let relink = fs::read(&fx.relink_bin).unwrap();
+    let vk = fs::read(&fx.relink_vk_so).unwrap();
+    let img = fs::read(&fx.image_bin).unwrap();
+    fs::write(gen_dir.join("relink"), &relink).unwrap();
+    fs::set_permissions(gen_dir.join("relink"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(gen_dir.join("relink_vk.so"), &vk).unwrap();
+    fs::write(gen_dir.join("image.bin"), &img).unwrap();
+    let manifest = format!(
+        "format_version=1\nartifact_id=oot-build.relink-game-linux.v1\n\
+         relink_size={}\nrelink_sha256={}\n\
+         relink_vk_size={}\nrelink_vk_sha256={}\n\
+         image_size={}\nimage_sha256={}\n",
+        relink.len(),
+        sha_hex(&relink),
+        vk.len(),
+        sha_hex(&vk),
+        img.len(),
+        sha_hex(&img),
+    );
+    fs::write(gen_dir.join("artifact.manifest"), manifest).unwrap();
+    gen_dir
+}
+
+#[test]
+fn happy_path_accept_extract_provision_stage_build_prune_shader_hook_and_app_ready() {
+    let fx = ProductionFixture::new("happy", false, false);
+    let mut cfg = fx.config(true);
+    // Keep 1 rollback so seeding 2 old generations prunes the oldest and keeps the newer rollback + active.
+    cfg.retention_policy = GameRetentionPolicy {
+        keep_rollbacks: 1,
+        max_bytes: 64 * 1024 * 1024,
+    };
+    let old_a = seed_prior_generation(&fx.output_root, &fx, "0001-old");
+    let old_b = seed_prior_generation(&fx.output_root, &fx, "0002-rollback");
+    cfg.rollback_generations = vec![old_b.clone(), old_a.clone()];
+
+    let mut app = unverified_app();
+    app.set_toolchain_consent(ToolchainConsent::Granted);
+    let Some(AppEffect::StartSetup { attempt }) = app.start() else {
+        panic!("expected StartSetup when consent granted");
+    };
+
+    let mut svc = ProductionSetupService::with_shader_prep_hook(
+        cfg,
+        Box::new(RecordingShaderHook::succeed()),
+    );
+    let mut updates = Vec::new();
+    let outcome = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |u| updates.push(u),
+        )
+        .unwrap();
+
+    assert!(
+        outcome.generation_verified,
+        "expected verified generation, report={:?}, updates={:?}",
+        svc.last_report(),
+        updates
+    );
+    assert_eq!(
+        outcome.events,
+        vec![
+            SetupEvent::StageCompleted {
+                attempt,
+                stage: SetupStage::CopyVerification,
+            },
+            SetupEvent::StageCompleted {
+                attempt,
+                stage: SetupStage::SyntheticBuild,
+            },
+        ]
+    );
+
+    // Check progress forwarding & redaction of secret host paths.
+    let temp_str = fx.root.0.to_string_lossy().into_owned();
+    assert_no_host_paths(&updates, &[&temp_str, "alice", "bob", "secret"]);
+    assert!(
+        updates
+            .iter()
+            .any(|u| u.status_message.contains("Translating <path>")),
+        "expected bridged C2 progress step in updates: {updates:#?}"
+    );
+    assert!(
+        updates.iter().any(|u| u
+            .status_message
+            .contains("Warming graphics pipeline shaders")),
+        "expected shader-prep hook progress update: {updates:#?}"
+    );
+
+    // Inspect detailed production report.
+    let report = svc.last_report().expect("last_report must be populated");
+    let generation = report
+        .generation
+        .as_ref()
+        .expect("verified generation path");
+    assert!(generation.is_dir());
+    let cache_key = report.cache_key.expect("production cache key");
+    let provenance = report.provenance.as_ref().expect("source provenance");
+    assert_eq!(provenance.patch_count, 1);
+    let retention = report.retention.as_ref().expect("retention report");
+    assert!(retention.kept.contains(generation));
+    assert!(retention.kept.contains(&old_b));
+    assert!(retention.removed.contains(&old_a));
+    assert!(!old_a.exists());
+    assert!(old_b.exists());
+    let shader = report.shader_prep.as_ref().expect("shader prep report");
+    assert_eq!(shader.warmed_pipelines, 12);
+    assert!(report.production_events.iter().any(|ev| matches!(
+        ev,
+        oot_contracts::setup_progress::ProductionSetupEvent::StageCompleted {
+            stage: ProductionSetupStage::ToolchainProvision,
+            ..
+        }
+    )));
+    assert!(
+        fs::read_to_string(&fx.provision_log)
+            .unwrap()
+            .contains("venv"),
+        "provisioning must have run"
+    );
+
+    // Verify the published generation on disk matches the computed cache key.
+    let keyed = verify_keyed_relink_game_generation(
+        generation,
+        cache_key,
+        report.accepted_digest.expect("accepted digest"),
+    )
+    .unwrap();
+    assert_eq!(keyed.receipt.cache_key, cache_key);
+
+    // Drive launcher App to Ready / Continue.
+    for u in &updates {
+        if let Some(ev) = u.event {
+            app.apply(AppEvent::Setup(ev));
+        }
+        app.apply(AppEvent::SetupProgress {
+            attempt,
+            progress_per_mille: u.progress_per_mille,
+        });
+    }
+    let snap = app.snapshot();
+    assert!(snap.generation_verified);
+    assert_eq!(snap.page, LauncherPage::Continue);
+    assert!(matches!(snap.setup, SetupState::Ready { .. }));
+    assert_eq!(snap.setup_view.progress_per_mille, 1000);
+}
+
+#[test]
+fn bad_copy_is_refused_with_bridged_reason_before_extraction_or_build() {
+    let fx = ProductionFixture::new("bad-copy", true, false);
+    let bad_nup = fx.root.0.join("wrong-game.nup");
+    fs::write(&bad_nup, vec![b'B'; 256]).unwrap();
+
+    let mut cfg = fx.config(false);
+    cfg.nup_path = Some(bad_nup.clone());
+
+    let mut svc = ProductionSetupService::new(cfg);
+    let attempt = unverified_app().snapshot().setup_attempt;
+    let mut updates = Vec::new();
+    let outcome = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, bad_nup, ToolchainConsent::Granted),
+            &mut |u| updates.push(u),
+        )
+        .unwrap();
+
+    assert!(!outcome.generation_verified);
+    assert_eq!(
+        outcome.events,
+        vec![SetupEvent::Failed {
+            attempt,
+            failure: SetupFailure::CopyRejected {
+                reason: CopyRefusalReason::WrongGame,
+            },
+        }]
+    );
+    assert!(!fx.extracted_dir.exists());
+    assert!(!fx.output_root.exists());
+    let temp_str = fx.root.0.to_string_lossy().into_owned();
+    assert_no_host_paths(&updates, &[&temp_str]);
+
+    // Truncated / corrupt NUP is refused as Damaged.
+    let damaged_nup = fx.root.0.join("damaged.nup");
+    fs::write(&damaged_nup, b"NUP\x01short").unwrap();
+    let outcome_damaged = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, damaged_nup, ToolchainConsent::Granted),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!outcome_damaged.generation_verified);
+    assert_eq!(
+        outcome_damaged.events,
+        vec![SetupEvent::Failed {
+            attempt,
+            failure: SetupFailure::CopyRejected {
+                reason: CopyRefusalReason::Damaged,
+            },
+        }]
+    );
+
+    // Symlinked NUP is refused as FileChanged.
+    let link_nup = fx.root.0.join("link.nup");
+    symlink(&fx.nup_path, &link_nup).unwrap();
+    let outcome_link = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, link_nup, ToolchainConsent::Granted),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!outcome_link.generation_verified);
+    assert_eq!(
+        outcome_link.events,
+        vec![SetupEvent::Failed {
+            attempt,
+            failure: SetupFailure::CopyRejected {
+                reason: CopyRefusalReason::FileChanged,
+            },
+        }]
+    );
+}
+
+#[test]
+fn missing_toolchain_fails_closed_without_granted_consent() {
+    let fx = ProductionFixture::new("no-consent", false, false);
+    let cfg = fx.config(true);
+    let mut svc = ProductionSetupService::new(cfg);
+    let attempt = unverified_app().snapshot().setup_attempt;
+
+    for consent in [
+        ToolchainConsent::Pending,
+        ToolchainConsent::Declined,
+        ToolchainConsent::NotRequired,
+    ] {
+        let err = svc
+            .run_setup(
+                &SetupRequest::for_nup(attempt, fx.nup_path.clone(), consent),
+                &mut |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(err, SetupServiceError::ToolchainConsentRequired);
+        assert!(
+            !fx.provision.venv_dir.exists(),
+            "venv must not be created without Granted consent"
+        );
+        assert!(
+            !fx.provision.log_dir.exists(),
+            "provision log_dir must not be created without Granted consent"
+        );
+        assert!(!fx.output_root.exists());
+    }
+}
+
+#[test]
+fn ready_toolchain_runs_with_pending_consent_and_default_noop_shader_hook() {
+    let fx = ProductionFixture::new("ready-noop", true, false);
+    let mut svc = ProductionSetupService::new(fx.config(false));
+    let attempt = unverified_app().snapshot().setup_attempt;
+    let mut updates = Vec::new();
+    let outcome = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::Pending),
+            &mut |u| updates.push(u),
+        )
+        .unwrap();
+    assert!(outcome.generation_verified);
+    let report = svc.last_report().unwrap();
+    assert!(report.provision.is_none());
+    assert_eq!(report.shader_prep.as_ref().unwrap().warmed_pipelines, 0);
+    assert!(updates
+        .iter()
+        .any(|u| u.status_message.contains("no-op hook")));
+}
+
+#[test]
+fn build_failure_preserves_prior_generation_and_emits_failed_event() {
+    let fx = ProductionFixture::new("build-fail", true, true);
+    let prior = seed_prior_generation(&fx.output_root, &fx, "prior-good");
+    let manifest_before = fs::read(prior.join("artifact.manifest")).unwrap();
+
+    let cfg = fx.config(false);
+    let mut svc = ProductionSetupService::new(cfg);
+    let attempt = unverified_app().snapshot().setup_attempt;
+    let mut updates = Vec::new();
+    let outcome = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::NotRequired),
+            &mut |u| updates.push(u),
+        )
+        .unwrap();
+
+    assert!(!outcome.generation_verified);
+    assert_eq!(
+        outcome.events,
+        vec![
+            SetupEvent::StageCompleted {
+                attempt,
+                stage: SetupStage::CopyVerification,
+            },
+            SetupEvent::Failed {
+                attempt,
+                failure: SetupFailure::BuildFailed,
+            },
+        ]
+    );
+
+    // Prior verified generation must remain completely intact.
+    assert!(prior.is_dir());
+    assert_eq!(
+        fs::read(prior.join("artifact.manifest")).unwrap(),
+        manifest_before
+    );
+    assert!(verify_relink_game_generation(&prior).is_ok());
+
+    let temp_str = fx.root.0.to_string_lossy().into_owned();
+    assert_no_host_paths(&updates, &[&temp_str, "secret"]);
+
+    // Also test ShaderPrepHook failure preserves prior generation and emits Failed.
+    let fx_ok_build = ProductionFixture::new("shader-fail", true, false);
+    let prior2 = seed_prior_generation(&fx_ok_build.output_root, &fx_ok_build, "prior-good");
+    let mut svc2 = ProductionSetupService::with_shader_prep_hook(
+        fx_ok_build.config(false),
+        Box::new(RecordingShaderHook::failing(ShaderPrepError::Failed(
+            "shader compiler unavailable".to_owned(),
+        ))),
+    );
+    let outcome2 = svc2
+        .run_setup(
+            &SetupRequest::for_nup(
+                attempt,
+                fx_ok_build.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!outcome2.generation_verified);
+    assert!(matches!(
+        outcome2.events.last(),
+        Some(SetupEvent::Failed {
+            failure: SetupFailure::BuildFailed,
+            ..
+        })
+    ));
+    assert!(verify_relink_game_generation(&prior2).is_ok());
+}
+
+#[test]
+fn path_validation_and_cancellation_fail_cleanly_without_host_leaks() {
+    let fx = ProductionFixture::new("paths-cancel", true, false);
+
+    // Relative / '..' / symlink configured roots are rejected before work.
+    let mut bad_rel = fx.config(false);
+    bad_rel.output_root = PathBuf::from("relative/generations");
+    let err = ProductionSetupService::new(bad_rel)
+        .run_setup(
+            &SetupRequest::for_nup(
+                unverified_app().snapshot().setup_attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+    assert!(!err.to_string().contains("relative/generations"));
+
+    let mut bad_parent = fx.config(false);
+    bad_parent.extracted_dir = fx.root.0.join("../escape");
+    let err = ProductionSetupService::new(bad_parent)
+        .run_setup(
+            &SetupRequest::for_nup(
+                unverified_app().snapshot().setup_attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+
+    let link_root = fx.root.0.join("symlink-output");
+    let real_out = fx.root.0.join("real-out");
+    fs::create_dir_all(&real_out).unwrap();
+    symlink(&real_out, &link_root).unwrap();
+    let mut bad_sym = fx.config(false);
+    bad_sym.output_root = link_root;
+    let err = ProductionSetupService::new(bad_sym)
+        .run_setup(
+            &SetupRequest::for_nup(
+                unverified_app().snapshot().setup_attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+
+    // Pre-cancelled request emits SetupEvent::Cancelled cleanly without touching disk.
+    let mut svc = ProductionSetupService::new(fx.config(false));
+    let mut req = SetupRequest::for_nup(
+        unverified_app().snapshot().setup_attempt,
+        fx.nup_path.clone(),
+        ToolchainConsent::NotRequired,
+    );
+    req.cancelled = true;
+    let cancelled = svc.run_setup(&req, &mut |_| {}).unwrap();
+    assert!(!cancelled.generation_verified);
+    assert_eq!(
+        cancelled.events,
+        vec![SetupEvent::Cancelled {
+            attempt: req.attempt,
+            stage: SetupStage::CopyVerification,
+        }]
+    );
+    assert!(!fx.extracted_dir.exists());
+
+    // Mid-run cancellation flag during build emits Cancelled at SyntheticBuild.
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_trigger = Arc::clone(&cancel_flag);
+    let mut svc_mid = ProductionSetupService::new(fx.config(false));
+    let svc_flag = svc_mid.cancel_flag();
+    let mut updates = Vec::new();
+    let mid_outcome = svc_mid
+        .run_setup(
+            &SetupRequest::for_nup(
+                req.attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |u| {
+                if matches!(
+                    u.event,
+                    Some(SetupEvent::StageCompleted {
+                        stage: SetupStage::CopyVerification,
+                        ..
+                    })
+                ) {
+                    svc_flag.store(true, Ordering::Relaxed);
+                    cancel_trigger.store(true, Ordering::Relaxed);
+                }
+                updates.push(u);
+            },
+        )
+        .unwrap();
+    assert!(cancel_flag.load(Ordering::Relaxed));
+    assert!(!mid_outcome.generation_verified);
+    assert!(matches!(
+        mid_outcome.events.last(),
+        Some(SetupEvent::Cancelled {
+            stage: SetupStage::SyntheticBuild,
+            ..
+        })
+    ));
+    assert!(!fx.output_root.exists());
+}

@@ -15,6 +15,7 @@ pub struct SetupRequest {
     pub attempt: AttemptId,
     pub copy_identity: Option<CopyIdentity>,
     pub fixture_dir: Option<PathBuf>,
+    pub nup_path: Option<PathBuf>,
     pub toolchain_consent: ToolchainConsent,
     pub cancelled: bool,
 }
@@ -26,6 +27,7 @@ impl SetupRequest {
             attempt,
             copy_identity: None,
             fixture_dir: None,
+            nup_path: None,
             toolchain_consent,
             cancelled: false,
         }
@@ -42,6 +44,23 @@ impl SetupRequest {
             attempt,
             copy_identity: Some(copy_identity),
             fixture_dir: Some(fixture_dir),
+            nup_path: None,
+            toolchain_consent,
+            cancelled: false,
+        }
+    }
+
+    /// Creates a setup request targeting a NUP package file for production setup.
+    pub fn for_nup(
+        attempt: AttemptId,
+        nup_path: PathBuf,
+        toolchain_consent: ToolchainConsent,
+    ) -> Self {
+        Self {
+            attempt,
+            copy_identity: None,
+            fixture_dir: None,
+            nup_path: Some(nup_path),
             toolchain_consent,
             cancelled: false,
         }
@@ -69,6 +88,8 @@ pub struct SetupOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupServiceError {
     ToolchainConsentRequired,
+    InvalidConfig(&'static str),
+    UnsupportedOnHost,
 }
 
 impl fmt::Display for SetupServiceError {
@@ -77,11 +98,80 @@ impl fmt::Display for SetupServiceError {
             Self::ToolchainConsentRequired => {
                 f.write_str("explicit toolchain consent is required before running setup")
             }
+            Self::InvalidConfig(reason) => write!(f, "invalid setup configuration: {reason}"),
+            Self::UnsupportedOnHost => {
+                f.write_str("production setup service is only supported on Linux")
+            }
         }
     }
 }
 
 impl std::error::Error for SetupServiceError {}
+
+/// Context passed to [`ShaderPrepHook::prepare_shaders`] after a game
+/// generation has been built, verified, and pruned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShaderPrepContext {
+    pub attempt: AttemptId,
+    pub generation_dir: PathBuf,
+}
+
+/// Summary returned by [`ShaderPrepHook::prepare_shaders`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ShaderPrepReport {
+    pub warmed_pipelines: usize,
+    pub summary: String,
+}
+
+/// Failure returned by [`ShaderPrepHook::prepare_shaders`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ShaderPrepError {
+    Cancelled,
+    Failed(String),
+}
+
+impl fmt::Display for ShaderPrepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("shader preparation cancelled"),
+            Self::Failed(reason) => write!(f, "shader preparation failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ShaderPrepError {}
+
+/// Pluggable post-build hook for on-device shader cache warmup.
+pub trait ShaderPrepHook: fmt::Debug {
+    fn prepare_shaders(
+        &mut self,
+        context: &ShaderPrepContext,
+        on_progress: &mut dyn FnMut(u16, &str),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ShaderPrepReport, ShaderPrepError>;
+}
+
+/// Default no-op [`ShaderPrepHook`] used when on-device shader warmup is not wired.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NoopShaderPrepHook;
+
+impl ShaderPrepHook for NoopShaderPrepHook {
+    fn prepare_shaders(
+        &mut self,
+        _context: &ShaderPrepContext,
+        on_progress: &mut dyn FnMut(u16, &str),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ShaderPrepReport, ShaderPrepError> {
+        if cancelled() {
+            return Err(ShaderPrepError::Cancelled);
+        }
+        on_progress(1000, "Shader preparation skipped (no-op hook).");
+        Ok(ShaderPrepReport {
+            warmed_pipelines: 0,
+            summary: "Shader preparation skipped (no-op hook).".to_owned(),
+        })
+    }
+}
 
 /// Trait abstracting copy verification and build execution for the launcher.
 pub trait SetupService {
