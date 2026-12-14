@@ -545,7 +545,9 @@ fn stop_runner_with(
     }
 }
 
-/// Reads at most `MAX_CGROUP_BYTES` from a procfs cgroup file and extracts its unified v2 path.
+/// Reads up to `MAX_CGROUP_BYTES + 1` bytes from a procfs cgroup file to detect
+/// and reject oversized inputs with `InvalidData`, returning `Ok(None)` when
+/// the file is absent or lacks a `0::` entry.
 fn read_cgroup(path: &Path) -> io::Result<Option<String>> {
     let file = match File::open(path) {
         Ok(file) => file,

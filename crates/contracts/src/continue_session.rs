@@ -262,7 +262,7 @@ impl Default for ContinueSession {
 }
 
 impl Event {
-    // Extracts the correlating `OperationId` carried by any completion event.
+    /// Extracts the correlating `OperationId` carried by any completion event.
     const fn operation(self) -> OperationId {
         match self {
             Self::PullCompleted { operation, .. }
@@ -277,7 +277,7 @@ impl Event {
 }
 
 impl State {
-    // Returns the active `OperationId` when an operation is in flight, or `None` when idle/failed.
+    /// Returns the active `OperationId` when an operation is in flight, or `None` when idle/failed.
     const fn operation(self) -> Option<OperationId> {
         match self {
             Self::Pulling { operation }

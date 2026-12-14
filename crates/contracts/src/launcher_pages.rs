@@ -708,8 +708,9 @@ impl AboutViewModel {
     }
 }
 
-/// Cycles through `order` by `delta` with Euclidean wrap-around; falls back
-/// to index `0` if `current` is absent.
+/// Cycles through `order` by `delta` modulo `order.len()` with Euclidean
+/// wrap-around. `order` must be non-empty; when `current` is absent, stepping
+/// starts from index `0`.
 fn cycle_focus<T: Copy + PartialEq>(order: &[T], current: T, delta: isize) -> T {
     let current_pos = order.iter().position(|&item| item == current).unwrap_or(0);
     let len = order.len() as isize;
@@ -1109,6 +1110,9 @@ impl SetupViewModel {
     }
 
     /// Sets default progress per-mille and status text matching `self.state`.
+    ///
+    /// `Failed` and `Cancelled` update only `self.status_message` and preserve
+    /// `self.progress_per_mille`.
     fn apply_default_progress(&mut self) {
         match self.state {
             SetupState::InProgress {
