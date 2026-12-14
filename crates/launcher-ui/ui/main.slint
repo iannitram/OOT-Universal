@@ -1,0 +1,218 @@
+import { Palette } from "theme.slint";
+import { ContinuePage, SetupPage, SettingsPage, SavesPage, AboutPage } from "pages.slint";
+
+export component MainWindow inherits Window {
+    title: "OOT Universal";
+    preferred-width: 960px;
+    preferred-height: 600px;
+    background: Palette.bg;
+
+    // Top-level state
+    in property <int> active-page: 0;
+    in property <bool> generation-verified: false;
+
+    // Continue card state
+    in property <int> continue-focus: 0;
+    in property <bool> continue-has-save: false;
+    in property <string> continue-save-name: "";
+    in property <string> continue-progress-summary: "";
+    in property <string> continue-last-device: "";
+    in property <string> continue-updated-at: "";
+    in property <string> continue-file-mtime: "None";
+    in property <string> continue-sync-status: "Synced";
+    in property <bool> continue-can-continue: false;
+    in property <string> continue-primary-label: "Setup Required";
+    in property <string> session-status: "Idle";
+
+    // Setup page state
+    in property <string> setup-stage-label: "Copy verification";
+    in property <int> setup-progress-per-mille: 0;
+    in property <string> setup-status-message: "";
+    in property <bool> setup-has-refusal: false;
+    in property <string> setup-refusal-message: "";
+    in property <string> setup-toolchain-consent: "NotRequired";
+    in property <bool> setup-show-consent: false;
+    in property <int> setup-focus: 2;
+
+    // Settings page state
+    in property <int> settings-focus: 4;
+    in property <int> settings-resolution-scale: 1;
+    in property <int> settings-upscaling-filter: 0;
+    in property <int> settings-hos-fps-cap: 0;
+    in property <bool> settings-extras-enabled: false;
+    in property <bool> settings-dirty: false;
+
+    // Saves / conflict page state
+    in property <string> saves-sync-status: "Synced";
+    in property <bool> saves-is-conflict: false;
+    in property <bool> saves-is-held: false;
+    in property <int> saves-slot-count: 0;
+    in property <int> saves-backup-count: 0;
+    in property <int> saves-selected-slot: -1;
+    in property <int> saves-selected-backup: -1;
+    in property <bool> saves-pending-restore: false;
+    in property <int> saves-focus: 4;
+
+    // About page state
+    in property <string> about-app-version: "0.1.0";
+    in property <string> about-copy-tuple: "";
+    in property <string> about-platform: "";
+    in property <string> about-license-spdx: "GPL-3.0-only";
+    in property <string> about-license-summary: "Licensed under the GNU General Public License v3.0 only.";
+    in property <bool> about-license-expanded: false;
+    in property <int> about-focus: 0;
+
+    // Nav codes: 0=Up, 1=Down, 2=Left, 3=Right, 4=Confirm, 5=Back, 6=Menu, 7=PageNext, 8=PagePrev
+    callback nav(int);
+    callback select-page(int);
+
+    forward-focus: key_scope;
+
+    key_scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.UpArrow {
+                root.nav(0);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.nav(1);
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.nav(2);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.nav(3);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                root.nav(4);
+                return accept;
+            }
+            if event.text == Key.Escape || event.text == Key.Backspace {
+                root.nav(5);
+                return accept;
+            }
+            if event.text == Key.F1 {
+                root.nav(6);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                root.nav(7);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                root.nav(8);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    for tab[idx] in ["Continue", "Setup", "Settings", "Saves", "About"]: Rectangle {
+                        min-width: 96px;
+                        height: 34px;
+                        border-radius: 6px;
+                        background: root.active-page == idx ? Palette.accent : Palette.surface;
+                        border-width: 1px;
+                        border-color: root.active-page == idx ? Palette.focus-ring : Palette.border;
+                        Text {
+                            text: tab;
+                            color: Palette.text-primary;
+                            font-size: 13px;
+                            font-weight: root.active-page == idx ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => { root.select-page(idx); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "LB/RB: Pages • Start: Settings • A: Confirm • B: Back";
+                    color: Palette.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.active-page == 0 : ContinuePage {
+                generation-verified: root.generation-verified;
+                continue-focus: root.continue-focus;
+                has-save: root.continue-has-save;
+                save-name: root.continue-save-name;
+                progress-summary: root.continue-progress-summary;
+                last-device: root.continue-last-device;
+                updated-at: root.continue-updated-at;
+                file-mtime: root.continue-file-mtime;
+                sync-status: root.continue-sync-status;
+                can-continue: root.continue-can-continue;
+                primary-label: root.continue-primary-label;
+                session-status: root.session-status;
+                nav(code) => { root.nav(code); }
+            }
+
+            if root.active-page == 1 : SetupPage {
+                stage-label: root.setup-stage-label;
+                progress-per-mille: root.setup-progress-per-mille;
+                status-message: root.setup-status-message;
+                has-refusal: root.setup-has-refusal;
+                refusal-message: root.setup-refusal-message;
+                toolchain-consent: root.setup-toolchain-consent;
+                show-consent: root.setup-show-consent;
+                setup-focus: root.setup-focus;
+                generation-verified: root.generation-verified;
+                nav(code) => { root.nav(code); }
+            }
+
+            if root.active-page == 2 : SettingsPage {
+                settings-focus: root.settings-focus;
+                resolution-scale: root.settings-resolution-scale;
+                upscaling-filter: root.settings-upscaling-filter;
+                hos-fps-cap: root.settings-hos-fps-cap;
+                extras-enabled: root.settings-extras-enabled;
+                dirty: root.settings-dirty;
+                nav(code) => { root.nav(code); }
+            }
+
+            if root.active-page == 3 : SavesPage {
+                sync-status: root.saves-sync-status;
+                is-conflict: root.saves-is-conflict;
+                is-held: root.saves-is-held;
+                slot-count: root.saves-slot-count;
+                backup-count: root.saves-backup-count;
+                selected-slot: root.saves-selected-slot;
+                selected-backup: root.saves-selected-backup;
+                pending-restore: root.saves-pending-restore;
+                saves-focus: root.saves-focus;
+                nav(code) => { root.nav(code); }
+            }
+
+            if root.active-page == 4 : AboutPage {
+                app-version: root.about-app-version;
+                copy-tuple: root.about-copy-tuple;
+                platform: root.about-platform;
+                license-spdx: root.about-license-spdx;
+                license-summary: root.about-license-summary;
+                license-expanded: root.about-license-expanded;
+                about-focus: root.about-focus;
+                nav(code) => { root.nav(code); }
+            }
+        }
+    }
+}

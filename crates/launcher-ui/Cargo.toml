@@ -1,0 +1,25 @@
+[package]
+name = "oot-launcher-ui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Slint desktop UI and gilrs gamepad adapter for oot-launcher"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oot-launcher-ui"
+path = "src/main.rs"
+
+[build-dependencies]
+slint-build = "=1.18.1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+gilrs = "=0.11.2"
+oot-contracts = { path = "../contracts" }
+oot-launcher = { path = "../launcher" }
+slint = { version = "=1.18.1", default-features = false, features = ["backend-winit", "renderer-software", "compat-1-2"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dev-dependencies]
+i-slint-backend-testing = "=1.18.1"

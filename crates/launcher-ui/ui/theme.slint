@@ -1,0 +1,76 @@
+export global Palette {
+    out property <color> bg: #10141c;
+    out property <color> surface: #18202c;
+    out property <color> surface-alt: #202a3a;
+    out property <color> border: #2f3d52;
+    out property <color> focus-ring: #4cc2ff;
+    out property <color> accent: #2e8b57;
+    out property <color> accent-muted: #244a38;
+    out property <color> warning: #d98a2b;
+    out property <color> danger: #c74646;
+    out property <color> text-primary: #eef2f8;
+    out property <color> text-muted: #9aa7bd;
+}
+
+export component LauncherCard inherits Rectangle {
+    background: Palette.surface;
+    border-color: Palette.border;
+    border-width: 1px;
+    border-radius: 8px;
+}
+
+export component StatusBadge inherits Rectangle {
+    in property <string> text;
+    in property <color> badge-color: Palette.surface-alt;
+    border-radius: 4px;
+    background: badge-color;
+    min-height: 26px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        Text {
+            text: root.text;
+            color: Palette.text-primary;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> focused: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback activated();
+
+    min-height: 40px;
+    border-radius: 6px;
+    background: !enabled ? Palette.surface-alt : (primary ? Palette.accent : Palette.surface-alt);
+    border-width: focused ? 2px : 1px;
+    border-color: focused ? Palette.focus-ring : Palette.border;
+    opacity: enabled ? 1.0 : 0.55;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        Text {
+            text: root.label;
+            color: Palette.text-primary;
+            font-size: 14px;
+            font-weight: focused || primary ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.activated(); }
+    }
+}

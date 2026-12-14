@@ -1,0 +1,534 @@
+import { Palette, LauncherCard, StatusBadge, NavButton } from "theme.slint";
+
+export component ContinuePage inherits VerticalLayout {
+    in property <bool> generation-verified: false;
+    in property <int> continue-focus: 0;
+    in property <bool> has-save: false;
+    in property <string> save-name: "No save detected";
+    in property <string> progress-summary: "";
+    in property <string> last-device: "";
+    in property <string> updated-at: "";
+    in property <string> file-mtime: "None";
+    in property <string> sync-status: "Synced";
+    in property <bool> can-continue: false;
+    in property <string> primary-label: "Setup Required";
+    in property <string> session-status: "Idle";
+    callback nav(int);
+
+    spacing: 14px;
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Continue Adventure";
+                    color: Palette.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                StatusBadge {
+                    text: root.sync-status;
+                    badge-color: root.sync-status == "Conflict" || root.sync-status == "HeldElsewhere"
+                        ? Palette.warning
+                        : Palette.accent-muted;
+                }
+            }
+
+            Text {
+                text: root.has-save ? "Save: " + root.save-name : "No save metadata found yet";
+                color: Palette.text-primary;
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            if root.progress-summary != "" : Text {
+                text: "Progress: " + root.progress-summary;
+                color: Palette.text-muted;
+                font-size: 13px;
+            }
+
+            if root.last-device != "" : Text {
+                text: "Last Device: " + root.last-device + (root.updated-at != "" ? " (" + root.updated-at + ")" : "");
+                color: Palette.text-muted;
+                font-size: 13px;
+            }
+
+            Text {
+                text: "Local Save Mtime (Unix s): " + root.file-mtime;
+                color: Palette.text-muted;
+                font-size: 12px;
+            }
+
+            Text {
+                text: "Session: " + root.session-status + " | Verified Runtime: " + (root.generation-verified ? "Yes" : "No");
+                color: Palette.text-muted;
+                font-size: 12px;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        continue_btn := NavButton {
+            label: root.primary-label;
+            focused: root.continue-focus == 0;
+            primary: root.can-continue;
+            activated => {
+                if root.continue-focus != 0 {
+                    root.nav(2);
+                }
+                root.nav(4);
+            }
+        }
+        settings_btn := NavButton {
+            label: "Settings";
+            focused: root.continue-focus == 1;
+            activated => {
+                root.nav(6);
+            }
+        }
+    }
+}
+
+export component SetupPage inherits VerticalLayout {
+    in property <string> stage-label: "Copy verification";
+    in property <int> progress-per-mille: 0;
+    in property <string> status-message: "";
+    in property <bool> has-refusal: false;
+    in property <string> refusal-message: "";
+    in property <string> toolchain-consent: "NotRequired";
+    in property <bool> show-consent: false;
+    in property <int> setup-focus: 2;
+    in property <bool> generation-verified: false;
+    callback nav(int);
+
+    spacing: 14px;
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Setup & Verification";
+                    color: Palette.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                StatusBadge {
+                    text: root.stage-label;
+                    badge-color: root.has-refusal ? Palette.danger : Palette.surface-alt;
+                }
+            }
+
+            Rectangle {
+                height: 14px;
+                border-radius: 7px;
+                background: Palette.surface-alt;
+                border-color: Palette.border;
+                border-width: 1px;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    height: parent.height;
+                    width: parent.width * Math.clamp(root.progress-per-mille, 0, 1000) / 1000;
+                    border-radius: 7px;
+                    background: root.has-refusal ? Palette.danger : Palette.accent;
+                }
+            }
+
+            Text {
+                text: Math.round(root.progress-per-mille / 10) + "% — " + root.status-message;
+                color: Palette.text-primary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.has-refusal : Rectangle {
+                background: Palette.danger;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "Refused: " + root.refusal-message;
+                        color: Palette.text-primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        NavButton {
+            label: "Select Game Copy";
+            focused: root.setup-focus == 0;
+            activated => { root.nav(4); }
+        }
+        if root.show-consent : NavButton {
+            label: "Toolchain Consent: " + root.toolchain-consent;
+            focused: root.setup-focus == 1;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: root.generation-verified ? "Setup Verified" : "Start / Retry Setup";
+            focused: root.setup-focus == 2;
+            primary: !root.generation-verified;
+            activated => { root.nav(4); }
+        }
+        if root.generation-verified : NavButton {
+            label: "Back to Continue";
+            focused: root.setup-focus == 3;
+            activated => { root.nav(5); }
+        }
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    in property <int> settings-focus: 4;
+    in property <int> resolution-scale: 1;
+    in property <int> upscaling-filter: 0;
+    in property <int> hos-fps-cap: 0;
+    in property <bool> extras-enabled: false;
+    in property <bool> dirty: false;
+    callback nav(int);
+
+    spacing: 12px;
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Runtime Settings (Provisional R10)";
+                    color: Palette.text-primary;
+                    font-size: 19px;
+                    font-weight: 700;
+                }
+                StatusBadge {
+                    text: root.dirty ? "Modified" : "Saved";
+                    badge-color: root.dirty ? Palette.warning : Palette.accent-muted;
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: 6px;
+                background: Palette.surface-alt;
+                border-width: root.settings-focus == 0 ? 2px : 1px;
+                border-color: root.settings-focus == 0 ? Palette.focus-ring : Palette.border;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Resolution Scale (0..4)";
+                        color: Palette.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "< " + root.resolution-scale + " >";
+                        color: Palette.focus-ring;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: 6px;
+                background: Palette.surface-alt;
+                border-width: root.settings-focus == 1 ? 2px : 1px;
+                border-color: root.settings-focus == 1 ? Palette.focus-ring : Palette.border;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Upscaling Filter (0..2)";
+                        color: Palette.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "< " + root.upscaling-filter + " >";
+                        color: Palette.focus-ring;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: 6px;
+                background: Palette.surface-alt;
+                border-width: root.settings-focus == 2 ? 2px : 1px;
+                border-color: root.settings-focus == 2 ? Palette.focus-ring : Palette.border;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Frame Cap (HOS_FPS_CAP)";
+                        color: Palette.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.hos-fps-cap == 30 ? "30 FPS (30)" : "60 FPS (0)";
+                        color: Palette.focus-ring;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: 6px;
+                background: Palette.surface-alt;
+                border-width: root.settings-focus == 3 ? 2px : 1px;
+                border-color: root.settings-focus == 3 ? Palette.focus-ring : Palette.border;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "Optional Extras";
+                        color: Palette.text-primary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.extras-enabled ? "Enabled" : "Off";
+                        color: Palette.focus-ring;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        apply_btn := NavButton {
+            label: "Apply";
+            focused: root.settings-focus == 4;
+            primary: true;
+            activated => { root.nav(4); }
+        }
+        back_btn := NavButton {
+            label: "Back (Discard)";
+            focused: root.settings-focus == 5;
+            activated => { root.nav(5); }
+        }
+    }
+}
+
+export component SavesPage inherits VerticalLayout {
+    in property <string> sync-status: "Synced";
+    in property <bool> is-conflict: false;
+    in property <bool> is-held: false;
+    in property <int> slot-count: 0;
+    in property <int> backup-count: 0;
+    in property <int> selected-slot: -1;
+    in property <int> selected-backup: -1;
+    in property <bool> pending-restore: false;
+    in property <int> saves-focus: 4;
+    callback nav(int);
+
+    spacing: 12px;
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Saves & Sync";
+                    color: Palette.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                StatusBadge {
+                    text: root.sync-status;
+                    badge-color: root.is-conflict || root.is-held ? Palette.warning : Palette.accent-muted;
+                }
+            }
+
+            if root.is-conflict : Rectangle {
+                background: Palette.warning;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "Save conflict detected: local and remote saves diverged. Choose a backup or retry resolution explicitly.";
+                        color: Palette.bg;
+                        font-size: 13px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.is-held : Rectangle {
+                background: Palette.warning;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "Save is currently held on another device. Wait and retry sync when that session closes.";
+                        color: Palette.bg;
+                        font-size: 13px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Text {
+                text: "Slots: " + root.slot-count + " | Local Backups: " + root.backup-count;
+                color: Palette.text-primary;
+                font-size: 14px;
+            }
+            Text {
+                text: "Selected Slot: " + (root.selected-slot >= 0 ? root.selected-slot : 0) + " | Selected Backup: " + (root.selected-backup >= 0 ? root.selected-backup : 0);
+                color: Palette.text-muted;
+                font-size: 12px;
+            }
+            if root.pending-restore : Text {
+                text: "Restore armed: press Confirm again to restore, or Back to cancel.";
+                color: Palette.warning;
+                font-size: 13px;
+                font-weight: 700;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        NavButton {
+            label: "Slot";
+            focused: root.saves-focus == 0;
+            enabled: root.slot-count > 0;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: "Backup";
+            focused: root.saves-focus == 1;
+            enabled: root.slot-count > 0;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: root.pending-restore ? "Confirm Restore" : "Restore";
+            focused: root.saves-focus == 2;
+            enabled: root.backup-count > 0;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: "Retry Sync";
+            focused: root.saves-focus == 3;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: "Back";
+            focused: root.saves-focus == 4;
+            activated => { root.nav(5); }
+        }
+    }
+}
+
+export component AboutPage inherits VerticalLayout {
+    in property <string> app-version: "0.1.0";
+    in property <string> copy-tuple: "";
+    in property <string> platform: "";
+    in property <string> license-spdx: "GPL-3.0-only";
+    in property <string> license-summary: "Licensed under the GNU General Public License v3.0 only.";
+    in property <bool> license-expanded: false;
+    in property <int> about-focus: 0;
+    callback nav(int);
+
+    spacing: 12px;
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 18px;
+            spacing: 8px;
+            Text {
+                text: "About OOT Universal";
+                color: Palette.text-primary;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: "Version: " + root.app-version;
+                color: Palette.text-primary;
+                font-size: 14px;
+            }
+            Text {
+                text: "Supported Copy: " + root.copy-tuple;
+                color: Palette.text-muted;
+                font-size: 13px;
+            }
+            Text {
+                text: "Target Platform: " + root.platform;
+                color: Palette.text-muted;
+                font-size: 13px;
+            }
+            Text {
+                text: "License: " + root.license-spdx + " — " + root.license-summary;
+                color: Palette.text-muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if root.license-expanded : Rectangle {
+                background: Palette.surface-alt;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+                    Text {
+                        text: "Components & Attributions:";
+                        color: Palette.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "• Slint UI Toolkit 1.18.1 (GPL-3.0-only)";
+                        color: Palette.text-muted;
+                        font-size: 12px;
+                    }
+                    Text {
+                        text: "• gilrs 0.11.2 Gamepad Input (Apache-2.0 / MIT)";
+                        color: Palette.text-muted;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        NavButton {
+            label: root.license-expanded ? "Hide License Details" : "License Details";
+            focused: root.about-focus == 0;
+            activated => { root.nav(4); }
+        }
+        NavButton {
+            label: "Back";
+            focused: root.about-focus == 1;
+            activated => { root.nav(5); }
+        }
+    }
+}
