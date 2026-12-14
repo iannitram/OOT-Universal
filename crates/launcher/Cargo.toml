@@ -8,5 +8,16 @@ description = "Toolkit-free launcher core: one input enum and an App composing t
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "oot-launcher"
+path = "src/main.rs"
+
 [dependencies]
 oot-contracts = { path = "../contracts" }
+oot-copy = { path = "../copy" }
+oot-settings-codec = { path = "../settings-codec" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oot-platform-support = { path = "../platform-support" }
+oot-saves = { path = "../saves" }
+oot-session = { path = "../session" }
