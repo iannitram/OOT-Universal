@@ -43,6 +43,8 @@ pub struct RetentionPolicy {
 }
 
 impl Default for RetentionPolicy {
+    /// Returns the default policy keeping [`DEFAULT_KEEP_NEWEST`] backups and expiring orphans
+    /// after [`DEFAULT_ORPHAN_MAX_AGE`].
     fn default() -> Self {
         Self {
             keep_newest: DEFAULT_KEEP_NEWEST,
@@ -77,6 +79,7 @@ pub enum RetentionError {
 }
 
 impl fmt::Display for RetentionError {
+    /// Formats a human-readable retention policy or pruning error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPolicy(reason) => write!(f, "invalid retention policy: {reason}"),
@@ -94,12 +97,14 @@ impl fmt::Display for RetentionError {
 impl std::error::Error for RetentionError {}
 
 impl From<io::Error> for RetentionError {
+    /// Wraps an OS I/O error in `RetentionError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<BackupError> for RetentionError {
+    /// Wraps a backup-verification error in `RetentionError::Backup`.
     fn from(error: BackupError) -> Self {
         Self::Backup(error)
     }
@@ -253,6 +258,7 @@ struct Stamp {
 }
 
 impl Stamp {
+    /// Parses `<prefix><pid>-<nanos>-<seq>` with lowercase/uppercase hex components.
     fn parse(name: &str, prefix: &str) -> Option<Self> {
         let mut parts = name.strip_prefix(prefix)?.split('-');
         let pid = u64::from_str_radix(hex(parts.next()?)?, 16).ok()?;
@@ -262,10 +268,12 @@ impl Stamp {
     }
 }
 
+/// Validates a non-empty ASCII hexadecimal stamp segment.
 fn hex(part: &str) -> Option<&str> {
     (!part.is_empty() && part.bytes().all(|b| b.is_ascii_hexdigit())).then_some(part)
 }
 
+/// Returns `true` if `path` exists as a real non-symlink directory via `symlink_metadata`.
 fn is_real_dir(path: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(path)?;
     Ok(metadata.is_dir() && !is_link_like(&metadata))
@@ -280,6 +288,7 @@ enum Check {
     Unverifiable,
 }
 
+/// Classifies an `update-*` directory by reading its receipt and confirming its generation subdir.
 fn check(child: &Path, limits: &BackupLimits) -> Check {
     match read_receipt(child, limits) {
         Ok(receipt) => match is_real_dir(&child.join(&receipt.generation)) {

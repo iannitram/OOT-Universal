@@ -247,6 +247,7 @@ pub enum SessionError<E = Infallible> {
 }
 
 impl<E: fmt::Debug> fmt::Display for SessionError<E> {
+    /// Formats a human-readable save-relay session, scope, backup, or backend error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath { path, reason } => {
@@ -267,6 +268,7 @@ impl<E: fmt::Debug> fmt::Display for SessionError<E> {
 impl<E: fmt::Debug> std::error::Error for SessionError<E> {}
 
 impl<E> From<BackupError> for SessionError<E> {
+    /// Wraps a `BackupError` in `SessionError::Backup`.
     fn from(err: BackupError) -> Self {
         Self::Backup(err)
     }
@@ -349,6 +351,8 @@ impl SaveRelaySession {
         self.pre_launch_with(backend, true)
     }
 
+    /// Inner pre-launch state machine; `anyway` permits pulling even when another device holds
+    /// the save.
     fn pre_launch_with<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -382,6 +386,7 @@ impl SaveRelaySession {
             }
         }
 
+        // Take a crash-recovery backup only once we know we are not aborting for HeldElsewhere.
         let crash_backup = if self.state.dirty_session {
             self.backup_if_present()?
         } else {
@@ -419,6 +424,7 @@ impl SaveRelaySession {
                     TransferMode::Auto
                 };
                 let (transfer, pre_pull_backup) = self.pull_with_backup(backend, mode)?;
+                // Re-validate scope after pulling so a remote tree cannot introduce forbidden files.
                 self.validate_scope()?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
@@ -480,6 +486,7 @@ impl SaveRelaySession {
     ) -> Result<PostExitOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
 
+        // Never push on an unclean exit: capture a verified local backup and leave dirty set.
         if !exit_clean {
             let backup = self.backup_if_present()?;
             self.state.dirty_session = true;
@@ -648,6 +655,7 @@ impl SaveRelaySession {
         self.resolve_conflict_with(backend, resolution, true)
     }
 
+    /// Inner conflict-resolution helper; `anyway` allows `KeepRemote` to override a held lock.
     fn resolve_conflict_with<B: RelayBackend>(
         &mut self,
         backend: &mut B,
@@ -701,6 +709,8 @@ impl SaveRelaySession {
         }
     }
 
+    /// Takes a verified snapshot backup of `save_dir` (if it exists) before running `backend.pull`,
+    /// retaining the recovery receipt if the pull fails.
     fn pull_with_backup<B: RelayBackend>(
         &self,
         backend: &mut B,
@@ -744,6 +754,8 @@ impl SaveRelaySession {
         }
     }
 
+    /// Captures a verified snapshot backup of `save_dir` when present, returning `Ok(None)` if
+    /// no save directory exists yet.
     fn backup_if_present<E>(&self) -> Result<Option<SnapshotRecovery>, SessionError<E>> {
         if !self.save_dir.exists() {
             return Ok(None);
@@ -761,6 +773,8 @@ impl SaveRelaySession {
         }
     }
 
+    /// Verifies that neither `save_dir` nor any entry within `limits` belongs to a forbidden
+    /// non-save category (caches, keys, game libraries, or `.save-relay-*` metadata).
     fn validate_scope<E>(&self) -> Result<(), SessionError<E>> {
         if let Some(name) = self.save_dir.file_name().and_then(|n| n.to_str()) {
             if let Some(category) = classify_forbidden_name(name) {
@@ -784,6 +798,7 @@ impl SaveRelaySession {
     }
 }
 
+/// Validates that a session directory path is non-empty, absolute, and free of `..` segments.
 fn validate_dir_path<E>(path: &Path) -> Result<(), SessionError<E>> {
     if path.as_os_str().is_empty() {
         return Err(SessionError::InvalidPath {
@@ -806,6 +821,7 @@ fn validate_dir_path<E>(path: &Path) -> Result<(), SessionError<E>> {
     Ok(())
 }
 
+/// Recursively scans `dir` within `max_depth`/`max_entries` to reject forbidden non-save names.
 fn scan_forbidden_entries<E>(
     root: &Path,
     dir: &Path,
@@ -852,6 +868,8 @@ fn scan_forbidden_entries<E>(
     Ok(())
 }
 
+/// Classifies directory or file names that are disallowed in save scope (relay metadata, caches,
+/// cryptographic keys, or game libraries).
 pub(crate) fn classify_forbidden_name(name: &str) -> Option<ForbiddenCategory> {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with(".save-relay-") {

@@ -80,6 +80,7 @@ pub enum ManifestError {
 }
 
 impl fmt::Display for ManifestError {
+    /// Formats a human-readable relay manifest validation or I/O error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidId(id) => write!(f, "invalid game id {id:?}"),
@@ -136,18 +137,22 @@ impl Manifest {
         })
     }
 
+    /// Returns the manifest game identifier.
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    /// Returns the human-readable display name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Returns the allowed path glob patterns included in sync scope.
     pub fn include(&self) -> &[String] {
         &self.include
     }
 
+    /// Returns the excluded path glob patterns omitted from sync scope.
     pub fn exclude(&self) -> &[String] {
         &self.exclude
     }
@@ -252,6 +257,8 @@ pub fn provisional() -> Manifest {
     .expect("provisional manifest is valid")
 }
 
+/// Validates a manifest game id (`[a-z0-9][a-z0-9-]*`, up to 64 bytes, no Windows reserved
+/// device names).
 fn validate_id(id: &str) -> Result<(), ManifestError> {
     let bad = || ManifestError::InvalidId(id.to_owned());
     if id.is_empty() || id.len() > MAX_ID_LEN {
@@ -276,6 +283,8 @@ fn validate_id(id: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
+/// Validates a relative POSIX glob pattern, rejecting empty segments, `..`, backslashes,
+/// control characters, and `:` drive/stream prefixes.
 fn validate_pattern(pattern: &str) -> Result<(), ManifestError> {
     let bad = || ManifestError::InvalidPattern(pattern.to_owned());
     if pattern.is_empty() || pattern.starts_with('/') || pattern.contains('\\') {
@@ -294,6 +303,8 @@ fn validate_pattern(pattern: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
+/// Exclusively creates (`create_new`, `0o600` on Unix) a temporary manifest staging file in
+/// `parent`.
 fn create_temporary(
     parent: &Path,
     name: &std::ffi::OsStr,

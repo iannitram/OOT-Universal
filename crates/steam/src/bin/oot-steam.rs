@@ -23,6 +23,7 @@ struct Args {
     launch_args: Vec<String>,
 }
 
+/// Parses `oot-steam` subcommand (`register`, `unregister`, `status`) and CLI flags.
 fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
     let command = raw.next().ok_or("missing command")?;
     if !matches!(command.as_str(), "register" | "unregister" | "status") {
@@ -56,6 +57,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
+/// Executes the requested `oot-steam` subcommand against an explicit `--steam-root`.
 fn run(args: Args) -> Result<(), String> {
     let home = args
         .home
@@ -125,6 +127,7 @@ fn run(args: Args) -> Result<(), String> {
     Ok(())
 }
 
+/// CLI entry point: exits 2 on invalid arguments, 1 on operational failure, and 0 on success.
 fn main() -> ExitCode {
     let args = match parse(std::env::args().skip(1)) {
         Ok(args) => args,

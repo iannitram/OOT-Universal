@@ -25,6 +25,7 @@ pub enum LockError {
 }
 
 impl fmt::Display for LockError {
+    /// Formats a human-readable save-lock acquisition or path validation error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => write!(f, "the save directory is in use by another session"),
@@ -37,12 +38,14 @@ impl fmt::Display for LockError {
 impl std::error::Error for LockError {}
 
 impl From<io::Error> for LockError {
+    /// Wraps an OS I/O error in `LockError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<StoreError> for LockError {
+    /// Maps a `session_store::StoreError` from path normalization into `LockError`.
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Io(error) => Self::Io(error),
@@ -88,6 +91,7 @@ impl SaveRootLock {
             return Err(LockError::InvalidPath("lock file must be named save.lock"));
         }
         let resolved = fs::canonicalize(parent)?.join(leaf);
+        // Reject lock paths inside or enclosing `save_dir` to avoid self-locking or save-tree pollution.
         if resolved.starts_with(&save_dir) || save_dir.starts_with(&resolved) {
             return Err(LockError::InvalidPath(
                 "lock file must be outside and non-overlapping with the save directory",

@@ -25,6 +25,7 @@ pub enum LocalOnlyError {
 }
 
 impl fmt::Display for LocalOnlyError {
+    /// Formats a human-readable offline-backend error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Backup(error) => write!(f, "cannot read the save folder: {error}"),
@@ -36,6 +37,7 @@ impl fmt::Display for LocalOnlyError {
 impl std::error::Error for LocalOnlyError {}
 
 impl From<BackupError> for LocalOnlyError {
+    /// Wraps a `BackupError` in `LocalOnlyError::Backup`.
     fn from(error: BackupError) -> Self {
         Self::Backup(error)
     }
@@ -58,6 +60,8 @@ impl LocalOnlyBackend {
 impl RelayBackend for LocalOnlyBackend {
     type Error = LocalOnlyError;
 
+    /// Computes a deterministic local revision token (`local-<sha256>`) from `save_dir`, or
+    /// `Ok(None)` when the directory does not exist.
     fn observe_local(&mut self, save_dir: &Path) -> Result<Option<String>, Self::Error> {
         if !save_dir.exists() {
             return Ok(None);
@@ -65,6 +69,7 @@ impl RelayBackend for LocalOnlyBackend {
         Ok(fingerprint(save_dir, &self.limits)?.map(|digest| format!("local-{digest}")))
     }
 
+    /// Always reports the remote relay as offline with no revision or lock held.
     fn observe_remote(&mut self) -> Result<RemoteState, Self::Error> {
         Ok(RemoteState {
             online: false,
@@ -73,6 +78,7 @@ impl RelayBackend for LocalOnlyBackend {
         })
     }
 
+    /// Refuses remote pulls because no remote relay is configured.
     fn pull(
         &mut self,
         _save_dir: &Path,
@@ -81,6 +87,7 @@ impl RelayBackend for LocalOnlyBackend {
         Err(LocalOnlyError::NoRemote)
     }
 
+    /// Refuses remote pushes because no remote relay is configured.
     fn push(
         &mut self,
         _save_dir: &Path,

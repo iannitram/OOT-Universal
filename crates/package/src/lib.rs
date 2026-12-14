@@ -90,6 +90,7 @@ pub enum PackageError {
 }
 
 impl fmt::Display for PackageError {
+    /// Formats a user-facing description of the package build or verification error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "package I/O error: {e}"),
@@ -143,6 +144,7 @@ impl fmt::Display for PackageError {
 }
 
 impl std::error::Error for PackageError {
+    /// Returns the underlying I/O or version-validation error when wrapped.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
@@ -153,12 +155,14 @@ impl std::error::Error for PackageError {
 }
 
 impl From<std::io::Error> for PackageError {
+    /// Converts a standard I/O error into `PackageError::Io`.
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<LinuxInstallError> for PackageError {
+    /// Converts a Linux install layout/version error into `PackageError::InvalidVersion`.
     fn from(error: LinuxInstallError) -> Self {
         Self::InvalidVersion(error)
     }
@@ -240,6 +244,8 @@ pub fn icon_member_path(size: u32) -> String {
 pub(crate) fn is_square_png(bytes: &[u8], size: u32) -> bool {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let size = size.to_be_bytes();
+    // Require the 8-byte PNG signature, IHDR chunk tag (bytes 12..16), and big-endian
+    // width/height (bytes 16..24); bytes 8..12 are unchecked.
     bytes.len() >= 24
         && bytes[..8] == SIGNATURE
         && bytes[12..16] == *b"IHDR"

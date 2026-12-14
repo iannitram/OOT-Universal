@@ -75,6 +75,7 @@ pub enum ShortcutError {
 }
 
 impl fmt::Display for ShortcutError {
+    /// Formats a human-readable `shortcuts.vdf` parsing, validation, or I/O error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "shortcuts.vdf I/O error: {error}"),
@@ -92,6 +93,7 @@ impl fmt::Display for ShortcutError {
 }
 
 impl std::error::Error for ShortcutError {
+    /// Returns the underlying I/O error for `ShortcutError::Io`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -101,6 +103,7 @@ impl std::error::Error for ShortcutError {
 }
 
 impl From<io::Error> for ShortcutError {
+    /// Wraps a standard I/O error in `ShortcutError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -111,6 +114,7 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     update_crc32(0xFFFF_FFFF, bytes) ^ 0xFFFF_FFFF
 }
 
+/// Accumulates an unfinalized reflected IEEE 802.3 CRC-32 state over `bytes`.
 fn update_crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
         let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
@@ -146,15 +150,18 @@ pub struct GameModeLaunchOptions {
 }
 
 impl GameModeLaunchOptions {
+    /// Creates an empty launch-options builder with no environment overrides or CLI arguments.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Inserts or replaces an environment variable exported before `%command%`.
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.insert(key.into(), value.into());
         self
     }
 
+    /// Appends a single CLI argument passed to the launched executable.
     pub fn with_arg(mut self, arg: impl Into<String>) -> Self {
         self.args.push(arg.into());
         self
@@ -191,6 +198,7 @@ impl GameModeLaunchOptions {
     }
 }
 
+/// Validates a POSIX environment variable name (`[A-Za-z_][A-Za-z0-9_]*`).
 fn validate_env_key(key: &str) -> Result<(), ShortcutError> {
     let mut bytes = key.bytes();
     let Some(first) = bytes.next() else {
@@ -211,6 +219,7 @@ fn validate_env_key(key: &str) -> Result<(), ShortcutError> {
     Ok(())
 }
 
+/// Rejects NUL bytes and ASCII control characters in launch option values or arguments.
 fn validate_no_controls(value: &str, error_message: &'static str) -> Result<(), ShortcutError> {
     if value.bytes().any(|b| b == 0 || b.is_ascii_control()) {
         return Err(ShortcutError::InvalidInput(error_message));
@@ -218,6 +227,7 @@ fn validate_no_controls(value: &str, error_message: &'static str) -> Result<(), 
     Ok(())
 }
 
+/// Quotes `value` safely for `/bin/sh` using POSIX single-quoting when non-safe bytes appear.
 fn shell_quote_posix(value: &str) -> String {
     if !value.is_empty()
         && value.bytes().all(|b| {
@@ -328,6 +338,7 @@ struct PreparedShortcut {
 }
 
 impl PreparedShortcut {
+    /// Validates every field in `spec` and computes canonical quoted paths and deterministic AppID.
     fn from_spec(spec: &ShortcutSpec) -> Result<Self, ShortcutError> {
         validate_vdf_string(&spec.app_name, "app name")?;
         if spec.app_name.is_empty() {
@@ -368,6 +379,7 @@ impl PreparedShortcut {
         })
     }
 
+    /// Serializes `self.tags` into the binary VDF `"tags"` map (`"0"`, `"1"`, ...).
     fn tags_value(&self) -> VdfValue {
         let fields = self
             .tags
@@ -381,6 +393,7 @@ impl PreparedShortcut {
         VdfValue::Map(fields)
     }
 
+    /// Builds the full canonical `ShortcutEntry` field list for a newly inserted shortcut.
     fn to_new_fields(&self) -> Vec<VdfField> {
         vec![
             VdfField::int32("appid", self.app_id),
@@ -407,6 +420,7 @@ impl PreparedShortcut {
     }
 }
 
+/// Validates that a VDF string value is within `MAX_STRING_BYTES` and free of NUL/control bytes.
 fn validate_vdf_string(value: &str, label: &'static str) -> Result<(), ShortcutError> {
     if value.len() > MAX_STRING_BYTES {
         return Err(ShortcutError::TooLarge {
@@ -422,6 +436,8 @@ fn validate_vdf_string(value: &str, label: &'static str) -> Result<(), ShortcutE
     Ok(())
 }
 
+/// Validates an absolute UTF-8 filesystem path for Steam VDF fields, rejecting `..`,
+/// NUL/control characters, quotes, and shell expansion characters.
 fn validate_steam_path<'a>(path: &'a Path, label: &'static str) -> Result<&'a str, ShortcutError> {
     reject_parent_traversal(path)
         .map_err(|_| ShortcutError::InvalidInput("path must be non-empty and without `..`"))?;
@@ -448,6 +464,7 @@ fn validate_steam_path<'a>(path: &'a Path, label: &'static str) -> Result<&'a st
     Ok(text)
 }
 
+/// Validates `path` and wraps it in double quotes as expected by Steam `Exe` and `StartDir`.
 fn format_quoted_steam_path(path: &Path, label: &'static str) -> Result<String, ShortcutError> {
     let clean = validate_steam_path(path, label)?;
     Ok(format!("\"{clean}\""))
@@ -475,6 +492,7 @@ pub struct VdfField {
 }
 
 impl VdfField {
+    /// Constructs a string-typed `VdfField`.
     fn string(key: &str, value: &str) -> Self {
         Self {
             key: key.to_owned(),
@@ -482,6 +500,7 @@ impl VdfField {
         }
     }
 
+    /// Constructs a 32-bit integer `VdfField`.
     fn int32(key: &str, value: u32) -> Self {
         Self {
             key: key.to_owned(),
@@ -498,12 +517,14 @@ pub struct ShortcutEntry {
 }
 
 impl ShortcutEntry {
+    /// Finds the index of `key` using ASCII case-insensitive matching as Steam VDF does.
     fn find_field_index(&self, key: &str) -> Option<usize> {
         self.fields
             .iter()
             .position(|field| field.key.eq_ignore_ascii_case(key))
     }
 
+    /// Returns the string value for `key` if present and typed as `VdfValue::String`.
     fn get_str(&self, key: &str) -> Option<&str> {
         self.find_field_index(key)
             .and_then(|idx| match &self.fields[idx].value {
@@ -512,6 +533,7 @@ impl ShortcutEntry {
             })
     }
 
+    /// Returns the `u32` value for `key` if present and typed as `VdfValue::Int32`.
     fn get_u32(&self, key: &str) -> Option<u32> {
         self.find_field_index(key)
             .and_then(|idx| match &self.fields[idx].value {
@@ -520,6 +542,7 @@ impl ShortcutEntry {
             })
     }
 
+    /// Matches an existing entry either by computed 32-bit `appid` or by `(AppName, Exe)`.
     fn matches(&self, prepared: &PreparedShortcut) -> bool {
         if self.get_u32("appid") == Some(prepared.app_id) {
             return true;
@@ -528,6 +551,7 @@ impl ShortcutEntry {
             && self.get_str("Exe") == Some(prepared.quoted_exe.as_str())
     }
 
+    /// Updates an existing field in place or inserts it before `"tags"` to preserve layout.
     fn set_or_insert(&mut self, canonical_key: &str, value: VdfValue) {
         if let Some(idx) = self.find_field_index(canonical_key) {
             self.fields[idx].value = value;
@@ -543,12 +567,14 @@ impl ShortcutEntry {
         }
     }
 
+    /// Inserts `canonical_key` with `value` only if the entry does not already carry that key.
     fn ensure_default(&mut self, canonical_key: &str, value: VdfValue) {
         if self.find_field_index(canonical_key).is_none() {
             self.set_or_insert(canonical_key, value);
         }
     }
 
+    /// Applies `prepared` fields onto this entry while preserving unknown/custom fields.
     fn apply(&mut self, prepared: &PreparedShortcut) {
         self.set_or_insert("appid", VdfValue::Int32(prepared.app_id));
         self.set_or_insert("AppName", VdfValue::String(prepared.app_name.clone()));
@@ -814,6 +840,7 @@ impl ShortcutsVdf {
         })
     }
 
+    /// Picks the next unused numeric string index (`"0"`, `"1"`, ...) above existing indices.
     fn next_index(&self) -> String {
         let max_numeric = self
             .entries
@@ -850,6 +877,7 @@ pub fn upsert_shortcut(
     upsert_shortcut_with(vdf_path.as_ref(), spec, sync_dir)
 }
 
+/// Inner [`upsert_shortcut`] implementation with injectable directory sync for testing.
 fn upsert_shortcut_with(
     vdf_path: &Path,
     spec: &ShortcutSpec,
@@ -889,6 +917,7 @@ pub fn remove_shortcut(
     remove_shortcut_with(vdf_path.as_ref(), spec, sync_dir)
 }
 
+/// Inner [`remove_shortcut`] implementation with injectable directory sync for testing.
 fn remove_shortcut_with(
     vdf_path: &Path,
     spec: &ShortcutSpec,
@@ -912,6 +941,7 @@ fn remove_shortcut_with(
     Ok(outcome)
 }
 
+/// Reads a regular VDF file up to `MAX_VDF_BYTES`, rejecting symlinks and oversized files.
 fn read_vdf_bytes(path: &Path) -> Result<Vec<u8>, ShortcutError> {
     let file = open_regular_file(path)?;
     let mut bytes = Vec::new();
@@ -1092,6 +1122,7 @@ pub fn restore_shortcuts_vdf(
 
 type Commit = fn(&Path, &[u8], fn(&Path) -> io::Result<()>) -> io::Result<io::Result<()>>;
 
+/// Stages and atomically commits raw VDF `bytes` to `path` via `stage_and_commit_synced`.
 fn commit_bytes(
     path: &Path,
     bytes: &[u8],
@@ -1100,6 +1131,7 @@ fn commit_bytes(
     stage_and_commit_synced(path, "oot-shortcuts", |file| file.write_all(bytes), sync)
 }
 
+/// Inner [`restore_shortcuts_vdf`] implementation with injectable sync and commit hooks.
 fn restore_shortcuts_vdf_with(
     path: &Path,
     backup: &Path,
@@ -1129,14 +1161,17 @@ struct VdfReader<'a> {
 }
 
 impl<'a> VdfReader<'a> {
+    /// Creates a binary VDF reader positioned at the start of `bytes`.
     fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, pos: 0 }
     }
 
+    /// Returns `true` when all input bytes have been consumed.
     fn is_eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
 
+    /// Reads one byte or returns `UnexpectedEof(what)`.
     fn read_byte(&mut self, what: &'static str) -> Result<u8, ShortcutError> {
         let byte = *self
             .bytes
@@ -1146,6 +1181,7 @@ impl<'a> VdfReader<'a> {
         Ok(byte)
     }
 
+    /// Reads `N` bytes into a fixed array without overflowing `pos`.
     fn read_exact<const N: usize>(&mut self, what: &'static str) -> Result<[u8; N], ShortcutError> {
         let end = self
             .pos
@@ -1158,6 +1194,7 @@ impl<'a> VdfReader<'a> {
         Ok(out)
     }
 
+    /// Reads a NUL-terminated UTF-8 string bounded by `MAX_STRING_BYTES`.
     fn read_cstr(&mut self, what: &'static str) -> Result<String, ShortcutError> {
         let rest = &self.bytes[self.pos..];
         let search_len = rest.len().min(MAX_STRING_BYTES + 1);
@@ -1184,6 +1221,7 @@ impl<'a> VdfReader<'a> {
         Ok(text)
     }
 
+    /// Reads a NUL-terminated little-endian UTF-16 wide string and validates code units.
     fn read_wide_string(&mut self) -> Result<Vec<u8>, ShortcutError> {
         let max_bytes = MAX_STRING_BYTES * 2;
         let mut raw = Vec::new();
@@ -1213,6 +1251,8 @@ impl<'a> VdfReader<'a> {
         Ok(raw)
     }
 
+    /// Reads the top-level `"shortcuts"` map entries, enforcing unique indices and
+    /// `MAX_SHORTCUT_ENTRIES`.
     fn read_shortcuts_map(&mut self) -> Result<Vec<ShortcutEntry>, ShortcutError> {
         let mut entries = Vec::new();
         let mut seen_indices = HashSet::new();
@@ -1240,6 +1280,7 @@ impl<'a> VdfReader<'a> {
         Ok(entries)
     }
 
+    /// Recursively parses fields inside a binary VDF map up to `MAX_VDF_DEPTH` and `MAX_MAP_FIELDS`.
     fn read_map_fields(&mut self, depth: usize) -> Result<Vec<VdfField>, ShortcutError> {
         if depth > MAX_VDF_DEPTH {
             return Err(ShortcutError::DepthExceeded {
@@ -1277,6 +1318,7 @@ impl<'a> VdfReader<'a> {
     }
 }
 
+/// Appends a NUL-terminated string `value` to `out`, rejecting embedded NULs or oversized strings.
 fn write_cstr(out: &mut Vec<u8>, value: &str) -> Result<(), ShortcutError> {
     if value.len() > MAX_STRING_BYTES {
         return Err(ShortcutError::TooLarge {
@@ -1294,6 +1336,7 @@ fn write_cstr(out: &mut Vec<u8>, value: &str) -> Result<(), ShortcutError> {
     Ok(())
 }
 
+/// Recursively serializes `fields` into binary VDF, enforcing `MAX_VDF_DEPTH` and `MAX_MAP_FIELDS`.
 fn write_map_fields(
     out: &mut Vec<u8>,
     fields: &[VdfField],

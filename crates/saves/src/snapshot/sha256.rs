@@ -19,6 +19,7 @@ pub(crate) struct Sha256 {
 }
 
 impl Sha256 {
+    /// Initializes SHA-256 state with FIPS 180-4 initial hash constants (`H0..H7`).
     pub(crate) fn new() -> Self {
         Self {
             state: [
@@ -31,11 +32,13 @@ impl Sha256 {
         }
     }
 
+    /// Feeds `data` into the running digest, accumulating byte length for final padding.
     pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.length += data.len() as u64;
         self.absorb(&mut data);
     }
 
+    /// Buffers incoming bytes into 64-byte blocks and compresses each full block.
     fn absorb(&mut self, data: &mut &[u8]) {
         while !data.is_empty() {
             let take = (64 - self.filled).min(data.len());
@@ -50,6 +53,8 @@ impl Sha256 {
         }
     }
 
+    /// Appends FIPS 180-4 `0x80` bit padding, zeros, and 64-bit big-endian bit length, then
+    /// returns the 32-byte digest.
     pub(crate) fn finish(mut self) -> [u8; 32] {
         let bit_length = self.length.wrapping_mul(8);
         self.absorb(&mut &[0x80u8][..]);
@@ -64,6 +69,7 @@ impl Sha256 {
         out
     }
 
+    /// Runs the 64-round SHA-256 compression function on one 512-bit message block.
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for (i, chunk) in block.chunks(4).enumerate() {
