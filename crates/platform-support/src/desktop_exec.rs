@@ -11,6 +11,7 @@ pub enum ExecPathError {
 }
 
 impl std::fmt::Display for ExecPathError {
+    // Formats a plain-language validation error for an invalid XDG `Exec` path.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotAbsolute => f.write_str("desktop executable path must be absolute"),
@@ -36,6 +37,7 @@ pub fn desktop_exec(path: &str) -> Result<String, ExecPathError> {
         return Err(ExecPathError::InvalidCharacter);
     }
 
+    // Escape at both the Desktop Entry key-value layer and the double-quoted Exec arg layer.
     let mut value = String::from("\"");
     for ch in path.chars() {
         match ch {

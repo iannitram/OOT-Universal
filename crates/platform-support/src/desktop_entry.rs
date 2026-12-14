@@ -32,6 +32,7 @@ pub enum DesktopEntryError {
 }
 
 impl std::fmt::Display for DesktopEntryError {
+    // Formats a plain-language diagnostic for desktop entry or icon failures.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Layout(e) => write!(f, "{e}"),
@@ -48,12 +49,14 @@ impl std::fmt::Display for DesktopEntryError {
 impl std::error::Error for DesktopEntryError {}
 
 impl From<std::io::Error> for DesktopEntryError {
+    // Wraps an I/O error into `DesktopEntryError::Io`.
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<LinuxInstallError> for DesktopEntryError {
+    // Wraps a layout/path error into `DesktopEntryError::Layout`.
     fn from(error: LinuxInstallError) -> Self {
         Self::Layout(error)
     }
@@ -88,6 +91,7 @@ pub fn install_desktop_entry(
         layout.desktop_file().to_path_buf(),
         render_desktop_entry(layout).into_bytes(),
     )];
+    // Validate all icon sizes, headers, and destination paths before writing any file.
     let mut seen = Vec::new();
     for &(size, bytes) in icons {
         let path = layout.icon_path(size)?;
@@ -121,6 +125,7 @@ pub fn remove_desktop_entry(
     for size in ICON_SIZES {
         owned.push(layout.icon_path(size)?);
     }
+    // Inspect every owned target with symlink_metadata first so symlinks/dirs abort before any unlink.
     let mut present = Vec::new();
     for path in owned {
         match std::fs::symlink_metadata(&path) {

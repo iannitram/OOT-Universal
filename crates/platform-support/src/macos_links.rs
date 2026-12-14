@@ -16,6 +16,7 @@ pub struct InvalidReport {
 /// names against the actual executable, loader and run paths.
 pub fn unexpected_load_names(report: &str) -> Result<Vec<&str>, InvalidReport> {
     let mut lines = report.lines();
+    // First line must be the `<binary>:` header emitted by `otool -L`.
     if !lines
         .next()
         .is_some_and(|line| line.ends_with(':') && line.len() > 1)
@@ -25,6 +26,7 @@ pub fn unexpected_load_names(report: &str) -> Result<Vec<&str>, InvalidReport> {
     let mut unexpected = Vec::new();
     for (index, line) in lines.enumerate() {
         let line_number = index + 2;
+        // Split from the right so library paths containing spaces or parentheses stay intact.
         let Some((name, versions)) = line.trim_start().rsplit_once(" (compatibility version ")
         else {
             return Err(InvalidReport { line: line_number });
@@ -39,6 +41,8 @@ pub fn unexpected_load_names(report: &str) -> Result<Vec<&str>, InvalidReport> {
     Ok(unexpected)
 }
 
+/// Validates the trailing `X.Y.Z, current version X.Y.Z[, kind])` version
+/// metadata on an `otool -L` load-command row.
 fn valid_versions(text: &str) -> bool {
     let Some((compatibility, current)) = text
         .strip_suffix(')')
@@ -51,6 +55,7 @@ fn valid_versions(text: &str) -> bool {
         Some(_) => return false,
         None => current,
     };
+    /// Checks Mach-O `major.minor.patch` bounds (`u16` major, `u8` minor and patch).
     fn numeric_triplet(version: &str) -> bool {
         let mut parts = version.split('.');
         [u16::MAX, u8::MAX.into(), u8::MAX.into()]
@@ -66,6 +71,8 @@ fn valid_versions(text: &str) -> bool {
     numeric_triplet(compatibility) && numeric_triplet(current)
 }
 
+/// Returns `true` if `name` uses an allowed system or dyld-relative prefix
+/// without control characters, empty segments, or `.`/`..` traversal on absolute paths.
 fn allowed(name: &str) -> bool {
     let prefixes = [
         "/usr/lib/",

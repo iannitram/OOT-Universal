@@ -49,6 +49,7 @@ pub enum SetupFailure {
 }
 
 impl SetupFailure {
+    /// Returns the synthetic setup stage associated with this failure variant.
     const fn stage(self) -> SetupStage {
         match self {
             Self::CopyRejected { .. } => SetupStage::CopyVerification,
@@ -153,6 +154,7 @@ impl SetupProgress {
             | SetupEvent::Cancelled { attempt, stage } => (attempt, stage),
             SetupEvent::Failed { attempt, failure } => (attempt, failure.stage()),
         };
+        // Reject events belonging to another attempt or stage without mutating state.
         if event_attempt != attempt || event_stage != stage {
             return false;
         }
@@ -195,6 +197,7 @@ impl SetupProgress {
     }
 }
 
+/// Increments `current` by 1 without wrapping, returning `AttemptIdsExhausted` at `u64::MAX`.
 fn next_attempt_id(current: AttemptId) -> Result<AttemptId, RetryError> {
     current
         .get()
@@ -204,6 +207,7 @@ fn next_attempt_id(current: AttemptId) -> Result<AttemptId, RetryError> {
 }
 
 impl Default for SetupProgress {
+    // Starts at attempt 1 in `SetupStage::CopyVerification`.
     fn default() -> Self {
         Self::new()
     }
@@ -437,6 +441,7 @@ impl ProductionSetupProgress {
             | ProductionSetupEvent::Cancelled { attempt, stage } => (attempt, stage),
             ProductionSetupEvent::Failed { attempt, failure } => (attempt, failure.stage()),
         };
+        // Reject stale/mismatched events and disallow skipping non-skippable stages.
         if event_attempt != attempt || event_stage != stage {
             return false;
         }
@@ -483,6 +488,7 @@ impl ProductionSetupProgress {
 }
 
 impl Default for ProductionSetupProgress {
+    // Starts at attempt 1 in `ProductionSetupStage::CopyVerify`.
     fn default() -> Self {
         Self::new()
     }

@@ -27,6 +27,8 @@ pub struct IniEdit {
 }
 
 impl IniEdit {
+    /// Creates an edit that sets `key` to `value` (replacing the first copy and
+    /// dropping duplicates, or appending if absent).
     pub fn set(key: &str, value: &str) -> Self {
         Self {
             key: key.to_owned(),
@@ -34,6 +36,7 @@ impl IniEdit {
         }
     }
 
+    /// Creates an edit that removes every line matching `key`.
     pub fn remove(key: &str) -> Self {
         Self {
             key: key.to_owned(),
@@ -42,6 +45,7 @@ impl IniEdit {
     }
 }
 
+/// Splits a line into its body and trailing line terminator (`"\r\n"`, `"\n"`, or `""`).
 fn split_terminator(line: &str) -> (&str, &str) {
     if let Some(body) = line.strip_suffix("\r\n") {
         (body, "\r\n")
@@ -86,7 +90,10 @@ pub fn merge_exact(text: &str, edits: &[IniEdit]) -> String {
     merge_with(text, edits, true)
 }
 
+/// Shared line-by-line merge implementation for tolerant (`exact = false`) and
+/// byte-exact (`exact = true`) key matching.
 fn merge_with(text: &str, edits: &[IniEdit], exact: bool) -> String {
+    // Preserve CRLF style if any line in the original file uses it.
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut written = vec![false; edits.len()];
     let mut out = String::with_capacity(text.len() + 64);
@@ -119,6 +126,7 @@ fn merge_with(text: &str, edits: &[IniEdit], exact: bool) -> String {
         }
     }
 
+    // Append keys that had no matching line in the input, deduplicating repeated edits.
     for (index, edit) in edits.iter().enumerate() {
         let first = edits.iter().position(|e| e.key == edit.key) == Some(index);
         let Some(value) = &edit.value else { continue };
@@ -164,6 +172,8 @@ fn widen(bytes: &[u8]) -> String {
     out
 }
 
+/// Encodes a widened string back to raw bytes, restoring `U+FEFF` to the
+/// 3-byte UTF-8 BOM and truncating every other character to its original byte.
 fn narrow(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
@@ -176,6 +186,8 @@ fn narrow(text: &str) -> Vec<u8> {
     out
 }
 
+/// Reads `path` (if present), applies `edits`, and atomically writes the file
+/// only when its bytes actually changed.
 fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
     // The runtime reads these files as raw bytes, so a hand-edited file in an
     // ANSI code page is valid input and must survive unchanged.
@@ -187,6 +199,7 @@ fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bo
         None => merge_with("", edits, exact).into_bytes(),
         Some(Ok(text)) => merge_with(text, edits, exact).into_bytes(),
         Some(Err(_)) => {
+            // Non-UTF-8 input goes through 1-to-1 byte widening so unedited bytes survive verbatim.
             let wide: Vec<IniEdit> = edits
                 .iter()
                 .map(|e| IniEdit {
@@ -207,6 +220,7 @@ fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bo
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
 
     let (temp, mut file) = create_temporary(path, name)?;
+    // Write, chmod via fd, fsync, close, and rename atomically; remove staging file on any error.
     let result = (|| {
         file.write_all(&merged)?;
         // Through the open handle, never by name: a swapped-in symlink must not

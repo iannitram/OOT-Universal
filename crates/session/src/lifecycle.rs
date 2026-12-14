@@ -54,6 +54,7 @@ pub enum ExitClass {
 }
 
 impl ExitClass {
+    /// Returns `true` only when the runtime exited cleanly with status `0`.
     pub const fn is_clean(self) -> bool {
         matches!(self, Self::Clean)
     }
@@ -96,6 +97,7 @@ pub enum RunError {
 }
 
 impl fmt::Display for RunError {
+    // Formats a plain-language summary of the session failure step.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Flow(error) => write!(f, "continue flow not ready: {error:?}"),
@@ -117,6 +119,7 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 impl<E: fmt::Debug> From<PersistedSessionError<E>> for RunError {
+    // Maps persisted save-session errors into store, relay, or local save variants.
     fn from(error: PersistedSessionError<E>) -> Self {
         match error {
             PersistedSessionError::Store(error) => Self::Store(error),
@@ -130,6 +133,7 @@ impl<E: fmt::Debug> From<PersistedSessionError<E>> for RunError {
 }
 
 impl RunError {
+    /// Maps this `RunError` to the coarse [`SaveSyncFailure`] reported on the Saves page.
     fn failure(&self) -> SaveSyncFailure {
         match self {
             Self::Relay(_) => SaveSyncFailure::RelayUnavailable,
@@ -174,6 +178,8 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Records `event` in the report trace and advances `flow`, capturing any
+    /// state-machine error as the first session failure.
     fn apply(&mut self, event: Event) -> Option<Effect> {
         self.report.events.push(event);
         match self.flow.apply(event) {
@@ -193,6 +199,7 @@ impl Run<'_> {
         }
     }
 
+    /// Records `error` and emits `Event::PullFailed` for `operation`.
     fn pull_failed(&mut self, operation: OperationId, error: RunError) {
         self.fail(error);
         self.apply(Event::PullFailed { operation });
@@ -235,6 +242,9 @@ pub fn run_continue<B: RelayBackend>(
     run.report
 }
 
+/// Executes the fixed locked Continue pipeline: validate layout, acquire
+/// [`SaveRootLock`], retry pending push, run `pre_launch`, launch runtime with
+/// inherited lock FDs, wait and classify exit, then run `finish_session`.
 fn session<B: RelayBackend>(
     request: &SessionRequest<'_>,
     backend: &mut B,
@@ -242,6 +252,7 @@ fn session<B: RelayBackend>(
     pull: OperationId,
 ) {
     let layout = request.layout;
+    // Refuse to launch if the invocation points `--user` outside the locked layout saves dir.
     if !user_folder_is(request.invocation, layout) {
         return run.pull_failed(pull, RunError::SaveFolderMismatch);
     }
@@ -273,6 +284,7 @@ fn session<B: RelayBackend>(
         Ok(outcome) => {
             let usable = !matches!(outcome, PreLaunchOutcome::Conflict { .. });
             run.report.pre_launch = Some(outcome);
+            // A relay conflict leaves local saves untouched and stops before launching.
             if !usable {
                 run.report.sync_status = SaveSyncStatus::Conflict;
                 run.apply(Event::PullCompleted {
@@ -332,6 +344,7 @@ fn session<B: RelayBackend>(
         _ => None,
     };
 
+    // Only a clean exit yields `Effect::Push`; crashes preserve local state for next-session recovery.
     match saves.finish_session(backend, exit.is_clean()) {
         Ok(outcome) => {
             if let Some(operation) = push {
@@ -358,6 +371,7 @@ fn session<B: RelayBackend>(
     }
 }
 
+/// Maps the post-exit save sync outcome to the launcher's [`SaveSyncStatus`].
 fn status_after(outcome: &PostExitOutcome) -> SaveSyncStatus {
     match outcome {
         PostExitOutcome::Pushed { .. } | PostExitOutcome::NoChanges { .. } => {
@@ -380,11 +394,15 @@ fn user_folder_is(invocation: &RuntimeInvocation, layout: &LinuxSaveLayout) -> b
         .any(|pair| pair[0] == "--user" && pair[1] == layout.saves.as_os_str())
 }
 
+/// Writes the runtime's INI/env files, constructs a [`LaunchSpec`] carrying
+/// environment removals, overrides, and inherited `lock_fds`, and spawns the
+/// runtime via [`spawn_cancellable`].
 fn start_runtime(
     request: &SessionRequest<'_>,
     lock_fds: &[std::os::fd::RawFd],
 ) -> Result<oot_platform_support::linux_launch::Launched, RunError> {
     let invocation = request.invocation;
+    // Persist `relink_options.ini` and `relink_env.txt` atomically before spawning.
     invocation.write_files().map_err(RunError::Config)?;
     let spec = LaunchSpec::new(
         invocation.executable.clone(),
@@ -402,6 +420,7 @@ fn start_runtime(
                 .map(|(key, value)| (OsString::from(key), OsString::from(value))),
         )
     })
+    // Pass open lock descriptors across exec so the lock outlives the launcher if killed.
     .and_then(|spec| spec.with_inherited_fds(lock_fds.iter().copied()))
     .map_err(RunError::Launch)?;
     spawn_cancellable(&spec, request.scope, || {

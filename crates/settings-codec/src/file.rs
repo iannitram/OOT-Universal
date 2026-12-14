@@ -26,6 +26,7 @@ pub enum FileError {
 }
 
 impl std::fmt::Display for FileError {
+    // Formats the file I/O or codec error for display.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "settings file I/O error: {error}"),
@@ -35,6 +36,7 @@ impl std::fmt::Display for FileError {
 }
 
 impl std::error::Error for FileError {
+    // Exposes the underlying `io::Error` or `CodecError`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -44,12 +46,14 @@ impl std::error::Error for FileError {
 }
 
 impl From<io::Error> for FileError {
+    // Converts an I/O failure into `FileError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<CodecError> for FileError {
+    // Converts a settings codec failure into `FileError::Codec`.
     fn from(error: CodecError) -> Self {
         Self::Codec(error)
     }
@@ -59,9 +63,11 @@ impl From<CodecError> for FileError {
 /// validates the settings JSON.
 pub fn read(path: impl AsRef<Path>) -> Result<Settings, FileError> {
     let path = path.as_ref();
+    // Verify regular-file metadata both before and after opening to reject FIFOs/devices.
     require_regular_file(&fs::metadata(path)?)?;
     let file = File::open(path)?;
     require_regular_file(&file.metadata()?)?;
+    // Read one byte past the limit so oversized files trigger `CodecError::TooLarge`.
     let mut bytes = Vec::with_capacity(MAX_SETTINGS_BYTES + 1);
     file.take((MAX_SETTINGS_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
@@ -86,6 +92,7 @@ pub fn write_atomic(destination: impl AsRef<Path>, settings: &Settings) -> Resul
     })?;
 
     let (temporary_path, mut temporary) = create_temporary(parent, destination_name)?;
+    // Flush data and sync the staging file before closing and renaming over destination.
     let write_result = temporary
         .write_all(&encoded)
         .and_then(|()| temporary.sync_all());
@@ -102,12 +109,15 @@ pub fn write_atomic(destination: impl AsRef<Path>, settings: &Settings) -> Resul
     Ok(())
 }
 
+/// Ensures the resolved parent directory exists and atomically writes `settings` to `path`.
 pub(crate) fn save_in_store(path: &Path, settings: &Settings) -> Result<(), FileError> {
     let parent = path.parent().expect("resolved settings path has a parent");
     fs::create_dir_all(parent)?;
     write_atomic(path, settings)
 }
 
+/// Loads settings from `path`, returning `Settings::default()` only when the
+/// file is absent under a valid directory tree.
 pub(crate) fn load_from_store(path: &Path) -> Result<Settings, FileError> {
     match read(path) {
         Ok(settings) => Ok(settings),
@@ -118,6 +128,8 @@ pub(crate) fn load_from_store(path: &Path) -> Result<Settings, FileError> {
     }
 }
 
+/// Distinguishes a genuinely missing settings file from a non-directory ancestor
+/// (which Windows reports as `NotFound` on child lookup).
 fn load_missing_path(path: &Path) -> Result<Settings, FileError> {
     // Windows can report NotFound when an intermediate component is a file.
     // Check the first existing ancestor before treating the file as absent.
@@ -144,6 +156,7 @@ fn load_missing_path(path: &Path) -> Result<Settings, FileError> {
     Ok(Settings::default())
 }
 
+/// Rejects directories, FIFOs, devices, and sockets so bounded reads never block.
 fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
     if metadata.is_file() {
         return Ok(());
@@ -154,6 +167,8 @@ fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
     ))
 }
 
+/// Allocates a uniquely named sibling staging file using `create_new` (and
+/// mode `0o600` on Unix) within at most `CREATE_ATTEMPTS` tries.
 fn create_temporary(
     parent: &Path,
     destination_name: &std::ffi::OsStr,
@@ -176,6 +191,7 @@ fn create_temporary(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
+            // Restrict staging file permissions before writing any settings payload.
             options.mode(0o600);
         }
         match options.open(&path) {

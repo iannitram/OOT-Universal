@@ -35,6 +35,7 @@ pub enum LinuxSavePathError {
 }
 
 impl std::fmt::Display for LinuxSavePathError {
+    // Formats a plain-language diagnostic for Linux XDG path resolution errors.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingHome => {
@@ -175,6 +176,7 @@ pub enum LinuxLayoutError {
 }
 
 impl std::fmt::Display for LinuxLayoutError {
+    // Formats a plain-language diagnostic for layout creation or legacy import failures.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Overlap => f.write_str("saves folder and backup root must not overlap"),
@@ -436,6 +438,9 @@ struct ImportPlan {
 }
 
 impl ImportPlan {
+    /// Recursively walks `root/rel` up to `IMPORT_MAX_DEPTH`, collecting regular
+    /// files and directories while skipping symlinks, special files, and
+    /// relay-forbidden names, and enforcing entry-count and byte budgets.
     fn walk(&mut self, root: &Path, rel: &Path, depth: usize) -> Result<(), LinuxLayoutError> {
         if depth > IMPORT_MAX_DEPTH {
             return Err(LinuxLayoutError::TooLarge);
@@ -449,6 +454,7 @@ impl ImportPlan {
             }
             let name = entry.file_name();
             let child = rel.join(&name);
+            // `entry.file_type()` does not follow symlinks, so symlinks and special files are skipped.
             let kind = entry.file_type().map_err(|e| io_error(&entry.path(), &e))?;
             if (!kind.is_dir() && !kind.is_file())
                 || is_import_excluded_name(&name.to_string_lossy())
@@ -472,6 +478,7 @@ impl ImportPlan {
         Ok(())
     }
 
+    /// Creates private directories under `to` and copies and fsyncs every planned file from `from`.
     fn copy_to(&self, from: &Path, to: &Path) -> Result<(), LinuxLayoutError> {
         make_private_dir(to)?;
         for dir in &self.dirs {
@@ -487,6 +494,8 @@ impl ImportPlan {
         Ok(())
     }
 
+    /// Checks via `symlink_metadata` that every planned file exists in `copy`
+    /// as a plain regular file of the expected byte size.
     fn verify(&self, copy: &Path) -> Result<(), LinuxLayoutError> {
         for (file, size) in &self.files {
             match std::fs::symlink_metadata(copy.join(file)) {
@@ -510,6 +519,7 @@ impl ImportPlan {
     }
 }
 
+/// Reads until `buf` is filled or EOF is reached, returning total bytes read.
 fn read_full(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -521,6 +531,7 @@ fn read_full(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize>
     Ok(filled)
 }
 
+/// Compares the full contents of regular files `a` and `b` in 64 KiB chunks.
 fn files_equal(a: &Path, b: &Path) -> Result<bool, LinuxLayoutError> {
     let mut fa = std::fs::File::open(a).map_err(|e| io_error(a, &e))?;
     let mut fb = std::fs::File::open(b).map_err(|e| io_error(b, &e))?;
@@ -550,6 +561,7 @@ fn write_atomic(path: &Path, content: &[u8]) -> Result<(), LinuxLayoutError> {
     write().map_err(|e| io_error(path, &e))
 }
 
+/// Returns `true` if `dir` contains at least one directory entry.
 fn dir_has_entries(dir: &Path) -> Result<bool, LinuxLayoutError> {
     let mut entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
     Ok(entries.next().is_some())
@@ -597,6 +609,7 @@ fn is_import_excluded_name(name: &str) -> bool {
         )
 }
 
+/// Converts a `std::io::Error` into `LinuxLayoutError::Io` tagged with `path`.
 fn io_error(path: &Path, err: &std::io::Error) -> LinuxLayoutError {
     LinuxLayoutError::Io {
         path: path.to_path_buf(),
@@ -629,6 +642,8 @@ fn ensure_private_dir(path: &Path) -> Result<(), LinuxLayoutError> {
     }
 }
 
+/// Validates a Linux XDG or `HOME` base path: rejects empty, NUL, non-UTF-8,
+/// relative, `..` traversal, and `/` root paths.
 fn validate_linux_base_dir(raw: &OsStr) -> Result<PathBuf, LinuxSavePathError> {
     if raw.is_empty() {
         return Err(LinuxSavePathError::EmptyRoot);

@@ -23,6 +23,7 @@ pub enum CopyIdentityError {
 }
 
 impl fmt::Display for CopyIdentityError {
+    // Formats a plain-language validation error for an invalid copy identity field.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidProgramId => f.write_str("program ID must be 16 hexadecimal digits"),
@@ -36,7 +37,12 @@ impl fmt::Display for CopyIdentityError {
 impl std::error::Error for CopyIdentityError {}
 
 impl CopyIdentity {
+    /// Parses and normalizes a game copy's `(program_id, version, build_id)` tuple.
+    ///
+    /// Validates fixed hex widths (`16` and `8` digits) and a `v`-prefixed
+    /// decimal `u32` version; returns a [`CopyIdentityError`] if any field is malformed.
     pub fn new(program_id: &str, version: &str, build_id: &str) -> Result<Self, CopyIdentityError> {
+        // Validate fixed widths and ASCII digit classes before radix parsing.
         if program_id.len() != 16 || !program_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(CopyIdentityError::InvalidProgramId);
         }
@@ -50,6 +56,7 @@ impl CopyIdentity {
         let version = digits
             .parse::<u32>()
             .map_err(|_| CopyIdentityError::VersionOutOfRange)?;
+        // Store build ID in big-endian byte order so hex formatting preserves input digit order.
         let build = u32::from_str_radix(build_id, 16)
             .map_err(|_| CopyIdentityError::InvalidBuildId)?
             .to_be_bytes();
@@ -61,26 +68,32 @@ impl CopyIdentity {
         })
     }
 
+    /// Returns the parsed 64-bit program ID.
     pub const fn program_id(&self) -> u64 {
         self.program_id
     }
 
+    /// Returns the normalized numeric version.
     pub const fn version(&self) -> u32 {
         self.version
     }
 
+    /// Returns the 4-byte build ID in big-endian byte order.
     pub const fn build_id(&self) -> [u8; 4] {
         self.build_id
     }
 
+    /// Formats the program ID as 16 uppercase hexadecimal digits.
     pub fn program_id_hex(&self) -> String {
         format!("{:016X}", self.program_id)
     }
 
+    /// Formats the normalized version as `v<version>`.
     pub fn version_tag(&self) -> String {
         format!("v{}", self.version)
     }
 
+    /// Formats the build ID as 8 lowercase hexadecimal digits.
     pub fn build_id_hex(&self) -> String {
         self.build_id
             .iter()
