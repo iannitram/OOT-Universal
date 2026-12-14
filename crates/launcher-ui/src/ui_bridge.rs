@@ -232,6 +232,9 @@ fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> 
     if index_from_page(snap.page) != page_index {
         return None;
     }
+    if page_index == 1 && target_focus == 3 && snap.generation_verified {
+        return app.press(Nav::Back);
+    }
     let max_steps = match page_index {
         0 => 2,
         1 => 4,
