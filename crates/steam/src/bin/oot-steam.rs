@@ -1,0 +1,143 @@
+//! `oot-steam register|unregister|status`: manage the launcher's non-Steam
+//! shortcut and artwork under an explicit Steam root.
+//!
+//! There is deliberately no default Steam root: every run names one, so a
+//! test or script can only touch the tree it was pointed at.
+
+use std::{path::PathBuf, process::ExitCode};
+
+use oot_steam::{
+    register, status, unregister, FsSteamProbe, Registration, ShortcutState, APP_NAME,
+};
+
+const USAGE: &str = "usage: oot-steam <register|unregister|status> --steam-root DIR --exe PATH \
+[--home DIR] [--user ID] [--allow-running] [--launch-arg ARG]...";
+
+struct Args {
+    command: String,
+    steam_root: PathBuf,
+    exe: PathBuf,
+    home: Option<PathBuf>,
+    user: Option<u32>,
+    allow_running: bool,
+    launch_args: Vec<String>,
+}
+
+fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
+    let command = raw.next().ok_or("missing command")?;
+    if !matches!(command.as_str(), "register" | "unregister" | "status") {
+        return Err(format!("unknown command `{command}`"));
+    }
+    let (mut steam_root, mut exe, mut home, mut user) = (None, None, None, None);
+    let (mut allow_running, mut launch_args) = (false, Vec::new());
+    while let Some(flag) = raw.next() {
+        let mut value = |name: &str| raw.next().ok_or(format!("{name} needs a value"));
+        match flag.as_str() {
+            "--steam-root" => steam_root = Some(PathBuf::from(value("--steam-root")?)),
+            "--exe" => exe = Some(PathBuf::from(value("--exe")?)),
+            "--home" => home = Some(PathBuf::from(value("--home")?)),
+            "--user" => {
+                let id = value("--user")?;
+                user = Some(id.parse().map_err(|_| format!("bad --user `{id}`"))?);
+            }
+            "--launch-arg" => launch_args.push(value("--launch-arg")?),
+            "--allow-running" => allow_running = true,
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok(Args {
+        command,
+        steam_root: steam_root.ok_or("--steam-root is required")?,
+        exe: exe.ok_or("--exe is required")?,
+        home,
+        user,
+        allow_running,
+        launch_args,
+    })
+}
+
+fn run(args: Args) -> Result<(), String> {
+    let home = args
+        .home
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .ok_or("--home is required when HOME is unset")?;
+    let probe = FsSteamProbe::for_home(home);
+    let mut registration = Registration::new(args.steam_root, args.exe);
+    registration.user = args.user;
+    for arg in args.launch_args {
+        registration.spec.launch_options = registration.spec.launch_options.with_arg(arg);
+    }
+    println!("app_name: {APP_NAME}");
+    match args.command.as_str() {
+        "register" => {
+            let report =
+                register(&registration, &probe, args.allow_running).map_err(|e| e.to_string())?;
+            println!("app_id: {}", report.app_id);
+            println!("game_id: {}", report.game_id);
+            println!("restart_required: {}", report.restart_required);
+            for user in report.users {
+                println!(
+                    "user {}: {:?}, {} artwork files",
+                    user.user_id,
+                    user.action,
+                    user.artwork.len()
+                );
+            }
+        }
+        "unregister" => {
+            let report =
+                unregister(&registration, &probe, args.allow_running).map_err(|e| e.to_string())?;
+            println!("app_id: {}", report.app_id);
+            println!("game_id: {}", report.game_id);
+            println!("restart_required: {}", report.restart_required);
+            for user in report.users {
+                println!(
+                    "user {}: removed {} shortcut(s), {} artwork files",
+                    user.user_id,
+                    user.removed,
+                    user.artwork_removed.len()
+                );
+            }
+        }
+        _ => {
+            let report = status(&registration, &probe).map_err(|e| e.to_string())?;
+            println!("app_id: {}", report.app_id);
+            println!("game_id: {}", report.game_id);
+            println!("steam_running: {}", report.steam_running);
+            for user in report.users {
+                let state = match user.state {
+                    ShortcutState::Absent => "absent",
+                    ShortcutState::Registered => "registered",
+                    ShortcutState::Outdated => "outdated",
+                };
+                println!(
+                    "user {}: {state}, artwork {}",
+                    user.user_id,
+                    if user.artwork_complete {
+                        "complete"
+                    } else {
+                        "incomplete"
+                    }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args = match parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("oot-steam: {message}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("oot-steam: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
