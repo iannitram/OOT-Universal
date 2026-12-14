@@ -189,52 +189,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DesktopEntryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux_install::{DESKTOP_FILE_NAME, ICON_SIZES};
-    use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::ffi::OsStr;
 
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> Self {
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "oot-desktop-entry-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-        fn layout(&self) -> LinuxInstallLayout {
-            LinuxInstallLayout::resolve(Some(self.0.as_os_str()), None).unwrap()
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// Authored PNG header: signature plus an IHDR chunk with the given size.
-    fn png(size: u32) -> Vec<u8> {
-        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        bytes.extend_from_slice(&13u32.to_be_bytes());
-        bytes.extend_from_slice(b"IHDR");
-        bytes.extend_from_slice(&size.to_be_bytes());
-        bytes.extend_from_slice(&size.to_be_bytes());
-        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
-        bytes
-    }
-
-    fn all_icons() -> Vec<(u32, Vec<u8>)> {
-        ICON_SIZES.iter().map(|&n| (n, png(n))).collect()
-    }
-
-    fn install_all(layout: &LinuxInstallLayout) -> Result<Vec<PathBuf>, DesktopEntryError> {
-        let icons = all_icons();
-        let refs: Vec<(u32, &[u8])> = icons.iter().map(|(n, b)| (*n, b.as_slice())).collect();
-        install_desktop_entry(layout, &refs)
+    fn layout() -> LinuxInstallLayout {
+        LinuxInstallLayout::resolve(Some(OsStr::new("/home/example/.local/share")), None).unwrap()
     }
 
     /// Entry values per the Desktop Entry spec: `\s \n \t \r \\` escapes.
@@ -309,8 +267,7 @@ mod tests {
 
     #[test]
     fn rendered_entry_has_every_required_key() {
-        let s = Scratch::new();
-        let layout = s.layout();
+        let layout = layout();
         let text = render_desktop_entry(&layout);
         assert!(text.ends_with('\n') && !text.contains('\r'));
         let entries = keys(&text);
@@ -325,8 +282,7 @@ mod tests {
 
     #[test]
     fn exec_round_trips_to_the_stable_launcher_path() {
-        let s = Scratch::new();
-        let layout = s.layout();
+        let layout = layout();
         let text = render_desktop_entry(&layout);
         let entries = keys(&text);
         let exec = get(&entries, "Exec");
@@ -339,9 +295,11 @@ mod tests {
 
     #[test]
     fn exec_round_trips_with_awkward_but_legal_characters() {
-        let s = Scratch::new();
-        let odd = s.0.join("My Games (x86)").join("it's #1 & more");
-        let layout = LinuxInstallLayout::resolve(Some(odd.as_os_str()), None).unwrap();
+        let layout = LinuxInstallLayout::resolve(
+            Some(OsStr::new("/home/example/My Games (x86)/it's #1 & more")),
+            None,
+        )
+        .unwrap();
         let text = render_desktop_entry(&layout);
         let entries = keys(&text);
         assert_eq!(
@@ -350,137 +308,191 @@ mod tests {
         );
     }
 
-    #[test]
-    fn install_writes_entry_and_icons_and_reports_them() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        let written = install_all(&layout).unwrap();
-        let mut expected = vec![layout.desktop_file().to_path_buf()];
-        for n in ICON_SIZES {
-            expected.push(layout.icon_path(n).unwrap());
-        }
-        assert_eq!(written, expected);
-        assert_eq!(
-            fs::read_to_string(layout.desktop_file()).unwrap(),
-            render_desktop_entry(&layout)
-        );
-        assert_eq!(
-            layout.desktop_file().file_name().unwrap(),
-            DESKTOP_FILE_NAME
-        );
-        for n in ICON_SIZES {
-            assert_eq!(fs::read(layout.icon_path(n).unwrap()).unwrap(), png(n));
-        }
-    }
+    // Real files need a host path that is also a Linux absolute path, so these
+    // run on Unix only.
+    #[cfg(unix)]
+    mod fs {
+        use super::*;
+        use crate::linux_install::{DESKTOP_FILE_NAME, ICON_SIZES};
+        use std::fs;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn install_leaves_no_temporary_files_and_is_repeatable() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        install_all(&layout).unwrap();
-        fs::write(layout.desktop_file(), "stale").unwrap();
-        install_all(&layout).unwrap();
-        assert_eq!(
-            fs::read_to_string(layout.desktop_file()).unwrap(),
-            render_desktop_entry(&layout)
-        );
-        let mut dirs = vec![layout.desktop_file().parent().unwrap().to_path_buf()];
-        for n in ICON_SIZES {
-            dirs.push(layout.icon_path(n).unwrap().parent().unwrap().to_path_buf());
-        }
-        for dir in dirs {
-            for entry in fs::read_dir(dir).unwrap() {
-                let name = entry.unwrap().file_name().into_string().unwrap();
-                assert!(!name.ends_with(".tmp"), "{name}");
+        struct Scratch(PathBuf);
+        impl Scratch {
+            fn new() -> Self {
+                static N: AtomicUsize = AtomicUsize::new(0);
+                let dir = std::env::temp_dir().join(format!(
+                    "oot-desktop-entry-{}-{}",
+                    std::process::id(),
+                    N.fetch_add(1, Ordering::Relaxed)
+                ));
+                let _ = fs::remove_dir_all(&dir);
+                fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+            fn layout(&self) -> LinuxInstallLayout {
+                LinuxInstallLayout::resolve(Some(self.0.as_os_str()), None).unwrap()
             }
         }
-    }
-
-    #[test]
-    fn invalid_icons_write_nothing() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        let good = png(48);
-        let wrong_size = png(64);
-        let not_png = b"not a png at all, but long enough to hold a header".to_vec();
-        type Icons<'a> = Vec<(u32, &'a [u8])>;
-        let cases: Vec<(Icons, &str)> = vec![
-            (vec![(48, &good), (128, &wrong_size)], "mismatched"),
-            (vec![(48, &not_png)], "not png"),
-            (vec![(48, &good[..10])], "truncated"),
-            (vec![(48, &good), (48, &good)], "duplicate"),
-            (vec![(64, &wrong_size)], "unsupported size"),
-        ];
-        for (icons, label) in cases {
-            assert!(install_desktop_entry(&layout, &icons).is_err(), "{label}");
-            assert!(!layout.desktop_file().exists(), "{label}");
-            assert!(!layout.data_home().join("icons").exists(), "{label}");
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
         }
-    }
 
-    #[test]
-    fn remove_deletes_exactly_what_install_wrote() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        let neighbour = layout.desktop_file().with_file_name("other.desktop");
-        let other_icon = layout
-            .icon_path(48)
-            .unwrap()
-            .with_file_name("other-app.png");
-        fs::create_dir_all(neighbour.parent().unwrap()).unwrap();
-        fs::create_dir_all(other_icon.parent().unwrap()).unwrap();
-        fs::write(&neighbour, "keep").unwrap();
-        fs::write(&other_icon, "keep").unwrap();
-
-        let written = install_all(&layout).unwrap();
-        let mut removed = remove_desktop_entry(&layout).unwrap();
-        let mut written_sorted = written.clone();
-        written_sorted.sort();
-        removed.sort();
-        assert_eq!(removed, written_sorted);
-        for path in &written {
-            assert!(!path.exists());
+        /// Authored PNG header: signature plus an IHDR chunk with the given size.
+        fn png(size: u32) -> Vec<u8> {
+            let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+            bytes.extend_from_slice(&13u32.to_be_bytes());
+            bytes.extend_from_slice(b"IHDR");
+            bytes.extend_from_slice(&size.to_be_bytes());
+            bytes.extend_from_slice(&size.to_be_bytes());
+            bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+            bytes
         }
-        assert_eq!(fs::read_to_string(&neighbour).unwrap(), "keep");
-        assert_eq!(fs::read_to_string(&other_icon).unwrap(), "keep");
-        assert!(layout.desktop_file().parent().unwrap().is_dir());
-    }
 
-    #[test]
-    fn remove_with_nothing_installed_is_a_no_op() {
-        let s = Scratch::new();
-        assert!(remove_desktop_entry(&s.layout()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn remove_refuses_a_directory_in_the_way_and_deletes_nothing() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        install_all(&layout).unwrap();
-        let icon = layout.icon_path(256).unwrap();
-        fs::remove_file(&icon).unwrap();
-        fs::create_dir(&icon).unwrap();
-        match remove_desktop_entry(&layout) {
-            Err(DesktopEntryError::NotARegularFile(p)) => assert_eq!(p, icon),
-            other => panic!("{other:?}"),
+        fn all_icons() -> Vec<(u32, Vec<u8>)> {
+            ICON_SIZES.iter().map(|&n| (n, png(n))).collect()
         }
-        assert!(layout.desktop_file().is_file());
-        assert!(layout.icon_path(48).unwrap().is_file());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn remove_refuses_a_symlink_it_did_not_write() {
-        let s = Scratch::new();
-        let layout = s.layout();
-        let target = s.0.join("elsewhere");
-        fs::write(&target, "keep").unwrap();
-        fs::create_dir_all(layout.desktop_file().parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&target, layout.desktop_file()).unwrap();
-        assert!(matches!(
-            remove_desktop_entry(&layout),
-            Err(DesktopEntryError::NotARegularFile(_))
-        ));
-        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        fn install_all(layout: &LinuxInstallLayout) -> Result<Vec<PathBuf>, DesktopEntryError> {
+            let icons = all_icons();
+            let refs: Vec<(u32, &[u8])> = icons.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+            install_desktop_entry(layout, &refs)
+        }
+
+        #[test]
+        fn install_writes_entry_and_icons_and_reports_them() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            let written = install_all(&layout).unwrap();
+            let mut expected = vec![layout.desktop_file().to_path_buf()];
+            for n in ICON_SIZES {
+                expected.push(layout.icon_path(n).unwrap());
+            }
+            assert_eq!(written, expected);
+            assert_eq!(
+                fs::read_to_string(layout.desktop_file()).unwrap(),
+                render_desktop_entry(&layout)
+            );
+            assert_eq!(
+                layout.desktop_file().file_name().unwrap(),
+                DESKTOP_FILE_NAME
+            );
+            for n in ICON_SIZES {
+                assert_eq!(fs::read(layout.icon_path(n).unwrap()).unwrap(), png(n));
+            }
+        }
+
+        #[test]
+        fn install_leaves_no_temporary_files_and_is_repeatable() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            install_all(&layout).unwrap();
+            fs::write(layout.desktop_file(), "stale").unwrap();
+            install_all(&layout).unwrap();
+            assert_eq!(
+                fs::read_to_string(layout.desktop_file()).unwrap(),
+                render_desktop_entry(&layout)
+            );
+            let mut dirs = vec![layout.desktop_file().parent().unwrap().to_path_buf()];
+            for n in ICON_SIZES {
+                dirs.push(layout.icon_path(n).unwrap().parent().unwrap().to_path_buf());
+            }
+            for dir in dirs {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let name = entry.unwrap().file_name().into_string().unwrap();
+                    assert!(!name.ends_with(".tmp"), "{name}");
+                }
+            }
+        }
+
+        #[test]
+        fn invalid_icons_write_nothing() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            let good = png(48);
+            let wrong_size = png(64);
+            let not_png = b"not a png at all, but long enough to hold a header".to_vec();
+            type Icons<'a> = Vec<(u32, &'a [u8])>;
+            let cases: Vec<(Icons, &str)> = vec![
+                (vec![(48, &good), (128, &wrong_size)], "mismatched"),
+                (vec![(48, &not_png)], "not png"),
+                (vec![(48, &good[..10])], "truncated"),
+                (vec![(48, &good), (48, &good)], "duplicate"),
+                (vec![(64, &wrong_size)], "unsupported size"),
+            ];
+            for (icons, label) in cases {
+                assert!(install_desktop_entry(&layout, &icons).is_err(), "{label}");
+                assert!(!layout.desktop_file().exists(), "{label}");
+                assert!(!layout.data_home().join("icons").exists(), "{label}");
+            }
+        }
+
+        #[test]
+        fn remove_deletes_exactly_what_install_wrote() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            let neighbour = layout.desktop_file().with_file_name("other.desktop");
+            let other_icon = layout
+                .icon_path(48)
+                .unwrap()
+                .with_file_name("other-app.png");
+            fs::create_dir_all(neighbour.parent().unwrap()).unwrap();
+            fs::create_dir_all(other_icon.parent().unwrap()).unwrap();
+            fs::write(&neighbour, "keep").unwrap();
+            fs::write(&other_icon, "keep").unwrap();
+
+            let written = install_all(&layout).unwrap();
+            let mut removed = remove_desktop_entry(&layout).unwrap();
+            let mut written_sorted = written.clone();
+            written_sorted.sort();
+            removed.sort();
+            assert_eq!(removed, written_sorted);
+            for path in &written {
+                assert!(!path.exists());
+            }
+            assert_eq!(fs::read_to_string(&neighbour).unwrap(), "keep");
+            assert_eq!(fs::read_to_string(&other_icon).unwrap(), "keep");
+            assert!(layout.desktop_file().parent().unwrap().is_dir());
+        }
+
+        #[test]
+        fn remove_with_nothing_installed_is_a_no_op() {
+            let s = Scratch::new();
+            assert!(remove_desktop_entry(&s.layout()).unwrap().is_empty());
+        }
+
+        #[test]
+        fn remove_refuses_a_directory_in_the_way_and_deletes_nothing() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            install_all(&layout).unwrap();
+            let icon = layout.icon_path(256).unwrap();
+            fs::remove_file(&icon).unwrap();
+            fs::create_dir(&icon).unwrap();
+            match remove_desktop_entry(&layout) {
+                Err(DesktopEntryError::NotARegularFile(p)) => assert_eq!(p, icon),
+                other => panic!("{other:?}"),
+            }
+            assert!(layout.desktop_file().is_file());
+            assert!(layout.icon_path(48).unwrap().is_file());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn remove_refuses_a_symlink_it_did_not_write() {
+            let s = Scratch::new();
+            let layout = s.layout();
+            let target = s.0.join("elsewhere");
+            fs::write(&target, "keep").unwrap();
+            fs::create_dir_all(layout.desktop_file().parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target, layout.desktop_file()).unwrap();
+            assert!(matches!(
+                remove_desktop_entry(&layout),
+                Err(DesktopEntryError::NotARegularFile(_))
+            ));
+            assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        }
     }
 }
