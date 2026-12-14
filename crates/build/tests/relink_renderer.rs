@@ -516,6 +516,124 @@ fn verification_rejects_tampering_extra_entries_and_manifest_drift() {
     ));
 }
 
+#[test]
+fn malformed_elf_headers_and_segments_are_refused() {
+    let fx = fixture();
+    let gen_with = |name: &str, bytes: Vec<u8>| {
+        let dir = fx.temp.0.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("relink_vk.so"), bytes).unwrap();
+        verify_relink_renderer_generation(&dir, &allowed())
+    };
+    // Write a minimal valid manifest so we reach ELF inspection via a direct build or test:
+    // Actually verify_relink_renderer_generation checks manifest first, so test via build_relink_renderer.
+    let build_with = |bytes: Vec<u8>| {
+        let elf = fx.temp.0.join("malformed.so");
+        fs::write(&elf, bytes).unwrap();
+        let python = fx.python(&copy_elf(&elf));
+        build_relink_renderer(&fx.spec(python), &fx.out, || false)
+    };
+    let _ = gen_with;
+
+    // 1. e_phentsize != 56
+    let mut bad_phent = elf_with_needed(&["libc.so.6"], 1);
+    bad_phent[54..56].copy_from_slice(&32_u16.to_le_bytes());
+    assert!(matches!(
+        build_with(bad_phent),
+        Err(BuildError::SharedLibraryVerification(
+            VerifyError::InvalidSharedLibrary(_)
+        ))
+    ));
+
+    // 2. huge e_phnum (> MAX_PHNUM)
+    let mut bad_phnum = elf_with_needed(&["libc.so.6"], 2);
+    bad_phnum[56..58].copy_from_slice(&500_u16.to_le_bytes());
+    assert!(matches!(
+        build_with(bad_phnum),
+        Err(BuildError::SharedLibraryVerification(
+            VerifyError::InvalidSharedLibrary(_)
+        ))
+    ));
+
+    // 3. out-of-bounds table_offset
+    let mut bad_phoff = elf_with_needed(&["libc.so.6"], 3);
+    let phoff_end = bad_phoff.len() as u64;
+    bad_phoff[32..40].copy_from_slice(&phoff_end.to_le_bytes());
+    assert!(matches!(
+        build_with(bad_phoff),
+        Err(BuildError::SharedLibraryVerification(
+            VerifyError::InvalidSharedLibrary(_)
+        ))
+    ));
+
+    // 4. duplicate PT_DYNAMIC
+    let mut dup_dyn = elf_with_needed(&["libc.so.6"], 4);
+    dup_dyn[64..68].copy_from_slice(&2_u32.to_le_bytes()); // overwrite PT_LOAD with PT_DYNAMIC
+    assert!(matches!(
+        build_with(dup_dyn),
+        Err(BuildError::SharedLibraryVerification(
+            VerifyError::InvalidSharedLibrary(_)
+        ))
+    ));
+
+    // 5. DT_STRTAB extending past PT_LOAD.p_filesz
+    let mut bad_strtab = elf_with_needed(&["libc.so.6"], 5);
+    // Shrink PT_LOAD.p_filesz (at offset 64 + 32) to 16 bytes.
+    bad_strtab[64 + 32..64 + 40].copy_from_slice(&16_u64.to_le_bytes());
+    assert!(matches!(
+        build_with(bad_strtab),
+        Err(BuildError::SharedLibraryVerification(
+            VerifyError::InvalidSharedLibrary(_)
+        ))
+    ));
+}
+
+#[test]
+fn symlinked_output_parent_dir_is_refused() {
+    let fx = fixture();
+    let before = entries(&fx.out);
+    let outside = fx.temp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("relink_vk.so"), elf_with_needed(&[], 9)).unwrap();
+    let python = fx.python(&format!(
+        "mkdir -p \"$OOT_WORK/sa\"\nln -s '{}' \"$OOT_WORK/sa/build\"",
+        outside.display()
+    ));
+    let error = build_relink_renderer(&fx.spec(python), &fx.out, || false).unwrap_err();
+    assert!(
+        matches!(error, BuildError::UnexpectedOutput(_)),
+        "{error:?}"
+    );
+    assert_nothing_new(&fx, &before);
+}
+
+#[test]
+fn invalid_flatpak_and_readonly_paths_are_refused() {
+    let fx = fixture();
+    let elf = fx.drop_elf(&[]);
+    let python = fx.python(&copy_elf(&elf));
+
+    let mut spec = fx.spec(python.clone());
+    spec.read_only_dirs.push(PathBuf::from("relative/venv"));
+    assert!(matches!(
+        build_relink_renderer(&spec, &fx.out, || false),
+        Err(BuildError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
+
+    let mut spec = fx.spec(python);
+    spec.sandbox = RendererSandbox::Flatpak {
+        flatpak: PathBuf::from("flatpak"),
+        home: PathBuf::from("/h"),
+        data_home: PathBuf::from("/h/.local/share"),
+        runtime_dir: PathBuf::from("/run/user/1"),
+        sdk_ref: oot_build_probe::DEFAULT_SDK_REF.to_owned(),
+    };
+    assert!(matches!(
+        build_relink_renderer(&spec, &fx.out, || false),
+        Err(BuildError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
 /// The real compile. Needs the Freedesktop SDK with the llvm22 extension, a Python venv with
 /// capstone, lz4, numpy and zstandard, a staged pinned and patched source tree, and an `RX_CPM`
 /// laid out by `tools/probes/steamos/prepare_cpm.sh`. It takes minutes cold and must not run

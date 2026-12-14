@@ -45,7 +45,6 @@ pub const DEFAULT_SDK_REF: &str = "org.freedesktop.Sdk//26.08";
 pub const DEFAULT_SDK_PATH: [&str; 2] = ["/usr/lib/sdk/llvm22/bin", "/usr/bin"];
 
 const RENDERER_NAME: &str = "relink_vk.so";
-const BUILT_RENDERER_REL: [&str; 3] = ["sa", "build", RENDERER_NAME];
 const SCRATCH_NAME: &str = "scratch";
 const LOG_NAME: &str = "worker.log";
 const MAX_RENDERER_BYTES: u64 = 128 * 1024 * 1024;
@@ -54,6 +53,8 @@ const MAX_JOBS: u32 = 64;
 const MAX_LOG_BYTES: u64 = 64 * 1024;
 const MAX_DYNAMIC_BYTES: u64 = 64 * 1024;
 const MAX_STRTAB_BYTES: u64 = 1024 * 1024;
+const MAX_PHNUM: u64 = 256;
+const PHDR_SIZE: u64 = 56;
 
 /// How the worker is started.
 #[derive(Debug, Clone)]
@@ -142,8 +143,19 @@ fn bad_manifest(reason: &'static str) -> VerifyError {
 
 fn plain_text(path: &Path) -> Result<&str, BuildError> {
     path.to_str()
-        .filter(|text| !text.is_empty() && !text.contains([':', '\n', '=', ',']))
-        .ok_or_else(|| invalid("paths must be plain UTF-8 without ':', '=', ',' or newlines"))
+        .filter(|text| {
+            !text.is_empty()
+                && !text.contains([':', '=', ','])
+                && !text.chars().any(char::is_control)
+        })
+        .ok_or_else(|| invalid("paths must be plain UTF-8 without ':', '=', ',' or control chars"))
+}
+
+fn plain_absolute<'a>(path: &'a Path, what: &'static str) -> Result<&'a str, BuildError> {
+    if !path.is_absolute() {
+        return Err(invalid(what));
+    }
+    plain_text(path)
 }
 
 fn join_paths(paths: &[PathBuf]) -> Result<String, BuildError> {
@@ -214,6 +226,9 @@ fn flatpak_dir(path: &Path, suffix: &str) -> Result<OsString, BuildError> {
 /// Lay out the worker start. Crate-visible for tests: the Flatpak argument list is part of the
 /// contract (no network, no host or home filesystem, only the named directories).
 pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch, BuildError> {
+    for dir in &spec.read_only_dirs {
+        plain_absolute(dir, "read_only_dirs entries must be absolute paths")?;
+    }
     let env = build_env(spec, scratch)?;
     match &spec.sandbox {
         RendererSandbox::Direct => Ok(Launch {
@@ -234,9 +249,14 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
             if sdk_ref.is_empty()
                 || sdk_ref.starts_with('-')
                 || sdk_ref.contains(char::is_whitespace)
+                || sdk_ref.chars().any(char::is_control)
             {
                 return Err(invalid("invalid Flatpak SDK reference"));
             }
+            plain_absolute(flatpak, "flatpak must be an absolute path")?;
+            plain_absolute(home, "home must be an absolute path")?;
+            plain_absolute(data_home, "data_home must be an absolute path")?;
+            plain_absolute(runtime_dir, "runtime_dir must be an absolute path")?;
             let mut args: Vec<OsString> = vec![
                 "run".into(),
                 "--devel".into(),
@@ -250,6 +270,7 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
                 flatpak_dir(&spec.cpm, ":ro")?,
             ];
             for dir in &spec.read_only_dirs {
+                plain_absolute(dir, "read_only_dirs entries must be absolute paths")?;
                 args.push(flatpak_dir(dir, ":ro")?);
             }
             for (key, value) in env {
@@ -351,8 +372,20 @@ where
                 stderr: report.diagnostics,
             });
         }
-        let mut built = scratch.join("work");
-        built.extend(BUILT_RENDERER_REL);
+        let work_dir = scratch.join("work");
+        let mut cursor = work_dir.clone();
+        for component in ["sa", "build"] {
+            cursor.push(component);
+            let meta = fs::symlink_metadata(&cursor).map_err(|_| {
+                BuildError::UnexpectedOutput("the build did not produce relink_vk.so".into())
+            })?;
+            if !meta.file_type().is_dir() {
+                return Err(BuildError::UnexpectedOutput(
+                    "the build output directory is not a real directory".into(),
+                ));
+            }
+        }
+        let built = cursor.join(RENDERER_NAME);
         // A symlink the worker planted must not be followed out of the stage.
         open_regular_file(&built).map_err(|_| {
             BuildError::UnexpectedOutput("the build did not produce relink_vk.so".into())
@@ -553,6 +586,12 @@ fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 fn read_at(file: &mut fs::File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+    if len > MAX_STRTAB_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ELF section read exceeds limit",
+        ));
+    }
     let mut bytes = vec![0_u8; len as usize];
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(&mut bytes)?;
@@ -573,8 +612,24 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
     let file_size = file.metadata()?.len();
     let header = read_at(&mut file, 0, 64)?;
     let table_offset = le_u64(&header, 32).ok_or(malformed("ELF header is truncated"))?;
+    let phentsize = u16::from_le_bytes([header[54], header[55]]);
+    if u64::from(phentsize) != PHDR_SIZE {
+        return Err(malformed("unexpected program header entry size"));
+    }
     let count = u64::from(u16::from_le_bytes([header[56], header[57]]));
-    let table = read_at(&mut file, table_offset, count * 56)?;
+    if count > MAX_PHNUM {
+        return Err(malformed("too many program headers"));
+    }
+    let table_bytes = count
+        .checked_mul(PHDR_SIZE)
+        .ok_or(malformed("program header table size overflows"))?;
+    if table_offset
+        .checked_add(table_bytes)
+        .is_none_or(|end| end > file_size)
+    {
+        return Err(malformed("program header table is out of bounds"));
+    }
+    let table = read_at(&mut file, table_offset, table_bytes)?;
     let mut loads = Vec::new();
     let mut dynamic = None;
     for entry in table.as_chunks::<56>().0.iter() {
@@ -582,12 +637,21 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
         let field = |at| le_u64(entry, at).ok_or(malformed("program header is truncated"));
         match kind {
             PT_LOAD => loads.push((field(8)?, field(16)?, field(32)?)),
-            PT_DYNAMIC => dynamic = Some((field(8)?, field(32)?)),
+            PT_DYNAMIC => {
+                if dynamic.is_some() {
+                    return Err(malformed("duplicate dynamic segment"));
+                }
+                dynamic = Some((field(8)?, field(32)?));
+            }
             _ => {}
         }
     }
     let (dyn_offset, dyn_size) = dynamic.ok_or(malformed("dynamic segment is missing"))?;
-    if dyn_size > MAX_DYNAMIC_BYTES || dyn_offset.saturating_add(dyn_size) > file_size {
+    if dyn_size > MAX_DYNAMIC_BYTES
+        || dyn_offset
+            .checked_add(dyn_size)
+            .is_none_or(|end| end > file_size)
+    {
         return Err(malformed("dynamic segment is out of bounds"));
     }
     let dynamic_bytes = read_at(&mut file, dyn_offset, dyn_size)?;
@@ -615,10 +679,19 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
     }
     let file_offset = loads
         .iter()
-        .find(|(_, start, filesz)| vaddr >= *start && vaddr - start < *filesz)
-        .map(|(offset, start, _)| offset.saturating_add(vaddr - start))
+        .find_map(|(offset, start, filesz)| {
+            let delta = vaddr.checked_sub(*start)?;
+            if delta.checked_add(size)? <= *filesz {
+                offset.checked_add(delta)
+            } else {
+                None
+            }
+        })
         .ok_or(malformed("string table is outside the loaded segments"))?;
-    if file_offset.saturating_add(size) > file_size {
+    if file_offset
+        .checked_add(size)
+        .is_none_or(|end| end > file_size)
+    {
         return Err(malformed("string table is out of bounds"));
     }
     let strings = read_at(&mut file, file_offset, size)?;
