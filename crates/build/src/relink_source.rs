@@ -434,6 +434,11 @@ fn export_tree(git_dir: &Path, pin: &str, staging: &Path) -> Result<usize, Sourc
         Ok(())
     })();
     drop(stdin);
+    if result.is_err() {
+        // git may be blocked writing the rest of a blob into a pipe nobody reads any more.
+        let _ = child.kill();
+    }
+    drop(stdout);
     let status = child.wait().map_err(|e| io_err("waiting for git", e))?;
     result?;
     if !status.success() {
@@ -469,9 +474,21 @@ fn git_apply(staging: &Path, patch: &[u8], numstat: bool) -> std::io::Result<std
     if numstat {
         command.arg("--numstat");
     }
+    let ceiling = std::path::absolute(staging)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
     let mut child = command
         .arg("-")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE")
+        // Never discover an enclosing repository: stop the search at the staging parent.
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
         .current_dir(staging)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
