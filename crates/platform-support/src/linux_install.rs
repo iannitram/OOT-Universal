@@ -122,6 +122,12 @@ impl LinuxInstallLayout {
             .to_str()
             .ok_or(LinuxInstallError::DataHome(LinuxSavePathError::NonUtf8))?;
         // Built with '/' on purpose: the Exec string is a Linux path on every host.
+        // Windows `join` adds backslashes; they are separators there, not content.
+        let text = if cfg!(windows) {
+            text.replace('\\', "/")
+        } else {
+            text.to_owned()
+        };
         let exec_path = format!(
             "{}/{APP_DIR_NAME}/app/{CURRENT_LINK_NAME}/bin/{LAUNCHER_NAME}",
             text.trim_end_matches('/')
@@ -378,13 +384,7 @@ mod tests {
                 "{bad:?}"
             );
         }
-        for bad in [
-            "/home/a\"b",
-            "/home/a\\b",
-            "/home/$x",
-            "/home/`x`",
-            "/home/50%",
-        ] {
+        for bad in ["/home/a\"b", "/home/$x", "/home/`x`", "/home/50%"] {
             assert!(
                 matches!(
                     LinuxInstallLayout::resolve(Some(OsStr::new(bad)), None),
@@ -393,6 +393,15 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_backslash_in_the_data_home() {
+        assert!(matches!(
+            LinuxInstallLayout::resolve(Some(OsStr::new("/home/a\\b")), None),
+            Err(LinuxInstallError::ForbiddenExecChar)
+        ));
     }
 
     #[test]
