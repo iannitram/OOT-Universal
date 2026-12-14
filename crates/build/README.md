@@ -99,3 +99,9 @@ during real scratch allocation, descendant termination, foreign-stage
 preservation, cleanup and last-good preservation. The regular workspace tests
 also exercise a stalled worker deadline and bounded diagnostic retention. This
 remains a synthetic local library build, not a production game build.
+
+## Linux toolchain preflight
+
+`toolchain::probe_toolchain(&ToolchainSpec)` checks an explicit toolchain root before any staging starts and returns a `ToolchainReport` or a `ToolchainFailure` listing every `ToolchainProblem` found (never just the first). Tools are found only in `search_dirs`, never through the ambient `PATH`, and run with a cleared environment, a deadline and a 64 KiB output cap. Checks: `clang`, `clang++` and `ld.lld` report one LLVM major, at least the ruled 22; `python3` is version 3 and imports `capstone`, `lz4`, `numpy` and `zstandard` (`unicorn` is named by the pinned README but a native SteamOS build ran without it, so it is only reported); SDL2 and the four FFmpeg libraries resolve through `pkg-config`, or an explicit FFmpeg prefix with `include` and `lib`; Vulkan-Headers, SPIRV-Headers and VMA headers exist under `RX_CPM`; the CPU lists `avx2`; and about 60 GB is free (`df -Pk`). The report holds a `CompilerIdentity` (first `--version` line only) and a `TargetTriple` (`-dumpmachine`) for the cache key. Problems and errors never echo a host path.
+
+`ToolchainSpec::flatpak_user_dirs` gives the tool directories of the user Flatpak `org.freedesktop.Sdk` and its `llvm22` extension. Provisional, unverified on a device: the on-disk layout, the `RX_CPM` file layout (found by header-file suffix, bounded walk, no symlinks) and whether host-run SDK tools resolve their libraries outside the sandbox. Tests use fake shell scripts and a fake directory tree only.
