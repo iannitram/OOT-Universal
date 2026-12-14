@@ -1,0 +1,609 @@
+//! On-device Linux toolchain provisioning planner and bounded runner (R5).
+//!
+//! Plans and executes user-level Flatpak SDK installation
+//! (`org.freedesktop.Sdk//26.08` and `org.freedesktop.Sdk.Extension.llvm22//26.08`)
+//! plus isolated Python venv/wheel setup. Execution is fail-closed without
+//! explicit [`ProvisionConsent::Granted`] and runs every step through the
+//! bounded, process-group-contained worker runner.
+
+use crate::toolchain::{
+    ToolchainFailure, ToolchainReport, DEFAULT_FLATPAK_BRANCH, DEFAULT_FLATPAK_REMOTE,
+    FLATPAK_LLVM_EXTENSION_REF, FLATPAK_SDK_REF, REQUIRED_PYTHON_MODULES,
+};
+use crate::worker::{run_worker, LineObserver, WorkerSpec};
+use crate::BuildError;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(0);
+
+const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024;
+const DEFAULT_STEP_DEADLINE: Duration = Duration::from_secs(1800);
+
+/// Explicit user consent required before mutating the device or invoking
+/// provisioning commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProvisionConsent {
+    #[default]
+    NotGranted,
+    Denied,
+    Granted,
+}
+
+/// Callback receiving bounded, line-chopped stdout/stderr output per step.
+pub type ProvisionObserver = Arc<dyn Fn(ProvisionStepKind, &str) + Send + Sync>;
+
+/// Explicit configuration for on-device toolchain provisioning.
+#[derive(Debug, Clone)]
+pub struct ProvisionSpec {
+    /// Absolute path to the `flatpak` binary.
+    pub flatpak: PathBuf,
+    /// Flatpak remote name (defaults to `flathub`).
+    pub flatpak_remote: String,
+    /// User Flatpak SDK ref (defaults to `org.freedesktop.Sdk//26.08`).
+    pub sdk_ref: String,
+    /// User Flatpak LLVM extension ref (defaults to `org.freedesktop.Sdk.Extension.llvm22//26.08`).
+    pub llvm_extension_ref: String,
+    /// Target architecture inside the Flatpak layout (defaults to `x86_64`).
+    pub arch: String,
+    /// SDK branch (defaults to `26.08`).
+    pub branch: String,
+    /// Explicit `HOME` passed to `flatpak --user`.
+    pub home: PathBuf,
+    /// Explicit `XDG_DATA_HOME` passed to `flatpak --user`.
+    pub data_home: PathBuf,
+    /// Optional `XDG_RUNTIME_DIR` passed to `flatpak --user`.
+    pub runtime_dir: Option<PathBuf>,
+    /// Explicit `python3` binary used to create the isolated venv. When `None`,
+    /// resolves to the user Flatpak SDK `python3` under `data_home`.
+    pub python: Option<PathBuf>,
+    /// Destination directory for the isolated Python virtual environment.
+    pub venv_dir: PathBuf,
+    /// Optional local wheelhouse directory (`--no-index --find-links <dir>`).
+    pub wheel_dir: Option<PathBuf>,
+    /// Python packages installed into the isolated venv.
+    pub python_packages: Vec<String>,
+    /// Minimal `PATH` entries passed inside the cleared worker environment.
+    pub tool_path: Vec<PathBuf>,
+    /// Private directory for bounded per-step worker logs.
+    pub log_dir: PathBuf,
+    /// Maximum runtime per provisioning step.
+    pub step_deadline: Duration,
+    /// Maximum stdout and stderr bytes retained per step log.
+    pub max_log_bytes: u64,
+}
+
+impl ProvisionSpec {
+    /// Construct a spec with the R5 defaults for Flatpak 26.08 + LLVM 22 and
+    /// required Python modules.
+    pub fn new(
+        flatpak: PathBuf,
+        home: PathBuf,
+        data_home: PathBuf,
+        venv_dir: PathBuf,
+        log_dir: PathBuf,
+    ) -> Self {
+        Self {
+            flatpak,
+            flatpak_remote: DEFAULT_FLATPAK_REMOTE.to_owned(),
+            sdk_ref: FLATPAK_SDK_REF.to_owned(),
+            llvm_extension_ref: FLATPAK_LLVM_EXTENSION_REF.to_owned(),
+            arch: "x86_64".to_owned(),
+            branch: DEFAULT_FLATPAK_BRANCH.to_owned(),
+            home,
+            data_home,
+            runtime_dir: None,
+            python: None,
+            venv_dir,
+            wheel_dir: None,
+            python_packages: REQUIRED_PYTHON_MODULES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            tool_path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+            log_dir,
+            step_deadline: DEFAULT_STEP_DEADLINE,
+            max_log_bytes: DEFAULT_MAX_LOG_BYTES,
+        }
+    }
+
+    fn effective_python(&self) -> PathBuf {
+        self.python.clone().unwrap_or_else(|| {
+            self.data_home
+                .join("flatpak/runtime/org.freedesktop.Sdk")
+                .join(&self.arch)
+                .join(&self.branch)
+                .join("active/files/bin/python3")
+        })
+    }
+}
+
+/// Ordered provisioning step kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProvisionStepKind {
+    InstallFlatpakSdk,
+    InstallFlatpakLlvmExtension,
+    CreatePythonVenv,
+    InstallPythonPackages,
+}
+
+/// One planned, bounded worker invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionStep {
+    pub kind: ProvisionStepKind,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub summary: String,
+}
+
+/// Ordered provisioning plan produced by [`plan_provisioning`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionPlan {
+    pub steps: Vec<ProvisionStep>,
+    pub venv_dir: PathBuf,
+}
+
+impl ProvisionPlan {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub fn step_kinds(&self) -> Vec<ProvisionStepKind> {
+        self.steps.iter().map(|step| step.kind).collect()
+    }
+}
+
+/// Typed failure from planning or executing provisioning. Error text never echoes
+/// private host paths from invalid input fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvisionError {
+    ConsentRequired,
+    InvalidSpec(&'static str),
+    Cancelled {
+        step: Option<ProvisionStepKind>,
+    },
+    Timeout {
+        step: ProvisionStepKind,
+    },
+    StepFailed {
+        step: ProvisionStepKind,
+        status: Option<i32>,
+        diagnostics: String,
+    },
+    Launch {
+        step: ProvisionStepKind,
+        detail: String,
+    },
+    Drain {
+        step: ProvisionStepKind,
+        detail: String,
+    },
+    Diagnostics {
+        step: ProvisionStepKind,
+        detail: String,
+    },
+    Io(String),
+}
+
+impl fmt::Display for ProvisionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConsentRequired => {
+                f.write_str("explicit ProvisionConsent::Granted is required before provisioning")
+            }
+            Self::InvalidSpec(reason) => write!(f, "invalid provisioning spec: {reason}"),
+            Self::Cancelled { step: Some(step) } => {
+                write!(f, "provisioning cancelled during {step:?}")
+            }
+            Self::Cancelled { step: None } => f.write_str("provisioning cancelled"),
+            Self::Timeout { step } => write!(f, "provisioning step {step:?} timed out"),
+            Self::StepFailed {
+                step,
+                status,
+                diagnostics,
+            } => write!(
+                f,
+                "provisioning step {step:?} failed ({status:?}): {diagnostics}"
+            ),
+            Self::Launch { step, detail } => {
+                write!(f, "failed to launch provisioning step {step:?}: {detail}")
+            }
+            Self::Drain { step, detail } => {
+                write!(
+                    f,
+                    "failed to drain descendants after provisioning step {step:?}: {detail}"
+                )
+            }
+            Self::Diagnostics { step, detail } => {
+                write!(
+                    f,
+                    "failed to capture diagnostics for provisioning step {step:?}: {detail}"
+                )
+            }
+            Self::Io(detail) => write!(f, "provisioning I/O error: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for ProvisionError {}
+
+/// Outcome of a completed provisioning run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionReport {
+    pub executed_steps: Vec<ProvisionStepKind>,
+    pub venv_dir: PathBuf,
+    pub venv_bin: PathBuf,
+    pub diagnostics: Vec<(ProvisionStepKind, String)>,
+}
+
+/// Build an ordered provisioning plan from `spec` and an optional prior
+/// [`probe_toolchain`](crate::toolchain::probe_toolchain) result.
+pub fn plan_provisioning(
+    spec: &ProvisionSpec,
+    probe: Option<&Result<ToolchainReport, ToolchainFailure>>,
+) -> Result<ProvisionPlan, ProvisionError> {
+    validate_spec(spec)?;
+
+    let (need_sdk, need_llvm, need_python) = match probe {
+        Some(Ok(_)) => (false, false, false),
+        Some(Err(failure)) => {
+            let sdk = failure.needs_flatpak_sdk();
+            let llvm = failure.needs_llvm_extension();
+            let python = failure.needs_python_venv() || sdk;
+            (sdk, llvm, python)
+        }
+        None => (true, true, true),
+    };
+
+    let mut steps = Vec::new();
+    let flatpak_env = flatpak_worker_env(spec)?;
+    if need_sdk {
+        steps.push(flatpak_install_step(
+            ProvisionStepKind::InstallFlatpakSdk,
+            &spec.flatpak,
+            &spec.flatpak_remote,
+            &spec.sdk_ref,
+            &flatpak_env,
+        ));
+    }
+    if need_llvm {
+        steps.push(flatpak_install_step(
+            ProvisionStepKind::InstallFlatpakLlvmExtension,
+            &spec.flatpak,
+            &spec.flatpak_remote,
+            &spec.llvm_extension_ref,
+            &flatpak_env,
+        ));
+    }
+    if need_python {
+        let py_env = python_worker_env(spec)?;
+        let base_python = spec.effective_python();
+        steps.push(ProvisionStep {
+            kind: ProvisionStepKind::CreatePythonVenv,
+            program: base_python,
+            args: vec![
+                OsString::from("-I"),
+                OsString::from("-m"),
+                OsString::from("venv"),
+                spec.venv_dir.clone().into_os_string(),
+            ],
+            env: py_env.clone(),
+            summary: "create isolated Python virtual environment".to_owned(),
+        });
+
+        let mut pip_args = vec![
+            OsString::from("-I"),
+            OsString::from("-m"),
+            OsString::from("pip"),
+            OsString::from("install"),
+            OsString::from("--no-input"),
+        ];
+        if let Some(wheel_dir) = &spec.wheel_dir {
+            pip_args.push(OsString::from("--no-index"));
+            pip_args.push(OsString::from("--find-links"));
+            pip_args.push(wheel_dir.clone().into_os_string());
+        }
+        for pkg in &spec.python_packages {
+            pip_args.push(OsString::from(pkg));
+        }
+        steps.push(ProvisionStep {
+            kind: ProvisionStepKind::InstallPythonPackages,
+            program: spec.venv_dir.join("bin/python3"),
+            args: pip_args,
+            env: py_env,
+            summary: format!(
+                "install Python packages into venv ({})",
+                spec.python_packages.join(", ")
+            ),
+        });
+    }
+
+    Ok(ProvisionPlan {
+        steps,
+        venv_dir: spec.venv_dir.clone(),
+    })
+}
+
+/// Execute `plan` using the bounded worker runner.
+///
+/// Fails closed with [`ProvisionError::ConsentRequired`] unless `consent` is
+/// [`ProvisionConsent::Granted`] before any directory is created or worker
+/// process is spawned.
+pub fn run_provisioning<F>(
+    spec: &ProvisionSpec,
+    plan: &ProvisionPlan,
+    consent: ProvisionConsent,
+    observer: Option<ProvisionObserver>,
+    mut cancelled: F,
+) -> Result<ProvisionReport, ProvisionError>
+where
+    F: FnMut() -> bool,
+{
+    if consent != ProvisionConsent::Granted {
+        return Err(ProvisionError::ConsentRequired);
+    }
+    validate_spec(spec)?;
+    if cancelled() {
+        return Err(ProvisionError::Cancelled { step: None });
+    }
+    if plan.is_empty() {
+        return Ok(ProvisionReport {
+            executed_steps: Vec::new(),
+            venv_dir: plan.venv_dir.clone(),
+            venv_bin: plan.venv_dir.join("bin"),
+            diagnostics: Vec::new(),
+        });
+    }
+
+    fs::create_dir_all(&spec.log_dir)
+        .map_err(|e| ProvisionError::Io(format!("creating log_dir: {e}")))?;
+    if plan
+        .steps
+        .iter()
+        .any(|s| s.kind == ProvisionStepKind::CreatePythonVenv)
+    {
+        if let Some(parent) = spec.venv_dir.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| ProvisionError::Io(format!("creating venv parent: {e}")))?;
+        }
+    }
+
+    let mut executed_steps = Vec::with_capacity(plan.steps.len());
+    let mut diagnostics = Vec::with_capacity(plan.steps.len());
+
+    for (index, step) in plan.steps.iter().enumerate() {
+        if cancelled() {
+            return Err(ProvisionError::Cancelled {
+                step: Some(step.kind),
+            });
+        }
+        let log_id = NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed);
+        let log_path = spec.log_dir.join(format!(
+            "provision-step-{index}-{}-{log_id}.log",
+            std::process::id()
+        ));
+        let step_kind = step.kind;
+        let line_observer: Option<LineObserver> = observer.as_ref().map(|obs| {
+            let obs = obs.clone();
+            let observer: LineObserver = Arc::new(move |_stream, line| {
+                obs(step_kind, line);
+            });
+            observer
+        });
+
+        let worker_spec = WorkerSpec {
+            program: step.program.clone(),
+            args: step.args.clone(),
+            current_dir: spec.log_dir.clone(),
+            clear_env: true,
+            env: step.env.clone(),
+            deadline: spec.step_deadline,
+            log_path,
+            max_log_bytes: spec.max_log_bytes,
+            observer: line_observer,
+        };
+
+        let report = run_worker(&worker_spec, &mut cancelled)
+            .map_err(|err| map_worker_error(step_kind, err))?;
+        if !report.status.success() {
+            return Err(ProvisionError::StepFailed {
+                step: step_kind,
+                status: report.status.code(),
+                diagnostics: report.diagnostics,
+            });
+        }
+        executed_steps.push(step_kind);
+        diagnostics.push((step_kind, report.diagnostics));
+    }
+
+    Ok(ProvisionReport {
+        executed_steps,
+        venv_dir: plan.venv_dir.clone(),
+        venv_bin: plan.venv_dir.join("bin"),
+        diagnostics,
+    })
+}
+
+fn flatpak_install_step(
+    kind: ProvisionStepKind,
+    flatpak: &Path,
+    remote: &str,
+    flatpak_ref: &str,
+    env: &[(OsString, OsString)],
+) -> ProvisionStep {
+    ProvisionStep {
+        kind,
+        program: flatpak.to_path_buf(),
+        args: vec![
+            OsString::from("install"),
+            OsString::from("--user"),
+            OsString::from("--noninteractive"),
+            OsString::from(remote),
+            OsString::from(flatpak_ref),
+        ],
+        env: env.to_vec(),
+        summary: format!("flatpak install --user {remote} {flatpak_ref}"),
+    }
+}
+
+fn flatpak_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, ProvisionError> {
+    let path_list = std::env::join_paths(&spec.tool_path)
+        .map_err(|_| ProvisionError::InvalidSpec("tool_path contains an invalid PATH entry"))?;
+    let mut env = vec![
+        (OsString::from("PATH"), path_list),
+        (OsString::from("LC_ALL"), OsString::from("C")),
+        (OsString::from("HOME"), spec.home.clone().into_os_string()),
+        (
+            OsString::from("XDG_DATA_HOME"),
+            spec.data_home.clone().into_os_string(),
+        ),
+    ];
+    if let Some(runtime_dir) = &spec.runtime_dir {
+        env.push((
+            OsString::from("XDG_RUNTIME_DIR"),
+            runtime_dir.clone().into_os_string(),
+        ));
+    }
+    Ok(env)
+}
+
+fn python_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, ProvisionError> {
+    let path_list = std::env::join_paths(&spec.tool_path)
+        .map_err(|_| ProvisionError::InvalidSpec("tool_path contains an invalid PATH entry"))?;
+    Ok(vec![
+        (OsString::from("PATH"), path_list),
+        (OsString::from("LC_ALL"), OsString::from("C")),
+        (OsString::from("HOME"), spec.home.clone().into_os_string()),
+        (OsString::from("PIP_NO_CACHE_DIR"), OsString::from("1")),
+        (
+            OsString::from("PIP_DISABLE_PIP_VERSION_CHECK"),
+            OsString::from("1"),
+        ),
+    ])
+}
+
+fn map_worker_error(step: ProvisionStepKind, error: BuildError) -> ProvisionError {
+    match error {
+        BuildError::Cancelled => ProvisionError::Cancelled { step: Some(step) },
+        BuildError::SharedLibraryWorkerTimeout => ProvisionError::Timeout { step },
+        BuildError::SharedLibraryWorkerLaunch(err) => ProvisionError::Launch {
+            step,
+            detail: err.to_string(),
+        },
+        BuildError::SharedLibraryWorkerDrain(err) => ProvisionError::Drain {
+            step,
+            detail: err.to_string(),
+        },
+        BuildError::SharedLibraryDiagnostics(err) => ProvisionError::Diagnostics {
+            step,
+            detail: err.to_string(),
+        },
+        other => ProvisionError::Io(other.to_string()),
+    }
+}
+
+fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
+    validate_abs_path(&spec.flatpak, "flatpak path must be absolute and plain")?;
+    validate_abs_path(&spec.home, "home path must be absolute and plain")?;
+    validate_abs_path(&spec.data_home, "data_home path must be absolute and plain")?;
+    validate_abs_path(&spec.venv_dir, "venv_dir path must be absolute and plain")?;
+    validate_abs_path(&spec.log_dir, "log_dir path must be absolute and plain")?;
+    if let Some(runtime_dir) = &spec.runtime_dir {
+        validate_abs_path(runtime_dir, "runtime_dir path must be absolute and plain")?;
+    }
+    if let Some(python) = &spec.python {
+        validate_abs_path(python, "python path must be absolute and plain")?;
+    }
+    if let Some(wheel_dir) = &spec.wheel_dir {
+        validate_abs_path(wheel_dir, "wheel_dir path must be absolute and plain")?;
+    }
+    if spec.tool_path.is_empty() {
+        return Err(ProvisionError::InvalidSpec("tool_path must not be empty"));
+    }
+    for dir in &spec.tool_path {
+        validate_abs_path(dir, "tool_path entries must be absolute and plain")?;
+    }
+    validate_token(&spec.flatpak_remote, "invalid flatpak remote")?;
+    validate_token(&spec.arch, "invalid arch")?;
+    validate_token(&spec.branch, "invalid branch")?;
+    validate_flatpak_ref(&spec.sdk_ref, "invalid sdk_ref")?;
+    validate_flatpak_ref(&spec.llvm_extension_ref, "invalid llvm_extension_ref")?;
+    if spec.python_packages.is_empty() {
+        return Err(ProvisionError::InvalidSpec(
+            "python_packages must not be empty",
+        ));
+    }
+    for pkg in &spec.python_packages {
+        validate_python_package(pkg)?;
+    }
+    if spec.step_deadline.is_zero() {
+        return Err(ProvisionError::InvalidSpec(
+            "step_deadline must be positive",
+        ));
+    }
+    if spec.max_log_bytes == 0 {
+        return Err(ProvisionError::InvalidSpec(
+            "max_log_bytes must be positive",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_abs_path(path: &Path, reason: &'static str) -> Result<(), ProvisionError> {
+    if !path.is_absolute() {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.contains(&0) || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
+    Ok(())
+}
+
+fn validate_token(value: &str, reason: &'static str) -> Result<(), ProvisionError> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
+    Ok(())
+}
+
+fn validate_flatpak_ref(value: &str, reason: &'static str) -> Result<(), ProvisionError> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.starts_with('/')
+        || value.contains("..")
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+    {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
+    Ok(())
+}
+
+fn validate_python_package(value: &str) -> Result<(), ProvisionError> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || !value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'_' | b'-' | b'=' | b'<' | b'>' | b'!' | b'~' | b','
+                )
+        })
+    {
+        return Err(ProvisionError::InvalidSpec("invalid python package spec"));
+    }
+    Ok(())
+}

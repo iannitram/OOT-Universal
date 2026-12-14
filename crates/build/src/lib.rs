@@ -178,6 +178,8 @@ mod win32 {
 
 mod cache_key;
 #[cfg(target_os = "linux")]
+pub mod provision;
+#[cfg(target_os = "linux")]
 mod relink_game;
 pub mod relink_progress;
 #[cfg(target_os = "linux")]
@@ -191,9 +193,11 @@ pub mod toolchain;
 #[cfg(target_os = "linux")]
 mod worker;
 pub use cache_key::{
-    compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
-    CompilerIdentity, FixtureFile, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
-    CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS,
+    compute_cache_key, compute_production_cache_key, staged_fixture, CacheKey, CacheKeyError,
+    CacheKeyField, CacheKeyInputs, CompilerIdentity, CpuBaseline, FixtureFile, ProductionCacheKey,
+    ProductionCacheKeyInputs, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
+    CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS, PRODUCTION_CACHE_KEY_SCHEMA_VERSION,
+    PROJECT_RELINK_PIN_SHA,
 };
 #[cfg(target_os = "linux")]
 pub use relink_game::{

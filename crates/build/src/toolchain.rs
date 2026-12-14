@@ -28,6 +28,14 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_REQUIRED_FREE_BYTES: u64 = 60 * 1024 * 1024 * 1024;
 /// The LLVM major version the owner ruled for the user Flatpak extension.
 pub const DEFAULT_MIN_LLVM_MAJOR: u32 = 22;
+/// Default Flatpak remote for user-level SDK provisioning (R5).
+pub const DEFAULT_FLATPAK_REMOTE: &str = "flathub";
+/// Default Freedesktop SDK branch ruled for Linux provisioning (R5).
+pub const DEFAULT_FLATPAK_BRANCH: &str = "26.08";
+/// User Flatpak SDK ref ruled for Linux provisioning (R5).
+pub const FLATPAK_SDK_REF: &str = "org.freedesktop.Sdk//26.08";
+/// User Flatpak LLVM 22 extension ref ruled for Linux provisioning (R5).
+pub const FLATPAK_LLVM_EXTENSION_REF: &str = "org.freedesktop.Sdk.Extension.llvm22//26.08";
 /// Python modules the pinned build needs.
 pub const REQUIRED_PYTHON_MODULES: [&str; 4] = ["capstone", "lz4", "numpy", "zstandard"];
 /// Named by the pinned README, but at the pinned commit only the `nx2/test_insn.py`,
@@ -201,6 +209,54 @@ impl ToolchainFailure {
     pub fn problems(&self) -> &[ToolchainProblem] {
         &self.problems
     }
+
+    /// Whether any reported problem points to a missing or broken user Flatpak SDK.
+    pub fn needs_flatpak_sdk(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::ToolMissing(
+                    Tool::Clang | Tool::ClangPlusPlus | Tool::Lld | Tool::Python3 | Tool::PkgConfig
+                ) | ToolchainProblem::ToolFailed(
+                    Tool::Clang | Tool::ClangPlusPlus | Tool::Lld | Tool::Python3 | Tool::PkgConfig,
+                    _
+                ) | ToolchainProblem::LlvmTooOld { .. }
+                    | ToolchainProblem::LlvmVersionMismatch { .. }
+                    | ToolchainProblem::PythonNotVersion3(_)
+                    | ToolchainProblem::Sdl2Missing
+                    | ToolchainProblem::FfmpegMissing(_)
+            )
+        })
+    }
+
+    /// Whether any reported problem points to a missing, outdated, or mismatched LLVM extension.
+    pub fn needs_llvm_extension(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::ToolMissing(Tool::Clang | Tool::ClangPlusPlus | Tool::Lld)
+                    | ToolchainProblem::ToolFailed(
+                        Tool::Clang | Tool::ClangPlusPlus | Tool::Lld,
+                        _
+                    )
+                    | ToolchainProblem::LlvmTooOld { .. }
+                    | ToolchainProblem::LlvmVersionMismatch { .. }
+            )
+        })
+    }
+
+    /// Whether any reported problem requires creating or populating the isolated Python venv.
+    pub fn needs_python_venv(&self) -> bool {
+        self.problems.iter().any(|problem| {
+            matches!(
+                problem,
+                ToolchainProblem::PythonModulesMissing(_)
+                    | ToolchainProblem::ToolMissing(Tool::Python3)
+                    | ToolchainProblem::ToolFailed(Tool::Python3, _)
+                    | ToolchainProblem::PythonNotVersion3(_)
+            )
+        })
+    }
 }
 
 impl fmt::Display for ToolchainFailure {
@@ -293,6 +349,24 @@ impl ToolchainSpec {
                 .join("active/files/bin")
         })
         .collect()
+    }
+
+    /// Prepends an isolated Python venv `bin` directory ahead of [`Self::flatpak_user_dirs`]
+    /// so [`probe_toolchain`] resolves the venv's `python3` before the SDK's system `python3`.
+    pub fn flatpak_user_dirs_with_venv(
+        venv_bin: &Path,
+        data_home: &Path,
+        arch: &str,
+        branch: &str,
+    ) -> Vec<PathBuf> {
+        let mut dirs = vec![venv_bin.to_path_buf()];
+        dirs.extend(Self::flatpak_user_dirs(data_home, arch, branch));
+        dirs
+    }
+
+    /// Inserts a directory at the front of `search_dirs`.
+    pub fn prepend_search_dir(&mut self, dir: PathBuf) {
+        self.search_dirs.insert(0, dir);
     }
 }
 
