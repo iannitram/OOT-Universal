@@ -24,11 +24,13 @@ DEFAULT_PINS='vulkanheaders/v1.4.345 KhronosGroup/Vulkan-Headers 74d8a6cb930c68e
 spirv-headers/vulkan-sdk-1.4.341.0 KhronosGroup/SPIRV-Headers 04f10f650d514df88b76d25e83db360142c7b174
 vulkanmemoryallocator/v3.3.0 GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator 1d8f600fd424278486eade7ed3e877c99f0846b1'
 
+# Print usage and exit with status 2.
 usage() {
     echo "usage: prepare_cpm.sh <dest> [--base <url-or-dir>] [--pins <file>]" >&2
     exit 2
 }
 
+# Parse positional `<dest>` and optional `--base` / `--pins` flags.
 [ $# -ge 1 ] || usage
 dest=$1
 shift
@@ -42,6 +44,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Validate `<dest>` is an absolute, non-root, non-existent path (never clobbering symlinks).
 dest=${dest%/}
 if [ -z "$dest" ]; then
     echo "prepare_cpm: dest must not be /" >&2
@@ -56,12 +59,14 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then
     exit 1
 fi
 
+# Create a temporary staging dir alongside `<dest>` and clean it up on failure.
 parent=$(dirname -- "$dest")
 mkdir -p -- "$parent"
 partial=$(mktemp -d "${dest}.partial.XXXXXX")
 cleanup() { rm -rf -- "$partial"; }
 trap cleanup EXIT
 
+# Fetch each pinned SHA by shallow clone, verify FETCH_HEAD, export via `git archive`, and reject symlinks.
 while read -r rel repo sha extra; do
     [ -n "${rel:-}" ] || continue
     if [ -z "${repo:-}" ] || [ -z "${sha:-}" ] || [ -n "${extra:-}" ]; then
@@ -103,6 +108,7 @@ done <<EOF
 $pins
 EOF
 
+# Atomically publish the verified CPM directory and disarm the cleanup trap.
 mv -- "$partial" "$dest"
 trap - EXIT
 echo "RX_CPM ready"

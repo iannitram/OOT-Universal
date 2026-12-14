@@ -27,7 +27,9 @@ def _run(
     command: Sequence[str], timeout: float, runner: Callable[..., subprocess.CompletedProcess[str]],
     *, allow_no_match: bool = False,
 ) -> str:
+    """Execute `command` with `timeout`, raising `ProbeError` on failure unless `allow_no_match`."""
     try:
+        # Capture stdout/stderr without shell expansion under a bounded timeout.
         result = runner(list(command), capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError(f"command failed or timed out: {Path(command[0]).name}: {exc}") from exc
@@ -39,6 +41,7 @@ def _run(
 
 
 def _result(logcat: str, pid: int, nonce: str) -> str | None:
+    """Extract `PASS` or `FAIL` for `pid` and `nonce` from `logcat` output."""
     pattern = rf"^I/{TAG}\([ \t]*{pid}\):[ \t]*{re.escape(PREFIX + nonce + ':')}(PASS|FAIL)$"
     match = re.search(pattern, logcat, re.MULTILINE)
     return match.group(1) if match else None
@@ -49,6 +52,7 @@ def run_probe(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     monotonic: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    """Verify the storage probe APK, install/run it on `serial`, await the PID/nonce result, and uninstall."""
     if not serial.strip():
         raise ProbeError("an explicit non-empty ADB serial is required")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -57,6 +61,7 @@ def run_probe(
     if not apk.is_file():
         raise ProbeError(f"APK does not exist: {apk}")
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    # Inspect APK package metadata offline with aapt2 before touching the target device.
     badging = _run([aapt2, "dump", "badging", str(apk)], 10, runner)
     package = re.search(r"^package: name='([^']+)'", badging, re.MULTILINE)
     if package is None or package.group(1) != PACKAGE:
@@ -67,6 +72,7 @@ def run_probe(
     deadline = monotonic() + timeout_seconds
 
     def call(*args: str, timeout: float = 10, allow_no_match: bool = False) -> str:
+        """Invoke `adb -s <serial>` capped by the remaining overall deadline."""
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
@@ -145,6 +151,7 @@ def run_probe(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint parsing APK/serial flags and returning `0` on pass or `1` on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--serial", required=True)

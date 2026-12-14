@@ -33,12 +33,14 @@ impl PickerLimits {
         Ok(Self { max_entries })
     }
 
+    /// Returns the configured maximum number of entries loaded per directory.
     pub const fn max_entries(self) -> usize {
         self.max_entries
     }
 }
 
 impl Default for PickerLimits {
+    /// Returns [`PickerLimits`] configured with [`DEFAULT_MAX_ENTRIES`].
     fn default() -> Self {
         Self {
             max_entries: DEFAULT_MAX_ENTRIES,
@@ -72,6 +74,7 @@ pub enum FilePickerError {
 }
 
 impl fmt::Display for FilePickerError {
+    /// Formats a user-facing description of the file picker failure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidLimit => f.write_str("file picker entry limit must be in 1..=4096"),
@@ -87,6 +90,7 @@ impl fmt::Display for FilePickerError {
 impl std::error::Error for FilePickerError {}
 
 impl From<io::Error> for FilePickerError {
+    /// Converts a standard I/O error into [`FilePickerError::Io`] preserving only its [`io::ErrorKind`].
     fn from(error: io::Error) -> Self {
         Self::Io(error.kind())
     }
@@ -142,26 +146,32 @@ impl FilePicker {
         })
     }
 
+    /// Returns the sorted visible entries for the active directory.
     pub fn entries(&self) -> &[PickerEntry] {
         &self.entries
     }
 
+    /// Returns the currently highlighted index into [`FilePicker::entries`].
     pub const fn selected_index(&self) -> usize {
         self.selected_index
     }
 
+    /// Returns the currently highlighted [`PickerEntry`], or `None` when the directory is empty.
     pub fn selected_entry(&self) -> Option<&PickerEntry> {
         self.entries.get(self.selected_index)
     }
 
+    /// Returns `true` if the picker is currently positioned at the confining root directory.
     pub fn at_root(&self) -> bool {
         self.current_dir == self.canonical_root
     }
 
+    /// Returns `true` if the active directory listing exceeded entry or raw-scan limits.
     pub const fn truncated(&self) -> bool {
         self.truncated
     }
 
+    /// Returns the count of symlinked entries skipped while reading the active directory.
     pub const fn skipped_symlinks(&self) -> usize {
         self.skipped_symlinks
     }
@@ -225,6 +235,7 @@ impl FilePicker {
         Ok(canonical)
     }
 
+    /// Resolves a direct child `name` under `current_dir`, rejecting traversal tokens and symlinks.
     fn resolve_direct_child(&self, name: &str) -> Result<PathBuf, FilePickerError> {
         if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0', ':']) {
             return Err(FilePickerError::PathEscape);
@@ -241,6 +252,7 @@ impl FilePicker {
         Ok(canonical)
     }
 
+    /// Replaces the active directory listing with `target` and resets the selection cursor to `0`.
     fn switch_to_dir(&mut self, target: PathBuf) -> Result<FilePickerEffect, FilePickerError> {
         let listing = Self::read_dir_entries(&target, self.limits)?;
         self.current_dir = target;
@@ -251,6 +263,9 @@ impl FilePicker {
         Ok(FilePickerEffect::EnteredDirectory)
     }
 
+    /// Reads up to `limits.max_entries` regular files and directories from `dir` without following symlinks.
+    ///
+    /// Bounds raw `read_dir` iterations to `MAX_RAW_SCAN_ENTRIES` so symlink-heavy directories cannot stall.
     fn read_dir_entries(dir: &Path, limits: PickerLimits) -> Result<DirListing, FilePickerError> {
         let mut entries = Vec::new();
         let mut truncated = false;
@@ -308,6 +323,7 @@ impl FilePicker {
         })
     }
 
+    /// Moves `selected_index` by `delta` with Euclidean wrap-around across [`Self::entries`].
     fn move_selection(&mut self, delta: isize) {
         if self.entries.is_empty() {
             self.selected_index = 0;

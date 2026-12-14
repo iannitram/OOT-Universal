@@ -93,6 +93,7 @@ pub enum SetupServiceError {
 }
 
 impl fmt::Display for SetupServiceError {
+    /// Formats a user-facing description of the setup preflight error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ToolchainConsentRequired => {
@@ -131,6 +132,7 @@ pub enum ShaderPrepError {
 }
 
 impl fmt::Display for ShaderPrepError {
+    /// Formats a user-facing description of the shader preparation failure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("shader preparation cancelled"),
@@ -143,6 +145,7 @@ impl std::error::Error for ShaderPrepError {}
 
 /// Pluggable post-build hook for on-device shader cache warmup.
 pub trait ShaderPrepHook: fmt::Debug {
+    /// Warms shader caches for `context.generation_dir`, reporting progress and polling `cancelled`.
     fn prepare_shaders(
         &mut self,
         context: &ShaderPrepContext,
@@ -156,6 +159,7 @@ pub trait ShaderPrepHook: fmt::Debug {
 pub struct NoopShaderPrepHook;
 
 impl ShaderPrepHook for NoopShaderPrepHook {
+    /// Reports immediate completion (`1000` per-mille, `0` warmed pipelines) unless `cancelled()` is true.
     fn prepare_shaders(
         &mut self,
         _context: &ShaderPrepContext,
@@ -200,28 +204,33 @@ pub struct SyntheticSetupService {
 }
 
 impl SyntheticSetupService {
+    /// Creates a synthetic setup service defaulting to [`SyntheticScenario::Succeed`].
     pub const fn new() -> Self {
         Self {
             scenario: SyntheticScenario::Succeed,
         }
     }
 
+    /// Creates a synthetic setup service fixed to `scenario`.
     pub const fn with_scenario(scenario: SyntheticScenario) -> Self {
         Self { scenario }
     }
 
+    /// Updates the deterministic scenario used by subsequent `run_setup` calls.
     pub fn set_scenario(&mut self, scenario: SyntheticScenario) {
         self.scenario = scenario;
     }
 }
 
 impl Default for SyntheticSetupService {
+    /// Returns [`SyntheticSetupService::new()`].
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl SetupService for SyntheticSetupService {
+    /// Simulates copy verification and synthetic build stages according to `self.scenario` and `request`.
     fn run_setup(
         &mut self,
         request: &SetupRequest,

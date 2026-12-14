@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 def read_intervals(capture):
+    """Read and validate `MsBetweenPresents` frame intervals from a PresentMon v1 CSV stream."""
     rows = csv.DictReader(capture, strict=True)
     required = {"processid", "swapchainaddress", "msbetweenpresents"}
     if not rows.fieldnames:
@@ -45,6 +46,7 @@ def read_intervals(capture):
 
 
 def read_renderer_intervals(capture, start, stop):
+    """Read and validate `RX_VK_FRAME_LOG` intervals falling within `[start, stop]` seconds."""
     rows = csv.reader(capture, strict=True)
     if next(rows, None) != ["frame", "time_s", "frametime_ms"]:
         raise ValueError("expected an RX_VK_FRAME_LOG CSV")
@@ -86,6 +88,7 @@ def read_renderer_intervals(capture, start, stop):
 
 
 def summarize(intervals):
+    """Compute count, observed span, average FPS, P99, and maximum frame time from `intervals`."""
     count = len(intervals)
     span_ms = math.fsum(intervals)
     ordered = sorted(intervals)
@@ -99,6 +102,7 @@ def summarize(intervals):
 
 
 def main(argv=None):
+    """CLI entrypoint parsing PresentMon or renderer frame logs and printing summary metrics."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path, help="PresentMon v1 or RX_VK_FRAME_LOG CSV")
     parser.add_argument("--renderer-log", action="store_true", help="read RX_VK_FRAME_LOG format")

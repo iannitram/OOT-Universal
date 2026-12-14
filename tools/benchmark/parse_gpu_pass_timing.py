@@ -67,6 +67,7 @@ HOST_PREFIX = re.compile(r"\[hos [A-Za-z0-9._:-]{1,64}\] ")
 
 
 def _number(match, index):
+    """Extract regex group `index` as a finite, non-negative float."""
     value = float(match.group(index))
     if not math.isfinite(value) or value < 0:
         raise ValueError("report contains a negative or non-finite value")
@@ -74,11 +75,13 @@ def _number(match, index):
 
 
 def _near(actual, expected, description):
+    """Verify `actual` and `expected` agree within renderer rounding tolerance."""
     if not math.isclose(actual, expected, rel_tol=0.015, abs_tol=0.025):
         raise ValueError(f"inconsistent {description} summary")
 
 
 def _parse_report(lines, start):
+    """Parse one 600-present GPU timing block starting at `start` into public and local-only dicts."""
     header = HEADER.fullmatch(lines[start])
     if not header:
         raise ValueError("unknown GPU timing report header")
@@ -268,6 +271,7 @@ def _strip_host_prefix(lines):
 
 
 def _parse_log(text, host_log_prefix=False):
+    """Parse bounded GPU pass timing log text into `(public_summary, local_only_lookup)`."""
     encoded = text.encode("utf-8")
     if len(encoded) > MAX_INPUT_BYTES:
         raise ValueError("input exceeds the 16 MiB limit")
@@ -331,6 +335,7 @@ def parse_log(text, host_log_prefix=False):
 
 
 def validate_metadata(data):
+    """Validate the capture provenance sidecar object and return a sorted canonical copy."""
     if not isinstance(data, dict) or set(data) != METADATA_KEYS:
         raise ValueError("metadata must contain exactly the documented capture fields")
     for name in ("build_revision", "device_model", "driver_version", "mesa_version"):
@@ -357,6 +362,7 @@ def validate_metadata(data):
 
 
 def _unique_object(pairs):
+    """JSON `object_pairs_hook` that rejects duplicate object keys."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -366,9 +372,11 @@ def _unique_object(pairs):
 
 
 def _write_private_json(path, value):
+    """Exclusively create `path` with `0600` permissions (no symlink follow) and write `value` as JSON."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    # Open with O_CREAT|O_EXCL (and O_NOFOLLOW when available) so existing files or symlinks are rejected.
     fd = os.open(path, flags, 0o600)
     created = os.fstat(fd)
     try:
@@ -390,6 +398,7 @@ def _write_private_json(path, value):
 
 
 def main(argv=None):
+    """CLI entrypoint parsing a GPU pass timing capture and printing redacted JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path, help="captured log in the selected pinned format")
     parser.add_argument("--metadata", type=Path, help="optional JSON capture provenance sidecar")

@@ -25,10 +25,12 @@ pub mod setup_production {
     }
 
     impl ProductionSetupService {
+        /// Creates a non-Linux stub setup service that always returns [`SetupServiceError::UnsupportedOnHost`].
         pub const fn new(_config: ProductionSetupConfig) -> Self {
             Self { _private: () }
         }
 
+        /// Creates a non-Linux stub setup service ignoring the shader warmup hook.
         pub fn with_shader_prep_hook(
             _config: ProductionSetupConfig,
             _hook: Box<dyn ShaderPrepHook>,
@@ -38,6 +40,7 @@ pub mod setup_production {
     }
 
     impl SetupService for ProductionSetupService {
+        /// Returns [`SetupServiceError::UnsupportedOnHost`] on non-Linux targets.
         fn run_setup(
             &mut self,
             _request: &SetupRequest,

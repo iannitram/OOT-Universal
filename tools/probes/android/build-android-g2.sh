@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
+# Generates G2 emitter includes for both pinned candidates and cross-links
+# Android ARM64 API 24 PIE fixture executables, verifying ELF64 AArch64 headers.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# Locate Android NDK ARM64 clang and llvm-readelf on Linux x86_64.
 ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 if [[ -z "$ndk_root" || "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]]; then
   echo "Set ANDROID_NDK_HOME to an installed NDK on Linux x86_64." >&2
@@ -20,6 +23,7 @@ output_dir="$repo_root/target/android-arm64-g2"
 mkdir -p "$output_dir"
 rm -f "$output_dir/relink" "$output_dir/longshot"
 mkdir "$tmp/output"
+# Generate candidate C headers in a clean temp dir, then cross-link and verify each PIE binary.
 mkdir "$tmp/includes"
 python3 "$repo_root/tools/probes/g2/probe.py" --emit-dir "$tmp/includes"
 for candidate in relink longshot; do

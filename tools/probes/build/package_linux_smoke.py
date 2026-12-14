@@ -23,6 +23,7 @@ ALLOWED = ("artifact.manifest", "probe")
 
 
 def _regular_allowlist(generation: Path) -> dict[str, bytes]:
+    """Read and validate the expected regular files in `generation`, returning only `ALLOWED` members."""
     entries = list(generation.iterdir())
     expected_generation = {*ALLOWED, "fixture.c"}
     if {entry.name for entry in entries} != expected_generation or len(entries) != len(expected_generation):
@@ -40,6 +41,7 @@ def _regular_allowlist(generation: Path) -> dict[str, bytes]:
 
 
 def _tar_bytes(members: dict[str, bytes]) -> bytes:
+    """Serialize `members` into a deterministic, root-owned USTAR tar archive ending at two zero blocks."""
     if tuple(members) != ALLOWED:
         raise RuntimeError("package stage does not match the exact allowlist order")
     output = io.BytesIO()
@@ -62,6 +64,7 @@ def _tar_bytes(members: dict[str, bytes]) -> bytes:
 
 
 def _publish_new(output: Path, data: bytes) -> None:
+    """Atomically write `data` to a new file at `output` via `mkstemp` + `os.link`, refusing overwrites."""
     output = output.absolute()
     if not output.parent.is_dir():
         raise RuntimeError("output parent directory must already exist")
@@ -81,6 +84,7 @@ def _publish_new(output: Path, data: bytes) -> None:
 
 
 def _extract_verified_members(extracted: Path, members: dict[str, bytes]) -> None:
+    """Exclusively write verified `members` into a private (`0700`) directory with fixed file modes."""
     extracted.mkdir(mode=0o700)
     for name, payload in members.items():
         destination = extracted / name
@@ -91,10 +95,13 @@ def _extract_verified_members(extracted: Path, members: dict[str, bytes]) -> Non
 
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> None:
+    """Run `command` in `cwd`, raising `subprocess.CalledProcessError` on non-zero exit."""
+    # Execute without a shell and fail immediately if the build or verify step exits non-zero.
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
 def package(output: Path, *, clang: str | None = None) -> Path:
+    """Build the synthetic smoke generation, verify and tar it, re-verify extraction, and publish `output`."""
     compiler = clang or shutil.which("clang")
     if not compiler:
         raise RuntimeError("clang is required for the authored native smoke build")
@@ -138,6 +145,7 @@ def package(output: Path, *, clang: str | None = None) -> Path:
             cwd=ROOT,
         )
         clean_env = {"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"}
+        # Run the extracted probe in a scrubbed environment and check its exact stdout marker.
         result = subprocess.run(
             [str(extracted / "probe")], cwd=extracted, env=clean_env,
             check=True, capture_output=True, text=True,
@@ -149,6 +157,7 @@ def package(output: Path, *, clang: str | None = None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint building and publishing the Linux synthetic smoke package tar."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new tar path; existing paths are never replaced")
     parser.add_argument("--clang", help="clang executable to use (default: PATH lookup)")

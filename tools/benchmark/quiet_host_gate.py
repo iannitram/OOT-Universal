@@ -34,6 +34,7 @@ EXIT_INTERRUPTED = 130
 
 
 def read_loadavg_1m(path=LOADAVG_PATH):
+    """Read and validate the 1-minute load average from `/proc/loadavg`."""
     fields = Path(path).read_text(encoding="ascii").split()
     if not fields:
         raise ValueError("loadavg is empty")
@@ -44,14 +45,17 @@ def read_loadavg_1m(path=LOADAVG_PATH):
 
 
 def read_platform_profile(path=PROFILE_PATH):
+    """Read the stripped ACPI platform profile name from sysfs."""
     return Path(path).read_text(encoding="ascii").strip()
 
 
 def _utc_now():
+    """Return the current UTC wall-clock timestamp formatted in ISO-8601."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _sample(phase, offset, read_load, read_profile):
+    """Capture one loadavg and platform-profile sample for `phase` at `offset` seconds."""
     entry = {"phase": phase, "t_s": round(offset, 3), "loadavg_1m": None, "platform_profile": None}
     try:
         entry["loadavg_1m"] = float(read_load())
@@ -65,6 +69,7 @@ def _sample(phase, offset, read_load, read_profile):
 
 
 def _stop(proc):
+    """Terminate `proc` gracefully, escalating to `SIGKILL` after a 5-second timeout."""
     proc.terminate()
     try:
         proc.wait(timeout=5)
@@ -74,6 +79,7 @@ def _stop(proc):
 
 
 def _violations(samples, max_load):
+    """Return human-readable violation strings for any unreadable, overloaded, or non-performance sample."""
     found = []
     for item in samples:
         label = f"{item['phase']} sample at {item['t_s']}s"
@@ -101,6 +107,7 @@ def run_gate(command, *, read_load=read_loadavg_1m, read_profile=read_platform_p
     proc = None
 
     def take(phase, offset):
+        """Record one gate sample, marking `interrupted` if a signal lands mid-read."""
         # A signal can land inside a sensor read; record it as an interrupted, unreadable sample.
         nonlocal interrupted
         try:
@@ -114,6 +121,7 @@ def run_gate(command, *, read_load=read_loadavg_1m, read_profile=read_platform_p
     try:
         take("before", 0.0)
         if not interrupted:
+            # Launch the gated child command and sample host sensors on each wait timeout.
             proc = popen(command)
             launched = True
             while True:
@@ -213,6 +221,7 @@ def merge_metadata(base, fragment):
 
 
 def _write_json(path, value):
+    """Atomically write `value` as formatted JSON via a `0600` sibling temporary file."""
     path = Path(path)
     # mkstemp creates a fresh 0600 file (O_EXCL), so a planted name or symlink is never followed.
     fd, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
@@ -232,6 +241,7 @@ def _write_json(path, value):
 
 
 def _read_base(path):
+    """Read and validate the caller-supplied base metadata JSON object (<= 64 KiB)."""
     with open(path, "rb") as handle:
         raw = handle.read(MAX_BASE_BYTES + 1)
     if len(raw) > MAX_BASE_BYTES:
@@ -243,6 +253,7 @@ def _read_base(path):
 
 
 def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_profile):
+    """CLI entrypoint running a command under the quiet-host gate and writing sidecar/metadata outputs."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sidecar", type=Path, required=True, help="start/stop and samples JSON, always written")
     parser.add_argument("--metadata-out", type=Path, help="measured metadata JSON, written only if the gate held and the command succeeded")

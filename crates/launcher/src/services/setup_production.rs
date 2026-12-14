@@ -169,6 +169,7 @@ pub struct ProductionSetupReport {
 }
 
 impl ProductionSetupReport {
+    /// Initializes an empty, unverified report for `attempt`.
     fn empty(attempt: AttemptId) -> Self {
         Self {
             outcome: SetupOutcome {
@@ -268,6 +269,10 @@ impl ProductionSetupService {
         Ok(report)
     }
 
+    /// Validates all configured paths, search dirs, sandbox paths, and the patch manifest before any disk writes.
+    ///
+    /// Returns the resolved NUP path from `request.nup_path` or `self.config.nup_path`, or
+    /// `SetupServiceError::InvalidConfig` if any path is relative, contains `..`, or traverses a symlink.
     fn validate_config(&self, request: &SetupRequest) -> Result<PathBuf, SetupServiceError> {
         let nup_path = request
             .nup_path
@@ -455,6 +460,7 @@ impl ProductionSetupService {
         Ok(nup_path.to_path_buf())
     }
 
+    /// Executes the 7-stage production setup pipeline sequentially, aborting cleanly on cancellation or failure.
     fn execute_pipeline(
         &mut self,
         request: &SetupRequest,
@@ -530,6 +536,7 @@ impl ProductionSetupService {
         Ok(ctx.report)
     }
 
+    /// Opens and verifies the NUP package read-only without mutating disk, mapping errors to copy refusals or cancellation.
     fn run_copy_verify(
         &self,
         nup_path: &Path,
@@ -589,6 +596,7 @@ impl ProductionSetupService {
                     });
                 }
             };
+            // Enforce asset presence and RomFS byte budget while streaming progress/cancellation callbacks.
             accept_nup_stable_with_options(
                 &mut source,
                 &req_assets,
@@ -627,6 +635,7 @@ impl ProductionSetupService {
         Some((source, accepted))
     }
 
+    /// Runs read-only toolchain preflight before extraction so missing consent fails closed with zero disk writes.
     fn preflight_toolchain_before_extract(
         &self,
         consent: ToolchainConsent,
@@ -654,6 +663,7 @@ impl ProductionSetupService {
         Ok(Some(probe_res))
     }
 
+    /// Extracts the verified NUP into `extracted_dir` and emits `SetupStage::CopyVerification` completion.
     fn run_copy_extract(
         &self,
         accepted: &AcceptedCopy,
@@ -709,6 +719,7 @@ impl ProductionSetupService {
                     });
                 }
             };
+            // Extract into a symlink-free directory tree while forwarding per-file progress and cancellation.
             extract_nup(
                 accepted,
                 source,
@@ -752,6 +763,7 @@ impl ProductionSetupService {
         true
     }
 
+    /// Completes toolchain verification or runs consent-gated provisioning and re-probes the effective toolchain.
     fn finish_toolchain_stage(
         &self,
         pre_probe: Result<ToolchainReport, ToolchainFailure>,
@@ -838,6 +850,7 @@ impl ProductionSetupService {
                         }
                         request_cancelled || cancel_flag.load(Ordering::Relaxed) || cancelled_cb()
                     };
+                    // Run Flatpak/venv provisioning with explicit consent while draining step updates into `on_update`.
                     run_provisioning(
                         provision_spec,
                         &plan,
@@ -920,6 +933,7 @@ impl ProductionSetupService {
         Some((effective_toolchain, toolchain_report, extra_ro_dirs))
     }
 
+    /// Constructs the `GameBuildSpec` for `build_relink_game`, preserving in-sandbox paths under Flatpak.
     fn build_game_spec(
         &self,
         staged_source_dir: PathBuf,
@@ -955,6 +969,9 @@ impl ProductionSetupService {
         game_spec
     }
 
+    /// Stages pinned source, computes the production cache key, builds and key-verifies the game generation.
+    ///
+    /// Returns `(generation_dir, prior_generations)` on success, cleaning up any newly created directory on failure.
     fn run_source_and_build_stage(
         &self,
         accepted: &AcceptedCopy,
@@ -991,8 +1008,10 @@ impl ProductionSetupService {
             attempt.get(),
             std::process::id()
         ));
+        // Guard ensures the per-attempt staging tree is removed when leaving this scope.
         let _source_guard = StagingDirGuard(staged_source_dir.clone());
 
+        // Materialize the pinned commit + verified patch series into an isolated staging directory.
         let provenance = match stage_relink_source(
             &self.config.git_dir,
             &self.config.patch_manifest,
@@ -1093,6 +1112,7 @@ impl ProductionSetupService {
             let cancelled_cb = &mut *ctx.cancelled_cb;
             let request_cancelled = ctx.request_cancelled;
             let cancel_flag = &ctx.cancel_flag;
+            // Build into a fresh generation directory under `output_root`, mapping live relink progress.
             build_relink_game(
                 &game_spec,
                 accepted,
@@ -1162,6 +1182,7 @@ impl ProductionSetupService {
         Some((generation, prior_generations))
     }
 
+    /// Runs the pluggable `ShaderPrepHook` on the verified generation before older generations are pruned.
     fn run_shader_prep_stage(
         &mut self,
         generation: &Path,
@@ -1191,6 +1212,7 @@ impl ProductionSetupService {
             let cancelled_cb = &mut *ctx.cancelled_cb;
             let request_cancelled = ctx.request_cancelled;
             let cancel_flag = &ctx.cancel_flag;
+            // Scale hook progress [0..1000] into the [905..960] overall pipeline window.
             let mut on_hook_progress = |hook_pm: u16, msg: &str| {
                 let scaled = 905 + ((hook_pm.min(1000) as u32 * 55) / 1000) as u16;
                 on_update(SetupUpdate {
@@ -1233,6 +1255,7 @@ impl ProductionSetupService {
         true
     }
 
+    /// Prunes older build generations according to the retention policy and marks the attempt `Ready`.
     fn run_retention_and_complete(
         &self,
         generation: &Path,
@@ -1253,6 +1276,7 @@ impl ProductionSetupService {
 
         ctx.emit_progress(965, "Retention", "Pruning older build generations...");
 
+        // Prune excess generations while keeping active, in-use, and newest rollback generations intact.
         let retention_report = match prune_relink_game_generations(&GameRetentionRequest {
             output_root: &self.config.output_root,
             active: Some(generation),
@@ -1302,6 +1326,7 @@ struct PipelineCtx<'a> {
 }
 
 impl<'a> PipelineCtx<'a> {
+    /// Initializes pipeline tracking state, advancing `ProductionSetupProgress` to match `attempt`.
     fn new(
         attempt: AttemptId,
         request_cancelled: bool,
@@ -1334,15 +1359,18 @@ impl<'a> PipelineCtx<'a> {
         }
     }
 
+    /// Returns `true` if cancellation was requested via the request, atomic flag, or callback.
     fn is_cancelled(&mut self) -> bool {
         self.request_cancelled || self.cancel_flag.load(Ordering::Relaxed) || (self.cancelled_cb)()
     }
 
+    /// Applies and records an internal `ProductionSetupEvent` in the detailed report.
     fn record_prod(&mut self, ev: ProductionSetupEvent) {
         self.prod_progress.apply(ev);
         self.report.production_events.push(ev);
     }
 
+    /// Emits a sanitized non-terminal progress update to the caller's `on_update` callback.
     fn emit_progress(&mut self, progress_per_mille: u16, stage_label: &'static str, msg: &str) {
         (self.on_update)(SetupUpdate {
             event: None,
@@ -1352,6 +1380,7 @@ impl<'a> PipelineCtx<'a> {
         });
     }
 
+    /// Appends a `SetupEvent` to the outcome and emits a sanitized `SetupUpdate` to `on_update`.
     fn emit_setup_event(
         &mut self,
         event: SetupEvent,
@@ -1368,6 +1397,7 @@ impl<'a> PipelineCtx<'a> {
         });
     }
 
+    /// Records a cancellation event in both production and launcher setup progress streams.
     fn record_cancelled(
         &mut self,
         prod_stage: ProductionSetupStage,
@@ -1390,6 +1420,7 @@ impl<'a> PipelineCtx<'a> {
         );
     }
 
+    /// Records a copy-rejection or extraction failure mapped onto `CopyRefusalReason`.
     fn record_copy_rejected(
         &mut self,
         prod_failure: ProductionSetupFailure,
@@ -1413,6 +1444,7 @@ impl<'a> PipelineCtx<'a> {
         );
     }
 
+    /// Records a sanitized build/toolchain failure and emits `SetupFailure::BuildFailed`.
     fn record_build_failed(
         &mut self,
         prod_failure: ProductionSetupFailure,
@@ -1438,6 +1470,7 @@ impl<'a> PipelineCtx<'a> {
 }
 
 impl SetupService for ProductionSetupService {
+    /// Adapts `run_production_setup` to the trait's `SetupOutcome` return type.
     fn run_setup(
         &mut self,
         request: &SetupRequest,
@@ -1451,6 +1484,7 @@ impl SetupService for ProductionSetupService {
 struct StagingDirGuard(PathBuf);
 
 impl Drop for StagingDirGuard {
+    /// Best-effort removes the per-attempt staged source directory on scope exit.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -1463,6 +1497,7 @@ struct BuildProgressTracker {
 }
 
 impl BuildProgressTracker {
+    /// Starts tracking build progress at the base `400` per-mille mark of `RelinkStage::Read`.
     fn new() -> Self {
         Self {
             last_pm: 400,
@@ -1471,6 +1506,7 @@ impl BuildProgressTracker {
         }
     }
 
+    /// Returns the `[start, end, label]` per-mille window reserved for `stage`.
     fn substage_range(stage: RelinkStage) -> (u16, u16, &'static str) {
         match stage {
             RelinkStage::Read => (400, 500, "Build (read)"),
@@ -1480,6 +1516,7 @@ impl BuildProgressTracker {
         }
     }
 
+    /// Maps a `ProgressEvent` into a monotonic `(per_mille, stage_label, sanitized_message)` update.
     fn map(&mut self, event: &ProgressEvent) -> Option<(u16, &'static str, String)> {
         match event {
             ProgressEvent::Stage { stage, text } => {
@@ -1533,6 +1570,7 @@ impl BuildProgressTracker {
     }
 }
 
+/// Captures existing `generation-*` directory names in `output_root` prior to building.
 fn snapshot_generation_names(output_root: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let Ok(entries) = fs::read_dir(output_root) else {
@@ -1548,6 +1586,7 @@ fn snapshot_generation_names(output_root: &Path) -> BTreeSet<String> {
     names
 }
 
+/// Evicts `generation` if it was newly created during this attempt rather than present in `prior_generations`.
 fn cleanup_new_generation(
     output_root: &Path,
     generation: &Path,
@@ -1561,6 +1600,7 @@ fn cleanup_new_generation(
     }
 }
 
+/// Redacts any status string containing path separators, `~`, NUL/CR/LF bytes, or drive prefixes.
 fn sanitize_status_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1582,6 +1622,7 @@ fn sanitize_status_message(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Maps a `ProvisionStepKind` to its pipeline per-mille progress and status label.
 fn provision_step_progress(step: ProvisionStepKind) -> (u16, &'static str) {
     match step {
         ProvisionStepKind::InstallFlatpakSdk => (280, "Installing Flatpak SDK runtime..."),
@@ -1595,10 +1636,12 @@ fn provision_step_progress(step: ProvisionStepKind) -> (u16, &'static str) {
     }
 }
 
+/// Formats a `ToolchainFailure` with path-bearing details redacted.
 fn redacted_toolchain_failure(failure: &ToolchainFailure) -> String {
     sanitize_status_message(&failure.to_string())
 }
 
+/// Formats a `ProvisionError` as a generic, path-free diagnostic message.
 fn redacted_provision_error(err: &ProvisionError) -> String {
     match err {
         ProvisionError::ConsentRequired => {
@@ -1626,6 +1669,7 @@ fn redacted_provision_error(err: &ProvisionError) -> String {
     }
 }
 
+/// Maps an `ExtractError` from NUP extraction to the launcher's `CopyRefusalReason`.
 fn map_extract_error_reason(err: &ExtractError) -> CopyRefusalReason {
     match err {
         ExtractError::Nup(nup_err) => nup_err.refusal_reason(),
@@ -1640,6 +1684,7 @@ fn map_extract_error_reason(err: &ExtractError) -> CopyRefusalReason {
     }
 }
 
+/// Maps a filesystem `io::Error` encountered during extraction setup to a `CopyRefusalReason`.
 fn map_io_refusal(err: &io::Error) -> CopyRefusalReason {
     match err.kind() {
         io::ErrorKind::NotFound => CopyRefusalReason::Incomplete,
@@ -1647,10 +1692,12 @@ fn map_io_refusal(err: &io::Error) -> CopyRefusalReason {
     }
 }
 
+/// Returns `true` when `path` exists as a real non-symlink directory.
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
 }
 
+/// Finds an executable `python3` binary across `search_dirs`, requiring non-symlink parent directories.
 fn resolve_python_in_search_dirs(search_dirs: &[PathBuf]) -> Option<PathBuf> {
     search_dirs
         .iter()
@@ -1668,6 +1715,7 @@ fn resolve_python_in_search_dirs(search_dirs: &[PathBuf]) -> Option<PathBuf> {
         })
 }
 
+/// Returns `true` when `value` has exact length `len` and consists solely of lowercase hex digits.
 fn is_lower_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
@@ -1675,6 +1723,7 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Returns `true` when `name` is a plain relative patch filename without separators or leading dots.
 fn is_safe_patch_filename(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
@@ -1684,6 +1733,7 @@ fn is_safe_patch_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Returns `true` when `path` is a clean relative POSIX path without `.`, `..`, drives, or NUL/CR/LF bytes.
 fn is_safe_manifest_rel_path(path: &str) -> bool {
     if path.is_empty()
         || path.contains(['\\', ':', '\0', '\n', '\r'])
@@ -1698,6 +1748,7 @@ fn is_safe_manifest_rel_path(path: &str) -> bool {
             .any(|c| matches!(c, Component::ParentDir))
 }
 
+/// Validates that all `FileHash` entries have safe relative paths and 64-char lowercase SHA-256 digests.
 fn validate_file_hashes(hashes: &[FileHash]) -> Result<(), SetupServiceError> {
     for fh in hashes {
         if !is_safe_manifest_rel_path(&fh.path) {
@@ -1714,6 +1765,7 @@ fn validate_file_hashes(hashes: &[FileHash]) -> Result<(), SetupServiceError> {
     Ok(())
 }
 
+/// Validates the pinned commit SHA, patch filenames/digests, non-symlink patch files, and file hashes.
 fn validate_patch_manifest(
     manifest: &PatchManifest,
     patch_dir: &Path,
@@ -1756,6 +1808,7 @@ fn validate_patch_manifest(
     Ok(())
 }
 
+/// Ensures `path` is non-empty, absolute, free of NUL/CR/LF bytes, and free of `..` components.
 fn validate_plain_absolute(path: &Path, reason: &'static str) -> Result<(), SetupServiceError> {
     if path.as_os_str().is_empty() || !path.is_absolute() {
         return Err(SetupServiceError::InvalidConfig(reason));
@@ -1773,6 +1826,7 @@ fn validate_plain_absolute(path: &Path, reason: &'static str) -> Result<(), Setu
     Ok(())
 }
 
+/// Walks every existing component of `path` and rejects symlinks or non-directory ancestors.
 fn validate_no_symlink_ancestors(
     path: &Path,
     reason: &'static str,
@@ -1796,6 +1850,7 @@ fn validate_no_symlink_ancestors(
     Ok(())
 }
 
+/// Validates that `path` is plain-absolute, has no symlinked ancestors, and if present is a regular non-symlink file.
 fn validate_no_symlink_file(path: &Path, reason: &'static str) -> Result<(), SetupServiceError> {
     validate_plain_absolute(path, reason)?;
     validate_no_symlink_ancestors(path, reason)?;
@@ -1811,6 +1866,7 @@ fn validate_no_symlink_file(path: &Path, reason: &'static str) -> Result<(), Set
     }
 }
 
+/// Validates that `path` is plain-absolute, has no symlinked ancestors, and is a real directory (if `must_exist` or present).
 fn validate_non_symlink_dir(
     path: &Path,
     must_exist: bool,
@@ -1830,6 +1886,7 @@ fn validate_non_symlink_dir(
     }
 }
 
+/// Creates `dir` component-by-component if missing, refusing any symlink or non-directory component.
 fn ensure_real_dir_tree(dir: &Path) -> io::Result<()> {
     let mut cursor = PathBuf::new();
     for component in dir.components() {

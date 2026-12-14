@@ -72,6 +72,7 @@ pub const fn index_from_page(page: LauncherPage) -> i32 {
     }
 }
 
+/// Maps Continue-page focus (`0` = primary Continue, `1` = secondary actions) to its Slint tab index.
 const fn index_from_continue_focus(focus: Focus) -> i32 {
     match focus {
         Focus::Continue => 0,
@@ -79,6 +80,7 @@ const fn index_from_continue_focus(focus: Focus) -> i32 {
     }
 }
 
+/// Maps Setup-page focus to its Slint focus index (`0..=3`).
 const fn index_from_setup_focus(focus: SetupFocus) -> i32 {
     match focus {
         SetupFocus::SelectCopy => 0,
@@ -88,6 +90,7 @@ const fn index_from_setup_focus(focus: SetupFocus) -> i32 {
     }
 }
 
+/// Maps Settings-page focus to its Slint focus index (`0..=5`).
 const fn index_from_settings_focus(focus: SettingsFocus) -> i32 {
     match focus {
         SettingsFocus::ResolutionScale => 0,
@@ -99,6 +102,7 @@ const fn index_from_settings_focus(focus: SettingsFocus) -> i32 {
     }
 }
 
+/// Maps Saves-page focus to its Slint focus index (`0..=4`).
 const fn index_from_saves_focus(focus: SavesFocus) -> i32 {
     match focus {
         SavesFocus::Slot(_) => 0,
@@ -109,6 +113,7 @@ const fn index_from_saves_focus(focus: SavesFocus) -> i32 {
     }
 }
 
+/// Maps About-page focus to its Slint focus index (`0..=1`).
 const fn index_from_about_focus(focus: AboutFocus) -> i32 {
     match focus {
         AboutFocus::LicenseDetails => 0,
@@ -116,6 +121,7 @@ const fn index_from_about_focus(focus: AboutFocus) -> i32 {
     }
 }
 
+/// Returns the Slint focus index for the active `page_index`, or `-1` if out of range.
 const fn current_focus_index(snapshot: &Snapshot, page_index: i32) -> i32 {
     match page_index {
         0 => index_from_continue_focus(snapshot.continue_focus),
@@ -127,6 +133,7 @@ const fn current_focus_index(snapshot: &Snapshot, page_index: i32) -> i32 {
     }
 }
 
+/// Formats [`SaveSyncStatus`] into the label string expected by Slint bindings.
 fn format_sync_status(status: SaveSyncStatus) -> &'static str {
     match status {
         SaveSyncStatus::Synced => "Synced",
@@ -139,6 +146,7 @@ fn format_sync_status(status: SaveSyncStatus) -> &'static str {
     }
 }
 
+/// Formats [`SessionState`] into a display status string for the Continue page.
 fn format_session_state(state: SessionState) -> String {
     match state {
         SessionState::Idle => "Idle".to_owned(),
@@ -150,6 +158,7 @@ fn format_session_state(state: SessionState) -> String {
     }
 }
 
+/// Formats [`ToolchainConsent`] into the label string expected by Slint setup bindings.
 const fn format_consent(consent: ToolchainConsent) -> &'static str {
     match consent {
         ToolchainConsent::NotRequired => "NotRequired",
@@ -227,6 +236,9 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_about_focus(index_from_about_focus(about.focus));
 }
 
+/// Moves focus on `page_index` via [`Nav::Down`] until `target_focus` is reached and confirms it.
+///
+/// Returns `None` if `app` is on a different page or `target_focus` cannot be reached within the page step budget.
 fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> Option<AppEffect> {
     let snap = app.snapshot();
     if index_from_page(snap.page) != page_index {
@@ -271,6 +283,7 @@ struct DrainGuard<'a> {
 }
 
 impl Drop for DrainGuard<'_> {
+    /// Restores the effect handler and clears the re-entrancy `draining` flag even on early return or panic.
     fn drop(&mut self) {
         *self.core.on_effect.borrow_mut() = self.handler.take();
         self.core.draining.set(false);
@@ -278,6 +291,7 @@ impl Drop for DrainGuard<'_> {
 }
 
 impl ControllerCore {
+    /// Enqueues an optional effect and flushes the queue FIFO while guarding against re-entrant handler calls.
     fn enqueue_and_flush(&self, effect: Option<AppEffect>) {
         if let Some(effect) = effect {
             self.pending_effects.borrow_mut().push_back(effect);
@@ -286,6 +300,7 @@ impl ControllerCore {
             return;
         }
         self.draining.set(true);
+        // Take the handler out of the RefCell so callbacks can re-entrantly enqueue effects without borrow panics.
         let handler = self.on_effect.borrow_mut().take();
         let mut guard = DrainGuard {
             core: self,

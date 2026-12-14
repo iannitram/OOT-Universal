@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# Builds and runs the synthetic C/Rust ABI probe natively on macOS ARM64 or Linux x86_64.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$repo_root"
+
+# Verify the pinned Rust 1.100.0 toolchain and supported host OS/architecture.
 
 rustc_version="$(rustc --version | awk '{print $2}')"
 if [[ "$rustc_version" != "1.100.0" ]]; then
@@ -21,8 +24,11 @@ esac
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/oot-native-abi.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
+# Build the Rust ABI probe staticlib in an isolated temporary target directory.
 cargo build --locked --manifest-path tools/probes/abi/Cargo.toml \
   --release --target-dir "$work_dir/target"
+
+# Link the C driver against the Rust staticlib using host platform libraries.
 
 case "$(uname -s)" in
   Darwin)
@@ -39,5 +45,6 @@ case "$(uname -s)" in
     ;;
 esac
 
+# Execute the native ABI probe binary and report pass.
 "$work_dir/oot-abi-probe"
 echo "PASS: native $(uname -s) $(uname -m) C/Rust ABI driver"

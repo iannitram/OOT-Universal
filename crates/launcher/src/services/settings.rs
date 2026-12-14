@@ -61,6 +61,7 @@ pub enum SettingsServiceError {
 }
 
 impl fmt::Display for SettingsServiceError {
+    /// Delegates formatting to the underlying settings store, launch config, or I/O error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(error) => error.fmt(f),
@@ -77,6 +78,7 @@ impl fmt::Display for SettingsServiceError {
 }
 
 impl std::error::Error for SettingsServiceError {
+    /// Returns the underlying error source for error-chain inspection.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::File(error) => Some(error),
@@ -93,12 +95,14 @@ impl std::error::Error for SettingsServiceError {
 }
 
 impl From<FileError> for SettingsServiceError {
+    /// Wraps a file-codec error into [`SettingsServiceError::File`].
     fn from(error: FileError) -> Self {
         Self::File(error)
     }
 }
 
 impl From<android_store::StoreError> for SettingsServiceError {
+    /// Wraps an Android settings-store error into [`SettingsServiceError::Android`].
     fn from(error: android_store::StoreError) -> Self {
         Self::Android(error)
     }
@@ -106,6 +110,7 @@ impl From<android_store::StoreError> for SettingsServiceError {
 
 #[cfg(target_os = "linux")]
 impl From<xdg_store::StoreError> for SettingsServiceError {
+    /// Wraps a Linux XDG settings-store error into [`SettingsServiceError::Xdg`].
     fn from(error: xdg_store::StoreError) -> Self {
         Self::Xdg(error)
     }
@@ -113,24 +118,28 @@ impl From<xdg_store::StoreError> for SettingsServiceError {
 
 #[cfg(windows)]
 impl From<windows_store::StoreError> for SettingsServiceError {
+    /// Wraps a Windows Local AppData settings-store error into [`SettingsServiceError::Windows`].
     fn from(error: windows_store::StoreError) -> Self {
         Self::Windows(error)
     }
 }
 
 impl From<LaunchConfigError> for SettingsServiceError {
+    /// Wraps a launch-config validation error into [`SettingsServiceError::LaunchConfig`].
     fn from(error: LaunchConfigError) -> Self {
         Self::LaunchConfig(error)
     }
 }
 
 impl From<InvocationError> for SettingsServiceError {
+    /// Wraps a runtime invocation build error into [`SettingsServiceError::Invocation`].
     fn from(error: InvocationError) -> Self {
         Self::Invocation(error)
     }
 }
 
 impl From<io::Error> for SettingsServiceError {
+    /// Wraps an I/O error into [`SettingsServiceError::Io`].
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -165,14 +174,17 @@ impl SettingsService {
         })
     }
 
+    /// Returns the most recently persisted [`Settings`] value.
     pub const fn current(&self) -> Settings {
         self.current
     }
 
+    /// Returns the [`RuntimeInvocation`] derived from [`Self::current`].
     pub const fn invocation(&self) -> &RuntimeInvocation {
         &self.invocation
     }
 
+    /// Returns the backing [`SettingsStore`] configured for this service.
     pub const fn store(&self) -> &SettingsStore {
         &self.store
     }
@@ -209,6 +221,7 @@ impl SettingsService {
     }
 }
 
+/// Builds a validated [`RuntimeInvocation`] from `settings`, `executable`, and `user_dir`.
 fn build_invocation(
     settings: &Settings,
     executable: &Path,
@@ -218,6 +231,7 @@ fn build_invocation(
     Ok(RuntimeInvocation::new(&config, executable, user_dir)?)
 }
 
+/// Loads [`Settings`] from the configured backend, defaulting when no settings file exists yet.
 fn load_from_store(store: &SettingsStore) -> Result<Settings, SettingsServiceError> {
     match store {
         SettingsStore::File(path) => load_file_or_default(path),
@@ -241,6 +255,7 @@ fn load_from_store(store: &SettingsStore) -> Result<Settings, SettingsServiceErr
     }
 }
 
+/// Persists [`Settings`] atomically to the configured backend after verifying file paths are symlink-free.
 fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), SettingsServiceError> {
     match store {
         SettingsStore::File(path) => {
@@ -271,6 +286,7 @@ fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), Setti
     }
 }
 
+/// Reads `path` via `oot-settings-codec` after rejecting symlinks, or returns `Settings::default()` if absent.
 fn load_file_or_default(path: &Path) -> Result<Settings, SettingsServiceError> {
     ensure_no_symlink_in_path_or_ancestors(path)?;
     match fs::symlink_metadata(path) {
@@ -287,6 +303,7 @@ fn load_file_or_default(path: &Path) -> Result<Settings, SettingsServiceError> {
     Ok(Settings::default())
 }
 
+/// Refuses any symlink at `path` or along its existing ancestor directories and ensures ancestors are directories.
 fn ensure_no_symlink_in_path_or_ancestors(path: &Path) -> Result<(), SettingsServiceError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {

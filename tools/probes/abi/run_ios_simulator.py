@@ -20,9 +20,11 @@ class SimulatorUnavailable(RuntimeError):
 
 
 def run(args: list[str], *, timeout: int = 60) -> str:
+    """Invoke `xcrun simctl` with `args`, capturing stdout/stderr and printing it after completion or timeout, raising on failure."""
     command = SIMCTL + args
     print("$ " + " ".join(command), flush=True)
     try:
+        # Run simctl under an explicit timeout so CoreSimulator hangs fail fast.
         result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         if error.stdout:
@@ -40,6 +42,7 @@ def run(args: list[str], *, timeout: int = 60) -> str:
 
 
 def discover_pair() -> tuple[str, str, str]:
+    """Discover the newest available ARM64 iOS simulator runtime and compatible iPhone device type."""
     # The first simctl request may wait for CoreSimulator setup on a fresh runner.
     runtimes_doc = json.loads(run(["list", "runtimes", "--json"], timeout=DISCOVERY_TIMEOUT))
     runtimes = [runtime for runtime in runtimes_doc.get("runtimes", [])
@@ -51,6 +54,7 @@ def discover_pair() -> tuple[str, str, str]:
 
     # Prefer the newest available runtime, then the alphabetically first iPhone type.
     def version_key(item: dict) -> tuple[tuple[int, ...], str]:
+        """Return a numeric version tuple and identifier key for sorting runtimes."""
         parts = tuple(int(part) for part in re.findall(r"\d+", item.get("version", "")))
         return parts, item.get("identifier", "")
 
@@ -78,6 +82,7 @@ def discover_pair() -> tuple[str, str, str]:
 
 
 def main() -> None:
+    """Create an ephemeral iOS simulator, boot/install/launch the ABI probe app, and verify its result."""
     if len(sys.argv) != 2:
         raise RuntimeError("usage: run_ios_simulator.py APP_PATH")
     app = Path(sys.argv[1]).resolve(strict=True)
@@ -91,6 +96,7 @@ def main() -> None:
         raise RuntimeError(f"simctl create did not return a simulator UDID: {created!r}")
     owned_udid = str(uuid.UUID(created)).upper()
     try:
+        # Boot, wait for readiness, install the .app bundle, and locate its sandbox Documents dir.
         run(["boot", owned_udid], timeout=60)
         run(["bootstatus", owned_udid, "-b"], timeout=300)
         run(["install", owned_udid, str(app)], timeout=180)

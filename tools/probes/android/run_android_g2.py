@@ -30,7 +30,9 @@ def _run(
     *,
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> subprocess.CompletedProcess[str]:
+    """Execute `command` with `timeout`, raising `ProbeError` on launch failure, timeout, or non-zero exit."""
     try:
+        # Run without a shell and capture full output so fixture stdout/stderr checks are exact.
         completed = runner(
             list(command), capture_output=True, text=True, timeout=timeout, check=False
         )
@@ -43,10 +45,12 @@ def _run(
 
 
 def _adb(adb: str, serial: str, *args: str) -> list[str]:
+    """Build an `adb -s <serial>` command targeting one explicit device."""
     return [adb, "-s", serial, *args]
 
 
 def _require_arm64(abilist: str, machine: str) -> None:
+    """Verify the target device reports `arm64-v8a` ABI support and `aarch64` architecture."""
     architectures = {item.strip() for item in abilist.split(",") if item.strip()}
     if "arm64-v8a" not in architectures:
         raise ProbeError(f"device ABI list does not include arm64-v8a: {abilist.strip()!r}")
@@ -65,6 +69,7 @@ def run_fixtures(
     token_factory: Callable[[], str] = lambda: secrets.token_hex(16),
     monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
+    """Stage both G2 binaries into an exclusive `/data/local/tmp` dir on `serial`, run them, and verify cleanup."""
     if not isinstance(serial, str) or not SERIAL_RE.fullmatch(serial):
         raise ProbeError("an explicit valid ADB serial is required")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -77,6 +82,7 @@ def run_fixtures(
     deadline = monotonic() + timeout_seconds
 
     def call(*args: str) -> subprocess.CompletedProcess[str]:
+        """Invoke `adb -s <serial>` bounded by `ADB_COMMAND_TIMEOUT_SECONDS` and the overall deadline."""
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
@@ -145,6 +151,7 @@ def run_fixtures(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint running the Android ARM64 G2 fixtures and returning `0` on pass or `1` on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="explicit ADB device serial")
     parser.add_argument("--relink", type=Path, default=FIXTURE_DIR / "relink")
