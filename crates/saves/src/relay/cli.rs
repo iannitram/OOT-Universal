@@ -25,6 +25,9 @@
 //!   (`local_changed`, or `would` is `push`) the token is synthetic (`local-changed-...`) and can
 //!   never equal a revision, so `decide` never reports `AlreadyAgreed` while the CLI would push.
 //!   Otherwise it is the last synced revision (or the local side's own revision);
+//! - when the CLI says `conflict` the remote token is `conflict-<revision>`, so `decide` asks
+//!   for resolution whatever the session baseline is (an adopt moves the baseline without
+//!   running the CLI, whose own last-synced record then lags);
 //! - offline is `online: false`; another device's mark is carried as `held`.
 //!
 //! `decide` is stricter than the CLI in two places: it asks for explicit resolution when a side
@@ -423,11 +426,25 @@ fn local_token(report: &StatusReport) -> Option<String> {
         .map(revision_text)
 }
 
+/// The opaque remote revision `decide` sees. When the CLI says `conflict` the token is
+/// synthetic, so it can equal neither the session baseline nor the local token. The session
+/// baseline can sit at the server revision while the CLI's own last-synced record lags (after
+/// an adopt, which never runs the CLI); a plain token would then look like a clean push and
+/// the CLI would refuse it, hiding the conflict.
+fn remote_token(report: &StatusReport) -> Option<String> {
+    let token = server_token(report)?;
+    Some(if report.would == Decision::Conflict {
+        format!("conflict-{token}")
+    } else {
+        token
+    })
+}
+
 fn remote_state(report: &StatusReport) -> RemoteState {
     let online = report.reachable && report.would != Decision::Offline;
     RemoteState {
         online,
-        revision: server_token(report),
+        revision: remote_token(report),
         held: report.held.as_ref().filter(|_| online).map(|held| HeldBy {
             device: held.device.clone(),
             since: held.since.clone(),
@@ -780,6 +797,36 @@ mod tests {
                     row.name
                 );
             }
+        }
+    }
+
+    /// After an adopt the session baseline equals the server revision while the CLI's own
+    /// last-synced record lags. A later `conflict` from the CLI must still reach the user and
+    /// never turn into a push that the CLI will refuse.
+    #[test]
+    fn conflict_surfaces_even_when_baseline_equals_server() {
+        for last in [None, Some(4)] {
+            let row = Row {
+                name: "conflict after adopt",
+                would: Decision::Conflict,
+                server: Some(5),
+                local: None,
+                local_present: true,
+                last,
+                local_changed: true,
+                baseline: Some("5"),
+                expect: RelayAction::ResolveConflict,
+            };
+            let report = report(&row);
+            let local = local_token(&report);
+            let remote = remote_state(&report);
+            let got = decide(
+                local.as_deref(),
+                remote.revision.as_deref(),
+                row.baseline,
+                remote.online,
+            );
+            assert_eq!(got.action, row.expect, "last synced {last:?}");
         }
     }
 
