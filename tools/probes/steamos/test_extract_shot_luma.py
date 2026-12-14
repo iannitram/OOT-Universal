@@ -40,10 +40,13 @@ def write_color_png(path, width, height, rgba, alpha=False):
 
 class FakeRunner:
     """Returns luma by (file name, cropped) without running ffmpeg."""
-    def __init__(self, table):
+    def __init__(self, table, default=None):
         self.table = table
+        self.default = default
 
     def __call__(self, path, crop):
+        if self.default is not None:
+            return self.default
         return self.table[(Path(path).name, crop is not None)]
 
 
@@ -201,6 +204,45 @@ class ExtractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+def renderer_shot_names(presents, shot_every, shot_from, shot_to):
+    """File names the pinned renderer writes: its gate is every Nth present or the FROM..TO window."""
+    return [f"vk_{present:06d}.png" for present in range(1, presents + 1)
+            if present % shot_every == 0 or shot_from <= present <= shot_to]
+
+
+class RendererLayoutTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _make(self, names):
+        for name in names:
+            (self.root / name).write_bytes(b"x")
+
+    def test_window_with_huge_shot_every_is_one_contiguous_run(self):
+        self._make(renderer_shot_names(3000, 1_000_000, 1000, 1060))
+        rows = extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}, default=1.0))
+        self.assertEqual(len(rows), 61)
+
+    def test_default_shot_every_beside_a_window_is_refused(self):
+        self._make(renderer_shot_names(3000, 300, 1000, 1060))
+        for every in (1, 300):
+            with self.subTest(every=every), self.assertRaises(ValueError):
+                extractor.extract(self.root, (4, 4, 0, 0), every, 60.0, FakeRunner({}, default=1.0))
+
+    def test_documented_procedure_names_a_shot_every_beyond_the_run(self):
+        doc = Path(__file__).resolve().parents[3] / "docs/validation/steamos-strobe-2026-12-09.md"
+        text = " ".join(doc.read_text(encoding="utf-8").split())
+        self.assertNotIn("the every-frame setting", text)
+        self.assertIn("RX_VK_SHOT_EVERY larger than the last present", text)
+        self.assertIn("RX_VK_SHOT_FROM", text)
+        self.assertIn("RX_VK_SHOT_TO", text)
+        self.assertIn("--shot-every 1", text)
+
+
 class FfmpegTests(unittest.TestCase):
     def test_real_signalstats_on_authored_pngs(self):
         with tempfile.TemporaryDirectory() as name:

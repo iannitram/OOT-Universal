@@ -104,16 +104,25 @@ CSV needs, and the extractor refuses a directory that mixes them
 
 Procedure, to be run only on the owner's install:
 
-1. Set `RX_VK_SHOTS` to a new private directory, with the every-frame
-   setting and a from/to window of at least 60 shots. Leave `RX_VK_FLASH` and
-   `RX_VK_SHOT_MADE` unset for this run; count flash lines in a separate run.
+1. Set `RX_VK_SHOTS` to a new private directory. The renderer shoots every
+   `RX_VK_SHOT_EVERY`th present (default 300) and also every present in the
+   `RX_VK_SHOT_FROM`..`RX_VK_SHOT_TO` window; the window adds shots and never
+   stops the periodic ones. So set RX_VK_SHOT_EVERY larger than the last
+   present of the run (it is only a number, for example 1000000), and set
+   `RX_VK_SHOT_FROM`/`RX_VK_SHOT_TO` to a window of at least 60 presents. The
+   directory then holds one contiguous run, extracted with `--shot-every 1`.
+   Do not use `RX_VK_SHOT_EVERY=1`: it shoots every present of the whole run
+   and exceeds the extractor's 600-file limit. Leaving the default 300 beside a
+   window gives a mixed spacing that the extractor refuses. Leave
+   `RX_VK_FLASH` and `RX_VK_SHOT_MADE` unset for this run; count flash lines in
+   a separate run.
    Pick the fixed crop (`w:h:x:y`)
    over the fairy/ambient region once, and reuse it for both policies.
 2. Run each policy (default and `RX_VK_WAIT_GPU=0`) on the same stationary
    scene and camera, under the quiet-host gate, keeping the renderer log.
 3. Extract each run (only `vk_<present>.png` files are read; present numbers
-   must advance by exactly `--shot-every`, otherwise the tool refuses):
-   `python3 tools/probes/steamos/extract_shot_luma.py --shots <dir> --crop w:h:x:y --output <run>.csv --shot-every <N> --log <renderer log>`.
+   must advance by exactly `--shot-every`, which is 1 for the layout in step 1, otherwise the tool refuses):
+   `python3 tools/probes/steamos/extract_shot_luma.py --shots <dir> --crop w:h:x:y --output <run>.csv --shot-every 1 --log <renderer log>`.
    The CSV has the `frame,time_s,full_yavg,region_yavg` header above and
    `ffmpeg` (signalstats YAVG, full range 0-255) must be on the path. The output file is never
    overwritten. `time_s` is labelled from `--shot-every` and the nominal
