@@ -1,6 +1,7 @@
 pub mod artwork;
 mod fs_util;
 pub mod locate;
+pub mod register;
 pub mod running;
 pub mod shortcut;
 
@@ -13,6 +14,10 @@ pub use locate::{
     enumerate_userdata, locate_steam_root, parse_loginusers, read_loginusers, LocateError,
     LoginUser, SteamInstall, SteamLocateInput, SteamUserdata, MAX_LOGINUSERS_BYTES,
     MAX_USERDATA_ENTRIES,
+};
+pub use register::{
+    register, status, unregister, RegisterError, RegisterReport, Registration, ShortcutState,
+    StatusReport, UnregisterReport, UserRegistration, UserRemoval, UserStatus, APP_NAME,
 };
 pub use running::{
     guard_vdf_write, steam_running, FsSteamProbe, RunningError, RunningPolicy, SteamProbe,
