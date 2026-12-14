@@ -470,39 +470,38 @@ export component AboutPage inherits VerticalLayout {
     in property <string> license-summary: "Licensed under the GNU General Public License v3.0 only.";
     in property <bool> license-expanded: false;
     in property <int> about-focus: 0;
+    in property <string> steam-state: "Unknown";
+    in property <bool> steam-artwork-complete: false;
+    in property <bool> steam-restart-required: false;
     callback activate-target(int, int);
+    callback trigger-steam(int);
 
-    spacing: 12px;
+    spacing: 10px;
 
     LauncherCard {
         VerticalLayout {
-            padding: 18px;
-            spacing: 8px;
+            padding: 14px;
+            spacing: 6px;
             Text {
                 text: "About OOT Universal";
                 color: Palette.text-primary;
-                font-size: 20px;
+                font-size: 19px;
                 font-weight: 700;
             }
             Text {
-                text: "Version: " + root.app-version;
+                text: "Version: " + root.app-version + " | Target: " + root.platform;
                 color: Palette.text-primary;
-                font-size: 14px;
+                font-size: 13px;
             }
             Text {
                 text: "Supported Copy: " + root.copy-tuple;
                 color: Palette.text-muted;
-                font-size: 13px;
-            }
-            Text {
-                text: "Target Platform: " + root.platform;
-                color: Palette.text-muted;
-                font-size: 13px;
+                font-size: 12px;
             }
             Text {
                 text: "License: " + root.license-spdx + " — " + root.license-summary;
                 color: Palette.text-muted;
-                font-size: 13px;
+                font-size: 12px;
                 wrap: word-wrap;
             }
             if root.license-expanded : Rectangle {
@@ -512,21 +511,62 @@ export component AboutPage inherits VerticalLayout {
                     padding: 10px;
                     spacing: 4px;
                     Text {
-                        text: "Components & Attributions:";
+                        text: "Shipped Binary License Attributions:";
                         color: Palette.text-primary;
                         font-size: 12px;
                         font-weight: 700;
                     }
-                    Text {
-                        text: "• Slint UI Toolkit 1.18.1 (GPL-3.0-only)";
+                    attributions_summary := Text {
+                        text: "ProjectReLink / Longshot / Hookshot / Orchid (GPL-3.0-or-later) • a64-kit / suyu / Eden / yuzu (GPL-2.0-or-later / GPL-3.0-or-later) • RedTunic Linux cgroup helpers (GPL-3.0-or-later) • Slint UI Toolkit 1.18.1 (GPL-3.0-only) • gilrs 0.11.2 (Apache-2.0 OR MIT) • ruzstd (MIT), sha2 / serde (MIT OR Apache-2.0) • libopus & sirit (BSD-3-Clause) • astcenc (Apache-2.0) • stb (MIT OR Unlicense) • Rubik (OFL-1.1) • SDL2 (zlib) • FFmpeg (LGPL-2.1-or-later / GPL). Full notices: licenses/NOTICE.txt";
                         color: Palette.text-muted;
-                        font-size: 12px;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
-                    Text {
-                        text: "• gilrs 0.11.2 Gamepad Input (Apache-2.0 / MIT)";
-                        color: Palette.text-muted;
-                        font-size: 12px;
-                    }
+                }
+            }
+        }
+    }
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Steam Integration (Provisional R18)";
+                    color: Palette.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                StatusBadge {
+                    text: root.steam-state;
+                    badge-color: root.steam-restart-required
+                        ? Palette.warning
+                        : (root.steam-state == "Registered" ? Palette.accent : Palette.surface-alt);
+                }
+            }
+            Text {
+                text: "Shortcut: " + root.steam-state
+                    + " | Artwork: " + (root.steam-artwork-complete ? "Complete" : "Pending")
+                    + (root.steam-restart-required ? " | Restart Steam to apply" : "");
+                color: Palette.text-muted;
+                font-size: 12px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                add_to_steam_btn := NavButton {
+                    label: "Add to Steam";
+                    primary: true;
+                    activated => { root.trigger-steam(0); }
+                }
+                remove_from_steam_btn := NavButton {
+                    label: "Remove from Steam";
+                    activated => { root.trigger-steam(1); }
+                }
+                refresh_steam_btn := NavButton {
+                    label: "Refresh Status";
+                    activated => { root.trigger-steam(2); }
                 }
             }
         }
