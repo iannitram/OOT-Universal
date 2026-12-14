@@ -38,10 +38,28 @@ pub struct AcceptedRecord {
 /// to obtain one is [`accept_nup`]. It records the checked TOC digest and
 /// package size, the selected update, the verified main identity, every
 /// verified ExeFS and `RESTBL` record, and a canonical digest over all of
-/// them. It does not cover other RomFS assets.
+/// them, plus the sorted, de-duplicated required asset paths that the `RESTBL`
+/// was checked against. It does not cover other RomFS assets.
 ///
-/// ```compile_fail
-/// let _ = oot_copy::nup::AcceptedCopy { _private: () };
+/// The doctests below each fail for exactly one reason: the private field.
+/// The control compiles, so the failing ones cannot be failing for a typo.
+///
+/// ```
+/// fn control(c: oot_copy::nup::AcceptedCopy) -> [u8; 32] {
+///     c.accepted_digest()
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read_private(c: oot_copy::nup::AcceptedCopy) {
+///     let _ = c._private;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn forge_digest(mut c: oot_copy::nup::AcceptedCopy) {
+///     c.accepted_digest = [0; 32];
+/// }
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AcceptedCopy {
@@ -51,6 +69,7 @@ pub struct AcceptedCopy {
     identity: NupMainIdentity,
     records: Vec<AcceptedRecord>,
     resource_table: ResourceTableContentsSummary,
+    required_assets: Vec<String>,
     accepted_digest: [u8; 32],
     _private: (),
 }
@@ -86,6 +105,12 @@ impl AcceptedCopy {
         self.resource_table
     }
 
+    /// The required asset paths the `RESTBL` was verified to list, sorted and
+    /// de-duplicated. Empty means the asset gate was not asked to check any.
+    pub fn required_assets(&self) -> &[String] {
+        &self.required_assets
+    }
+
     /// Canonical SHA-256 over every other field of this token.
     pub fn accepted_digest(&self) -> [u8; 32] {
         self.accepted_digest
@@ -103,6 +128,9 @@ pub fn accept_nup<R: Read + Seek>(
     required_assets: &[&str],
 ) -> Result<AcceptedCopy, NupMetadataError> {
     let required = resource_table::prepare_required_assets(required_assets)?;
+    let mut checked_assets: Vec<String> = required_assets.iter().map(|p| (*p).to_owned()).collect();
+    checked_assets.sort();
+    checked_assets.dedup();
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
     let (exefs, modules) = verify_exefs_in_snapshot(reader, &snapshot, update)?;
@@ -141,6 +169,7 @@ pub fn accept_nup<R: Read + Seek>(
         exefs.identity.build_id,
         &records,
         &contents,
+        &checked_assets,
     );
     Ok(AcceptedCopy {
         toc_sha256: snapshot.toc_sha256,
@@ -149,6 +178,7 @@ pub fn accept_nup<R: Read + Seek>(
         identity: exefs.identity,
         records,
         resource_table: contents,
+        required_assets: checked_assets,
         accepted_digest,
         _private: (),
     })
@@ -161,6 +191,7 @@ fn canonical_digest(
     build_id: [u8; 4],
     records: &[AcceptedRecord],
     table: &ResourceTableContentsSummary,
+    required_assets: &[String],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(DIGEST_DOMAIN);
@@ -186,6 +217,11 @@ fn canonical_digest(
         hash.update(value.to_le_bytes());
     }
     hash.update(table.decoded_bytes.to_le_bytes());
+    hash.update((required_assets.len() as u64).to_le_bytes());
+    for path in required_assets {
+        hash.update((path.len() as u64).to_le_bytes());
+        hash.update(path.as_bytes());
+    }
     hash.update((records.len() as u64).to_le_bytes());
     for record in records {
         hash.update([record.area as u8]);
