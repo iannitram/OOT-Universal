@@ -162,7 +162,9 @@ impl SetupRunner {
             Err(error) => {
                 self.progress.apply(SetupEvent::Failed {
                     attempt,
-                    failure: SetupFailure::CopyRejected,
+                    failure: SetupFailure::CopyRejected {
+                        reason: oot_contracts::setup_progress::CopyRefusalReason::Damaged,
+                    },
                 });
                 observe(self.progress.state());
                 return Err(SetupError::Copy(error));
