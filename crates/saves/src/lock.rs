@@ -117,6 +117,16 @@ impl SaveRootLock {
         &self.lock_path
     }
 
+    /// The descriptors holding the two OS locks. A child that keeps them open
+    /// across exec keeps the save directory locked after this guard is gone, so
+    /// the lock can follow a game that outlives its launcher. Valid only while
+    /// this guard lives.
+    #[cfg(unix)]
+    pub fn raw_fds(&self) -> [std::os::fd::RawFd; 2] {
+        use std::os::fd::AsRawFd;
+        [self._file.as_raw_fd(), self._dir_file.as_raw_fd()]
+    }
+
     /// The normalized save directory this lock was taken for.
     pub fn save_dir(&self) -> &Path {
         &self.save_dir

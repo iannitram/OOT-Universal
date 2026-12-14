@@ -406,6 +406,79 @@ fn missing_or_failed_cgroup_observation_is_a_bounded_direct_fallback() {
 }
 
 #[test]
+fn removed_variables_are_cleared_for_direct_and_scoped_launches() {
+    // Cargo sets this for every test process, so the inherited value is real.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let fixture = Fixture::new("");
+    let spec = LaunchSpec::new(
+        "/bin/sh",
+        [
+            OsString::from("-c"),
+            OsString::from(
+                "[ -z \"${CARGO_MANIFEST_DIR+x}\" ] || exit 42\nprintf 'run\\n' >> \"$1\"",
+            ),
+            OsString::from("fixture"),
+            fixture.marker.clone().into_os_string(),
+        ],
+        fixture.root.clone(),
+    )
+    .unwrap()
+    .with_removed_environment([OsString::from("CARGO_MANIFEST_DIR")])
+    .unwrap();
+    let direct = spawn_with(&spec, &ScopeOptions::default(), &mut || false, &mut |_| {
+        group(SERVICE)
+    })
+    .unwrap();
+    assert!(matches!(finish(direct), LaunchRoute::Direct(_)));
+    let scoped = spawn_with(&spec, &fixture.options(), &mut || false, &mut |pid| {
+        group(if pid.is_none() { SERVICE } else { SCOPE })
+    })
+    .unwrap();
+    assert_eq!(finish(scoped), LaunchRoute::Scoped);
+    assert_eq!(fixture.count(), 2);
+}
+
+#[test]
+fn only_the_named_descriptors_survive_exec() {
+    use std::os::fd::AsRawFd;
+    let fixture = Fixture::new("");
+    let kept = File::open("/dev/null").unwrap();
+    let closed = File::open("/dev/null").unwrap();
+    let spec = LaunchSpec::new(
+        "/bin/sh",
+        [
+            OsString::from("-c"),
+            OsString::from("[ -e \"/proc/$$/fd/$1\" ] && [ ! -e \"/proc/$$/fd/$2\" ] || exit 42\nprintf 'run\\n' >> \"$3\""),
+            OsString::from("fixture"),
+            OsString::from(kept.as_raw_fd().to_string()),
+            OsString::from(closed.as_raw_fd().to_string()),
+            fixture.marker.clone().into_os_string(),
+        ],
+        fixture.root.clone(),
+    )
+    .unwrap()
+    .with_inherited_fds([kept.as_raw_fd()])
+    .unwrap();
+    let launch = spawn_with(&spec, &ScopeOptions::default(), &mut || false, &mut |_| {
+        group(SERVICE)
+    })
+    .unwrap();
+    assert!(matches!(finish(launch), LaunchRoute::Direct(_)));
+    assert_eq!(fixture.count(), 1);
+}
+
+#[test]
+fn bad_removed_names_and_standard_descriptors_are_rejected() {
+    let spec = || LaunchSpec::new("/bin/true", [], "/tmp").unwrap();
+    assert!(spec()
+        .with_removed_environment([OsString::from("A=B")])
+        .is_err());
+    assert!(spec().with_removed_environment([OsString::new()]).is_err());
+    assert!(spec().with_inherited_fds([2]).is_err());
+    assert!(spec().with_inherited_fds([3]).is_ok());
+}
+
+#[test]
 fn request_and_cgroup_input_limits_fail_before_launch() {
     assert!(LaunchSpec::new("relative", [], "/tmp").is_err());
     assert!(LaunchSpec::new(
