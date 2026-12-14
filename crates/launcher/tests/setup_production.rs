@@ -30,8 +30,9 @@ use oot_contracts::{
 };
 use oot_copy::nup::crc32_ieee;
 use oot_launcher::services::{
-    ProductionSetupConfig, ProductionSetupService, SetupRequest, SetupService, SetupServiceError,
-    SetupUpdate, ShaderPrepContext, ShaderPrepError, ShaderPrepHook, ShaderPrepReport,
+    ProductionSetupConfig, ProductionSetupService, RuntimeShaderPrepHook, SetupRequest,
+    SetupService, SetupServiceError, SetupUpdate, ShaderPrepContext, ShaderPrepError,
+    ShaderPrepHook, ShaderPrepReport,
 };
 use oot_launcher::{App, AppEffect, AppEvent};
 use sha2::{Digest, Sha256};
@@ -1432,4 +1433,174 @@ fn flatpak_sandbox_preserves_in_sandbox_paths_and_mounts_venv_ro() {
         )),
         "Flatpak must mount provisioned venv read-only, got:\n{args_text}"
     );
+}
+
+#[test]
+fn runtime_shader_prep_hook_executes_relink_with_prepare_shaders_and_sanitizes_progress() {
+    let dir = TempDir::new("shader-hook-ok");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+
+    let args_log = dir.0.join("args.log");
+    let env_log = dir.0.join("env.log");
+    let relink = gen_dir.join("relink");
+    write_exec(
+        &relink,
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\n\
+             printf '%s:%s\\n' \"${{RELINK_NO_UPDATE_CHECK-unset}}\" \"${{HOS_ENV_FILE-unset}}\" > '{}'\n\
+             printf '%s\\n' 'progress 0.25 Warming shader 1 of 4'\n\
+             printf '%s\\n' 'Leaked /home/private/shader.bin'\n\
+             printf '%s\\n' 'progress 1.0 Warmed 4 of 4'\n\
+             exit 0\n",
+            args_log.display(),
+            env_log.display(),
+        ),
+    );
+    let vk_bytes = b"fake-vk-so";
+    let img_bytes = b"fake-image";
+    fs::write(gen_dir.join("relink_vk.so"), vk_bytes).unwrap();
+    fs::write(gen_dir.join("image.bin"), img_bytes).unwrap();
+    let relink_bytes = fs::read(&relink).unwrap();
+    let manifest = format!(
+        "format_version=1\nartifact_id=oot-build.relink-game-linux.v1\n\
+         relink_size={}\nrelink_sha256={}\n\
+         relink_vk_size={}\nrelink_vk_sha256={}\n\
+         image_size={}\nimage_sha256={}\n",
+        relink_bytes.len(),
+        sha_hex(&relink_bytes),
+        vk_bytes.len(),
+        sha_hex(vk_bytes),
+        img_bytes.len(),
+        sha_hex(img_bytes),
+    );
+    fs::write(gen_dir.join("artifact.manifest"), manifest).unwrap();
+
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(5));
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir.clone(),
+    };
+    let mut progress_updates: Vec<(u16, String)> = Vec::new();
+    let report = hook
+        .prepare_shaders(
+            &ctx,
+            &mut |pm, msg| progress_updates.push((pm, msg.to_owned())),
+            &mut || false,
+        )
+        .unwrap();
+
+    assert!(report.warmed_pipelines >= 1);
+    assert!(!progress_updates.is_empty());
+    for (_, msg) in &progress_updates {
+        assert!(!msg.contains('/'), "progress leaked path: {msg}");
+        assert!(!msg.contains("private"), "progress leaked path: {msg}");
+    }
+    assert!(progress_updates
+        .iter()
+        .any(|(pm, m)| *pm == 250 && m == "Warming shader 1 of 4"));
+    assert!(progress_updates
+        .iter()
+        .any(|(_, m)| m == "Leaked <path>" || m == "<redacted>"));
+
+    let args_text = fs::read_to_string(&args_log).unwrap();
+    let lines: Vec<_> = args_text.lines().collect();
+    assert_eq!(lines[0], "image.bin");
+    assert_eq!(lines[1], "--romfs");
+    assert_eq!(PathBuf::from(lines[2]), gen_dir.join("romfs"));
+    assert_eq!(lines[3], "--user");
+    assert_eq!(PathBuf::from(lines[4]), gen_dir.join("cache"));
+    assert_eq!(lines[5], "--prepare-shaders");
+
+    assert_eq!(fs::read_to_string(&env_log).unwrap().trim(), "1:unset");
+    // No relink_options.ini or relink_env.txt written inside generation_dir; only tolerated `cache` dir created.
+    assert!(!gen_dir.join("relink_options.ini").exists());
+    assert!(!gen_dir.join("relink_env.txt").exists());
+    assert!(gen_dir.join("cache").is_dir());
+}
+
+#[test]
+fn runtime_shader_prep_hook_handles_failure_cancellation_and_timeout() {
+    let dir = TempDir::new("shader-hook-fail");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+    let relink = gen_dir.join("relink");
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir.clone(),
+    };
+
+    // 1. Non-zero exit -> ShaderPrepError::Failed without host path leaks.
+    write_exec(
+        &relink,
+        "printf 'fatal error at /secret/dir\\n' >&2\nexit 7\n",
+    );
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(5));
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    match err {
+        ShaderPrepError::Failed(msg) => {
+            assert!(!msg.contains("/secret"), "leaked host path: {msg}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    // 2. Mid-run cancellation kills sleeping child and returns Cancelled quickly.
+    let sleep_bin = host_tool("sleep");
+    write_exec(&relink, &format!("exec '{}' 30\n", sleep_bin.display()));
+    let start = std::time::Instant::now();
+    let mut checks = 0usize;
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || {
+            checks += 1;
+            checks >= 3
+        })
+        .unwrap_err();
+    assert_eq!(err, ShaderPrepError::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // 3. Timeout kills sleeping child and returns Failed.
+    let mut short_hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_millis(80));
+    let start = std::time::Instant::now();
+    let err = short_hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    assert!(matches!(err, ShaderPrepError::Failed(_)));
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // 4. Symlinked relink binary is refused.
+    let real_other = dir.0.join("real-other");
+    write_exec(&real_other, "exit 0\n");
+    fs::remove_file(&relink).unwrap();
+    symlink(&real_other, &relink).unwrap();
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    assert!(matches!(err, ShaderPrepError::Failed(_)));
+}
+
+#[test]
+fn headless_driver_invokes_production_setup_service_with_selected_nup() {
+    let fx = ProductionFixture::new("headless-prod", true, false);
+    let data = fx.root.0.join("data");
+    let state = fx.root.0.join("state");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    let cfg = oot_launcher::headless::HeadlessConfig {
+        auto_setup: true,
+        production_setup: true,
+        setup_nup: Some(fx.nup_path.clone()),
+        grant_toolchain_consent: true,
+        data_home: Some(data),
+        state_home: Some(state),
+        ..oot_launcher::headless::HeadlessConfig::default()
+    };
+    let outcome =
+        oot_launcher::headless::run_headless_with_production_setup(&cfg, &[], fx.config(false))
+            .unwrap();
+    assert!(outcome.snapshot.generation_verified);
+    assert_eq!(outcome.snapshot.page, LauncherPage::Continue);
+    assert!(fx.output_root.is_dir());
 }

@@ -33,7 +33,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::launch_config::{LaunchFrameCap, LaunchResolution, LaunchUpscaler};
 use crate::options_ini::{apply_file, apply_file_exact, IniEdit};
@@ -41,6 +41,10 @@ use crate::RuntimeLaunchConfig;
 
 /// Image name the runtime opens, relative to its working folder.
 pub const IMAGE_NAME: &str = "image.bin";
+/// CLI flag enabling shader cache warmup without launching a gameplay session.
+pub const PREPARE_SHADERS_FLAG: &str = "--prepare-shaders";
+/// Maximum byte length accepted for runtime executable and save directory paths.
+pub const MAX_INVOCATION_PATH_BYTES: usize = 4096;
 /// RomFS folder beside the executable.
 const ROMFS_DIR: &str = "romfs";
 const OPTIONS_INI: &str = "relink_options.ini";
@@ -61,6 +65,8 @@ pub enum InvocationError {
     RelativeExecutable,
     /// The save folder path is relative.
     RelativeUserDir,
+    /// A path exceeds bounds or contains traversal or control characters.
+    InvalidPath,
     /// The frame log path is relative, not valid UTF-8 or contains a line break.
     InvalidFrameLogPath,
 }
@@ -70,6 +76,9 @@ impl fmt::Display for InvocationError {
         match self {
             Self::RelativeExecutable => f.write_str("runtime executable path must be absolute"),
             Self::RelativeUserDir => f.write_str("save folder path must be absolute"),
+            Self::InvalidPath => {
+                f.write_str("path exceeds bounds or contains forbidden traversal or control bytes")
+            }
             Self::InvalidFrameLogPath => {
                 f.write_str("frame log path must be absolute, valid UTF-8 and free of line breaks")
             }
@@ -123,17 +132,28 @@ impl RuntimeInvocation {
         executable: &Path,
         user_dir: &Path,
     ) -> Result<Self, InvocationError> {
-        if !executable.is_absolute() || executable.file_name().is_none() {
-            return Err(InvocationError::RelativeExecutable);
-        }
+        Self::build(config, executable, user_dir, false)
+    }
+
+    /// Builds an invocation for shader cache pre-warming (`--prepare-shaders`)
+    /// without starting a gameplay session.
+    pub fn prepare_shaders(executable: &Path, user_dir: &Path) -> Result<Self, InvocationError> {
+        Self::build(&RuntimeLaunchConfig::default(), executable, user_dir, true)
+    }
+
+    fn build(
+        config: &RuntimeLaunchConfig,
+        executable: &Path,
+        user_dir: &Path,
+        prepare_shaders: bool,
+    ) -> Result<Self, InvocationError> {
+        validate_bounded_abs_path(executable, true, InvocationError::RelativeExecutable)?;
         let resolved = runtime_view_of(executable);
         let cwd = match resolved.parent() {
             Some(parent) => game_folder(parent),
             None => return Err(InvocationError::RelativeExecutable),
         };
-        if !user_dir.is_absolute() {
-            return Err(InvocationError::RelativeUserDir);
-        }
+        validate_bounded_abs_path(user_dir, false, InvocationError::RelativeUserDir)?;
 
         let mut options = vec![IniEdit::set(
             "resolution",
@@ -197,19 +217,23 @@ impl RuntimeInvocation {
         env_remove.sort();
 
         let romfs = cwd.join(ROMFS_DIR);
+        let mut args = vec![
+            OsString::from(IMAGE_NAME),
+            OsString::from("--romfs"),
+            romfs.into_os_string(),
+            OsString::from("--user"),
+            user_dir.as_os_str().to_owned(),
+        ];
+        if prepare_shaders {
+            args.push(OsString::from(PREPARE_SHADERS_FLAG));
+        }
 
         Ok(Self {
             executable: executable.to_path_buf(),
             options_ini_path: cwd.join(OPTIONS_INI),
             env_file_path: cwd.join(ENV_FILE),
             cwd,
-            args: vec![
-                OsString::from(IMAGE_NAME),
-                OsString::from("--romfs"),
-                romfs.into_os_string(),
-                OsString::from("--user"),
-                user_dir.as_os_str().to_owned(),
-            ],
+            args,
             env,
             env_remove,
             options_ini_edits: options,
@@ -318,4 +342,28 @@ fn game_folder(exe_dir: &Path) -> PathBuf {
         Some(parent) if is_bin && parent.join(IMAGE_NAME).exists() => parent.to_path_buf(),
         _ => exe_dir.to_path_buf(),
     }
+}
+
+fn validate_bounded_abs_path(
+    path: &Path,
+    require_file_name: bool,
+    relative_err: InvocationError,
+) -> Result<(), InvocationError> {
+    if !path.is_absolute() || (require_file_name && path.file_name().is_none()) {
+        return Err(relative_err);
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.len() > MAX_INVOCATION_PATH_BYTES
+        || bytes.contains(&0)
+        || bytes.contains(&b'\n')
+        || bytes.contains(&b'\r')
+    {
+        return Err(InvocationError::InvalidPath);
+    }
+    if path.components().any(|c| {
+        matches!(c, Component::ParentDir) || matches!(c, Component::Normal(s) if s == "..")
+    }) {
+        return Err(InvocationError::InvalidPath);
+    }
+    Ok(())
 }

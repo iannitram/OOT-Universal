@@ -1,4 +1,4 @@
-//! Desktop GUI binary entrypoint for `oot-launcher-ui` (E8 + E9).
+//! Desktop GUI binary entrypoint for `oot-launcher-ui` (E8 + E9 + F12).
 
 use std::process::ExitCode;
 
@@ -24,31 +24,91 @@ mod desktop {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::{Rc, Weak};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
+    use oot_contracts::continue_session::{Effect as SessionEffect, Event as SessionEvent};
     use oot_contracts::setup_progress::{AttemptId, SetupEvent};
     use oot_contracts::{
-        AboutSummary, Architecture, CopyIdentity, LicenseInfo, SaveSyncStatus, SavesViewModel,
+        AboutSummary, Architecture, CopyIdentity, LaunchMode, LicenseInfo, SaveSyncStatus,
         Settings, TargetPlatform, TargetProfile, ToolchainConsent,
     };
-    use oot_launcher::headless::parse_args;
-    use oot_launcher::services::{
-        SettingsService, SettingsStore, SetupRequest, SetupService, SyntheticSetupService,
+    use oot_launcher::file_picker::{FilePicker, FilePickerEffect, PickerEntryKind, PickerLimits};
+    use oot_launcher::headless::{
+        build_production_setup_service, build_saves_view_model, execute_saves_effect,
+        execute_steam_effect, init_settings_service, parse_args, resolve_env_defaults,
+        resolve_user_dir_for_config, HeadlessConfig,
     };
-    use oot_launcher::{App, AppEffect, AppEvent};
+    #[cfg(target_os = "linux")]
+    use oot_launcher::headless::{
+        prepare_linux_session_invocation, resolve_linux_layout_for_config,
+        run_linux_session_blocking,
+    };
+    use oot_launcher::services::{
+        SettingsService, SetupRequest, SetupService, SyntheticSetupService,
+    };
+    use oot_launcher::{read_latest_save_mtime_unix_secs, AppEffect, AppEvent};
     use oot_launcher_ui::input::{GamepadConfig, GamepadPoller};
-    use oot_launcher_ui::{LauncherUiController, MainWindow};
-    use slint::{ComponentHandle, Timer, TimerMode};
+    use oot_launcher_ui::{build_app_from_config, LauncherUiController, MainWindow};
+    use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
-    fn fallback_abs_path(leaf: &str) -> PathBuf {
-        #[cfg(windows)]
-        {
-            PathBuf::from(format!(r"C:\oot-universal\{leaf}"))
+    fn sync_picker_to_window(window: &MainWindow, picker: Option<&FilePicker>) {
+        let Some(picker) = picker else {
+            window.set_picker_open(false);
+            window.set_picker_entries(ModelRc::default());
+            window.set_picker_selected_index(0);
+            window.set_picker_truncated(false);
+            return;
+        };
+        let items: Vec<SharedString> = picker
+            .entries()
+            .iter()
+            .map(|entry| match entry.kind {
+                PickerEntryKind::Directory => SharedString::from(format!("[{}/]", entry.name)),
+                PickerEntryKind::File => SharedString::from(entry.name.as_str()),
+            })
+            .collect();
+        window.set_picker_entries(ModelRc::new(VecModel::from(items)));
+        window.set_picker_selected_index(picker.selected_index() as i32);
+        window.set_picker_truncated(picker.truncated());
+        window.set_picker_open(true);
+    }
+
+    struct SessionCompletion {
+        events: Vec<SessionEvent>,
+        sync_status: SaveSyncStatus,
+        mtime: Option<u64>,
+    }
+
+    fn execute_production_setup(
+        config: &HeadlessConfig,
+        attempt: AttemptId,
+        nup_path: PathBuf,
+        controller: &LauncherUiController,
+    ) -> Result<(), String> {
+        let consent = if config.grant_toolchain_consent {
+            ToolchainConsent::Granted
+        } else {
+            controller.snapshot().setup_view.toolchain_consent
+        };
+        let mut prod_svc =
+            build_production_setup_service(config, None).map_err(|e| e.to_string())?;
+        let outcome = prod_svc
+            .run_setup(
+                &SetupRequest::for_nup(attempt, nup_path, consent),
+                &mut |u| {
+                    controller.apply_event(AppEvent::SetupProgress {
+                        attempt,
+                        progress_per_mille: u.progress_per_mille,
+                    });
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        for ev in outcome.events {
+            controller.apply_event(AppEvent::Setup(ev));
         }
-        #[cfg(not(windows))]
-        {
-            PathBuf::from(format!("/oot-universal/{leaf}"))
-        }
+        Ok(())
     }
 
     fn execute_synthetic_setup(
@@ -74,85 +134,356 @@ mod desktop {
         }
     }
 
-    pub fn run() -> Result<(), String> {
-        let config = parse_args(std::env::args().skip(1)).map_err(|e| e.to_string())?;
+    fn default_browse_root(config: &HeadlessConfig) -> Option<PathBuf> {
+        config.browse_root.clone().or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+    }
 
-        let settings_service = if let Some(path) = config.settings_path {
-            let exe = config
-                .runtime
-                .clone()
-                .unwrap_or_else(|| fallback_abs_path("relink"));
-            let saves = config
-                .user_dir
-                .clone()
-                .unwrap_or_else(|| fallback_abs_path("saves"));
-            Some(
-                SettingsService::start(SettingsStore::File(path), exe, saves)
-                    .map_err(|e| e.to_string())?,
-            )
-        } else {
-            None
-        };
+    fn handle_picker_effect(
+        effect: Option<FilePickerEffect>,
+        picker_slot: &RefCell<Option<FilePicker>>,
+        selected_nup: &RefCell<Option<PathBuf>>,
+        controller: &LauncherUiController,
+    ) {
+        match effect {
+            Some(FilePickerEffect::SelectedFile(path)) => {
+                *selected_nup.borrow_mut() = Some(path);
+                *picker_slot.borrow_mut() = None;
+                sync_picker_to_window(controller.window(), None);
+                controller.with_app(|app| {
+                    app.set_setup_progress(0, "Selected game copy ready for verification.");
+                });
+            }
+            Some(FilePickerEffect::Cancelled) => {
+                *picker_slot.borrow_mut() = None;
+                sync_picker_to_window(controller.window(), None);
+            }
+            Some(FilePickerEffect::EnteredDirectory) | None => {
+                sync_picker_to_window(controller.window(), picker_slot.borrow().as_ref());
+            }
+        }
+    }
+
+    pub fn run() -> Result<(), String> {
+        let mut config = parse_args(std::env::args().skip(1)).map_err(|e| e.to_string())?;
+        resolve_env_defaults(&mut config);
+
+        #[cfg(target_os = "linux")]
+        let linux_layout = resolve_linux_layout_for_config(&config).map_err(|e| e.to_string())?;
+
+        let effective_user_dir = resolve_user_dir_for_config(
+            &config,
+            #[cfg(target_os = "linux")]
+            linux_layout.as_ref(),
+        );
+
+        let settings_service = init_settings_service(&config, effective_user_dir.as_deref())
+            .map_err(|e| e.to_string())?;
 
         let initial_settings = settings_service
             .as_ref()
             .map_or_else(Settings::default, SettingsService::current);
 
-        let app = App::new(
-            initial_settings,
-            SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
-            default_about_summary(),
-            config.verified,
+        let saves_vm = build_saves_view_model(
+            effective_user_dir.as_deref(),
+            #[cfg(target_os = "linux")]
+            linux_layout.as_ref(),
         );
 
+        let mut app =
+            build_app_from_config(&config, initial_settings, saves_vm, default_about_summary());
+        if (config.production_setup || config.setup_nup.is_some()) && config.grant_toolchain_consent
+        {
+            app.set_toolchain_consent(ToolchainConsent::Granted);
+        }
+        if let Some(saves_dir) = effective_user_dir.as_deref() {
+            if let Ok(mtime) = read_latest_save_mtime_unix_secs(saves_dir) {
+                app.set_save_mtime(mtime);
+            }
+        }
+
         let window = MainWindow::new().map_err(|e| e.to_string())?;
+        let _ = slint::set_xdg_app_id("oot-universal");
+        if config.launch_mode() == LaunchMode::GameMode {
+            window.window().set_fullscreen(true);
+        }
+
         let settings_cell = Rc::new(RefCell::new(settings_service));
         let setup_cell = Rc::new(RefCell::new(SyntheticSetupService::new()));
+        let picker_cell: Rc<RefCell<Option<FilePicker>>> = Rc::new(RefCell::new(None));
+        let selected_nup_cell: Rc<RefCell<Option<PathBuf>>> =
+            Rc::new(RefCell::new(config.setup_nup.clone()));
         let controller_slot: Rc<RefCell<Weak<LauncherUiController>>> =
             Rc::new(RefCell::new(Weak::new()));
-        let auto_setup = config.auto_setup;
+        let gamepad_paused = Arc::new(AtomicBool::new(false));
+        let (session_tx, session_rx) = mpsc::channel::<SessionCompletion>();
+        let config_rc = Rc::new(config);
+
+        #[cfg(target_os = "linux")]
+        let layout_rc = Rc::new(linux_layout);
 
         let settings_for_fx = Rc::clone(&settings_cell);
         let setup_for_fx = Rc::clone(&setup_cell);
+        let picker_for_fx = Rc::clone(&picker_cell);
+        let selected_nup_for_fx = Rc::clone(&selected_nup_cell);
         let controller_for_fx = Rc::clone(&controller_slot);
+        let config_for_fx = Rc::clone(&config_rc);
+        let paused_for_fx = Arc::clone(&gamepad_paused);
+        let session_tx_for_fx = session_tx.clone();
+        #[cfg(target_os = "linux")]
+        let layout_for_fx = Rc::clone(&layout_rc);
 
-        let controller = Rc::new(LauncherUiController::bind(
-            window,
-            app,
-            move |effect| match effect {
+        let controller = Rc::new(LauncherUiController::bind(window, app, move |effect| {
+            let Some(ctrl) = controller_for_fx.borrow().upgrade() else {
+                return;
+            };
+            match effect {
                 AppEffect::ApplySettings(settings) => {
                     if let Some(svc) = settings_for_fx.borrow_mut().as_mut() {
-                        let _ = svc.apply(settings);
+                        if let Err(err) = svc.apply(settings) {
+                            eprintln!("oot-launcher-ui settings error: {err}");
+                        }
                     }
                 }
-                AppEffect::StartSetup { attempt } if auto_setup => {
-                    if let Some(ctrl) = controller_for_fx.borrow().upgrade() {
+                AppEffect::BrowseCopy => {
+                    let Some(root) = default_browse_root(&config_for_fx) else {
+                        ctrl.with_app(|a| {
+                            a.set_setup_progress(
+                                0,
+                                "Pass --browse-root or set HOME to browse for a game copy.",
+                            );
+                        });
+                        return;
+                    };
+                    match FilePicker::open(&root, PickerLimits::default()) {
+                        Ok(picker) => {
+                            sync_picker_to_window(ctrl.window(), Some(&picker));
+                            *picker_for_fx.borrow_mut() = Some(picker);
+                        }
+                        Err(err) => {
+                            eprintln!("oot-launcher-ui file picker error: {err}");
+                        }
+                    }
+                }
+                AppEffect::StartSetup { attempt } => {
+                    let nup_opt = selected_nup_for_fx.borrow().clone();
+                    if config_for_fx.production_setup || nup_opt.is_some() {
+                        let Some(nup_path) = nup_opt else {
+                            ctrl.with_app(|a| {
+                                a.set_setup_progress(
+                                    0,
+                                    "Select a verified game copy before starting setup.",
+                                );
+                            });
+                            return;
+                        };
+                        if let Err(err) =
+                            execute_production_setup(&config_for_fx, attempt, nup_path, &ctrl)
+                        {
+                            eprintln!("oot-launcher-ui production setup error: {err}");
+                        }
+                    } else if config_for_fx.auto_setup {
                         execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
+                    } else {
+                        ctrl.with_app(|a| {
+                            a.set_setup_progress(0, "Select a game copy or run with --auto-setup.");
+                        });
                     }
                 }
-                AppEffect::StartSetup { .. }
-                | AppEffect::Session(_)
-                | AppEffect::Saves(_)
-                | AppEffect::Steam(_) => {}
-            },
-        ));
+                AppEffect::Session(SessionEffect::Pull { operation }) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let Some(runtime) = config_for_fx.runtime.clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let Some(layout) = layout_for_fx.as_ref().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let invocation = {
+                            let settings_ref = settings_for_fx.borrow();
+                            let snap = ctrl.snapshot();
+                            match prepare_linux_session_invocation(
+                                &runtime,
+                                &layout,
+                                settings_ref.as_ref(),
+                                &snap.settings,
+                            ) {
+                                Ok(inv) => inv,
+                                Err(err) => {
+                                    eprintln!("oot-launcher-ui session invocation error: {err}");
+                                    ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                        operation,
+                                    }));
+                                    return;
+                                }
+                            }
+                        };
+                        paused_for_fx.store(true, Ordering::Release);
+                        let tx = session_tx_for_fx.clone();
+                        if std::thread::Builder::new()
+                            .name("oot-session".to_owned())
+                            .spawn(move || {
+                                let report =
+                                    run_linux_session_blocking(&layout, &invocation, operation);
+                                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+                                    .ok()
+                                    .flatten();
+                                let _ = tx.send(SessionCompletion {
+                                    events: report.events,
+                                    sync_status: report.sync_status,
+                                    mtime,
+                                });
+                            })
+                            .is_err()
+                        {
+                            paused_for_fx.store(false, Ordering::Release);
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                        }
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = (&paused_for_fx, &session_tx_for_fx);
+                        ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed { operation }));
+                    }
+                }
+                AppEffect::Session(_) => {}
+                AppEffect::Steam(action) => {
+                    let mut steam_cfg = (*config_for_fx).clone();
+                    if steam_cfg.steam_home.is_none() {
+                        steam_cfg.steam_home = std::env::var_os("HOME")
+                            .filter(|v| !v.is_empty())
+                            .map(PathBuf::from);
+                    }
+                    match execute_steam_effect(&steam_cfg, action) {
+                        Ok((snap, _)) => {
+                            ctrl.apply_event(AppEvent::Steam(snap));
+                        }
+                        Err(err) => {
+                            eprintln!("oot-launcher-ui Steam error: {err}");
+                        }
+                    }
+                }
+                AppEffect::Saves(saves_effect) => {
+                    let current_status = ctrl.snapshot().saves.sync_status;
+                    match execute_saves_effect(
+                        saves_effect,
+                        current_status,
+                        #[cfg(target_os = "linux")]
+                        layout_for_fx.as_ref().as_ref(),
+                    ) {
+                        Ok(res) => {
+                            ctrl.with_app(|a| a.set_saves_backups(res.backups));
+                            ctrl.apply_event(AppEvent::SyncStatus(res.sync_status));
+                            ctrl.apply_event(AppEvent::SaveMtime(res.latest_mtime));
+                        }
+                        Err(err) => {
+                            eprintln!("oot-launcher-ui saves error: {err}");
+                        }
+                    }
+                }
+            }
+        }));
         *controller_slot.borrow_mut() = Rc::downgrade(&controller);
 
-        if config.auto_setup {
+        // Wire controller/keyboard/pointer interception when FilePicker is open.
+        {
+            let picker_for_nav = Rc::clone(&picker_cell);
+            let nup_for_nav = Rc::clone(&selected_nup_cell);
+            let ctrl_for_nav = Rc::downgrade(&controller);
+            controller.set_nav_interceptor(move |nav| {
+                let Some(ctrl) = ctrl_for_nav.upgrade() else {
+                    return false;
+                };
+                let effect = {
+                    let mut guard = picker_for_nav.borrow_mut();
+                    let Some(picker) = guard.as_mut() else {
+                        return false;
+                    };
+                    picker.press(nav).ok().flatten()
+                };
+                handle_picker_effect(effect, &picker_for_nav, &nup_for_nav, &ctrl);
+                true
+            });
+
+            let picker_for_click = Rc::clone(&picker_cell);
+            let nup_for_click = Rc::clone(&selected_nup_cell);
+            let ctrl_for_click = Rc::downgrade(&controller);
+            controller.window().on_picker_select(move |idx| {
+                let Some(ctrl) = ctrl_for_click.upgrade() else {
+                    return;
+                };
+                let effect = {
+                    let mut guard = picker_for_click.borrow_mut();
+                    let Some(picker) = guard.as_mut() else {
+                        return;
+                    };
+                    let Some(entry) = picker.entries().get(idx as usize).cloned() else {
+                        return;
+                    };
+                    match entry.kind {
+                        PickerEntryKind::Directory => picker.enter_child(&entry.name).ok(),
+                        PickerEntryKind::File => picker
+                            .select_file(&entry.name)
+                            .ok()
+                            .map(FilePickerEffect::SelectedFile),
+                    }
+                };
+                handle_picker_effect(effect, &picker_for_click, &nup_for_click, &ctrl);
+            });
+
+            let picker_for_cancel = Rc::clone(&picker_cell);
+            let ctrl_for_cancel = Rc::downgrade(&controller);
+            controller.window().on_picker_cancel(move || {
+                *picker_for_cancel.borrow_mut() = None;
+                if let Some(ctrl) = ctrl_for_cancel.upgrade() {
+                    sync_picker_to_window(ctrl.window(), None);
+                }
+            });
+        }
+
+        if config_rc.auto_setup {
             if let Some(AppEffect::StartSetup { attempt }) = controller.with_app(|a| a.start()) {
-                execute_synthetic_setup(&mut setup_cell.borrow_mut(), attempt, &controller);
+                if config_rc.production_setup || selected_nup_cell.borrow().is_some() {
+                    if let Some(nup_path) = selected_nup_cell.borrow().clone() {
+                        execute_production_setup(&config_rc, attempt, nup_path, &controller)?;
+                    }
+                } else {
+                    execute_synthetic_setup(&mut setup_cell.borrow_mut(), attempt, &controller);
+                }
             }
         }
 
         let start = Instant::now();
-        let poller = Rc::new(RefCell::new(GamepadPoller::try_new(
+        let poller = Rc::new(RefCell::new(GamepadPoller::with_pause_flag(
             GamepadConfig::default(),
+            Arc::clone(&gamepad_paused),
         )));
         let controller_for_poll = Rc::clone(&controller);
+        let paused_for_poll = Arc::clone(&gamepad_paused);
         let poll_timer = Timer::default();
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            while let Ok(done) = session_rx.try_recv() {
+                for ev in done.events {
+                    controller_for_poll.apply_event(AppEvent::Session(ev));
+                }
+                controller_for_poll.apply_event(AppEvent::SyncStatus(done.sync_status));
+                controller_for_poll.apply_event(AppEvent::SaveMtime(done.mtime));
+                paused_for_poll.store(false, Ordering::Release);
+            }
             let now = start.elapsed();
-            let navs = poller.borrow_mut().poll(now);
+            let session_state = controller_for_poll.snapshot().session;
+            let navs = poller.borrow_mut().poll_for_session(session_state, now);
             for nav in navs {
                 controller_for_poll.dispatch_nav(nav);
             }

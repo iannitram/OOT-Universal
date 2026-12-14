@@ -7,9 +7,9 @@ use oot_contracts::launcher_focus::Effect as FocusEffect;
 use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupProgress, SetupStage, SetupState};
 use oot_contracts::{
     AboutEffect, AboutSummary, AboutViewModel, ContinueCardSummary, ContinueViewModel, LaunchMode,
-    LauncherPage, PageNavAction, PageSwitcher, SaveSyncStatus, SavesEffect, SavesViewModel,
-    Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel, SteamAction,
-    ToolchainConsent,
+    LauncherPage, PageNavAction, PageSwitcher, SaveBackupSummary, SaveSyncStatus, SavesEffect,
+    SavesViewModel, Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel,
+    SteamAction, ToolchainConsent,
 };
 
 use crate::input::Nav;
@@ -27,6 +27,8 @@ pub enum AppEffect {
     ApplySettings(Settings),
     /// Begin the setup attempt with this identity.
     StartSetup { attempt: AttemptId },
+    /// Browse for a game copy using a bounded file picker.
+    BrowseCopy,
     /// A save backup, restore or sync retry. Leaving the page is handled
     /// inside the app and never appears here.
     Saves(SavesEffect),
@@ -158,6 +160,11 @@ impl App {
     ) {
         self.setup_vm
             .set_progress(progress_per_mille, status_message);
+    }
+
+    /// Replaces the Saves page backup list after a backup or restore finishes.
+    pub fn set_saves_backups(&mut self, backups: Vec<SaveBackupSummary>) {
+        self.saves.set_backups(backups);
     }
 
     /// Opens a page directly, for adapters such as tabs. Returns whether the
@@ -386,7 +393,8 @@ impl App {
                 }
                 None
             }
-            SetupEffect::BrowseCopy | SetupEffect::ToggleToolchainConsent => None,
+            SetupEffect::BrowseCopy => Some(AppEffect::BrowseCopy),
+            SetupEffect::ToggleToolchainConsent => None,
         }
     }
 

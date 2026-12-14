@@ -7,18 +7,28 @@
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
+use gilrs::{Button, EventType};
 use i_slint_backend_testing::ElementHandle;
-use oot_contracts::continue_session::{Effect as SessionEffect, Event as SessionEvent, PullResult};
+use oot_contracts::continue_session::{
+    Effect as SessionEffect, Event as SessionEvent, Exit as SessionExit, PullResult,
+    State as SessionState,
+};
 use oot_contracts::setup_progress::{CopyRefusalReason, SetupEvent, SetupFailure, SetupStage};
 use oot_contracts::{
-    AboutSummary, Architecture, CopyIdentity, LauncherPage, LicenseInfo, SaveBackupSummary,
-    SaveSlotSummary, SaveSyncStatus, SavesViewModel, Settings, TargetPlatform, TargetProfile,
-    ToolchainConsent,
+    AboutSummary, Architecture, CopyIdentity, LaunchMode, LauncherPage, LicenseInfo,
+    SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesViewModel, Settings, SteamAction,
+    SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
 };
-use oot_launcher::{App, AppEffect, AppEvent, Nav};
-use oot_launcher_ui::{nav_from_code, LauncherUiController, MainWindow};
+use oot_launcher::headless::{parse_args, resolve_env_defaults_from};
+use oot_launcher::{App, AppEffect, AppEvent, Nav, SteamSnapshot};
+use oot_launcher_ui::input::{GamepadConfig, GamepadPoller};
+use oot_launcher_ui::{build_app_from_config, nav_from_code, LauncherUiController, MainWindow};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::ComponentHandle;
 
@@ -458,4 +468,216 @@ fn pointer_clicks_align_focus_across_pages_and_render_empty_states() {
         selection_el.accessible_label().as_deref(),
         Some("Selected Slot: None | Selected Backup: None")
     );
+}
+
+#[test]
+fn game_mode_flag_and_steam_deck_env_open_main_window_on_continue_fullscreen() {
+    init_headless_slint();
+
+    // 1. `--game-mode` CLI flag opens MainWindow on Continue even before setup is verified.
+    let mut flag_cfg = parse_args(["--game-mode".to_owned()]).unwrap();
+    resolve_env_defaults_from(&mut flag_cfg, None, None);
+    let flag_win = MainWindow::new().unwrap();
+    let flag_app = build_app_from_config(
+        &flag_cfg,
+        Settings::default(),
+        sample_saves(SaveSyncStatus::Synced),
+        sample_about(),
+    );
+    let flag_ctrl = LauncherUiController::bind(flag_win, flag_app, |_| {});
+    let fw = flag_ctrl.window();
+    assert_eq!(flag_ctrl.snapshot().launch_mode, LaunchMode::GameMode);
+    assert_eq!(fw.get_active_page(), 0); // Continue
+    assert_eq!(fw.get_continue_focus(), 0); // Focus::Continue
+    assert!(fw.get_fullscreen());
+
+    // 2. `SteamDeck=1` without `--game-mode` also enters GameMode on Continue fullscreen.
+    let mut deck_cfg = parse_args(Vec::<String>::new()).unwrap();
+    resolve_env_defaults_from(&mut deck_cfg, Some(OsStr::new("1")), None);
+    let deck_win = MainWindow::new().unwrap();
+    let deck_app = build_app_from_config(
+        &deck_cfg,
+        Settings::default(),
+        sample_saves(SaveSyncStatus::Synced),
+        sample_about(),
+    );
+    let deck_ctrl = LauncherUiController::bind(deck_win, deck_app, |_| {});
+    let dw = deck_ctrl.window();
+    assert_eq!(deck_ctrl.snapshot().launch_mode, LaunchMode::GameMode);
+    assert_eq!(dw.get_active_page(), 0); // Continue
+    assert_eq!(dw.get_continue_focus(), 0); // Focus::Continue
+    assert!(dw.get_fullscreen());
+
+    // 3. Standard mode starts non-fullscreen.
+    let mut std_cfg = parse_args(Vec::<String>::new()).unwrap();
+    resolve_env_defaults_from(&mut std_cfg, Some(OsStr::new("0")), None);
+    let std_win = MainWindow::new().unwrap();
+    let std_app = build_app_from_config(
+        &std_cfg,
+        Settings::default(),
+        sample_saves(SaveSyncStatus::Synced),
+        sample_about(),
+    );
+    let std_ctrl = LauncherUiController::bind(std_win, std_app, |_| {});
+    assert!(!std_ctrl.window().get_fullscreen());
+}
+
+#[test]
+fn add_to_steam_ui_button_emits_effect_and_about_lists_shipped_attributions() {
+    let (ctrl, effects) = make_controller(true, SaveSyncStatus::Synced);
+    let win = ctrl.window();
+
+    win.invoke_select_page(4); // About
+    assert_eq!(win.get_active_page(), 4);
+    assert_eq!(win.get_steam_state().as_str(), "Unknown");
+    assert!(!win.get_steam_artwork_complete());
+    assert!(!win.get_steam_restart_required());
+
+    // Clicking "Add to Steam" emits AppEffect::Steam(SteamAction::AddToSteam).
+    let add_btn = ElementHandle::find_by_element_id(win, "AboutPage::add_to_steam_btn")
+        .next()
+        .expect("add_to_steam_btn exists on AboutPage");
+    add_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        effects.borrow().last().copied(),
+        Some(AppEffect::Steam(SteamAction::AddToSteam))
+    );
+
+    // SteamSnapshot event updates Slint status properties.
+    ctrl.apply_event(AppEvent::Steam(SteamSnapshot {
+        state: SteamShortcutState::RestartRequired,
+        artwork_complete: true,
+        restart_required: true,
+    }));
+    assert_eq!(win.get_steam_state().as_str(), "RestartRequired");
+    assert!(win.get_steam_artwork_complete());
+    assert!(win.get_steam_restart_required());
+
+    // Expanding License Details surfaces shipped binary attributions.
+    win.invoke_nav(4); // Confirm -> toggle LicenseDetails
+    assert!(win.get_about_license_expanded());
+    let notice_el = ElementHandle::find_by_element_id(win, "AboutPage::attributions_summary")
+        .next()
+        .expect("attributions_summary exists when license expanded");
+    let text = notice_el.accessible_label().unwrap_or_default();
+    for expected in [
+        "ProjectReLink",
+        "Slint",
+        "GPL-3.0-only",
+        "gilrs",
+        "Apache-2.0 OR MIT",
+        "ruzstd",
+        "sha2",
+        "serde",
+        "RedTunic",
+        "GPL-3.0-or-later",
+        "licenses/NOTICE.txt",
+    ] {
+        assert!(
+            text.contains(expected),
+            "attributions summary missing `{expected}` in: {text}"
+        );
+    }
+}
+
+#[test]
+fn gamepad_polling_pauses_while_session_running_and_resumes_when_idle() {
+    let (ctrl, effects) = make_controller(true, SaveSyncStatus::Synced);
+    let paused_flag = Arc::new(AtomicBool::new(false));
+    let mut poller =
+        GamepadPoller::with_pause_flag(GamepadConfig::default(), Arc::clone(&paused_flag));
+    let mut next_ts = Duration::from_millis(16);
+
+    let feed =
+        |poller: &mut GamepadPoller, session: SessionState, ts: Duration, events: &[EventType]| {
+            let mut iter = events.iter().cloned().map(|ev| (0usize, ev));
+            let navs = poller.poll_events_for_session(session, ts, || iter.next());
+            for nav in navs {
+                ctrl.dispatch_nav(nav);
+            }
+        };
+
+    // 1. When Idle, South button launches Continue session -> Pulling.
+    let south = Button::South.to_nec().unwrap();
+    let dpad_down = Button::DPadDown.to_nec().unwrap();
+    feed(
+        &mut poller,
+        ctrl.snapshot().session,
+        next_ts,
+        &[
+            EventType::ButtonPressed(Button::South, south),
+            EventType::ButtonReleased(Button::South, south),
+        ],
+    );
+    let Some(AppEffect::Session(SessionEffect::Pull { operation: pull_op })) =
+        effects.borrow().last().copied()
+    else {
+        panic!("expected Session Pull from gamepad confirm");
+    };
+
+    // Advance session: Pulling -> Launching -> Running.
+    let Some(AppEffect::Session(SessionEffect::Launch {
+        operation: launch_op,
+    })) = ctrl.apply_event(AppEvent::Session(SessionEvent::PullCompleted {
+        operation: pull_op,
+        result: PullResult::Usable,
+    }))
+    else {
+        panic!("expected Launch effect");
+    };
+    ctrl.apply_event(AppEvent::Session(SessionEvent::LaunchCompleted {
+        operation: launch_op,
+    }));
+    assert!(matches!(
+        ctrl.snapshot().session,
+        SessionState::Running { .. }
+    ));
+
+    // 2. While SessionState::Running, gamepad events MUST be ignored (never dispatched to UI).
+    let page_before = ctrl.snapshot().page;
+    let focus_before = ctrl.snapshot().continue_focus;
+    next_ts += Duration::from_millis(100);
+    feed(
+        &mut poller,
+        ctrl.snapshot().session,
+        next_ts,
+        &[EventType::ButtonPressed(Button::DPadDown, dpad_down)],
+    );
+    assert_eq!(ctrl.snapshot().page, page_before);
+    assert_eq!(ctrl.snapshot().continue_focus, focus_before);
+
+    // Also verify external AtomicBool pause flag pauses polling even when Idle.
+    let Some(AppEffect::Session(SessionEffect::Push { operation: push_op })) =
+        ctrl.apply_event(AppEvent::Session(SessionEvent::Exited {
+            operation: launch_op,
+            outcome: SessionExit::Clean,
+        }))
+    else {
+        panic!("expected Push effect");
+    };
+    ctrl.apply_event(AppEvent::Session(SessionEvent::PushCompleted {
+        operation: push_op,
+    }));
+    assert_eq!(ctrl.snapshot().session, SessionState::Idle);
+
+    paused_flag.store(true, Ordering::Release);
+    next_ts += Duration::from_millis(100);
+    feed(
+        &mut poller,
+        ctrl.snapshot().session,
+        next_ts,
+        &[EventType::ButtonPressed(Button::DPadDown, dpad_down)],
+    );
+    assert_eq!(ctrl.snapshot().continue_focus, focus_before);
+
+    // 3. When unpaused and Idle, polling resumes and drives navigation cleanly.
+    paused_flag.store(false, Ordering::Release);
+    next_ts += Duration::from_millis(100);
+    feed(
+        &mut poller,
+        ctrl.snapshot().session,
+        next_ts,
+        &[EventType::ButtonPressed(Button::DPadDown, dpad_down)],
+    );
+    assert_ne!(ctrl.snapshot().continue_focus, focus_before);
 }

@@ -9,12 +9,49 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupState;
 use oot_contracts::{
-    AboutFocus, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus, SettingsFocus, SetupFocus,
+    AboutFocus, AboutSummary, LaunchMode, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus,
+    SavesViewModel, Settings, SettingsFocus, SetupFocus, SteamAction, SteamShortcutState,
     ToolchainConsent,
 };
+use oot_launcher::headless::HeadlessConfig;
 use oot_launcher::{App, AppEffect, AppEvent, Nav, Snapshot};
 
 slint::include_modules!();
+
+/// Builds an [`App`] honoring `HeadlessConfig::launch_mode()` (`--game-mode` / `SteamDeck=1`).
+pub fn build_app_from_config(
+    config: &HeadlessConfig,
+    initial_settings: Settings,
+    saves: SavesViewModel,
+    about: AboutSummary,
+) -> App {
+    App::with_launch_mode(
+        initial_settings,
+        saves,
+        about,
+        config.verified,
+        config.launch_mode(),
+    )
+}
+
+/// Converts a Slint `trigger-steam(int)` callback code into [`SteamAction`].
+pub const fn steam_action_from_code(code: i32) -> Option<SteamAction> {
+    match code {
+        0 => Some(SteamAction::AddToSteam),
+        1 => Some(SteamAction::RemoveFromSteam),
+        2 => Some(SteamAction::RefreshStatus),
+        _ => None,
+    }
+}
+
+/// Converts [`SteamAction`] into its Slint callback integer code (`0..=2`).
+pub const fn code_from_steam_action(action: SteamAction) -> i32 {
+    match action {
+        SteamAction::AddToSteam => 0,
+        SteamAction::RemoveFromSteam => 1,
+        SteamAction::RefreshStatus => 2,
+    }
+}
 
 /// Converts a Slint `nav(int)` callback code into [`Nav`].
 ///
@@ -159,8 +196,20 @@ const fn format_consent(consent: ToolchainConsent) -> &'static str {
     }
 }
 
+const fn format_steam_state(state: SteamShortcutState) -> &'static str {
+    match state {
+        SteamShortcutState::Unknown => "Unknown",
+        SteamShortcutState::Unsupported => "Unsupported",
+        SteamShortcutState::Absent => "Absent",
+        SteamShortcutState::Registered => "Registered",
+        SteamShortcutState::Outdated => "Outdated",
+        SteamShortcutState::RestartRequired => "RestartRequired",
+    }
+}
+
 /// Projects one [`Snapshot`] onto all properties of [`MainWindow`].
 pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
+    window.set_fullscreen(snapshot.launch_mode == LaunchMode::GameMode);
     window.set_active_page(index_from_page(snapshot.page));
     window.set_generation_verified(snapshot.generation_verified);
 
@@ -225,6 +274,11 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_about_license_summary(license.summary.into());
     window.set_about_license_expanded(about.license_expanded);
     window.set_about_focus(index_from_about_focus(about.focus));
+
+    // Steam integration status
+    window.set_steam_state(format_steam_state(snapshot.steam.state).into());
+    window.set_steam_artwork_complete(snapshot.steam.artwork_complete);
+    window.set_steam_restart_required(snapshot.steam.restart_required);
 }
 
 fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> Option<AppEffect> {
@@ -257,12 +311,14 @@ fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> 
 }
 
 type EffectHandler = Box<dyn FnMut(AppEffect)>;
+type NavInterceptor = Box<dyn FnMut(Nav) -> bool>;
 
 struct ControllerCore {
     app: RefCell<App>,
     pending_effects: RefCell<VecDeque<AppEffect>>,
     draining: Cell<bool>,
     on_effect: RefCell<Option<EffectHandler>>,
+    nav_interceptor: RefCell<Option<NavInterceptor>>,
 }
 
 struct DrainGuard<'a> {
@@ -278,6 +334,16 @@ impl Drop for DrainGuard<'_> {
 }
 
 impl ControllerCore {
+    fn intercept_nav(&self, nav: Nav) -> bool {
+        let mut interceptor = self.nav_interceptor.borrow_mut().take();
+        let intercepted = interceptor.as_mut().is_some_and(|cb| cb(nav));
+        let mut slot = self.nav_interceptor.borrow_mut();
+        if slot.is_none() {
+            *slot = interceptor;
+        }
+        intercepted
+    }
+
     fn enqueue_and_flush(&self, effect: Option<AppEffect>) {
         if let Some(effect) = effect {
             self.pending_effects.borrow_mut().push_back(effect);
@@ -322,6 +388,7 @@ impl LauncherUiController {
             pending_effects: RefCell::new(VecDeque::new()),
             draining: Cell::new(false),
             on_effect: RefCell::new(Some(Box::new(on_effect))),
+            nav_interceptor: RefCell::new(None),
         });
 
         sync_snapshot_to_window(&window, &core.app.borrow().snapshot());
@@ -333,6 +400,9 @@ impl LauncherUiController {
                 let Some(nav) = nav_from_code(code) else {
                     return;
                 };
+                if core.intercept_nav(nav) {
+                    return;
+                }
                 let (effect, snapshot) = {
                     let mut app = core.app.borrow_mut();
                     let effect = app.press(nav);
@@ -380,7 +450,26 @@ impl LauncherUiController {
             });
         }
 
+        {
+            let core = Rc::clone(&core);
+            window.on_trigger_steam(move |code| {
+                let Some(action) = steam_action_from_code(code) else {
+                    return;
+                };
+                let effect = core.app.borrow().trigger_steam(action);
+                core.enqueue_and_flush(Some(effect));
+            });
+        }
+
         Self { window, core }
+    }
+
+    /// Installs an optional `Nav` interceptor (e.g. for an open `FilePicker` overlay).
+    pub fn set_nav_interceptor<F>(&self, interceptor: F)
+    where
+        F: FnMut(Nav) -> bool + 'static,
+    {
+        *self.core.nav_interceptor.borrow_mut() = Some(Box::new(interceptor));
     }
 
     /// Returns a reference to the bound Slint [`MainWindow`].
@@ -390,6 +479,9 @@ impl LauncherUiController {
 
     /// Dispatches one [`Nav`] event into [`App`], re-syncs [`MainWindow`], and forwards any effect.
     pub fn dispatch_nav(&self, nav: Nav) -> Option<AppEffect> {
+        if self.core.intercept_nav(nav) {
+            return None;
+        }
         let (effect, snapshot) = {
             let mut app = self.core.app.borrow_mut();
             let effect = app.press(nav);

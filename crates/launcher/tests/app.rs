@@ -585,3 +585,15 @@ fn game_mode_opens_directly_on_continue_screen_with_continue_focused() {
     assert!(verified_gm.snapshot().steam.artwork_complete);
     assert!(!verified_gm.snapshot().steam.restart_required);
 }
+
+#[test]
+fn setup_select_copy_emits_browse_copy_effect() {
+    use oot_contracts::SetupFocus;
+
+    let mut a = app(false);
+    assert_eq!(a.snapshot().page, LauncherPage::Setup);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::PrimaryAction);
+    a.press(Nav::Up);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::SelectCopy);
+    assert_eq!(a.press(Nav::Confirm), Some(AppEffect::BrowseCopy));
+}
