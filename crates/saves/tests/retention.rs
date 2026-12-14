@@ -320,6 +320,26 @@ fn a_backup_stamped_before_its_elders_by_a_clock_reset_is_still_kept() {
 }
 
 #[test]
+fn backups_stamped_in_the_future_by_a_reset_clock_do_not_crowd_out_later_real_ones() {
+    let tree = Tree::new();
+    // Elders were stamped by a clock that ran ahead; real time is now far behind.
+    let elders: Vec<PathBuf> = (0..5).map(|n| tree.child(1000 + n)).collect();
+    let mut real = Vec::new();
+    for (n, now) in [(10, 11), (20, 21), (30, 31)] {
+        let fresh = tree.child(n);
+        prune_with(&tree, Some(&fresh), &[], now).unwrap();
+        real.push(fresh);
+        assert!(
+            real.iter().all(|p| p.exists()),
+            "every real backup made since the reset survives later passes"
+        );
+    }
+    let survivors = elders.iter().filter(|p| p.exists()).count();
+    assert_eq!(survivors, 2, "only the leftover slots go to future stamps");
+    assert!(elders[3].exists() && elders[4].exists());
+}
+
+#[test]
 fn protected_paths_must_be_direct_children_of_the_root_as_given() {
     let tree = Tree::new();
     let all: Vec<PathBuf> = (1..=7).map(|n| tree.child(n * 10)).collect();
