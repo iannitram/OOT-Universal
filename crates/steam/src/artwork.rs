@@ -3,7 +3,7 @@
 use crate::{
     fs_util::{
         check_destination_regular_or_absent, ensure_real_dir, is_link_like, open_regular_file,
-        reject_parent_traversal, stage_and_commit,
+        reject_parent_traversal, stage_and_commit, sync_dir,
     },
     shortcut::SHORTCUT_APPID_HIGH_BIT,
 };
@@ -80,7 +80,14 @@ pub enum ArtworkError {
     PathTraversal(&'static str),
     SymlinkRejected(&'static str),
     EmptySource,
-    TooLarge { max_bytes: u64 },
+    TooLarge {
+        max_bytes: u64,
+    },
+    /// The files were removed, but syncing the grid directory afterwards failed.
+    RemovedUnsynced {
+        removed: Vec<PathBuf>,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for ArtworkError {
@@ -103,6 +110,11 @@ impl fmt::Display for ArtworkError {
             Self::TooLarge { max_bytes } => {
                 write!(f, "artwork source exceeds limit of {max_bytes} bytes")
             }
+            Self::RemovedUnsynced { removed, source } => write!(
+                f,
+                "removed {} artwork file(s) but syncing the directory failed: {source}",
+                removed.len()
+            ),
         }
     }
 }
@@ -111,6 +123,7 @@ impl std::error::Error for ArtworkError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::RemovedUnsynced { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -321,6 +334,94 @@ pub fn install_artwork_for_kind(
     let filename = artwork_filename(app_id, kind, ext)?;
     install_artwork(grid_dir, app_id, &filename, source_path)
 }
+
+/// Removes every allowlisted artwork file (`<appid>{,p,_hero,_logo,_icon}.{png,jpg}`)
+/// for `app_id` from `grid_dir` and returns the paths removed.
+///
+/// Files outside that allowlist are never touched. A missing `grid_dir` or
+/// missing slots are not errors, so the call is idempotent. Symbolic links,
+/// including a symlinked `grid_dir`, and non-regular files at a slot name are
+/// rejected before anything is deleted.
+///
+/// If the directory sync after the removals fails, the files are already gone and
+/// [`ArtworkError::RemovedUnsynced`] carries the removed paths.
+pub fn remove_artwork(
+    grid_dir: impl AsRef<Path>,
+    app_id: u32,
+) -> Result<Vec<PathBuf>, ArtworkError> {
+    remove_artwork_with(grid_dir.as_ref(), app_id, sync_dir)
+}
+
+fn remove_artwork_with(
+    grid_dir: &Path,
+    app_id: u32,
+    sync: fn(&Path) -> io::Result<()>,
+) -> Result<Vec<PathBuf>, ArtworkError> {
+    require_shortcut_app_id(app_id)?;
+    reject_parent_traversal(grid_dir)
+        .map_err(|_| ArtworkError::PathTraversal("grid_dir must be non-empty without `..`"))?;
+
+    match fs::symlink_metadata(grid_dir) {
+        Ok(meta) if is_link_like(&meta) => {
+            return Err(ArtworkError::SymlinkRejected(
+                "grid directory must not be a symbolic link",
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(ArtworkError::Io(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "grid directory is not a directory",
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ArtworkError::Io(error)),
+    }
+
+    let mut present = Vec::new();
+    for kind in ARTWORK_KINDS {
+        for ext in [ArtworkExtension::Png, ArtworkExtension::Jpg] {
+            let path = grid_dir.join(artwork_filename(app_id, kind, ext)?);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if is_link_like(&meta) => {
+                    return Err(ArtworkError::SymlinkRejected(
+                        "artwork path must not be a symbolic link",
+                    ));
+                }
+                Ok(meta) if meta.is_file() => present.push(path),
+                Ok(_) => {
+                    return Err(ArtworkError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "artwork path is not a regular file",
+                    )));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ArtworkError::Io(error)),
+            }
+        }
+    }
+
+    for path in &present {
+        fs::remove_file(path)?;
+    }
+    if !present.is_empty() {
+        if let Err(source) = sync(grid_dir) {
+            return Err(ArtworkError::RemovedUnsynced {
+                removed: present,
+                source,
+            });
+        }
+    }
+    Ok(present)
+}
+
+const ARTWORK_KINDS: [ArtworkKind; 5] = [
+    ArtworkKind::Grid,
+    ArtworkKind::Portrait,
+    ArtworkKind::Hero,
+    ArtworkKind::Logo,
+    ArtworkKind::Icon,
+];
 
 fn require_shortcut_app_id(app_id: u32) -> Result<(), ArtworkError> {
     if app_id & SHORTCUT_APPID_HIGH_BIT == 0 {
@@ -561,6 +662,121 @@ mod tests {
         symlink(&real_grid, &link_grid).unwrap();
         assert!(matches!(
             install_artwork(&link_grid, SAMPLE_APP_ID, "2147488308.png", &real_png),
+            Err(ArtworkError::SymlinkRejected(_))
+        ));
+    }
+
+    fn touch(dir: &Path, name: &str) {
+        fs::write(dir.join(name), b"art").unwrap();
+    }
+
+    #[test]
+    fn remove_artwork_reports_removed_paths_when_the_directory_sync_fails() {
+        fn failing(_: &Path) -> io::Result<()> {
+            Err(io::Error::other("injected"))
+        }
+        let dir = TempDir::new();
+        let grid = dir.0.join("grid");
+        fs::create_dir_all(&grid).unwrap();
+        touch(&grid, "2147488308.png");
+        match remove_artwork_with(&grid, SAMPLE_APP_ID, failing) {
+            Err(ArtworkError::RemovedUnsynced { removed, .. }) => {
+                assert_eq!(removed, vec![grid.join("2147488308.png")]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!grid.join("2147488308.png").exists());
+    }
+
+    #[test]
+    fn remove_artwork_deletes_only_allowlisted_slots_for_the_app_id() {
+        let dir = TempDir::new();
+        let grid = dir.0.join("grid");
+        fs::create_dir_all(&grid).unwrap();
+        let names = [
+            "2147488308.png",
+            "2147488308p.jpg",
+            "2147488308_hero.png",
+            "2147488308_logo.jpg",
+            "2147488308_icon.png",
+        ];
+        for name in names {
+            touch(&grid, name);
+        }
+        let mut keep = vec![
+            "2147488309.png",
+            "2147488308.webp",
+            "2147488308_banner.png",
+            "notes.txt",
+        ];
+        // An upper-case extension is a different file only where names are
+        // case-sensitive (Linux, where Steam's grid lives). On a
+        // case-insensitive volume it is the allowlisted slot itself, so
+        // creating it there would overwrite the file under test.
+        if !grid.join("2147488308.PNG").exists() {
+            keep.push("2147488308.PNG");
+        }
+        for name in keep.iter().copied() {
+            touch(&grid, name);
+        }
+        let removed = remove_artwork(&grid, SAMPLE_APP_ID).unwrap();
+        assert_eq!(removed.len(), names.len());
+        for name in names {
+            assert!(!grid.join(name).exists(), "{name}");
+        }
+        for name in keep {
+            assert!(grid.join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn remove_artwork_is_idempotent_and_tolerates_a_missing_grid_dir() {
+        let dir = TempDir::new();
+        let grid = dir.0.join("grid");
+        assert!(remove_artwork(&grid, SAMPLE_APP_ID).unwrap().is_empty());
+        assert!(!grid.exists());
+        fs::create_dir_all(&grid).unwrap();
+        assert!(remove_artwork(&grid, SAMPLE_APP_ID).unwrap().is_empty());
+    }
+
+    #[test]
+    fn remove_artwork_rejects_non_shortcut_ids_and_parent_traversal() {
+        let dir = TempDir::new();
+        assert!(matches!(
+            remove_artwork(&dir.0, 12345),
+            Err(ArtworkError::InvalidAppId(12345))
+        ));
+        assert!(matches!(
+            remove_artwork(dir.0.join("a/../b"), SAMPLE_APP_ID),
+            Err(ArtworkError::PathTraversal(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_artwork_refuses_symlinks_and_directories_at_slot_names() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new();
+        let grid = dir.0.join("grid");
+        fs::create_dir_all(&grid).unwrap();
+        let real = dir.0.join("real.png");
+        fs::write(&real, b"x").unwrap();
+        symlink(&real, grid.join("2147488308.png")).unwrap();
+        assert!(matches!(
+            remove_artwork(&grid, SAMPLE_APP_ID),
+            Err(ArtworkError::SymlinkRejected(_))
+        ));
+        assert!(real.exists());
+        fs::remove_file(grid.join("2147488308.png")).unwrap();
+        fs::create_dir(grid.join("2147488308_hero.png")).unwrap();
+        assert!(remove_artwork(&grid, SAMPLE_APP_ID).is_err());
+
+        let real_grid = dir.0.join("real-grid");
+        fs::create_dir_all(&real_grid).unwrap();
+        let link_grid = dir.0.join("link-grid");
+        symlink(&real_grid, &link_grid).unwrap();
+        assert!(matches!(
+            remove_artwork(&link_grid, SAMPLE_APP_ID),
             Err(ArtworkError::SymlinkRejected(_))
         ));
     }
