@@ -160,3 +160,14 @@ Independent Sol review corrections and exact scope are in each PR and audit note
 Integration does not establish peer runtime behavior on our devices.
 The [final audit handoff](docs/validation/project-audit-2026-12-08.md#hosted-check-snapshot--december-9)
 records the December 9 check snapshot; cancelled Apple checks are not passes.
+
+## December 10 critical-path reconciliation
+
+Selected base remains ProjectReLink v0.7.9.2 at
+`16cba0845075868d211c63674156fa37401d852e`; Longshot remains a reference.
+Merged evidence-only #180/#182 satisfy the audit alternatives of #177/#178;
+those audit issues are closed without importing code or establishing runtime
+acceptance. #159 is reopened: its recorded closure supplied no linked renderer
+fix and the last note explicitly left captures and visual/fix recheck owed.
+Longshot measurements require the exact nightly-837-7015105c artifact and its
+signed checksum verification, separate from the imported GitHub history.

@@ -269,7 +269,7 @@ Tracked source and pushed branches remain; active build outputs were preserved.
 ## Current integration checkpoint December 9 2026
 
 At this December 9 source checkpoint, all 11 peer/build/diagnostic PRs listed
-here are integrated; documentation PR #181 remains pending review. Current
+here are integrated; documentation PR #181 was merged later (main `d43a6213`, December 10). Current
 `main` is
 `9336859a90935b35edc60ffb6c80747e52f690c9`. The selected base and pin remain
 ProjectReLink v0.7.9.2 at `16cba0845075868d211c63674156fa37401d852e`; no

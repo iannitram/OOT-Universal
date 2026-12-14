@@ -19,9 +19,14 @@ is absent. A requirement is complete only when its separate acceptance passes.
 Historical December 2–3 snapshots remain in linked validation records; their
 paused/unmerged statements do not describe this main revision.
 
-## Current integration checkpoint — 2026-12-09
+## Current integration checkpoint — 2026-12-10
 
-Current main at checkpoint: `9336859a90935b35edc60ffb6c80747e52f690c9`.
+Checkpoint main: `8fb99cb7`, after [#200](https://github.com/iannitram/OOT-Universal/pull/200) added the SteamOS
+rendering note. The December 10 audit started at `d43a6213`, where documentation
+PR #181 was already merged. Main has since reached `b033768b` through
+[#209](https://github.com/iannitram/OOT-Universal/pull/209), which only split the Apple legs into their own workflow.
+The previous combined validation on `9336859a` is historical, not a fresh
+result for this phase. See the [current handoff](docs/validation/critical-path-2026-12-10.md).
 The selected ProjectReLink v0.7.9.2 pin is unchanged. Peer/build PRs #180,
 #182–#183 and #189–#193, plus SteamOS diagnostic-tool PRs #194–#196, are
 integrated. They add peer findings and one MIT-licensed Android lifecycle-aware
@@ -64,11 +69,11 @@ not implement a live Android scheduler or app-local compiler.
 | Gate | Verified boundary | Still owed |
 | --- | --- | --- |
 | Native compilation/linkage | Reviewed four-file portability patch and native x86-64 build/ELF linkage are recorded in [native evidence](docs/validation/steamos-native-build.md). | Production Rust runtime/build integration and license/dependency closure. |
-| Correct SteamOS rendering | Actual Z13 title/New Game/Link house was reached. [#159](https://github.com/iannitram/OOT-Universal/issues/159) records strobe reproduction, serial replay failing to remove it, and a short wait-GPU diagnostic. | Quiet-host extended confirmation, justified fix and visual recheck. A 24-frame non-reproduction is not a fix. |
-| GPU optimization | [#169](https://github.com/iannitram/OOT-Universal/issues/169) separates software cooperative matrices and APU CPU/GPU contention from correctness. | Quiet-host per-pass profiling before any shader/MMA optimization. |
+| Correct SteamOS rendering | Actual Z13 title/New Game/Link house was reached. [#159](https://github.com/iannitram/OOT-Universal/issues/159) records strobe reproduction, serial replay failing to remove it, and a short wait-GPU diagnostic. [#200](https://github.com/iannitram/OOT-Universal/pull/200) ([note](docs/validation/steamos-rendering-2026-12-10.md)) recorded no valid capture: the Spectacle viewport was black, the recording produced no file, host load was 1.13–2.27 against the `<1.5` gate, and no Wayland-native ScreenCast path was established. The fail-closed [strobe comparison procedure](docs/validation/steamos-strobe-2026-12-09.md) is the tooling for the matched check. | Wayland-native compositor capture with host load under 1.5, quiet-host extended confirmation, justified fix and visual recheck. A 24-frame non-reproduction is not a fix. |
+| GPU optimization | [#169](https://github.com/iannitram/OOT-Universal/issues/169) separates software cooperative matrices and APU CPU/GPU contention from correctness. The [pass-timing procedure](docs/validation/steamos-gpu-profiling-2026-12-09.md) is the diagnostic to run. | Quiet-host per-pass profiling before any shader/MMA optimization. |
 | SteamOS benchmark | [#109](https://github.com/iannitram/OOT-Universal/issues/109) records partial diagnostic timings only. | Correct rendering, quiet host/warm caches, verified Longshot reference, matched 60s samples and separate 30-minute soaks. |
 | Android | Preserve named physical probe evidence. Prove Adreno hardware/presentation and an app-local compiler; then owner-copy build, lifecycle, controller, signing and game checks. |
-| Hosted main checks | The audit-baseline Windows strict-Clippy failure was fixed by #189. Current main `9336859a` had a queued Rust workflow at the December 9 checkpoint. Run 48573855276 failed only because two `macos-latest` jobs were cancelled before a runner was acquired. The Apple legs now run in their own `Rust checks (Apple)` workflow ([#208](https://github.com/iannitram/OOT-Universal/issues/208)); `Rust checks` gates Linux, Windows and Android. | Check the live head rollup of both workflows. A cancelled Apple job is still not a pass; no Windows/macOS/iOS job was manually started or retried. |
+| Hosted main checks | The audit-baseline Windows strict-Clippy failure was fixed by #189. The Apple legs now run in their own `Rust checks (Apple)` workflow ([#208](https://github.com/iannitram/OOT-Universal/issues/208), [#209](https://github.com/iannitram/OOT-Universal/pull/209)); `Rust checks` gates Linux, Windows and Android. Post-A1 main `b033768b`: runs 49063028110 (`Rust checks`) and 49063028017 (`Rust checks (Apple)`) both succeeded. Earlier main `8fb99cb7` run 48573855276 failed only on cancelled macOS legs. | Check the live head rollup of both workflows on each new head. A cancelled Apple job is still not a pass; no Windows/macOS/iOS job was manually started or retried. |
 | Owner/product gates | Selected base is owner-approved; spec remains unapproved. | Full owner-copy acceptance, production first boot, game/playthrough, controller, save round trips and release/signing acceptance. |
 
 ## Peer review completed — December 9
@@ -111,7 +116,7 @@ inventory but do not complete production U03/U04/U08/U10 gates.
 
 | Gate | Verified to date | Exit evidence still needed |
 | --- | --- | --- |
-| G1 Base and provenance | The [selection ADR](docs/adr/0001-select-projectrelink.md) records the exact source pin and [Windows benchmark](docs/validation/base-benchmark.md#windows-desktop-evidence). The [source inventory](docs/validation/projectrelink-production-boundary.md) records build and license evidence, host service families and upstream fixture results. | Validate SteamOS on the owner handhelds. Resolve the remaining license and dependency closure for the production subset. Spec approval remains a separate owner action. |
+| G1 Base and provenance | The [selection ADR](docs/adr/0001-select-projectrelink.md) records the exact source pin and [Windows benchmark](docs/validation/base-benchmark.md#windows-desktop-evidence). The [source inventory](docs/validation/projectrelink-production-boundary.md) records build and license evidence, host service families and upstream fixture results. | The [Z13 native build](docs/validation/steamos-native-build.md) and the [Link's-house run](docs/validation/critical-path-paused-2026-12-03.md) are recorded. Validate SteamOS on the owner handhelds. Resolve the remaining license and dependency closure for the production subset. Spec approval remains a separate owner action. |
 | G2 ARM64 recompiler output | Both pins pass authored host emitter/lifter cases. Two per-instruction fixture variants also executed on physical Android ARM64; their machine-code outputs are byte-identical. Linux and Windows emitted ADD/STR/LDR ABI bridges pass. | Android lifted branch/caller/callee execution, guest mapping/TLS/threading and production coverage. |
 | G3 Rust ABI/runtime contract | Authored versioned C/Rust callbacks, bounded scratch and emitted ADD/STR/LDR bridge run on Linux and Windows. | Production host-call interfaces, ownership/concurrency/shutdown contracts and real generated-library integration. |
 | G4 Native graphics path | Hosted Lavapipe/Apple Paravirtual and physical Android Mali authored compute/offscreen draw readbacks pass. | Adreno, presentation/recovery, production shaders/resources and correct Z13 rendering under #159. |
@@ -147,7 +152,7 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 | Route | Next evidence |
 | --- | --- |
 | Windows | The staged synthetic ReLink DLL passes the native ABI and publication checks. Build and validate the production library on Windows. Verify installed-app rollback, runtime settings, Vulkan and controller/audio selection. Run the one-hour controller test on the RTX 3090 Ti. |
-| Linux / SteamOS | Validate ProjectReLink on the owner handhelds. Verify the toolchain, Vulkan loader, controller and audio on SteamOS. Test clean installation, Steam Game Mode registration and permitted artwork. Run one hour of play and a 30-minute frame-time soak on each handheld. |
+| Linux / SteamOS | The patched native build is recorded ([native build](docs/validation/steamos-native-build.md)), and an actual Z13 run to title, New Game and Link's house is recorded ([#147 handoff](docs/validation/critical-path-paused-2026-12-03.md), which launched the runtime; the native-build note launched none); rendering remains wrong under [#159](https://github.com/iannitram/OOT-Universal/issues/159). Still owed: validate ProjectReLink on the owner handhelds. Verify the toolchain, Vulkan loader, controller and audio on SteamOS. Test clean installation, Steam Game Mode registration and permitted artwork. Run one hour of play and a 30-minute frame-time soak on each handheld. |
 | Android | Preserve named physical probe evidence. Prove Adreno hardware/presentation and an app-local compiler; then owner-copy build, lifecycle, controller, signing and game checks. |
 | macOS | Validate the chosen compiler target and dynamic-library resolution on Apple silicon. Prove native app install, build, Metal presentation, controller play and save round trip. |
 | iPhone / iPad | Establish per-device artifact provisioning and physical cable install using the owner's free Apple ID. Verify controller mappings and save-safe resume, then re-sign after the seven-day expiry. |
@@ -166,7 +171,7 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 | M8 Settings and extras | U02, U09, U13 | Partial. Validated settings, file stores and a synthetic Apply payload exist. Controller mappings, capabilities and runtime delivery remain. |
 | M9 Known play-breaking bugs | U05–U07, U14 | Planned. Freeze the bug inventory after base choice and check each defect on owner devices. |
 | M10 No game material | U00, U03, U10, U14 | Ongoing. Authored-fixture policy and the Windows validation archive allowlist are in use. Application release auditing remains. |
-| M11 Rust and C ABI | U01–U02, U04–U05 | Partial. U04 publishes a verified Windows synthetic DLL from the pinned ReLink emitter. Production build, runtime and launcher integration remain. |
+| M11 Rust and C ABI | U01–U02, U04–U05 | Partial. U04 publishes a verified Windows synthetic DLL from the pinned ReLink emitter and a Linux synthetic emitted SO ([#191](https://github.com/iannitram/OOT-Universal/pull/191)). Production build, runtime and launcher integration remain. |
 | M12 Native renderers | U06–U07 | Partial evidence from the U01 graphics probes. Both Rust backends, presentation and game drawing remain planned. |
 | M13 Upscaling | U13 | Planned. Vulkan FSR and MetalFX sessions remain. |
 | M14 Handheld Steam integration | U10 | Partial: bounded VDF/artwork helpers exist; owner Steam profile, controller and Game Mode session acceptance remain. |
@@ -179,7 +184,37 @@ The [Slint candidate audit](docs/validation/slint-controller-candidate.md) recor
 
 ## What to do next
 
-1. Owner requested that current jobs finish without starting more. The peer wave and five Luna build PRs have completed final Sol source review. No new build, test, agent, CI retry or follow-on issue is queued by this handoff.
-2. When integration is authorized, refresh exact PR heads/checks, take #189 first, then retarget the independent peer/build PRs to main and assess readiness again. Final documentation checkpoint #181 remains draft pending a fresh text review; no additional reviewer job was started after the stop instruction. Cancelled checks and the recorded registry-network failure need separate resolution before claiming all checks green.
-3. Keep #159 correctness, #169 profiling and #109 matched benchmarking separate; do not run host builds during device measurements.
-4. Join accepted copy bytes, selected recompiler, Rust ABI/runtime and native graphics only after their actual dependencies; never promote synthetic/device-subset evidence to full owner acceptance.
+1. Establish a Wayland-native compositor capture path for [#159](https://github.com/iannitram/OOT-Universal/issues/159)
+   with host load below 1.5; [#200](https://github.com/iannitram/OOT-Universal/pull/200) recorded no valid capture
+   ([note](docs/validation/steamos-rendering-2026-12-10.md)). Then execute rendering
+   correctness, then actual GPU profiling [#169](https://github.com/iannitram/OOT-Universal/issues/169),
+   then qualified matched benchmarks [#109](https://github.com/iannitram/OOT-Universal/issues/109).
+   Serialize runtime work on a quiet performance-profile host with warm caches;
+   stop CPU builds, tests, compilation and extraction during captures. Use the
+   existing comparator, GPU parser and benchmark tools, preserving private raw evidence.
+2. #159 was reopened after its December 9 completed-state closure proved unsupported
+   by the recorded evidence. Require matched 60+ rapid frames per mode and visual
+   inspection before any justified wait-policy patch; preserve exact-pin provenance.
+   Serial replay already reproduced the defect. A 24-frame non-reproduction is not a fix.
+3. Verify the exact Longshot nightly-837-7015105c signed checksum list and artifact
+   entry before installing or timing it. After rendering and comparator gates pass,
+   alternate candidate order for two matched 60-second windows per candidate and
+   separate 30-minute soaks on each available authorized device. Missing prerequisites
+   remain explicit blockers; caller manifest validation is not independent evidence.
+4. Advance U03 in [#197](https://github.com/iannitram/OOT-Universal/issues/197):
+   selected NPDM byte integrity and documented structure/bounds, reusing existing
+   streaming limits and authored corruption/ambiguity/unrelated-read checks.
+   Required assets, stable accepted bytes and production build binding stay separate.
+5. Non-blocking for the Linux/SteamOS leg: resolve the actual U12 app-local compiler feasibility in
+   [#198](https://github.com/iannitram/OOT-Universal/issues/198). Research Android
+   execution restrictions, exact compiler provenance/license and app-process execution
+   with authored C. Reconfirm the authorized physical ARM64 tablet before mutation;
+   keep Adreno/presentation, signing and game acceptance separate.
+6. Review each fresh Luna lane independently with a different Sol reviewer, fix
+   findings and re-review the final exact head. Refresh conflicts, CI and rules
+   before dependency-ordered merges, then validate the integrated source once.
+   Lead alone reconciles these maps and PEERS. Audit issues #177/#178 are closed
+   against merged evidence-only PRs #180/#182; neither is a runtime fix or base upgrade.
+
+Spec approval remains open. Production runtime, Rust renderers and launcher,
+real relay transport and device acceptance remain unbuilt or unverified as mapped above.
