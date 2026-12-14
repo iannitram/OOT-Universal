@@ -225,14 +225,30 @@ fn build_sample_package(extra_sdk_byte: u8) -> SamplePackage {
         },
     ];
 
+    let (bytes, blob_offset) = assemble_nup(&dirs, &files);
+
+    SamplePackage {
+        bytes,
+        blob_offset,
+        main_bytes,
+        npdm_bytes,
+        sdk_bytes,
+        table_bytes,
+        sub_data_bytes,
+        big_bytes,
+        shared_bytes,
+    }
+}
+
+fn assemble_nup(dirs: &[DirSpec], files: &[FileSpec]) -> (Vec<u8>, u64) {
     let mut names = Vec::new();
     let mut dir_names = Vec::with_capacity(dirs.len());
-    for d in &dirs {
+    for d in dirs {
         dir_names.push((names.len(), d.name.len()));
         names.extend_from_slice(&d.name);
     }
     let mut file_names = Vec::with_capacity(files.len());
-    for f in &files {
+    for f in files {
         file_names.push((names.len(), f.name.len()));
         names.extend_from_slice(&f.name);
     }
@@ -249,7 +265,7 @@ fn build_sample_package(extra_sdk_byte: u8) -> SamplePackage {
     let mut bytes = vec![0; blob];
     let mut extents = Vec::with_capacity(files.len());
 
-    for f in &files {
+    for f in files {
         if let Some(target) = f.share_extent_of {
             extents.push(extents[target]);
             continue;
@@ -287,7 +303,7 @@ fn build_sample_package(extra_sdk_byte: u8) -> SamplePackage {
     put32(&mut bytes, title + 20, VERSION);
 
     let mut first = 0u32;
-    for (index, ((offset, len), dir)) in dir_names.iter().zip(&dirs).enumerate() {
+    for (index, ((offset, len), dir)) in dir_names.iter().zip(dirs).enumerate() {
         let at = toc + dirs_at + index * DIR;
         put32(&mut bytes, at, *offset as u32);
         put32(&mut bytes, at + 4, *len as u32);
@@ -314,17 +330,7 @@ fn build_sample_package(extra_sdk_byte: u8) -> SamplePackage {
     let digest = Sha256::digest(&bytes[HEADER..HEADER + toc_size]);
     bytes[0x18..0x38].copy_from_slice(&digest);
 
-    SamplePackage {
-        bytes,
-        blob_offset: blob as u64,
-        main_bytes,
-        npdm_bytes,
-        sdk_bytes,
-        table_bytes,
-        sub_data_bytes,
-        big_bytes,
-        shared_bytes,
-    }
+    (bytes, blob as u64)
 }
 
 fn find_part_files(root: &Path) -> Vec<PathBuf> {
@@ -450,10 +456,14 @@ fn resume_verifies_sha256_and_never_skips_same_size_corrupt_file() {
     assert_eq!(bad_main.len(), pkg.main_bytes.len());
     fs::write(out_dir.join("exefs/main"), &bad_main).unwrap();
 
-    // Truncate romfs/Pack/sub/data.bin and plant a stale .part file beside it.
+    // Truncate romfs/Pack/sub/data.bin and plant a stale .oot-extract-*.part file beside it.
     let sub_data_path = out_dir.join("romfs/Pack/sub/data.bin");
     fs::write(&sub_data_path, &pkg.sub_data_bytes[..10]).unwrap();
-    fs::write(out_dir.join("romfs/Pack/sub/data.bin.part"), b"stale-part").unwrap();
+    fs::write(
+        out_dir.join("romfs/Pack/sub/.oot-extract-999.part"),
+        b"stale-part",
+    )
+    .unwrap();
 
     // Remove romfs/Pack/shared_b.bin completely.
     fs::remove_file(out_dir.join("romfs/Pack/shared_b.bin")).unwrap();
@@ -485,15 +495,25 @@ fn refuses_planted_symlinks_in_root_exefs_romfs_and_targets() {
     let accepted = accept_nup_file(&nup_path, &[REQUIRED]).unwrap();
     let cancel = AtomicBool::new(false);
 
-    // 1. Symlink at <root>
+    // 1. Symlink at <root>, including trailing `/` and `/.`
     let decoy_dir = tmp.path().join("decoy_dir");
     fs::create_dir_all(&decoy_dir).unwrap();
     let link_root = tmp.path().join("link_root");
     symlink(&decoy_dir, &link_root).unwrap();
-    assert!(matches!(
-        extract_nup_file(&accepted, &nup_path, &link_root, |_| {}, &cancel),
-        Err(ExtractError::SymlinkRefused(_))
-    ));
+    for variant in [
+        link_root.clone(),
+        PathBuf::from(format!("{}/", link_root.display())),
+        PathBuf::from(format!("{}/.", link_root.display())),
+    ] {
+        assert!(
+            matches!(
+                extract_nup_file(&accepted, &nup_path, &variant, |_| {}, &cancel),
+                Err(ExtractError::SymlinkRefused(_))
+            ),
+            "expected symlink refusal for {}",
+            variant.display()
+        );
+    }
 
     // 2. Symlink at <root>/exefs
     let out_exefs = tmp.path().join("out_exefs");
@@ -533,10 +553,10 @@ fn refuses_planted_symlinks_in_root_exefs_romfs_and_targets() {
         Err(ExtractError::SymlinkRefused(_))
     ));
 
-    // 6. Symlink at <root>/exefs/main.part
+    // 6. Symlink at <root>/exefs/.oot-extract-0.part
     let out_part = tmp.path().join("out_part");
     fs::create_dir_all(out_part.join("exefs")).unwrap();
-    symlink(&decoy_file, out_part.join("exefs/main.part")).unwrap();
+    symlink(&decoy_file, out_part.join("exefs/.oot-extract-0.part")).unwrap();
     assert!(matches!(
         extract_nup_file(&accepted, &nup_path, &out_part, |_| {}, &cancel),
         Err(ExtractError::SymlinkRefused(_))
@@ -763,6 +783,179 @@ fn payload_corruption_during_extraction_cleans_up_part_and_leaves_no_manifest() 
     ));
     assert!(find_part_files(&out_dir).is_empty());
     assert!(!out_dir.join(EXTRACT_MANIFEST_NAME).exists());
+}
+
+#[test]
+fn failed_or_cancelled_reextraction_removes_stale_manifest() {
+    let tmp = TempDir::new("stale_manifest");
+    let nup_path = tmp.path().join("sample.nup");
+    let out_dir = tmp.path().join("out");
+    let pkg = build_sample_package(0x22);
+    fs::write(&nup_path, &pkg.bytes).unwrap();
+
+    let mut source = FileSource::open(&nup_path).unwrap();
+    let accepted = accept_nup_stable(&mut source, &[REQUIRED]).unwrap();
+    let cancel = AtomicBool::new(false);
+    extract_nup(&accepted, &mut source, &out_dir, |_| {}, &cancel).unwrap();
+    assert!(out_dir.join(EXTRACT_MANIFEST_NAME).exists());
+
+    // Remove a file so re-extraction has work to do, then cancel via progress callback.
+    fs::remove_file(out_dir.join("romfs/big.bin")).unwrap();
+    let err = extract_nup(
+        &accepted,
+        &mut source,
+        &out_dir,
+        |p| {
+            if p.files_completed >= 2 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        &cancel,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ExtractError::Cancelled));
+    assert!(
+        !out_dir.join(EXTRACT_MANIFEST_NAME).exists(),
+        "stale extract.manifest must be removed before mutating exefs/romfs"
+    );
+    assert!(find_part_files(&out_dir).is_empty());
+}
+
+#[test]
+fn extracts_max_255_byte_filename_cleanly() {
+    let tmp = TempDir::new("max_name");
+    let nup_path = tmp.path().join("longname.nup");
+    let out_dir = tmp.path().join("out");
+    let long_name = "a".repeat(251) + ".bin";
+    assert_eq!(long_name.len(), 255);
+
+    let table_inner = restbl(&[(b"a", 16)]);
+    let table_bytes = compress_to_vec(table_inner.as_slice(), CompressionLevel::Fastest);
+    let dirs = vec![
+        DirSpec {
+            name: b"root".to_vec(),
+            children: vec![1, 2],
+        },
+        DirSpec {
+            name: b"exefs".to_vec(),
+            children: vec![5, 6],
+        },
+        DirSpec {
+            name: b"romfs".to_vec(),
+            children: vec![3, 8],
+        },
+        DirSpec {
+            name: b"System".to_vec(),
+            children: vec![4],
+        },
+        DirSpec {
+            name: b"Resource".to_vec(),
+            children: vec![7],
+        },
+    ];
+    let payload = b"long-filename-payload-ok".to_vec();
+    let files = vec![
+        raw_file(b"main", nso(BUILD, 0x11)),
+        raw_file(b"main.npdm", npdm()),
+        raw_file(TABLE, table_bytes),
+        zstd_file(long_name.as_bytes(), payload.clone()),
+    ];
+    let (bytes, _) = assemble_nup(&dirs, &files);
+    fs::write(&nup_path, &bytes).unwrap();
+
+    let mut source = FileSource::open(&nup_path).unwrap();
+    let accepted = accept_nup_stable(&mut source, &[]).unwrap();
+    let report = extract_nup(
+        &accepted,
+        &mut source,
+        &out_dir,
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.romfs_files, 2);
+    assert_eq!(
+        fs::read(out_dir.join("romfs").join(&long_name)).unwrap(),
+        payload
+    );
+    assert!(find_part_files(&out_dir).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn extracts_256_segment_romfs_path_at_depth_boundary() {
+    let tmp = TempDir::new("depth256");
+    let nup_path = tmp.path().join("depth256.nup");
+    let out_dir = tmp.path().join("out");
+
+    let table_inner = restbl(&[(b"a", 2)]);
+    let table_bytes = compress_to_vec(table_inner.as_slice(), CompressionLevel::Fastest);
+    let mut dirs = vec![
+        DirSpec {
+            name: b"root".to_vec(),
+            children: vec![1, 2],
+        },
+        DirSpec {
+            name: b"exefs".to_vec(),
+            children: vec![],
+        },
+        DirSpec {
+            name: b"romfs".to_vec(),
+            children: vec![3, 5],
+        },
+        DirSpec {
+            name: b"System".to_vec(),
+            children: vec![4],
+        },
+        DirSpec {
+            name: b"Resource".to_vec(),
+            children: vec![],
+        },
+    ];
+    // 255 directory segments under romfs/ -> leaf file is 256 segments total.
+    let chain_dirs = 255usize;
+    let total_dirs = dirs.len() + chain_dirs;
+    for d in 0..chain_dirs {
+        let next = if d + 1 < chain_dirs {
+            (dirs.len() + 1) as u32
+        } else {
+            (total_dirs + 3) as u32
+        };
+        dirs.push(DirSpec {
+            name: b"a".to_vec(),
+            children: vec![next],
+        });
+    }
+    dirs[1].children = vec![total_dirs as u32, (total_dirs + 1) as u32];
+    dirs[4].children = vec![(total_dirs + 2) as u32];
+
+    let files = vec![
+        raw_file(b"main", nso(BUILD, 0x11)),
+        raw_file(b"main.npdm", npdm()),
+        raw_file(TABLE, table_bytes),
+        raw_file(b"f", b"deep-256-ok".to_vec()),
+    ];
+    let (bytes, _) = assemble_nup(&dirs, &files);
+    fs::write(&nup_path, &bytes).unwrap();
+
+    let mut source = FileSource::open(&nup_path).unwrap();
+    let accepted = accept_nup_stable(&mut source, &[]).unwrap();
+    let report = extract_nup(
+        &accepted,
+        &mut source,
+        &out_dir,
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(report.romfs_files, 2);
+
+    let mut leaf = out_dir.join("romfs");
+    for _ in 0..chain_dirs {
+        leaf.push("a");
+    }
+    leaf.push("f");
+    assert_eq!(fs::read(&leaf).unwrap(), b"deep-256-ok");
 }
 
 #[test]
