@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -20,13 +23,15 @@ fn sha(bytes: &[u8]) -> String {
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "oot-relink-source-{}-{}",
+            "oot-relink-source-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            seq
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
