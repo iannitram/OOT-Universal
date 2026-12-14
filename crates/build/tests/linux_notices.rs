@@ -70,6 +70,7 @@ fn linux_notice_bundle_and_census_cover_all_required_components() {
         "9. Accepting Warranty or Additional Liability.",
         "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007",
         "PERMISSION & CONDITIONS",
+        "OTHER DEALINGS IN THE FONT SOFTWARE.",
     ] {
         assert!(
             NOTICE_TXT.contains(full_text_marker),
