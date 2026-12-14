@@ -3042,6 +3042,7 @@ name = "oot-package"
 version = "0.1.0"
 dependencies = [
  "oot-platform-support",
+ "oot-saves",
  "oot-steam",
  "serde",
  "serde_json",
