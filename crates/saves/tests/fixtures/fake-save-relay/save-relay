@@ -5,6 +5,8 @@
 #   <cmd>.out    bytes printed on stdout
 #   <cmd>.code   exit code (default 0)
 #   <cmd>.hang   if present, sleep instead of answering
+#   <cmd>.closed if present, close stdout and linger
+#   <cmd>.trickle if present, print one byte every few milliseconds forever
 #   <cmd>.big    if present, print this many bytes of filler and then exit
 # Every call appends its arguments to calls.log and its environment to env.log.
 cmd="$1"
@@ -13,6 +15,16 @@ printf '%s\n' "$*" >> "$d/calls.log"
 env > "$d/env.log"
 if [ -f "$d/$cmd.hang" ]; then
     exec sleep 30
+fi
+if [ -f "$d/$cmd.closed" ]; then
+    exec >&-
+    exec sleep 30
+fi
+if [ -f "$d/$cmd.trickle" ]; then
+    while :; do
+        printf x
+        sleep 0.005
+    done
 fi
 if [ -f "$d/$cmd.big" ]; then
     n=$(cat "$d/$cmd.big")

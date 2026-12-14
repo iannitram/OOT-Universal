@@ -150,6 +150,28 @@ fn in_sync_status_observes_equal_revisions_with_one_status_call() {
 }
 
 #[test]
+fn a_lone_observation_never_leaks_a_stale_answer_into_a_later_pair() {
+    let rig = rig();
+    rig.script(
+        "status",
+        &status_env(status("noop", Some(7), Some(7), Some(7))),
+        0,
+    );
+    let mut cli = rig.cli.clone().with_cache_ttl(Duration::from_millis(100));
+    let saves = rig.saves.clone();
+    // A lone remote observation (a poll, or a keep-remote resolution) caches the answer.
+    cli.observe_remote().unwrap();
+    // The game is played; the local side changes before the session observes it again.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut changed = status("push", Some(7), Some(7), Some(7));
+    changed["local_changed"] = json!(true);
+    rig.script("status", &status_env(changed), 0);
+    let local = cli.observe_local(&saves).unwrap();
+    assert_eq!(rig.calls().len(), 2, "the stale answer was reused");
+    assert_ne!(local.as_deref(), Some("7"));
+}
+
+#[test]
 fn observation_order_does_not_matter_for_the_shared_call() {
     let mut rig = rig();
     rig.script(
@@ -376,6 +398,26 @@ fn oversize_output_is_cut_off() {
         Err(RelayCliError::OutputTooLarge)
     ));
     assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_cli_that_closes_stdout_and_lingers_is_killed_at_the_timeout() {
+    let rig = rig();
+    rig.flag("status", "closed", "");
+    let mut cli = rig.cli.clone().with_timeout(Duration::from_millis(300));
+    let started = Instant::now();
+    assert!(matches!(cli.observe_remote(), Err(RelayCliError::Timeout)));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_cli_that_trickles_output_is_killed_at_the_timeout() {
+    let rig = rig();
+    rig.flag("status", "trickle", "");
+    let mut cli = rig.cli.clone().with_timeout(Duration::from_millis(300));
+    let started = Instant::now();
+    assert!(matches!(cli.observe_remote(), Err(RelayCliError::Timeout)));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

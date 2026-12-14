@@ -53,6 +53,9 @@ use std::time::{Duration, Instant};
 /// How long one CLI call may run before it is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long a status answer may be shared between the two observations of one pair.
+pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(2);
+
 /// How long to wait for the output pipe to close after the child has exited.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
@@ -119,6 +122,7 @@ struct CachedStatus {
     report: StatusReport,
     local_used: bool,
     remote_used: bool,
+    taken: Instant,
 }
 
 /// The pinned save-relay command line as a [`RelayBackend`] for one launcher-owned save folder.
@@ -128,6 +132,7 @@ pub struct SaveRelayCli {
     saves_dir: PathBuf,
     game: String,
     timeout: Duration,
+    cache_ttl: Duration,
     extra_env: Vec<(OsString, OsString)>,
     cache: Option<CachedStatus>,
 }
@@ -141,6 +146,7 @@ impl Clone for SaveRelayCli {
             saves_dir: self.saves_dir.clone(),
             game: self.game.clone(),
             timeout: self.timeout,
+            cache_ttl: self.cache_ttl,
             extra_env: self.extra_env.clone(),
             cache: None,
         }
@@ -200,6 +206,7 @@ impl SaveRelayCli {
             saves_dir,
             game,
             timeout: DEFAULT_TIMEOUT,
+            cache_ttl: DEFAULT_CACHE_TTL,
             extra_env: Vec::new(),
             cache: None,
         })
@@ -208,6 +215,14 @@ impl SaveRelayCli {
     /// Change the per-call timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Change how long one status answer may be shared between `observe_local` and
+    /// `observe_remote`. An answer older than this is never reused, so a lone observation
+    /// cannot leak a stale answer into a later pair.
+    pub fn with_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.cache_ttl = ttl;
         self
     }
 
@@ -286,6 +301,11 @@ impl SaveRelayCli {
     /// been served from the current answer.
     fn status_for(&mut self, local_side: bool) -> Result<StatusReport, RelayCliError> {
         if let Some(cached) = &mut self.cache {
+            if cached.taken.elapsed() > self.cache_ttl {
+                self.cache = None;
+            }
+        }
+        if let Some(cached) = &mut self.cache {
             let used = if local_side {
                 &mut cached.local_used
             } else {
@@ -306,6 +326,7 @@ impl SaveRelayCli {
             report: report.clone(),
             local_used: local_side,
             remote_used: !local_side,
+            taken: Instant::now(),
         });
         Ok(report)
     }
@@ -468,6 +489,8 @@ fn collect(child: &mut Child, timeout: Duration) -> Result<(Vec<u8>, i32), Relay
     let mut exit = None;
     let mut closed_at: Option<Instant> = None;
     loop {
+        #[cfg(test)]
+        LOOP_PASSES.with(|n| n.set(n.get() + 1));
         if exit.is_none() {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -488,14 +511,16 @@ fn collect(child: &mut Child, timeout: Duration) -> Result<(Vec<u8>, i32), Relay
                     kill(child);
                     return Err(RelayCliError::OutputTooLarge);
                 }
-                continue;
+                // Fall through: output arriving must not skip the deadline check.
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                // EOF: no more output. Wait for the exit if it has not happened yet.
+                // EOF: no more output. Wait for the exit if it has not happened yet. A
+                // disconnected channel returns at once, so sleep instead of spinning.
                 if exit.is_some() {
                     break;
                 }
+                thread::sleep(POLL);
             }
         }
         match closed_at {
@@ -518,6 +543,12 @@ fn collect(child: &mut Child, timeout: Duration) -> Result<(Vec<u8>, i32), Relay
     let status = exit.ok_or(RelayCliError::Timeout)?;
     let code = status.code().ok_or(RelayCliError::NoExitCode)?;
     Ok((buffer, code))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Passes through the wait loop on this thread, so a test can see a busy spin.
+    static LOOP_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn kill(child: &mut Child) {
@@ -775,5 +806,39 @@ mod tests {
         r.would = row.would;
         r.reachable = false;
         assert!(remote_state(&r).held.is_none());
+    }
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Child {
+        Process::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closed_stdout_with_a_live_child_does_not_spin() {
+        let mut child = shell("exec >&-; exec sleep 30");
+        let before = LOOP_PASSES.with(|n| n.get());
+        let result = collect(&mut child, Duration::from_millis(400));
+        let passes = LOOP_PASSES.with(|n| n.get()) - before;
+        assert!(matches!(result, Err(RelayCliError::Timeout)));
+        // 400 ms at one pass per 10 ms is about 40; a spin would be in the millions.
+        assert!(passes < 400, "{passes} passes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn steady_trickle_is_still_bound_by_the_timeout() {
+        let mut child = shell("while :; do printf x; sleep 0.005; done");
+        let started = Instant::now();
+        let result = collect(&mut child, Duration::from_millis(300));
+        assert!(matches!(result, Err(RelayCliError::Timeout)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
