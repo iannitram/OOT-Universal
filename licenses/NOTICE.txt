@@ -18,8 +18,10 @@ Configuration exclusions confirmed for Linux builds
 - `RELINK_NGX_SDK` stays unset (NGX / NVIDIA DLSS SDK is NOT compiled, linked,
   or shipped; `crates/build/src/relink_renderer.rs` runs with a cleared
   environment and omits `RELINK_NGX_SDK`).
-- `third_party/wgpu-native` and `host/rx_nowgpu.c` / `gpu/render/*` are
-  excluded on Linux (`nx2/build.py` disables `wgpu` on Linux).
+- `third_party/wgpu-native`, `host/rx_nowgpu.c`, and
+  `gpu/render/{rx_nvn.cpp,rx_present_fx.cpp,rx_core.cpp,renderdoc_app.h}` are
+  excluded on Linux (`nx2/build.py` disables `wgpu` on Linux), while
+  `gpu/render/{rx_nvn.h,nvn_api.h}` are header-included (see Section 3).
 - `third_party/zstd` (`zstddeclib.c`) is absent at the selected pin (`host/zstd_native.c`
   is a ReLink-authored native transcription of the lifted sequence loop);
   `third_party/zbic` (GPL-2.0) is an offline unpack tool only and is not linked
@@ -85,7 +87,7 @@ and source headers:
 - `host/zstd_native.c`: ReLink-authored native transcription of the lifted game
   sequence loop (no `third_party/zstd` files).
 - Shared headers `gpu/render/rx_nvn.h` and `gpu/render/nvn_api.h` (included by
-  `host/nvn_native.c`, `host/nvn_layout.c`, `host/nn_libc.c`, `gpu/vk/vk_api.h`,
+  `host/nvn_native.c`, `host/nvn_layout.c`, `gpu/vk/vk_api.h`,
   `gpu/vk/vk_formats.cpp`, and `gpu/vk/vk_replay.cpp`; `gpu/render/rx_nvn.cpp`,
   `rx_present_fx.cpp`, `rx_core.cpp`, and `renderdoc_app.h` are excluded on Linux):
   `gpu/render/rx_nvn.h` carries the d2r-mobile / MacNativeGames MIT NVN layer
@@ -558,14 +560,14 @@ loaded via `dlopen` (MIT License).
 
   DISCLAIMER
   THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
   OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
   INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
   DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-  DEALINGS IN THE SOFTWARE.
+  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+  OTHER DEALINGS IN THE FONT SOFTWARE.
 
 - Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
   `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
