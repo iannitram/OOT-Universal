@@ -1,5 +1,6 @@
 //! Save handling for OOT Universal. Local backup and synthetic relay decision probes.
 
+pub mod lock;
 pub mod relay;
 pub mod relay_decision;
 pub mod session;
@@ -7,6 +8,7 @@ pub mod session_store;
 pub mod snapshot;
 pub mod update;
 
+pub use lock::{LockError, SaveRootLock};
 pub use session::{
     ConflictResolution, ForbiddenCategory, HeldBy, PostExitOutcome, PreLaunchOutcome, RelayBackend,
     RelaySessionState, RemoteState, ResolutionOutcome, RetryOutcome, SaveRelaySession,
