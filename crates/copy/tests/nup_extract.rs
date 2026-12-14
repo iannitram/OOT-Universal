@@ -821,6 +821,7 @@ fn failed_or_cancelled_reextraction_removes_stale_manifest() {
     assert!(find_part_files(&out_dir).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn extracts_max_255_byte_filename_cleanly() {
     let tmp = TempDir::new("max_name");
