@@ -11,7 +11,10 @@ use super::{
     NupMetadataError, NupUpdate, ResourceTableContentsSummary, ROMFS_TABLE_NAME,
 };
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
+use std::path::Path;
+use std::time::SystemTime;
 
 const DIGEST_DOMAIN: &[u8] = b"OOT-Universal accepted copy v1\0";
 
@@ -184,6 +187,234 @@ pub fn accept_nup<R: Read + Seek>(
     })
 }
 
+/// What a source file looked like at one moment: length, modification time
+/// and, where the platform gives one cheaply, the device and inode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceFingerprint {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    /// Device and inode. `None` where std exposes no stable file identity.
+    pub identity: Option<(u64, u64)>,
+}
+
+/// A readable source that can describe itself, so a change can be noticed.
+pub trait StableSource: Read + Seek {
+    /// Describes the source as it is now.
+    fn fingerprint(&mut self) -> io::Result<SourceFingerprint>;
+}
+
+/// Accepts a NUP and checks that the source did not change meanwhile.
+///
+/// Fingerprints the source, runs [`accept_nup`], then fingerprints it again
+/// and re-reads and re-hashes the TOC. Any difference, or a TOC that no longer
+/// matches its digest, returns [`NupMetadataError::SourceChanged`]. This is
+/// detection, not a lock: a writer can still change payload bytes between the
+/// reads that verified them and the end without changing length or time, and a
+/// writer that restores the same length and time is not seen. Treat the token
+/// as covering the bytes as read, from a file nobody is writing.
+pub fn accept_nup_stable<R: StableSource>(
+    reader: &mut R,
+    required_assets: &[&str],
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let before = reader.fingerprint()?;
+    let accepted = match accept_nup(reader, required_assets) {
+        Ok(accepted) => accepted,
+        Err(error) => return Err(blame_change(reader, before, error)),
+    };
+    let after = reader.fingerprint()?;
+    if before != after {
+        return Err(NupMetadataError::SourceChanged);
+    }
+    let again = match read_checked_toc_snapshot(reader) {
+        Ok(snapshot) => snapshot,
+        Err(NupMetadataError::Io(error)) => {
+            return Err(blame_change(reader, after, NupMetadataError::Io(error)))
+        }
+        Err(_) => return Err(NupMetadataError::SourceChanged),
+    };
+    let last = reader.fingerprint()?;
+    if after != last
+        || again.toc_sha256 != accepted.toc_sha256
+        || again.physical_size != accepted.package_size
+    {
+        return Err(NupMetadataError::SourceChanged);
+    }
+    Ok(accepted)
+}
+
+/// Any error while the source also changed is reported as the change: a file
+/// rewritten mid-read fails on content (digest, size, parse) as often as on I/O.
+fn blame_change<R: StableSource>(
+    reader: &mut R,
+    expected: SourceFingerprint,
+    error: NupMetadataError,
+) -> NupMetadataError {
+    match reader.fingerprint() {
+        Ok(now) if now != expected => NupMetadataError::SourceChanged,
+        _ => error,
+    }
+}
+
+/// Opens `path` once and accepts it with [`accept_nup_stable`].
+///
+/// Refuses symlinks, reparse points and anything that is not a regular file.
+/// On unix it also refuses a path swapped for a different file between the
+/// check and the open (device and inode are compared), does not follow a
+/// symlink swapped in (`O_NOFOLLOW`) and does not wait on a path swapped for a
+/// FIFO. A device node swapped in directly is still opened once before it is
+/// refused. Unix targets whose flag values are not known refuse every file. On Windows the open handle is checked for a
+/// reparse point, but a swap for another regular file is not detected.
+pub fn accept_nup_file(
+    path: &Path,
+    required_assets: &[&str],
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let link_metadata = fs::symlink_metadata(path)?;
+    if link_metadata.file_type().is_symlink()
+        || is_reparse_point(&link_metadata)
+        || !link_metadata.is_file()
+    {
+        return Err(NupMetadataError::SourceNotRegular);
+    }
+    let mut source = open_source(path, &link_metadata)?;
+    accept_nup_stable(&mut source, required_assets)
+}
+
+/// Opens `path` without waiting on it and checks the open handle against what
+/// the path looked like a moment ago.
+fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, NupMetadataError> {
+    let file = open_read_only(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file()
+        || is_reparse_point(&opened)
+        || identity(&opened) != identity(link_metadata)
+    {
+        return Err(NupMetadataError::SourceNotRegular);
+    }
+    Ok(FileSource { file })
+}
+
+/// `O_NONBLOCK | O_NOFOLLOW` for the target, or `None` where the values are
+/// not known. `O_NONBLOCK` makes a path swapped for a FIFO a refusal, not a
+/// wait. `O_NOFOLLOW` makes a symlink swapped in after the check fail at the
+/// open, so its target (a device, say) is never opened.
+#[cfg(unix)]
+fn open_flags() -> Option<i32> {
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )) {
+        return Some(0x4 | 0x100);
+    }
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    if cfg!(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "loongarch64"
+    )) {
+        Some(0o4000 | 0o400000)
+    } else if cfg!(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    )) {
+        Some(0o4000 | 0o100000)
+    } else {
+        None
+    }
+}
+
+/// Where the flags are not known the file is not opened at all: a guard that
+/// might wait on a FIFO or follow a swapped link is worse than a refusal.
+#[cfg(unix)]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = open_flags().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no safe open flags known for this unix target",
+        )
+    })?;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+}
+
+/// Opens the link itself, not its target, so a reparse point swapped in after
+/// the check is seen on the handle.
+#[cfg(windows)]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+struct FileSource {
+    file: File,
+}
+
+impl Read for FileSource {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for FileSource {
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+impl StableSource for FileSource {
+    fn fingerprint(&mut self) -> io::Result<SourceFingerprint> {
+        let metadata = self.file.metadata()?;
+        Ok(SourceFingerprint {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            identity: identity(&metadata),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
 fn canonical_digest(
     toc_sha256: &[u8; 32],
     package_size: u64,
@@ -232,4 +463,57 @@ fn canonical_digest(
         hash.update(record.sha256);
     }
     hash.finalize().into()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn a_symlink_swapped_in_after_the_check_is_refused_at_open() {
+        let dir = std::env::temp_dir().join(format!("oot-copy-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target.nup");
+        fs::write(&target, b"x").unwrap();
+        let link = dir.join("link.nup");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // The path looked like the target (same device and inode) when
+        // checked; a following open would pass every later check.
+        let before = fs::symlink_metadata(&target).unwrap();
+        assert!(open_source(&link, &before).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_swapped_for_a_fifo_is_refused_without_waiting() {
+        let dir = std::env::temp_dir().join(format!("oot-copy-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let regular = dir.join("regular.nup");
+        fs::write(&regular, b"x").unwrap();
+        let fifo = dir.join("fifo.nup");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        // What the path looked like before the swap.
+        let before = fs::symlink_metadata(&regular).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let refused = matches!(
+                open_source(&path, &before),
+                Err(NupMetadataError::SourceNotRegular)
+            );
+            let _ = sender.send(refused);
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(10));
+        assert_eq!(outcome, Ok(true), "the open waited on the FIFO");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

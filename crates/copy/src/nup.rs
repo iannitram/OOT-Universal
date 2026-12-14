@@ -14,7 +14,10 @@ mod npdm;
 mod resource_table;
 mod romfs_assets;
 
-pub use accept::{accept_nup, AcceptedArea, AcceptedCopy, AcceptedRecord};
+pub use accept::{
+    accept_nup, accept_nup_file, accept_nup_stable, AcceptedArea, AcceptedCopy, AcceptedRecord,
+    SourceFingerprint, StableSource,
+};
 pub use npdm::{verify_nup_npdm, NPDM_VERIFY_MAX_LOGICAL_BYTES};
 
 pub use resource_table::{
@@ -230,6 +233,8 @@ pub enum NupMetadataError {
     NpdmLimit(&'static str),
     NpdmDigestMismatch,
     NpdmInvalid(&'static str),
+    SourceNotRegular,
+    SourceChanged,
 }
 
 impl fmt::Display for NupMetadataError {
@@ -317,6 +322,8 @@ impl fmt::Display for NupMetadataError {
             Self::NpdmLimit(limit) => write!(f, "selected ExeFS main.npdm exceeds the {limit} limit"),
             Self::NpdmDigestMismatch => f.write_str("selected ExeFS main.npdm SHA-256 does not match its NUP file record"),
             Self::NpdmInvalid(reason) => write!(f, "invalid selected ExeFS main.npdm: {reason}"),
+            Self::SourceNotRegular => f.write_str("copy source is not a regular file (links and special files are refused)"),
+            Self::SourceChanged => f.write_str("copy source changed while it was being verified"),
         }
     }
 }

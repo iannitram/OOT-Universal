@@ -1,7 +1,8 @@
 //! Single-pass acceptance over authored NUP fixtures only.
 
 use oot_copy::nup::{
-    accept_nup, crc32_ieee, AcceptedArea, NupMetadataError, ResourceTableContentsSummary,
+    accept_nup, accept_nup_file, accept_nup_stable, crc32_ieee, AcceptedArea, NupMetadataError,
+    ResourceTableContentsSummary, SourceFingerprint, StableSource,
 };
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
@@ -435,4 +436,225 @@ fn records_the_checked_required_assets_in_the_token() {
     let again = accept_nup(&mut Cursor::new(bytes), &[REQUIRED, REQUIRED]).unwrap();
     assert_eq!(again.required_assets(), [REQUIRED]);
     assert_eq!(again.accepted_digest(), with_asset.accepted_digest());
+}
+
+// ---- Stable-source guard ------------------------------------------------
+
+/// A reader whose backing bytes change once a chosen number of reads is done,
+/// like a file being rewritten while it is verified.
+struct Mutating {
+    cursor: Cursor<Vec<u8>>,
+    reads: usize,
+    /// Mutate after this many `read` calls.
+    after_reads: usize,
+    mutation: Mutation,
+    fingerprint_calls: usize,
+    mutated: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Mutation {
+    /// Flip a byte inside the TOC without touching length or time.
+    TocByte,
+    /// Report a different length.
+    Length,
+    /// Report a different modification time.
+    Time,
+    /// Report a different file identity.
+    Identity,
+    /// Flip a TOC byte and report a new modification time, as a rewrite does.
+    TocByteAndTime,
+    /// Truncate the bytes below the header, as an in-place rewrite does.
+    Truncate,
+    /// Change nothing.
+    None,
+}
+
+impl Mutating {
+    fn new(bytes: Vec<u8>, after_reads: usize, mutation: Mutation) -> Self {
+        Self {
+            cursor: Cursor::new(bytes),
+            reads: 0,
+            after_reads,
+            mutation,
+            fingerprint_calls: 0,
+            mutated: false,
+        }
+    }
+}
+
+impl Read for Mutating {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        if self.reads > self.after_reads && !self.mutated {
+            self.mutated = true;
+            if let Mutation::Truncate = self.mutation {
+                self.cursor.get_mut().truncate(0x10);
+            }
+            if let Mutation::TocByte | Mutation::TocByteAndTime = self.mutation {
+                // Last byte of the names block: inside the TOC, outside any
+                // file payload, so only the TOC digest can notice.
+                let end = HEADER
+                    + u64::from_le_bytes(self.cursor.get_ref()[16..24].try_into().unwrap())
+                        as usize;
+                self.cursor.get_mut()[end - 1] ^= 0xff;
+            }
+        }
+        self.cursor.read(buffer)
+    }
+}
+
+impl Seek for Mutating {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(position)
+    }
+}
+
+impl StableSource for Mutating {
+    fn fingerprint(&mut self) -> io::Result<SourceFingerprint> {
+        self.fingerprint_calls += 1;
+        let mut print = SourceFingerprint {
+            len: self.cursor.get_ref().len() as u64,
+            modified: Some(std::time::UNIX_EPOCH),
+            identity: Some((1, 2)),
+        };
+        if self.mutated {
+            match self.mutation {
+                Mutation::Length => print.len += 1,
+                Mutation::Time | Mutation::TocByteAndTime => {
+                    print.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                }
+                Mutation::Identity => print.identity = Some((1, 3)),
+                Mutation::TocByte | Mutation::Truncate | Mutation::None => {}
+            }
+        }
+        Ok(print)
+    }
+}
+
+fn stable(bytes: Vec<u8>, after_reads: usize, mutation: Mutation) -> Result<(), NupMetadataError> {
+    accept_nup_stable(
+        &mut Mutating::new(bytes, after_reads, mutation),
+        &[REQUIRED],
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn an_unchanged_source_gives_the_same_token_as_plain_acceptance() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    let mut source = Mutating::new(bytes.clone(), usize::MAX, Mutation::None);
+    let token = accept_nup_stable(&mut source, &[REQUIRED]).unwrap();
+    assert_eq!(token, accept(bytes).unwrap());
+    assert!(source.fingerprint_calls >= 2, "before and after");
+}
+
+#[test]
+fn a_toc_changed_after_the_first_pass_is_source_changed() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    // Count the reads one clean pass makes, then mutate right after them.
+    let mut probe = Mutating::new(bytes.clone(), usize::MAX, Mutation::None);
+    accept_nup_stable(&mut probe, &[REQUIRED]).unwrap();
+    let first_pass = accept_reads(&bytes);
+    assert!(probe.reads > first_pass);
+    assert!(matches!(
+        stable(bytes, first_pass, Mutation::TocByte),
+        Err(NupMetadataError::SourceChanged)
+    ));
+}
+
+fn accept_reads(bytes: &[u8]) -> usize {
+    let mut counter = Mutating::new(bytes.to_vec(), usize::MAX, Mutation::None);
+    accept_nup(&mut counter, &[REQUIRED]).unwrap();
+    counter.reads
+}
+
+#[test]
+fn a_file_truncated_after_the_first_pass_is_source_changed_not_io() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    let first_pass = accept_reads(&bytes);
+    assert!(matches!(
+        stable(bytes, first_pass, Mutation::Truncate),
+        Err(NupMetadataError::SourceChanged)
+    ));
+}
+
+#[test]
+fn a_changed_length_time_or_identity_is_source_changed() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    for mutation in [Mutation::Length, Mutation::Time, Mutation::Identity] {
+        assert!(matches!(
+            stable(bytes.clone(), 3, mutation),
+            Err(NupMetadataError::SourceChanged)
+        ));
+    }
+}
+
+#[test]
+fn a_rewrite_during_the_first_pass_is_source_changed_not_corrupt() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    // The bytes break a content check and the fingerprint moved: the change
+    // is the cause, not a corrupt copy.
+    assert!(matches!(
+        stable(bytes, 1, Mutation::TocByteAndTime),
+        Err(NupMetadataError::SourceChanged)
+    ));
+}
+
+#[test]
+fn a_real_failure_is_not_hidden_as_source_changed() {
+    let mut bytes = build(&valid_spec(false, false)).bytes;
+    bytes[0x18] ^= 1; // the stored TOC digest
+    assert!(matches!(
+        stable(bytes, usize::MAX, Mutation::None),
+        Err(NupMetadataError::DigestMismatch)
+    ));
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("oot-copy-stable-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_regular_file_is_accepted_like_the_same_bytes_in_memory() {
+    let dir = scratch("regular");
+    let bytes = build(&valid_spec(true, true)).bytes;
+    let path = dir.join("copy.nup");
+    std::fs::write(&path, &bytes).unwrap();
+    let from_file = accept_nup_file(&path, &[REQUIRED]).unwrap();
+    assert_eq!(from_file, accept(bytes).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_directory_or_missing_path_is_refused() {
+    let dir = scratch("dir");
+    assert!(matches!(
+        accept_nup_file(&dir, &[REQUIRED]),
+        Err(NupMetadataError::SourceNotRegular)
+    ));
+    assert!(matches!(
+        accept_nup_file(&dir.join("absent.nup"), &[REQUIRED]),
+        Err(NupMetadataError::Io(_))
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_valid_copy_is_refused() {
+    let dir = scratch("link");
+    let real = dir.join("real.nup");
+    std::fs::write(&real, build(&valid_spec(false, false)).bytes).unwrap();
+    let link = dir.join("link.nup");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(accept_nup_file(&real, &[REQUIRED]).is_ok());
+    assert!(matches!(
+        accept_nup_file(&link, &[REQUIRED]),
+        Err(NupMetadataError::SourceNotRegular)
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
 }
