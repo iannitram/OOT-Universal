@@ -80,6 +80,8 @@ pub enum ArtworkError {
     PathTraversal(&'static str),
     SymlinkRejected(&'static str),
     EmptySource,
+    /// The leading bytes are not a PNG or JPEG signature matching the extension.
+    InvalidImage(&'static str),
     TooLarge {
         max_bytes: u64,
     },
@@ -107,6 +109,7 @@ impl fmt::Display for ArtworkError {
                 write!(f, "artwork symbolic link rejected: {reason}")
             }
             Self::EmptySource => f.write_str("artwork source file is empty"),
+            Self::InvalidImage(reason) => write!(f, "invalid artwork image: {reason}"),
             Self::TooLarge { max_bytes } => {
                 write!(f, "artwork source exceeds limit of {max_bytes} bytes")
             }
@@ -279,6 +282,17 @@ pub fn install_artwork(
         });
     }
 
+    commit_artwork(grid_dir, dest_filename, expected_ext, source_file)
+}
+
+/// Validates the destination, then stages and atomically commits `source`
+/// after checking its signature against `ext`.
+fn commit_artwork(
+    grid_dir: &Path,
+    dest_filename: &str,
+    ext: ArtworkExtension,
+    source: impl Read,
+) -> Result<PathBuf, ArtworkError> {
     if let Ok(grid_meta) = fs::symlink_metadata(grid_dir) {
         if is_link_like(&grid_meta) {
             return Err(ArtworkError::SymlinkRejected(
@@ -300,7 +314,7 @@ pub fn install_artwork(
 
     let mut copy_error: Option<ArtworkError> = None;
     let stage_result = stage_and_commit(&dest_path, "oot-artwork", |staging| {
-        if let Err(err) = copy_bounded(source_file, staging) {
+        if let Err(err) = copy_bounded(source, staging, ext) {
             match err {
                 ArtworkError::Io(io_err) => return Err(io_err),
                 other => {
@@ -333,6 +347,138 @@ pub fn install_artwork_for_kind(
 ) -> Result<PathBuf, ArtworkError> {
     let filename = artwork_filename(app_id, kind, ext)?;
     install_artwork(grid_dir, app_id, &filename, source_path)
+}
+
+/// Source files for one shortcut's five grid slots. Each extension (`.png` or
+/// `.jpg`) selects the destination extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkSet {
+    /// Horizontal capsule (920x430).
+    pub grid: PathBuf,
+    /// Portrait capsule (600x900).
+    pub portrait: PathBuf,
+    /// Hero banner (1920x620).
+    pub hero: PathBuf,
+    /// Logo overlay.
+    pub logo: PathBuf,
+    /// Shortcut icon.
+    pub icon: PathBuf,
+}
+
+impl ArtworkSet {
+    fn slots(&self) -> [(ArtworkKind, &Path); 5] {
+        [
+            (ArtworkKind::Grid, &self.grid),
+            (ArtworkKind::Portrait, &self.portrait),
+            (ArtworkKind::Hero, &self.hero),
+            (ArtworkKind::Logo, &self.logo),
+            (ArtworkKind::Icon, &self.icon),
+        ]
+    }
+}
+
+/// Authored placeholder art, original to this project and unrelated to any game.
+/// Regenerate with `crates/steam/assets/generate_placeholder_art.py`.
+const AUTHORED_ARTWORK: [(ArtworkKind, &[u8]); 5] = [
+    (ArtworkKind::Grid, include_bytes!("../assets/grid.png")),
+    (
+        ArtworkKind::Portrait,
+        include_bytes!("../assets/portrait.png"),
+    ),
+    (ArtworkKind::Hero, include_bytes!("../assets/hero.png")),
+    (ArtworkKind::Logo, include_bytes!("../assets/logo.png")),
+    (ArtworkKind::Icon, include_bytes!("../assets/icon.png")),
+];
+
+/// Authored hicolor theme icons as `(square size, PNG bytes)`, matching the
+/// sizes the desktop entry installs.
+pub const AUTHORED_HICOLOR_ICONS: [(u32, &[u8]); 3] = [
+    (48, include_bytes!("../assets/hicolor-48.png")),
+    (128, include_bytes!("../assets/hicolor-128.png")),
+    (256, include_bytes!("../assets/hicolor-256.png")),
+];
+
+/// Installs all five slots from `set` into `grid_dir`.
+///
+/// Every source is checked first (extension, size, regular file, and PNG/JPEG
+/// signature against the extension); if any fails, nothing is written. Returns
+/// the destination paths in slot order: grid, portrait, hero, logo, icon.
+pub fn install_artwork_set(
+    grid_dir: impl AsRef<Path>,
+    app_id: u32,
+    set: &ArtworkSet,
+) -> Result<Vec<PathBuf>, ArtworkError> {
+    let grid_dir = grid_dir.as_ref();
+    require_shortcut_app_id(app_id)?;
+    let mut plan = Vec::with_capacity(5);
+    for (kind, source) in set.slots() {
+        let ext = source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(ArtworkExtension::from_strict_str)
+            .ok_or(ArtworkError::DisallowedExtension(
+                "source artwork must end with lowercase .png or .jpg",
+            ))?;
+        precheck_source(source, ext)?;
+        plan.push((artwork_filename(app_id, kind, ext)?, source));
+    }
+    let mut written = Vec::with_capacity(plan.len());
+    for (filename, source) in plan {
+        written.push(install_artwork(grid_dir, app_id, &filename, source)?);
+    }
+    Ok(written)
+}
+
+/// Installs the embedded authored placeholder set (PNG, all five slots).
+pub fn install_authored_artwork_set(
+    grid_dir: impl AsRef<Path>,
+    app_id: u32,
+) -> Result<Vec<PathBuf>, ArtworkError> {
+    let grid_dir = grid_dir.as_ref();
+    reject_parent_traversal(grid_dir)
+        .map_err(|_| ArtworkError::PathTraversal("grid_dir must be non-empty without `..`"))?;
+    let mut written = Vec::with_capacity(AUTHORED_ARTWORK.len());
+    for (kind, bytes) in AUTHORED_ARTWORK {
+        let filename = artwork_filename(app_id, kind, ArtworkExtension::Png)?;
+        written.push(commit_artwork(
+            grid_dir,
+            &filename,
+            ArtworkExtension::Png,
+            bytes,
+        )?);
+    }
+    Ok(written)
+}
+
+/// Rejects a set member that is a link, not a regular file, empty, oversized or
+/// has the wrong signature, without touching the destination.
+fn precheck_source(path: &Path, ext: ArtworkExtension) -> Result<(), ArtworkError> {
+    reject_parent_traversal(path)
+        .map_err(|_| ArtworkError::PathTraversal("source_path must be non-empty without `..`"))?;
+    let meta = fs::symlink_metadata(path)?;
+    if is_link_like(&meta) {
+        return Err(ArtworkError::SymlinkRejected(
+            "source artwork must not be a symbolic link",
+        ));
+    }
+    if !meta.is_file() {
+        return Err(ArtworkError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source artwork is not a regular file",
+        )));
+    }
+    if meta.len() == 0 {
+        return Err(ArtworkError::EmptySource);
+    }
+    if meta.len() > MAX_ARTWORK_BYTES {
+        return Err(ArtworkError::TooLarge {
+            max_bytes: MAX_ARTWORK_BYTES,
+        });
+    }
+    let mut file = open_regular_file(path)?;
+    let mut header = [0u8; PNG_MAGIC.len()];
+    let len = read_header(&mut file, &mut header)?;
+    check_magic(&header[..len], ext)
 }
 
 /// Removes every allowlisted artwork file (`<appid>{,p,_hero,_logo,_icon}.{png,jpg}`)
@@ -430,8 +576,52 @@ fn require_shortcut_app_id(app_id: u32) -> Result<(), ArtworkError> {
     Ok(())
 }
 
-fn copy_bounded(source: fs::File, staging: &mut fs::File) -> Result<(), ArtworkError> {
-    let mut reader = source.take(MAX_ARTWORK_BYTES + 1);
+const PNG_MAGIC: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
+
+/// Checks that `header` (the first bytes of a file) carries the signature for `ext`.
+fn check_magic(header: &[u8], ext: ArtworkExtension) -> Result<(), ArtworkError> {
+    let ok = match ext {
+        ArtworkExtension::Png => header.starts_with(&PNG_MAGIC),
+        ArtworkExtension::Jpg => header.starts_with(&JPEG_MAGIC),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(ArtworkError::InvalidImage(match ext {
+            ArtworkExtension::Png => "contents are not a PNG (bad signature)",
+            ArtworkExtension::Jpg => "contents are not a JPEG (bad signature)",
+        }))
+    }
+}
+
+/// Reads up to `buf.len()` bytes, stopping early only at end of input.
+fn read_header(source: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let read = source.read(&mut buf[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    Ok(filled)
+}
+
+fn copy_bounded(
+    mut source: impl Read,
+    staging: &mut fs::File,
+    ext: ArtworkExtension,
+) -> Result<(), ArtworkError> {
+    let mut header = [0u8; PNG_MAGIC.len()];
+    let header_len = read_header(&mut source, &mut header)?;
+    if header_len == 0 {
+        return Err(ArtworkError::EmptySource);
+    }
+    check_magic(&header[..header_len], ext)?;
+    let mut reader = io::Cursor::new(header[..header_len].to_vec())
+        .chain(source)
+        .take(MAX_ARTWORK_BYTES + 1);
     let mut buffer = vec![0u8; COPY_BUFFER_BYTES];
     let mut total: u64 = 0;
     loop {
