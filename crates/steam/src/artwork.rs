@@ -450,6 +450,61 @@ pub fn install_authored_artwork_set(
     Ok(written)
 }
 
+/// Read-only check that [`install_authored_artwork_set`] (png slots) or
+/// [`remove_artwork`] (png and jpg slots) would not refuse `grid_dir`.
+///
+/// Rejects a symlinked or non-directory `grid_dir` and a link or non-regular
+/// file at any slot name. A missing directory or slot is fine. Lets a caller
+/// refuse a whole run before it writes anything else.
+pub fn check_artwork_slots(
+    grid_dir: impl AsRef<Path>,
+    app_id: u32,
+    extensions: &[ArtworkExtension],
+) -> Result<(), ArtworkError> {
+    let grid_dir = grid_dir.as_ref();
+    require_shortcut_app_id(app_id)?;
+    reject_parent_traversal(grid_dir)
+        .map_err(|_| ArtworkError::PathTraversal("grid_dir must be non-empty without `..`"))?;
+    match fs::symlink_metadata(grid_dir) {
+        Ok(meta) if is_link_like(&meta) => {
+            return Err(ArtworkError::SymlinkRejected(
+                "grid directory must not be a symbolic link",
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(ArtworkError::Io(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "grid directory is not a directory",
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ArtworkError::Io(error)),
+    }
+    for kind in ARTWORK_KINDS {
+        for ext in extensions {
+            let path = grid_dir.join(artwork_filename(app_id, kind, *ext)?);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if is_link_like(&meta) => {
+                    return Err(ArtworkError::SymlinkRejected(
+                        "artwork path must not be a symbolic link",
+                    ));
+                }
+                Ok(meta) if !meta.is_file() => {
+                    return Err(ArtworkError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "artwork path exists and is not a regular file",
+                    )));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ArtworkError::Io(error)),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Rejects a set member that is a link, not a regular file, empty, oversized or
 /// has the wrong signature, without touching the destination.
 fn precheck_source(path: &Path, ext: ArtworkExtension) -> Result<(), ArtworkError> {

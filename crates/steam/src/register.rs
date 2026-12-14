@@ -2,7 +2,8 @@
 //!
 //! This is the single home for registration. It runs the running-Steam guard
 //! first, then checks every selected user's `shortcuts.vdf` in memory so one
-//! corrupt file refuses the whole run before anything is written, then writes
+//! corrupt file or unusable artwork directory (a symlinked `grid`, or a link or
+//! non-file at an artwork slot) refuses the whole run before anything is written, then writes
 //! each user's shortcut (with the numbered pre-write backup) and the authored
 //! artwork set under the shortcut's AppID.
 //!
@@ -16,8 +17,8 @@ use std::{
 
 use crate::{
     artwork::{
-        artwork_filename, install_authored_artwork_set, remove_artwork, ArtworkError,
-        ArtworkExtension, ArtworkKind,
+        artwork_filename, check_artwork_slots, install_authored_artwork_set, remove_artwork,
+        ArtworkError, ArtworkExtension, ArtworkKind,
     },
     locate::{enumerate_userdata, LocateError, SteamUserdata},
     running::{guard_vdf_write, steam_running, RunningError, RunningPolicy, SteamProbe},
@@ -277,6 +278,12 @@ pub fn register(
                 user_id: plan.user_id,
                 source,
             })?;
+        check_artwork_slots(&plan.grid_dir, app_id, &[ArtworkExtension::Png]).map_err(
+            |source| RegisterError::Artwork {
+                user_id: plan.user_id,
+                source,
+            },
+        )?;
     }
 
     let mut users = Vec::with_capacity(plans.len());
@@ -318,6 +325,17 @@ pub fn unregister(
 ) -> Result<UnregisterReport, RegisterError> {
     let clearance = guard_vdf_write(probe, policy(allow_running))?;
     let (app_id, plans) = plan_users(registration)?;
+    for plan in &plans {
+        check_artwork_slots(
+            &plan.grid_dir,
+            app_id,
+            &[ArtworkExtension::Png, ArtworkExtension::Jpg],
+        )
+        .map_err(|source| RegisterError::Artwork {
+            user_id: plan.user_id,
+            source,
+        })?;
+    }
 
     let mut users = Vec::with_capacity(plans.len());
     for plan in plans {
