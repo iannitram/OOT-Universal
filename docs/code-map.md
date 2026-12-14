@@ -186,6 +186,7 @@ When a PR moves one of these responsibilities into the codebase, update the inve
 | [Android Vulkan](validation/android-vulkan-device.md) | Physical Mali compute/offscreen readback and cleanup. Adreno/presentation remain open. |
 | [Context storage](validation/android-storage-device.md), [fixture](../tools/probes/android-storage/src/lib.rs) | Real Context roots to Rust settings/build-root helper, physical round-trip/uninstall. Compiler/signing remain open; #156 was closed as delivered during this audit, based on merged #161 and completed records. |
 | [Native build](validation/steamos-native-build.md), [#159](https://github.com/iannitram/OOT-Universal/issues/159) | Patched selected-base compilation/linkage and actual Z13 Link-house startup; lighting defect remains unresolved. Serial replay did not remove it; wait-GPU short non-reproduction is not a fix. |
+| [SteamOS desktop fake-Steam proof](validation/steamos-package-fake-steam.md) | Deterministic packaging, install/update/rollback/uninstall with saves preserved, fake-Steam registration, `--game-mode`, headless Slint/`gilrs`, and `#159`/`#169` authored diagnostic suites (`84` + `48` tests). Owner-only copy, relay, Game Mode, and quiet-host captures remain open. |
 
 No production `crates/runtime`, Rust render backends, launcher UI or imported
 production recompiler subset exists at this audit SHA. [#169](https://github.com/iannitram/OOT-Universal/issues/169)
