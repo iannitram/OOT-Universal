@@ -34,8 +34,9 @@ pub enum UpdateError<E> {
 /// Backs up `save_dir`, then invokes `update` only after backup verification succeeds.
 ///
 /// Each update owns a fresh child under the supplied backup root, so later backups
-/// cannot replace its receipt. The caller controls retention and serializes operations
-/// that modify the same save directory. Restore from the returned child root.
+/// cannot replace its receipt. The caller serializes operations
+/// that modify the same save directory and bounds growth with
+/// [`crate::prune_backups`] under the save-root lock. Restore from the returned child root.
 pub fn run_after_verified_backup<T, E>(
     save_dir: &Path,
     backup_root: &Path,
