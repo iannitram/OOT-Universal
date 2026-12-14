@@ -242,14 +242,15 @@ pub fn accept_nup_stable<R: StableSource>(
     Ok(accepted)
 }
 
-/// An I/O error while the source also changed is reported as the change.
+/// Any error while the source also changed is reported as the change: a file
+/// rewritten mid-read fails on content (digest, size, parse) as often as on I/O.
 fn blame_change<R: StableSource>(
     reader: &mut R,
     expected: SourceFingerprint,
     error: NupMetadataError,
 ) -> NupMetadataError {
-    match (&error, reader.fingerprint()) {
-        (NupMetadataError::Io(_), Ok(now)) if now != expected => NupMetadataError::SourceChanged,
+    match reader.fingerprint() {
+        Ok(now) if now != expected => NupMetadataError::SourceChanged,
         _ => error,
     }
 }
@@ -258,8 +259,10 @@ fn blame_change<R: StableSource>(
 ///
 /// Refuses symlinks, reparse points and anything that is not a regular file.
 /// On unix it also refuses a path swapped for a different file between the
-/// check and the open (device and inode are compared) and does not wait on a
-/// path swapped for a FIFO. On Windows the open handle is checked for a
+/// check and the open (device and inode are compared), does not follow a
+/// symlink swapped in (`O_NOFOLLOW`) and does not wait on a path swapped for a
+/// FIFO. A device node swapped in directly is still opened once before it is
+/// refused. Unix targets whose flag values are not known refuse every file. On Windows the open handle is checked for a
 /// reparse point, but a swap for another regular file is not detected.
 pub fn accept_nup_file(
     path: &Path,
@@ -290,10 +293,12 @@ fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, 
     Ok(FileSource { file })
 }
 
-/// O_NONBLOCK, so that a path swapped for a FIFO is refused, not waited on.
-/// Targets without a known value open as before.
+/// `O_NONBLOCK | O_NOFOLLOW` for the target, or `None` where the values are
+/// not known. `O_NONBLOCK` makes a path swapped for a FIFO a refusal, not a
+/// wait. `O_NOFOLLOW` makes a symlink swapped in after the check fail at the
+/// open, so its target (a device, say) is never opened.
 #[cfg(unix)]
-fn nonblock_flag() -> i32 {
+fn open_flags() -> Option<i32> {
     if cfg!(any(
         target_os = "macos",
         target_os = "ios",
@@ -302,32 +307,44 @@ fn nonblock_flag() -> i32 {
         target_os = "openbsd",
         target_os = "dragonfly"
     )) {
-        0x4
-    } else if cfg!(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "powerpc64",
-            target_arch = "s390x",
-            target_arch = "loongarch64"
-        )
+        return Some(0x4 | 0x100);
+    }
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    if cfg!(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "loongarch64"
     )) {
-        0o4000
+        Some(0o4000 | 0o400000)
+    } else if cfg!(any(
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    )) {
+        Some(0o4000 | 0o100000)
     } else {
-        0
+        None
     }
 }
 
+/// Where the flags are not known the file is not opened at all: a guard that
+/// might wait on a FIFO or follow a swapped link is worse than a refusal.
 #[cfg(unix)]
 fn open_read_only(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
+    let flags = open_flags().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no safe open flags known for this unix target",
+        )
+    })?;
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(nonblock_flag())
+        .custom_flags(flags)
         .open(path)
 }
 
@@ -454,6 +471,22 @@ mod tests {
     use std::process::Command;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn a_symlink_swapped_in_after_the_check_is_refused_at_open() {
+        let dir = std::env::temp_dir().join(format!("oot-copy-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target.nup");
+        fs::write(&target, b"x").unwrap();
+        let link = dir.join("link.nup");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // The path looked like the target (same device and inode) when
+        // checked; a following open would pass every later check.
+        let before = fs::symlink_metadata(&target).unwrap();
+        assert!(open_source(&link, &before).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_path_swapped_for_a_fifo_is_refused_without_waiting() {

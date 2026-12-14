@@ -462,6 +462,8 @@ enum Mutation {
     Time,
     /// Report a different file identity.
     Identity,
+    /// Flip a TOC byte and report a new modification time, as a rewrite does.
+    TocByteAndTime,
     /// Truncate the bytes below the header, as an in-place rewrite does.
     Truncate,
     /// Change nothing.
@@ -489,7 +491,7 @@ impl Read for Mutating {
             if let Mutation::Truncate = self.mutation {
                 self.cursor.get_mut().truncate(0x10);
             }
-            if let Mutation::TocByte = self.mutation {
+            if let Mutation::TocByte | Mutation::TocByteAndTime = self.mutation {
                 // Last byte of the names block: inside the TOC, outside any
                 // file payload, so only the TOC digest can notice.
                 let end = HEADER
@@ -519,7 +521,7 @@ impl StableSource for Mutating {
         if self.mutated {
             match self.mutation {
                 Mutation::Length => print.len += 1,
-                Mutation::Time => {
+                Mutation::Time | Mutation::TocByteAndTime => {
                     print.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
                 }
                 Mutation::Identity => print.identity = Some((1, 3)),
@@ -586,6 +588,17 @@ fn a_changed_length_time_or_identity_is_source_changed() {
             Err(NupMetadataError::SourceChanged)
         ));
     }
+}
+
+#[test]
+fn a_rewrite_during_the_first_pass_is_source_changed_not_corrupt() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    // The bytes break a content check and the fingerprint moved: the change
+    // is the cause, not a corrupt copy.
+    assert!(matches!(
+        stable(bytes, 1, Mutation::TocByteAndTime),
+        Err(NupMetadataError::SourceChanged)
+    ));
 }
 
 #[test]
