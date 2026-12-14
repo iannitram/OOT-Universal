@@ -612,7 +612,7 @@ fn valid_generation_name(name: &str) -> bool {
 
 // ---- path checks ----
 
-fn require_absolute(path: &Path) -> Result<(), BackupError> {
+pub(crate) fn require_absolute(path: &Path) -> Result<(), BackupError> {
     if path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir)) {
         Ok(())
     } else {
@@ -621,7 +621,7 @@ fn require_absolute(path: &Path) -> Result<(), BackupError> {
 }
 
 /// The directory itself must be a directory, not a symlink, junction or other reparse point.
-fn require_real_dir(path: &Path) -> Result<(), BackupError> {
+pub(crate) fn require_real_dir(path: &Path) -> Result<(), BackupError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if is_link_like(&metadata) => Err(BackupError::Unsupported {
             path: ".".to_owned(),
@@ -636,7 +636,7 @@ fn require_real_dir(path: &Path) -> Result<(), BackupError> {
     }
 }
 
-fn require_not_nested(first: &Path, second: &Path) -> Result<(), BackupError> {
+pub(crate) fn require_not_nested(first: &Path, second: &Path) -> Result<(), BackupError> {
     let a = fs::canonicalize(first)?;
     let b = fs::canonicalize(second)?;
     if a.starts_with(&b) || b.starts_with(&a) {
@@ -648,7 +648,7 @@ fn require_not_nested(first: &Path, second: &Path) -> Result<(), BackupError> {
     Ok(())
 }
 
-fn is_link_like(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link_like(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink() || is_reparse_point(metadata)
 }
 
