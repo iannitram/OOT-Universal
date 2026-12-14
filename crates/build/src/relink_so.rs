@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(120);
-/// Two 64 KiB streams worth of diagnostics, as before, now bounded on disk.
-const MAX_WORKER_LOG_BYTES: u64 = 128 * 1024;
+/// 64 KiB of diagnostics per stream, as before, now bounded on disk.
+const MAX_WORKER_LOG_BYTES: u64 = 64 * 1024;
 const WORKER_SCRIPT: &str = "tools/probes/shared-library/run-linux.sh";
 
 /// Build and atomically publish the pinned ProjectReLink emitted synthetic SO.

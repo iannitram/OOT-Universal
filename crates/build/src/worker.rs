@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Longest line handed to the observer or written to the log; the rest of a longer line is dropped.
+/// Longest line handed to the observer; the rest of a longer line is dropped. The log keeps a
+/// longer line up to the per-stream log budget.
 pub(crate) const MAX_WORKER_LINE_BYTES: usize = 8192;
 
 /// Which pipe a line came from.
@@ -41,7 +42,8 @@ pub(crate) struct WorkerSpec {
     pub env: Vec<(OsString, OsString)>,
     /// Longest the worker may run, counted from its start.
     pub deadline: Duration,
-    /// New file (must not exist) that receives the worker's lines, bounded by `max_log_bytes`.
+    /// New file (must not exist) that receives the worker's lines, bounded by `max_log_bytes`
+    /// for each of stdout and stderr separately.
     pub log_path: PathBuf,
     pub max_log_bytes: u64,
     pub observer: Option<LineObserver>,
@@ -53,12 +55,21 @@ pub(crate) struct WorkerReport {
     pub diagnostics: String,
 }
 
+/// Each stream has its own budget of `max` bytes, so a noisy stdout can never crowd out the
+/// diagnostics on stderr.
 struct LogState {
     file: File,
-    written: u64,
+    written: [u64; 2],
     max: u64,
-    truncated: bool,
+    truncated: [bool; 2],
     error: Option<io::Error>,
+}
+
+fn slot(stream: WorkerStream) -> usize {
+    match stream {
+        WorkerStream::Stdout => 0,
+        WorkerStream::Stderr => 1,
+    }
 }
 
 struct Sink {
@@ -69,34 +80,45 @@ struct Sink {
 impl Sink {
     fn line(&self, stream: WorkerStream, bytes: &[u8]) {
         let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        self.write_log(bytes);
+        self.write_log(stream, bytes);
         if let Some(observer) = &self.observer {
-            observer(stream, &String::from_utf8_lossy(bytes));
+            let seen = &bytes[..bytes.len().min(MAX_WORKER_LINE_BYTES)];
+            observer(stream, &String::from_utf8_lossy(seen));
         }
     }
 
-    fn write_log(&self, bytes: &[u8]) {
+    fn log_max(&self) -> u64 {
+        self.log
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .max
+    }
+
+    fn write_log(&self, stream: WorkerStream, bytes: &[u8]) {
         let mut log = self.log.lock().unwrap_or_else(|poison| poison.into_inner());
-        if log.error.is_some() || log.truncated {
+        let i = slot(stream);
+        if log.error.is_some() || log.truncated[i] {
             return;
         }
-        let room = log.max.saturating_sub(log.written);
+        let room = log.max.saturating_sub(log.written[i]);
         let mut chunk = Vec::with_capacity(bytes.len() + 1);
         if (bytes.len() as u64) < room {
             chunk.extend_from_slice(bytes);
             chunk.push(b'\n');
         } else {
             chunk.extend_from_slice(&bytes[..room as usize]);
-            log.truncated = true;
+            log.truncated[i] = true;
         }
         match log.file.write_all(&chunk) {
-            Ok(()) => log.written += chunk.len() as u64,
+            Ok(()) => log.written[i] += chunk.len() as u64,
             Err(error) => log.error = Some(error),
         }
     }
 }
 
 fn capture_lines<R: Read>(mut reader: R, stream: WorkerStream, sink: &Sink) -> io::Result<()> {
+    // The log may keep a line longer than the observer sees, up to one stream's budget.
+    let line_cap = sink.log_max().max(MAX_WORKER_LINE_BYTES as u64);
     let mut line = Vec::new();
     let mut buffer = [0_u8; 8192];
     loop {
@@ -108,7 +130,7 @@ fn capture_lines<R: Read>(mut reader: R, stream: WorkerStream, sink: &Sink) -> i
             if byte == b'\n' {
                 sink.line(stream, &line);
                 line.clear();
-            } else if line.len() < MAX_WORKER_LINE_BYTES {
+            } else if (line.len() as u64) < line_cap {
                 line.push(byte);
             }
         }
@@ -146,14 +168,14 @@ fn read_back(sink: &Sink) -> Result<String, BuildError> {
     }
     // Read back only what the runner itself wrote: the worker (or a descendant) may have grown
     // the file by path, and that must never become an unbounded in-memory buffer.
-    let written = log.written;
+    let written = log.written[0] + log.written[1];
     let mut bytes = Vec::new();
     log.file
         .seek(SeekFrom::Start(0))
         .and_then(|_| (&log.file).take(written).read_to_end(&mut bytes))
         .map_err(BuildError::SharedLibraryDiagnostics)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if log.truncated {
+    if log.truncated.iter().any(|&cut| cut) {
         text.push_str(&format!(
             "\n[diagnostics truncated at {} KiB]\n",
             log.max / 1024
@@ -190,9 +212,9 @@ where
     let sink = Arc::new(Sink {
         log: Mutex::new(LogState {
             file,
-            written: 0,
+            written: [0; 2],
             max: spec.max_log_bytes,
-            truncated: false,
+            truncated: [false; 2],
             error: None,
         }),
         observer: spec.observer.clone(),
@@ -390,6 +412,37 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].1.len(), MAX_WORKER_LINE_BYTES);
         assert_eq!(seen[1].1, "next");
+    }
+
+    #[test]
+    fn a_full_stdout_does_not_starve_stderr_of_its_own_log_budget() {
+        let temp = TempDir::new();
+        let mut spec = sh(
+            &temp,
+            "yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -c 300000; echo clang-error-here >&2; exit 1",
+        );
+        spec.max_log_bytes = 64 * 1024;
+        let report = run_worker(&spec, &mut || false).unwrap();
+        assert!(
+            report.diagnostics.contains("clang-error-here"),
+            "stderr keeps its own budget after stdout filled up"
+        );
+    }
+
+    #[test]
+    fn a_long_stderr_line_is_kept_in_the_log_up_to_the_stream_budget() {
+        let temp = TempDir::new();
+        let mut spec = sh(
+            &temp,
+            "head -c 40000 /dev/zero | tr '\\0' e >&2; echo >&2; echo tail >&2",
+        );
+        spec.max_log_bytes = 64 * 1024;
+        let (observer, seen) = collecting();
+        spec.observer = Some(observer);
+        let report = run_worker(&spec, &mut || false).unwrap();
+        assert!(report.diagnostics.contains(&"e".repeat(40000)));
+        assert!(report.diagnostics.contains("tail"));
+        assert_eq!(seen.lock().unwrap()[0].1.len(), MAX_WORKER_LINE_BYTES);
     }
 
     #[test]
