@@ -26,6 +26,10 @@ pub const DEFAULT_KEEP_NEWEST: usize = 5;
 /// Unpublished or interrupted backup leftovers older than this are removed.
 pub const DEFAULT_ORPHAN_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How far past `now` a stamp may be and still count as an ordinary stamp. Smaller
+/// steps of a wall clock (time sync, drift correction) must not reorder backups.
+pub const CLOCK_SKEW_TOLERANCE: Duration = Duration::from_secs(5 * 60);
+
 /// Directory entries examined per scan; a larger root is handled over several passes.
 pub const MAX_SCAN_ENTRIES: usize = 1024;
 
@@ -106,8 +110,8 @@ impl From<BackupError> for RetentionError {
 /// `just_created` is the child [`crate::run_after_verified_backup`] just returned.
 /// It always counts among the kept newest, because the embedded time is wall-clock
 /// time and a clock reset can make the fresh backup look oldest. Children stamped
-/// later than `now` (left by a clock that has since gone backwards) rank below all
-/// others on every pass, so they cannot hold slots against newer real backups.
+/// more than [`CLOCK_SKEW_TOLERANCE`] later than `now` (left by a clock that has since
+/// gone backwards) rank below all others on every pass, so they cannot hold slots against newer real backups.
 /// `protected` lists children that an open conflict still references; they are kept
 /// in addition to the newest `policy.keep_newest`. Both must be spelled
 /// `backup_root.join(name)` exactly as `backup_root` is given here, otherwise
@@ -182,10 +186,11 @@ pub fn prune_backups(
     }
 
     let is_fresh = |path: &Path| path.file_name() == fresh.as_deref();
-    // A stamp later than `now` came from a clock that has since gone backwards,
-    // so it cannot be trusted to mean "newer": such children rank below every
-    // child stamped at or before `now`, on every pass, not only the first.
-    let is_future = |stamp: &Stamp| stamp.nanos > now_nanos;
+    // A stamp far later than `now` came from a clock that has since gone
+    // backwards, so it cannot be trusted to mean "newer": such children rank below
+    // every other child, on every pass. Small skews stay in plain time order.
+    let future_limit = now_nanos.saturating_add(CLOCK_SKEW_TOLERANCE.as_nanos());
+    let is_future = |stamp: &Stamp| stamp.nanos > future_limit;
     verified.sort_by_key(|a| std::cmp::Reverse((is_fresh(&a.1), !is_future(&a.0), a.0)));
     let mut unprotected_kept = 0;
     for (_, path) in verified {
