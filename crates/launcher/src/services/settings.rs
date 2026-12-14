@@ -272,6 +272,7 @@ fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), Setti
 }
 
 fn load_file_or_default(path: &Path) -> Result<Settings, SettingsServiceError> {
+    ensure_no_symlink_in_path_or_ancestors(path)?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(SettingsServiceError::Io(io::Error::new(
@@ -283,7 +284,6 @@ fn load_file_or_default(path: &Path) -> Result<Settings, SettingsServiceError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(SettingsServiceError::Io(err)),
     }
-    ensure_no_symlink_in_path_or_ancestors(path)?;
     Ok(Settings::default())
 }
 
@@ -310,7 +310,7 @@ fn ensure_no_symlink_in_path_or_ancestors(path: &Path) -> Result<(), SettingsSer
                     "settings parent ancestor must not be a symlink",
                 )));
             }
-            Ok(meta) if meta.is_dir() => return Ok(()),
+            Ok(meta) if meta.is_dir() => continue,
             Ok(_) => {
                 return Err(SettingsServiceError::Io(io::Error::new(
                     io::ErrorKind::NotADirectory,

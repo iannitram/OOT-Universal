@@ -310,4 +310,32 @@ fn file_store_refuses_symlinked_and_dangling_symlinked_ancestors() {
         matches!(apply_err, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
         "unexpected apply error: {apply_err:?}"
     );
+
+    // 4. Existing file directly under a symlinked parent is refused on load.
+    let (exe2, saves2) = host_runtime_paths(&dir.0);
+    fs::write(outside.0.join("settings.json"), "{}").unwrap();
+    let existing_file_err = SettingsService::start(
+        SettingsStore::File(link_parent.join("settings.json")),
+        exe2.clone(),
+        saves2.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(existing_file_err, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
+        "unexpected existing file load error: {existing_file_err:?}"
+    );
+
+    // 5. Existing subdirectory beneath a symlinked ancestor is refused on load and save.
+    let existing_sub = outside.0.join("existing-sub");
+    fs::create_dir_all(&existing_sub).unwrap();
+    let existing_sub_err = SettingsService::start(
+        SettingsStore::File(link_parent.join("existing-sub/settings.json")),
+        exe2,
+        saves2,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(existing_sub_err, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
+        "unexpected existing sub load error: {existing_sub_err:?}"
+    );
 }
