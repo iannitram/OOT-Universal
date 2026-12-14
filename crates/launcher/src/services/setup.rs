@@ -109,7 +109,7 @@ impl fmt::Display for SetupServiceError {
 impl std::error::Error for SetupServiceError {}
 
 /// Context passed to [`ShaderPrepHook::prepare_shaders`] after a game
-/// generation has been built, verified, and pruned.
+/// generation has been built and verified, and before rollback generations are pruned.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShaderPrepContext {
     pub attempt: AttemptId,

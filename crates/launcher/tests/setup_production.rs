@@ -1013,8 +1013,9 @@ fn missing_toolchain_fails_closed_without_granted_consent() {
         assert!(!fx.output_root.exists());
     }
 
-    // When provisioning is NOT configured (`provision: None`), missing toolchain fails
-    // cleanly as ToolchainCheckFailed rather than returning ToolchainConsentRequired.
+    // When provisioning is NOT configured (`provision: None`), missing toolchain runs
+    // extraction and then fails cleanly as ToolchainCheckFailed rather than returning
+    // ToolchainConsentRequired, producing a valid replayable ProductionSetupProgress sequence.
     let mut no_prov_svc = ProductionSetupService::new(fx.config(false));
     let outcome = no_prov_svc
         .run_setup(
@@ -1023,7 +1024,7 @@ fn missing_toolchain_fails_closed_without_granted_consent() {
         )
         .unwrap();
     assert!(!outcome.generation_verified);
-    assert!(!fx.extracted_dir.exists());
+    assert!(fx.extracted_dir.exists());
     assert!(matches!(
         outcome.events.as_slice(),
         [
@@ -1038,13 +1039,22 @@ fn missing_toolchain_fails_closed_without_granted_consent() {
         ]
     ));
     let report = no_prov_svc.last_report().unwrap();
-    assert!(report.production_events.iter().any(|ev| matches!(
-        ev,
-        oot_contracts::setup_progress::ProductionSetupEvent::Failed {
+    let mut prod_progress = oot_contracts::setup_progress::ProductionSetupProgress::new();
+    for ev in &report.production_events {
+        assert!(
+            prod_progress.apply(*ev),
+            "production event {ev:?} was rejected in state {:?}",
+            prod_progress.state()
+        );
+    }
+    assert_eq!(
+        prod_progress.state(),
+        oot_contracts::setup_progress::ProductionSetupState::Failed {
+            attempt,
+            stage: ProductionSetupStage::ToolchainCheck,
             failure: oot_contracts::setup_progress::ProductionSetupFailure::ToolchainCheckFailed,
-            ..
         }
-    )));
+    );
 }
 
 #[test]

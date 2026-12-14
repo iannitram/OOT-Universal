@@ -644,30 +644,12 @@ impl ProductionSetupService {
         }
 
         let probe_res = probe_toolchain(&self.config.toolchain);
-        if let Err(ref failure) = probe_res {
-            if self.config.provision.is_none() {
-                // Provisioning is not configured: fail the attempt cleanly as
-                // ToolchainCheckFailed without returning ToolchainConsentRequired.
-                ctx.emit_setup_event(
-                    SetupEvent::StageCompleted {
-                        attempt: ctx.attempt,
-                        stage: SetupStage::CopyVerification,
-                    },
-                    125,
-                    "Toolchain",
-                    "Copy verified; checking build toolchain...",
-                );
-                ctx.record_build_failed(
-                    ProductionSetupFailure::ToolchainCheckFailed,
-                    125,
-                    &redacted_toolchain_failure(failure),
-                );
-                return Ok(None);
-            }
-            if consent != ToolchainConsent::Granted {
-                // Fail closed BEFORE extracting files or emitting StageCompleted(CopyVerification).
-                return Err(SetupServiceError::ToolchainConsentRequired);
-            }
+        if probe_res.is_err()
+            && self.config.provision.is_some()
+            && consent != ToolchainConsent::Granted
+        {
+            // Fail closed BEFORE extracting files or emitting StageCompleted(CopyVerification).
+            return Err(SetupServiceError::ToolchainConsentRequired);
         }
         Ok(Some(probe_res))
     }
@@ -803,11 +785,6 @@ impl ProductionSetupService {
                 tc_report
             }
             Err(failure) => {
-                ctx.record_prod(ProductionSetupEvent::StageCompleted {
-                    attempt,
-                    stage: ProductionSetupStage::ToolchainCheck,
-                });
-
                 let Some(provision_spec) = &self.config.provision else {
                     ctx.record_build_failed(
                         ProductionSetupFailure::ToolchainCheckFailed,
@@ -816,6 +793,11 @@ impl ProductionSetupService {
                     );
                     return None;
                 };
+
+                ctx.record_prod(ProductionSetupEvent::StageCompleted {
+                    attempt,
+                    stage: ProductionSetupStage::ToolchainCheck,
+                });
 
                 ctx.emit_progress(270, "Provisioning", "Planning toolchain provisioning...");
 
