@@ -937,7 +937,7 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
     assert!(parsed.allow_running_steam);
 
     // `-`-prefixed flag swallowing, relative paths, `..`, and quote/control rejection.
-    let parent_traversal = dir.0.join("..").to_string_lossy().into_owned();
+    let parent_traversal = format!("{}{}..", dir.0.display(), std::path::MAIN_SEPARATOR);
     let quoted_exe = dir.0.join("\"quoted\"").to_string_lossy().into_owned();
     for bad_args in [
         vec!["--steam-root", "--add-to-steam"],

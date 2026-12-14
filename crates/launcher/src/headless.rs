@@ -299,7 +299,9 @@ fn validate_cli_path(raw: &str, flag: &str, reject_quotes: bool) -> Result<PathB
             "{flag} must be an absolute path"
         )));
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path.components().any(|c| {
+        matches!(c, Component::ParentDir) || matches!(c, Component::Normal(s) if s == "..")
+    }) {
         return Err(HeadlessError::Usage(format!(
             "{flag} must not contain `..` traversal"
         )));
