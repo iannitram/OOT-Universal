@@ -1,0 +1,16 @@
+# Ordered patch series applied to the pinned ProjectReLink base.
+# Read by crates/build (relink_source.rs) and apply_relink_portability_patch.py.
+# Each patch lists the files it touches with the SHA-256 expected before and after.
+# A patch whose hash, touched-file set or hashes do not match is refused.
+format oot-relink-patches.v1
+pin 16cba0845075868d211c63674156fa37401d852e
+
+patch relink-linux-portability.patch 786095049d8edadee7a54108d58f7db7f254fb0600bf9700c0ee12a5d433f809
+before gpu/vk/vk_draw.cpp 3e2d06fa69a3e84e3df506dc8f3dc14d251571d4ab5f47fa6f5951a2344e7b60
+before gpu/vk/vk_main.cpp 8e667cda81499caee7c7960c160324f9c05ee625414ab59b8db8dc3ce5645a3d
+before host/posix/windows.h 2338329423e777282e26001795953b8e170a55a7a24b62b4374854571a93a56e
+before host/posix/gdi_posix.c c569157e80c50ddf82a9020f9fecb061ce6dea94f3037cc38e2fe118aed571d8
+after gpu/vk/vk_draw.cpp 64bdfdd1eb6f85f92913d89a860f5f69d9c958a23bc6e5204ff533a800df5767
+after gpu/vk/vk_main.cpp 12106419abb520526bf3f08cc52afdcc9d68482f7410a17ae062fb59eda9380e
+after host/posix/windows.h 48ba1ce028ef650c0a4321b795696fdd5cda23c4382e48e334ec579cf59fa0cb
+after host/posix/gdi_posix.c 48130e5b0a919c09e3cb1cd3ee2ab97c9724a321fb0d81a9ffcb78cba5a4c578
