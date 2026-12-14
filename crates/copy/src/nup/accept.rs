@@ -217,16 +217,23 @@ pub fn accept_nup_stable<R: StableSource>(
     required_assets: &[&str],
 ) -> Result<AcceptedCopy, NupMetadataError> {
     let before = reader.fingerprint()?;
-    let accepted = accept_nup(reader, required_assets)?;
+    let accepted = match accept_nup(reader, required_assets) {
+        Ok(accepted) => accepted,
+        Err(error) => return Err(blame_change(reader, before, error)),
+    };
     let after = reader.fingerprint()?;
+    if before != after {
+        return Err(NupMetadataError::SourceChanged);
+    }
     let again = match read_checked_toc_snapshot(reader) {
         Ok(snapshot) => snapshot,
-        Err(NupMetadataError::Io(error)) => return Err(NupMetadataError::Io(error)),
+        Err(NupMetadataError::Io(error)) => {
+            return Err(blame_change(reader, after, NupMetadataError::Io(error)))
+        }
         Err(_) => return Err(NupMetadataError::SourceChanged),
     };
     let last = reader.fingerprint()?;
-    if before != after
-        || after != last
+    if after != last
         || again.toc_sha256 != accepted.toc_sha256
         || again.physical_size != accepted.package_size
     {
@@ -235,10 +242,25 @@ pub fn accept_nup_stable<R: StableSource>(
     Ok(accepted)
 }
 
+/// An I/O error while the source also changed is reported as the change.
+fn blame_change<R: StableSource>(
+    reader: &mut R,
+    expected: SourceFingerprint,
+    error: NupMetadataError,
+) -> NupMetadataError {
+    match (&error, reader.fingerprint()) {
+        (NupMetadataError::Io(_), Ok(now)) if now != expected => NupMetadataError::SourceChanged,
+        _ => error,
+    }
+}
+
 /// Opens `path` once and accepts it with [`accept_nup_stable`].
 ///
-/// Refuses symlinks, reparse points and anything that is not a regular file,
-/// including a path swapped for another file between the check and the open.
+/// Refuses symlinks, reparse points and anything that is not a regular file.
+/// On unix it also refuses a path swapped for a different file between the
+/// check and the open (device and inode are compared) and does not wait on a
+/// path swapped for a FIFO. On Windows the open handle is checked for a
+/// reparse point, but a swap for another regular file is not detected.
 pub fn accept_nup_file(
     path: &Path,
     required_assets: &[&str],
@@ -250,13 +272,80 @@ pub fn accept_nup_file(
     {
         return Err(NupMetadataError::SourceNotRegular);
     }
-    let file = File::open(path)?;
-    let mut source = FileSource { file };
-    let opened = source.file.metadata()?;
-    if !opened.is_file() || identity(&opened) != identity(&link_metadata) {
+    let mut source = open_source(path, &link_metadata)?;
+    accept_nup_stable(&mut source, required_assets)
+}
+
+/// Opens `path` without waiting on it and checks the open handle against what
+/// the path looked like a moment ago.
+fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, NupMetadataError> {
+    let file = open_read_only(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file()
+        || is_reparse_point(&opened)
+        || identity(&opened) != identity(link_metadata)
+    {
         return Err(NupMetadataError::SourceNotRegular);
     }
-    accept_nup_stable(&mut source, required_assets)
+    Ok(FileSource { file })
+}
+
+/// O_NONBLOCK, so that a path swapped for a FIFO is refused, not waited on.
+/// Targets without a known value open as before.
+#[cfg(unix)]
+fn nonblock_flag() -> i32 {
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )) {
+        0x4
+    } else if cfg!(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "powerpc64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    )) {
+        0o4000
+    } else {
+        0
+    }
+}
+
+#[cfg(unix)]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblock_flag())
+        .open(path)
+}
+
+/// Opens the link itself, not its target, so a reparse point swapped in after
+/// the check is seen on the handle.
+#[cfg(windows)]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_read_only(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 struct FileSource {
@@ -357,4 +446,41 @@ fn canonical_digest(
         hash.update(record.sha256);
     }
     hash.finalize().into()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn a_path_swapped_for_a_fifo_is_refused_without_waiting() {
+        let dir = std::env::temp_dir().join(format!("oot-copy-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let regular = dir.join("regular.nup");
+        fs::write(&regular, b"x").unwrap();
+        let fifo = dir.join("fifo.nup");
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        // What the path looked like before the swap.
+        let before = fs::symlink_metadata(&regular).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let refused = matches!(
+                open_source(&path, &before),
+                Err(NupMetadataError::SourceNotRegular)
+            );
+            let _ = sender.send(refused);
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(10));
+        assert_eq!(outcome, Ok(true), "the open waited on the FIFO");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
