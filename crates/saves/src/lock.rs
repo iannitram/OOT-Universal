@@ -50,12 +50,18 @@ impl From<StoreError> for LockError {
     }
 }
 
+/// The only accepted lock file name. Pinning it means one state directory has
+/// one lock file, so two callers cannot guard the same pair with different
+/// files.
+pub const LOCK_FILE_NAME: &str = "save.lock";
+
 /// Guard for the lock on one save directory. Released on drop.
 #[derive(Debug)]
 pub struct SaveRootLock {
     // Held only to keep the OS lock; closing the handle releases it.
     _file: File,
     save_dir: PathBuf,
+    lock_path: PathBuf,
 }
 
 impl SaveRootLock {
@@ -75,6 +81,9 @@ impl SaveRootLock {
         let leaf = lock_path
             .file_name()
             .ok_or(LockError::InvalidPath("lock path has no file name"))?;
+        if leaf != LOCK_FILE_NAME {
+            return Err(LockError::InvalidPath("lock file must be named save.lock"));
+        }
         let resolved = fs::canonicalize(parent)?.join(leaf);
         if resolved.starts_with(&save_dir) || save_dir.starts_with(&resolved) {
             return Err(LockError::InvalidPath(
@@ -91,24 +100,97 @@ impl SaveRootLock {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&resolved)?;
+        let file = open_lock_file(&resolved)?;
+        verify_opened(&file, &resolved)?;
         match file.try_lock() {
             Ok(()) => Ok(Self {
                 _file: file,
                 save_dir,
+                lock_path: resolved,
             }),
             Err(TryLockError::WouldBlock) => Err(LockError::Busy),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }
 
+    /// The resolved lock file path.
+    pub fn lock_path(&self) -> &Path {
+        &self.lock_path
+    }
+
     /// The normalized save directory this lock was taken for.
     pub fn save_dir(&self) -> &Path {
         &self.save_dir
+    }
+}
+
+/// Open without following a link into a new file: an existing leaf is opened
+/// without `create` (nothing can be created through a link), and a missing one
+/// is made with `create_new` (O_EXCL), which refuses to follow a link.
+fn open_lock_file(path: &Path) -> Result<File, LockError> {
+    for _ in 0..2 {
+        match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(LockError::InvalidPath("lock path changed while opening"))
+}
+
+/// Confirm the open handle is the regular file now at `path`, so a link
+/// swapped in after the pre-check cannot redirect the lock.
+fn verify_opened(file: &File, path: &Path) -> Result<(), LockError> {
+    let now = fs::symlink_metadata(path)?;
+    if !now.file_type().is_file() || !file.metadata()?.is_file() {
+        return Err(LockError::InvalidPath(
+            "lock path must be a regular file, not a link or directory",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        if (opened.dev(), opened.ino()) != (now.dev(), now.ino()) {
+            return Err(LockError::InvalidPath("lock path changed while opening"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_reached_through_a_link_is_not_accepted() {
+        let dir = std::env::temp_dir().join(format!("oot-lock-unit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        let link = dir.join("link");
+        fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // A handle opened through the link, as a racing swap would produce.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&link)
+            .unwrap();
+        assert!(matches!(
+            verify_opened(&file, &link),
+            Err(LockError::InvalidPath(_))
+        ));
+        assert!(verify_opened(&file, &target).is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
