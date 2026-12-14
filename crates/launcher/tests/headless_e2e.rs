@@ -1529,4 +1529,83 @@ mod linux_pr295_regressions {
         );
         assert_eq!(app.snapshot().page, LauncherPage::Continue);
     }
+
+    #[test]
+    fn saves_effects_detect_nested_saves_refresh_slots_and_enforce_atomic_restore_staging() {
+        use oot_launcher::headless::{
+            build_saves_view_model, execute_saves_effect, resolve_linux_layout_for_config,
+            run_headless, HeadlessConfig,
+        };
+        use oot_launcher::read_latest_save_mtime_unix_secs;
+
+        let dir = TempDir::new("nested-saves-slots");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let backup_cfg = HeadlessConfig {
+            auto_setup: true,
+            data_home: Some(data),
+            state_home: Some(state),
+            ..HeadlessConfig::default()
+        };
+        let layout = resolve_linux_layout_for_config(&backup_cfg)
+            .unwrap()
+            .unwrap();
+        layout.ensure_layout().unwrap();
+
+        // 1. Nested save file with no top-level files in `layout.saves` is detected by mtime & slots.
+        let nested_file = layout.saves.join("nand/user/save/0000/slot0.sav");
+        std::fs::create_dir_all(nested_file.parent().unwrap()).unwrap();
+        std::fs::write(&nested_file, b"nested-oot-save-bytes").unwrap();
+
+        assert!(
+            read_latest_save_mtime_unix_secs(&layout.saves)
+                .unwrap()
+                .is_some(),
+            "nested save file must report mtime"
+        );
+        let initial_vm = build_saves_view_model(Some(&layout.saves), Some(&layout));
+        assert_eq!(initial_vm.slots().len(), 1);
+        assert!(!initial_vm.slots()[0].has_backup);
+        assert!(initial_vm.backups().is_empty());
+
+        // 2. BackupSlot refreshes `slots[0].has_backup` to `true` and populates `backups`.
+        let backup_res = execute_saves_effect(
+            oot_contracts::SavesEffect::BackupSlot { slot_index: 0 },
+            SaveSyncStatus::Synced,
+            Some(&layout),
+        )
+        .unwrap();
+        assert_eq!(backup_res.slots.len(), 1);
+        assert!(backup_res.slots[0].has_backup);
+        assert_eq!(backup_res.backups.len(), 1);
+
+        // 3. Remove `layout.saves` completely so startup `slots` is empty, then RestoreBackup via headless Nav!
+        std::fs::remove_dir_all(&layout.saves).unwrap();
+        let pre_restore_vm = build_saves_view_model(Some(&layout.saves), Some(&layout));
+        assert!(pre_restore_vm.slots().is_empty());
+        assert_eq!(pre_restore_vm.backups().len(), 1);
+
+        // On ContinuePage: focus starts at Continue -> Down (Settings) -> Down (Saves) -> Confirm opens SavesPage.
+        // With 0 slots and 1 backup, initial SavesFocus is Backup(0); Down moves to RestoreBackup, then two Confirms restore!
+        let restored_outcome = run_headless(
+            &backup_cfg,
+            &[Nav::PagePrev, Nav::PagePrev, Nav::Confirm, Nav::Confirm],
+        )
+        .unwrap();
+        assert_eq!(restored_outcome.snapshot.page, LauncherPage::Saves);
+        assert_eq!(restored_outcome.snapshot.saves.slot_count, 1);
+        assert_eq!(restored_outcome.snapshot.saves.selected_slot, Some(0));
+        assert_eq!(restored_outcome.snapshot.saves.backup_count, 1);
+        assert_eq!(restored_outcome.snapshot.saves.selected_backup, Some(0));
+        assert_eq!(
+            std::fs::read(&nested_file).unwrap(),
+            b"nested-oot-save-bytes"
+        );
+        let saves_mode = std::fs::symlink_metadata(&layout.saves)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(saves_mode, 0o700);
+    }
 }

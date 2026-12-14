@@ -489,7 +489,7 @@ impl LauncherUiController {
         let core = Rc::new(ControllerCore {
             app: RefCell::new(app),
             pending_effects: RefCell::new(VecDeque::new()),
-            draining: Cell<bool>::new(false),
+            draining: Cell::new(false),
             on_effect: RefCell::new(Some(Box::new(on_effect))),
             nav_interceptor: RefCell::new(None),
         });
