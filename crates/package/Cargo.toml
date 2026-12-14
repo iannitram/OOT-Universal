@@ -7,6 +7,7 @@ description = "Deterministic Linux application package builder, verifier, and pe
 
 [dependencies]
 oot-platform-support = { path = "../platform-support" }
+oot-saves = { path = "../saves" }
 oot-steam = { path = "../steam" }
 sha2 = "0.10.9"
 

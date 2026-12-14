@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oot_platform_support::desktop_entry::{install_desktop_entry, DesktopEntryError};
 use oot_platform_support::linux_install::{
     activate_version, current_version, validate_version, LinuxInstallError, LinuxInstallLayout,
-    ICON_SIZES,
+    APP_DIR_NAME, ICON_SIZES,
 };
+use oot_platform_support::linux_paths::resolve_linux_save_root;
 use oot_steam::AUTHORED_HICOLOR_ICONS;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,7 @@ pub enum InstallError {
         version: String,
         reason: &'static str,
     },
+    SaveBackup(oot_saves::BackupError),
 }
 
 impl fmt::Display for InstallError {
@@ -65,6 +67,7 @@ impl fmt::Display for InstallError {
                     "previous version `{version}` failed verification: {reason}"
                 )
             }
+            Self::SaveBackup(e) => write!(f, "pre-switch save backup failed: {e}"),
         }
     }
 }
@@ -77,6 +80,7 @@ impl std::error::Error for InstallError {
             Self::Layout(e) => Some(e),
             Self::Desktop(e) => Some(e),
             Self::Io(e) => Some(e),
+            Self::SaveBackup(e) => Some(e),
             _ => None,
         }
     }
@@ -117,6 +121,7 @@ pub struct InstallOutcome {
     pub version_dir: PathBuf,
     pub exec_path: String,
     pub desktop_files: Vec<PathBuf>,
+    pub save_backup: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +129,7 @@ pub struct RollbackOutcome {
     pub active_version: String,
     pub rolled_back_from: String,
     pub exec_path: String,
+    pub save_backup: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,28 +246,6 @@ where
         }
     };
 
-    if had_target {
-        if let Err(err) = fs::rename(&target_dir, &backup_dir) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(err.into());
-        }
-    }
-
-    // Swap staged tree into `target_dir`; restore the backup directory if the rename fails.
-    if let Err(err) = fs::rename(&staging_dir, &target_dir) {
-        if had_target {
-            let _ = fs::rename(&backup_dir, &target_dir);
-        }
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(err.into());
-    }
-
-    // Point `current` at the newly installed version, restoring `target_dir` on failure.
-    if let Err(err) = activate_version(layout, &package.app_version) {
-        restore_target_dir(&target_dir, &backup_dir, had_target);
-        return Err(err.into());
-    }
-
     let mut state = existing_state.clone().unwrap_or_else(|| InstallState {
         format_version: STATE_FORMAT_VERSION,
         active_version: package.app_version.clone(),
@@ -278,36 +262,27 @@ where
         .versions
         .insert(package.app_version.clone(), build_version_record(package));
 
-    // Persist install state; on failure revert `current` and `target_dir` before returning.
-    if let Err(err) = write_state(layout.state_file(), &state) {
-        rollback_activation_and_target(
-            layout,
-            previous_active.as_deref(),
-            &target_dir,
-            &backup_dir,
-            had_target,
-        );
-        return Err(err);
-    }
-
-    let pkg_icons = package.icons();
-    let icon_refs: Vec<(u32, &[u8])> = if pkg_icons.is_empty() {
-        AUTHORED_HICOLOR_ICONS.to_vec()
-    } else {
-        pkg_icons
-    };
-    // Write desktop entry and icons; on failure revert state file, `current`, and `target_dir`.
-    let desktop_files = match install_desktop_entry(layout, &icon_refs) {
-        Ok(files) => files,
-        Err(err) => {
-            match &existing_state {
-                Some(prev_state) => {
-                    let _ = write_state_atomic(layout.state_file(), prev_state);
-                }
-                None => {
-                    let _ = fs::remove_file(layout.state_file());
-                }
+    let is_update = previous_active.is_some();
+    let switch_and_commit = || -> Result<Vec<PathBuf>, InstallError> {
+        if had_target {
+            if let Err(err) = fs::rename(&target_dir, &backup_dir) {
+                return Err(err.into());
             }
+        }
+
+        if let Err(err) = fs::rename(&staging_dir, &target_dir) {
+            if had_target {
+                let _ = fs::rename(&backup_dir, &target_dir);
+            }
+            return Err(err.into());
+        }
+
+        if let Err(err) = activate_version(layout, &package.app_version) {
+            restore_target_dir(&target_dir, &backup_dir, had_target);
+            return Err(err.into());
+        }
+
+        if let Err(err) = write_state(layout.state_file(), &state) {
             rollback_activation_and_target(
                 layout,
                 previous_active.as_deref(),
@@ -315,14 +290,56 @@ where
                 &backup_dir,
                 had_target,
             );
-            return Err(err.into());
+            return Err(err);
         }
+
+        let pkg_icons = package.icons();
+        let icon_refs: Vec<(u32, &[u8])> = if pkg_icons.is_empty() {
+            AUTHORED_HICOLOR_ICONS.to_vec()
+        } else {
+            pkg_icons
+        };
+        let desktop_files = match install_desktop_entry(layout, &icon_refs) {
+            Ok(files) => files,
+            Err(err) => {
+                match &existing_state {
+                    Some(prev_state) => {
+                        let _ = write_state_atomic(layout.state_file(), prev_state);
+                    }
+                    None => {
+                        let _ = fs::remove_file(layout.state_file());
+                    }
+                }
+                rollback_activation_and_target(
+                    layout,
+                    previous_active.as_deref(),
+                    &target_dir,
+                    &backup_dir,
+                    had_target,
+                );
+                return Err(err.into());
+            }
+        };
+
+        if had_target {
+            let _ = fs::remove_dir_all(&backup_dir);
+        }
+        Ok(desktop_files)
     };
 
-    // Commit complete: discard the temporary backup of an overwritten version.
-    if had_target {
-        let _ = fs::remove_dir_all(&backup_dir);
-    }
+    let switch_result = if is_update {
+        gate_with_save_backup(layout, switch_and_commit)
+    } else {
+        switch_and_commit().map(|desktop_files| (desktop_files, None))
+    };
+
+    let (desktop_files, save_backup) = match switch_result {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
 
     let reported_previous = state.history.last().cloned();
     Ok(InstallOutcome {
@@ -331,6 +348,7 @@ where
         version_dir: target_dir,
         exec_path: layout.exec_path().to_owned(),
         desktop_files,
+        save_backup,
     })
 }
 
@@ -393,6 +411,10 @@ fn rollback_activation_and_target(
 /// `install-state.json`. Refuses if there is no previous version or if the
 /// previous version directory fails on-disk verification.
 pub fn rollback_version(layout: &LinuxInstallLayout) -> Result<RollbackOutcome, InstallError> {
+    check_real_dir_if_present(layout.data_home())?;
+    if let Some(oot_dir) = layout.app_root().parent() {
+        check_real_dir_if_present(oot_dir)?;
+    }
     check_real_dir_if_present(layout.app_root())?;
     check_real_dir_if_present(layout.versions_dir())?;
     check_current_link_usable(layout)?;
@@ -423,17 +445,60 @@ pub fn rollback_version(layout: &LinuxInstallLayout) -> Result<RollbackOutcome, 
             .map(|(size, bytes)| (*size, bytes.as_slice()))
             .collect()
     };
-    install_desktop_entry(layout, &icon_refs)?;
-    activate_version(layout, &previous)?;
-
     state.active_version = previous.clone();
-    write_state_atomic(layout.state_file(), &state)?;
+    let ((), save_backup) = gate_with_save_backup(layout, || {
+        install_desktop_entry(layout, &icon_refs)?;
+        activate_version(layout, &previous)?;
+        write_state_atomic(layout.state_file(), &state)?;
+        Ok(())
+    })?;
 
     Ok(RollbackOutcome {
         active_version: previous,
         rolled_back_from,
         exec_path: layout.exec_path().to_owned(),
+        save_backup,
     })
+}
+
+/// Returns `true` when `dir` exists as a non-symlink directory containing at least one entry.
+fn dir_has_entries(dir: &Path) -> Result<bool, InstallError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if is_link_like(&meta) => Err(InstallError::SymlinkedPath(dir.to_path_buf())),
+        Ok(meta) if !meta.is_dir() => Err(InstallError::NotADirectory(dir.to_path_buf())),
+        Ok(_) => Ok(fs::read_dir(dir)?.next().is_some()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Gates a version switch on a verified save backup when `saves/` is present
+/// and non-empty (SPEC M19).
+fn gate_with_save_backup<T>(
+    layout: &LinuxInstallLayout,
+    op: impl FnOnce() -> Result<T, InstallError>,
+) -> Result<(T, Option<PathBuf>), InstallError> {
+    check_real_dir_if_present(layout.data_home())?;
+    let oot_dir = layout.data_home().join(APP_DIR_NAME);
+    check_real_dir_if_present(&oot_dir)?;
+    let saves_dir = resolve_linux_save_root(Some(layout.data_home().as_os_str()), None)
+        .map_err(LinuxInstallError::DataHome)?;
+    if !dir_has_entries(&saves_dir)? {
+        return Ok((op()?, None));
+    }
+    ensure_real_dir_create(&oot_dir)?;
+    let backups_dir = oot_dir.join("save-backups");
+    ensure_real_dir_create(&backups_dir)?;
+    match oot_saves::run_after_verified_backup(
+        &saves_dir,
+        &backups_dir,
+        &oot_saves::BackupLimits::default(),
+        op,
+    ) {
+        Ok(success) => Ok((success.value, Some(success.backup_root))),
+        Err(oot_saves::UpdateError::Backup(err)) => Err(InstallError::SaveBackup(err)),
+        Err(oot_saves::UpdateError::Update { error, .. }) => Err(error),
+    }
 }
 
 /// Reads the current installation status without modifying the filesystem.
@@ -805,5 +870,57 @@ mod tests {
         assert_eq!(current_version(&l2).unwrap().as_deref(), Some("0.1.0"));
         assert_eq!(fs::read(l2.exec_path()).unwrap(), b"v1");
         assert!(!has_hidden_temp_entries(l2.versions_dir()));
+    }
+
+    #[test]
+    fn update_gates_current_switch_on_verified_backup_and_cleans_staging_on_backup_failure() {
+        let s = TempRoot::new("gate-order");
+        let l = s.layout();
+        let pkg_v1 = verified_pkg("0.1.0", b"v1");
+        install_verified_package(&l, &pkg_v1).unwrap();
+
+        let saves_dir = l.data_home().join(APP_DIR_NAME).join("saves");
+        fs::create_dir_all(&saves_dir).unwrap();
+        fs::write(saves_dir.join("slot0.sav"), b"save-v1").unwrap();
+
+        let backups_dir = l.data_home().join(APP_DIR_NAME).join("save-backups");
+        let pkg_v2 = verified_pkg("0.2.0", b"v2");
+
+        // During `write_state`, the verified save backup must already exist on disk.
+        let observe_backup_before_commit = |path: &Path, state: &InstallState| {
+            let children: Vec<PathBuf> = fs::read_dir(&backups_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("update-"))
+                })
+                .collect();
+            assert_eq!(children.len(), 1, "backup must exist before state commit");
+            oot_saves::read_receipt(&children[0], &oot_saves::BackupLimits::default()).unwrap();
+            write_state_atomic(path, state)
+        };
+        let outcome =
+            install_verified_package_with_state_writer(&l, &pkg_v2, observe_backup_before_commit)
+                .unwrap();
+        assert!(outcome.save_backup.is_some());
+        assert!(!has_hidden_temp_entries(l.versions_dir()));
+
+        // If backup fails (symlink in saves/), `write_state` is never called, `current` stays 0.2.0,
+        // and no `.staging-*` temp directory leaks.
+        let outside = s.0.join("outside.txt");
+        fs::write(&outside, b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, saves_dir.join("bad-link")).unwrap();
+        let pkg_v3 = verified_pkg("0.3.0", b"v3");
+        let must_not_run = |_: &Path, _: &InstallState| -> Result<(), InstallError> {
+            panic!("state writer must not run when save backup fails");
+        };
+        let err =
+            install_verified_package_with_state_writer(&l, &pkg_v3, must_not_run).unwrap_err();
+        assert!(matches!(err, InstallError::SaveBackup(_)), "{err:?}");
+        assert_eq!(current_version(&l).unwrap().as_deref(), Some("0.2.0"));
+        assert!(!has_hidden_temp_entries(l.versions_dir()));
     }
 }
