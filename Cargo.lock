@@ -111,6 +111,7 @@ dependencies = [
  "oot-saves",
  "oot-session",
  "oot-settings-codec",
+ "oot-steam",
 ]
 
 [[package]]

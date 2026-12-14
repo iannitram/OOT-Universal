@@ -77,6 +77,36 @@ pub enum PageNavAction {
     Back,
 }
 
+/// Launch route for the launcher shell (SPEC M14).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LaunchMode {
+    /// Standard desktop/handheld launch: starts on Setup until verified, then Continue.
+    #[default]
+    Standard,
+    /// Steam Game Mode (`--game-mode` or `SteamDeck=1`): opens directly on Continue.
+    GameMode,
+}
+
+/// Pure, controller-facing Steam shortcut registration state (provisional R18, SPEC M14).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SteamShortcutState {
+    #[default]
+    Unknown,
+    Unsupported,
+    Absent,
+    Registered,
+    Outdated,
+    RestartRequired,
+}
+
+/// Pure controller-facing Steam shortcut actions (provisional R18, SPEC M14).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SteamAction {
+    AddToSteam,
+    RemoveFromSteam,
+    RefreshStatus,
+}
+
 /// Pure controller state for top-level launcher page navigation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PageSwitcher {
@@ -87,6 +117,28 @@ impl PageSwitcher {
     /// Creates a switcher starting on the given page.
     pub const fn new(initial: LauncherPage) -> Self {
         Self { current: initial }
+    }
+
+    /// Selects the initial top-level page for the given verification state and launch mode.
+    ///
+    /// Game Mode (`LaunchMode::GameMode`) opens directly on [`LauncherPage::Continue`]
+    /// per SPEC M14; standard mode opens `Continue` when verified and `Setup` otherwise.
+    pub const fn initial_for(generation_verified: bool, launch_mode: LaunchMode) -> LauncherPage {
+        match launch_mode {
+            LaunchMode::GameMode => LauncherPage::Continue,
+            LaunchMode::Standard => {
+                if generation_verified {
+                    LauncherPage::Continue
+                } else {
+                    LauncherPage::Setup
+                }
+            }
+        }
+    }
+
+    /// Creates a switcher starting on the page dictated by verification state and launch mode.
+    pub const fn for_launch(generation_verified: bool, launch_mode: LaunchMode) -> Self {
+        Self::new(Self::initial_for(generation_verified, launch_mode))
     }
 
     /// Returns the active top-level page.
@@ -1627,5 +1679,31 @@ mod tests {
         assert_eq!(vm.hos_fps_cap(), 30);
         assert_eq!(vm.resolution_scale(), 3);
         assert_eq!(vm.upscaling_filter(), 2);
+    }
+
+    #[test]
+    fn page_switcher_for_launch_routes_game_mode_directly_to_continue() {
+        assert_eq!(
+            PageSwitcher::initial_for(false, LaunchMode::Standard),
+            LauncherPage::Setup
+        );
+        assert_eq!(
+            PageSwitcher::initial_for(true, LaunchMode::Standard),
+            LauncherPage::Continue
+        );
+        assert_eq!(
+            PageSwitcher::initial_for(false, LaunchMode::GameMode),
+            LauncherPage::Continue
+        );
+        assert_eq!(
+            PageSwitcher::initial_for(true, LaunchMode::GameMode),
+            LauncherPage::Continue
+        );
+        assert_eq!(
+            PageSwitcher::for_launch(false, LaunchMode::GameMode).current(),
+            LauncherPage::Continue
+        );
+        assert_eq!(LaunchMode::default(), LaunchMode::Standard);
+        assert_eq!(SteamShortcutState::default(), SteamShortcutState::Unknown);
     }
 }

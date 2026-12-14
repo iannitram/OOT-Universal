@@ -5,7 +5,8 @@ use std::process::ExitCode;
 
 use oot_contracts::continue_session::State as SessionState;
 use oot_launcher::headless::{
-    parse_args, parse_nav_script, render_state, run_headless, HeadlessError,
+    parse_args, parse_nav_script, render_state, render_steam_summary, resolve_env_defaults,
+    run_headless, HeadlessError,
 };
 
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
@@ -50,7 +51,8 @@ fn read_bounded_script<R: Read>(
 }
 
 fn run() -> Result<bool, HeadlessError> {
-    let config = parse_args(std::env::args().skip(1))?;
+    let mut config = parse_args(std::env::args().skip(1))?;
+    resolve_env_defaults(&mut config);
     let script_navs = if config.read_stdin {
         read_bounded_script(io::stdin(), MAX_STDIN_BYTES)?
     } else {
@@ -60,6 +62,8 @@ fn run() -> Result<bool, HeadlessError> {
     let outcome = run_headless(&config, &script_navs)?;
     if config.print_state {
         print!("{}", render_state(&outcome));
+    } else if let Some(steam) = &outcome.steam_summary {
+        print!("{}", render_steam_summary(steam));
     }
     let session_failed = matches!(outcome.snapshot.session, SessionState::Failed { .. })
         || outcome

@@ -525,3 +525,63 @@ fn settings_page_supports_per_field_controller_editing() {
     assert_eq!(a.snapshot().settings, applied);
     assert_eq!(a.snapshot().page, LauncherPage::Continue);
 }
+
+#[test]
+fn game_mode_opens_directly_on_continue_screen_with_continue_focused() {
+    use oot_contracts::{LaunchMode, SteamAction, SteamShortcutState};
+    use oot_launcher::SteamSnapshot;
+
+    let saves = SavesViewModel::new(vec![slot("s1")], vec![backup("b1")], SaveSyncStatus::Synced);
+    let mut unverified_gm = App::with_launch_mode(
+        Settings::default(),
+        saves.clone(),
+        about(),
+        false,
+        LaunchMode::GameMode,
+    );
+    let snap = unverified_gm.snapshot();
+    assert_eq!(snap.launch_mode, LaunchMode::GameMode);
+    assert_eq!(snap.page, LauncherPage::Continue);
+    assert_eq!(snap.continue_focus, Focus::Continue);
+    assert!(!snap.continue_card.can_continue);
+    assert_eq!(snap.continue_card.primary_label, "Setup Required");
+    // Confirming Continue when unverified routes to Setup without launching.
+    assert_eq!(unverified_gm.press(Nav::Confirm), None);
+    assert_eq!(unverified_gm.snapshot().page, LauncherPage::Setup);
+
+    let mut verified_gm = App::with_launch_mode(
+        Settings::default(),
+        saves,
+        about(),
+        true,
+        LaunchMode::GameMode,
+    );
+    let snap = verified_gm.snapshot();
+    assert_eq!(snap.launch_mode, LaunchMode::GameMode);
+    assert_eq!(snap.page, LauncherPage::Continue);
+    assert_eq!(snap.continue_focus, Focus::Continue);
+    assert!(snap.continue_card.can_continue);
+    assert_eq!(snap.continue_card.primary_label, "Continue");
+    let effect = verified_gm.press(Nav::Confirm).unwrap();
+    assert!(matches!(
+        session_effect(&effect),
+        SessionEffect::Pull { .. }
+    ));
+
+    // Steam shortcut trigger/event round-trip.
+    assert_eq!(
+        verified_gm.trigger_steam(SteamAction::AddToSteam),
+        AppEffect::Steam(SteamAction::AddToSteam)
+    );
+    verified_gm.apply(AppEvent::Steam(SteamSnapshot {
+        state: SteamShortcutState::Registered,
+        artwork_complete: true,
+        restart_required: false,
+    }));
+    assert_eq!(
+        verified_gm.snapshot().steam.state,
+        SteamShortcutState::Registered
+    );
+    assert!(verified_gm.snapshot().steam.artwork_complete);
+    assert!(!verified_gm.snapshot().steam.restart_required);
+}

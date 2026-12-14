@@ -9,8 +9,8 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::{AttemptId, CopyRefusalReason, SetupState};
 use oot_contracts::{
-    AboutFocus, LauncherPage, SaveSyncStatus, SavesFocus, Settings, SettingsFocus, SetupFocus,
-    ToolchainConsent,
+    AboutFocus, LaunchMode, LauncherPage, SaveSyncStatus, SavesFocus, Settings, SettingsFocus,
+    SetupFocus, SteamShortcutState, ToolchainConsent,
 };
 
 /// Provisional (R15): Continue card metadata derived strictly from relay
@@ -73,10 +73,19 @@ pub struct AboutSnapshot {
     pub platform: String,
 }
 
+/// Steam shortcut registration state surfaced to front ends (provisional R18, SPEC M14).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SteamSnapshot {
+    pub state: SteamShortcutState,
+    pub artwork_complete: bool,
+    pub restart_required: bool,
+}
+
 /// Everything a front end needs to draw one frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Snapshot {
     pub page: LauncherPage,
+    pub launch_mode: LaunchMode,
     pub generation_verified: bool,
     pub continue_focus: Focus,
     pub settings: Settings,
@@ -89,6 +98,7 @@ pub struct Snapshot {
     pub settings_view: SettingsSnapshot,
     pub saves: SavesSnapshot,
     pub about: AboutSnapshot,
+    pub steam: SteamSnapshot,
 }
 
 /// Provisional (R15): inspects a save directory's entries via filesystem
