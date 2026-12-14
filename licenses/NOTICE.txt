@@ -628,3 +628,111 @@ package directory inside `RX_CPM`):
   (LGPL-2.1-or-later; not bundled).
 - `libstdc++` / `libgcc`: statically linked into `relink_vk.so` via
   `-static-libstdc++ -static-libgcc` (GPL-3.0-with-GCC-exception).
+
+=========================================================================
+13. Shipped Rust & Peer Binary Dependencies (`oot-universal`, `oot-steam`, `oot-install`)
+=========================================================================
+The packaged Linux application archive ships three binaries under
+GPL-3.0-only (see root `LICENSE`):
+- `bin/oot-universal` (built from workspace binary `oot-launcher`)
+- `bin/oot-steam` (built from workspace binary `oot-steam`)
+- `bin/oot-install` (built from workspace binary `oot-package` / `oot-install`)
+
+(Note: the desktop Slint GUI binary `oot-launcher-ui`, linking `slint`
+`1.18.1` under `GPL-3.0-only` and `gilrs` `0.11.2` under `Apache-2.0 OR MIT`
+per ADR 0003, is built separately in the workspace and is not compiled into
+the `oot-launcher` binary currently packaged at `bin/oot-universal`.)
+
+Complete non-proc-macro external Rust crate transitive closure compiled into
+`bin/oot-universal`, `bin/oot-steam`, and `bin/oot-install` (verified via
+`cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
+
+- `ruzstd` (`0.9.1`, vendored in `vendor/ruzstd`, compiled via `oot-copy`):
+  Licence: MIT
+  Copyright (c) 2019 Moritz Borcherding
+- `twox-hash` (`2.1.5`, compiled via `ruzstd`):
+  Licence: MIT
+  Copyright (c) 2015 Jake Goulding
+- `sha2` (`0.10.9`, compiled into `oot-universal` and `oot-install`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2006-2009 Graydon Hoare
+  Copyright (c) 2009-2013 Mozilla Foundation
+  Copyright (c) 2016 Artyom Pavlov
+- `digest` (`0.10.7`), `block-buffer` (`0.10.4`), `crypto-common` (`0.1.7`),
+  and `cpufeatures` (`0.2.17`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2017 Artyom Pavlov; Copyright (c) 2018-2025 The RustCrypto
+  Project Developers
+- `generic-array` (`0.14.7`):
+  Licence: MIT
+  Copyright (c) 2015 Bartlomiej Kaminski
+- `typenum` (`1.20.1`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2014 Paho Lurie-Gregg
+- `cfg-if` (`1.0.5`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2014 Alex Crichton
+- `serde` (`1.0.229`), `serde_core` (`1.0.229`), `serde_json` (`1.0.154`),
+  and `itoa` (`1.0.19`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) Erickson / David Tolnay and Serde Contributors
+- `zmij` (`1.0.23`):
+  Licence: MIT
+  Copyright (c) zmij Contributors
+- `memchr` (`2.8.3`):
+  Licence: Unlicense OR MIT
+  Copyright (c) 2015 Andrew Gallant
+- `libc` (`0.2.191`, compiled on Unix/Linux targets):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) The Rust Project Developers
+
+Adapted peer code compiled into `oot-platform-support` (linked by
+`bin/oot-universal` and `bin/oot-install`):
+
+- RedTunic adapted code (`crates/platform-support/src/desktop_exec.rs` from
+  commit `bc199725b73f5c2a1d5c2723978379a511a78e66` and
+  `crates/platform-support/src/linux_launch.rs` from commit
+  `46978c757c500b62a690ab05d2485915472bc27a`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (C) 2026 NotRexed and the Hookshot contributors
+  Copyright (C) 2026 the Longshot contributors
+  Copyright (C) 2026 RedTunic contributors
+- BananaNative adapted policy helpers (`crates/platform-support/src/android_pack.rs`
+  from commits `ba6094da4407247cba31e546ea7d51a747a11a0a` and
+  `64159838d676097e3f5b982d75edf06f3013ce79`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 Swap2-Native contributors
+  Copyright (c) 2026 EddizEge
+- nxnative and NX2Apple adapted target/Mach-O helpers
+  (`crates/platform-support/src/apple_cpu.rs` from `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`
+  and `crates/platform-support/src/macos_links.rs` from `8aad909bb5d0bfee39583dabf1d15d924b9f156c`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 jhaizhou
+  Copyright (c) 2026 LNPANDY and NX2Apple contributors
+
+Verbatim MIT License text governing `vendor/ruzstd` (`ruzstd` `0.9.1`) and
+the MIT-licensed crates and peer adaptations listed above:
+
+MIT License
+
+Copyright (c) 2019 Moritz Borcherding
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
