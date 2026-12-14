@@ -176,6 +176,7 @@ impl PageSwitcher {
 }
 
 impl Default for PageSwitcher {
+    // Starts on `LauncherPage::Continue`.
     fn default() -> Self {
         Self::new(LauncherPage::Continue)
     }
@@ -302,14 +303,17 @@ impl SavesViewModel {
         }
     }
 
+    /// Returns the slice of save slot summaries shown on the Saves page.
     pub fn slots(&self) -> &[SaveSlotSummary] {
         &self.slots
     }
 
+    /// Returns the slice of local save backups available for restore.
     pub fn backups(&self) -> &[SaveBackupSummary] {
         &self.backups
     }
 
+    /// Returns the currently selected slot index, or `None` when no slots exist.
     pub const fn selected_slot(&self) -> Option<usize> {
         if self.slots.is_empty() {
             None
@@ -318,6 +322,7 @@ impl SavesViewModel {
         }
     }
 
+    /// Returns the currently selected backup index, or `None` when no backups exist.
     pub const fn selected_backup(&self) -> Option<usize> {
         if self.backups.is_empty() {
             None
@@ -326,14 +331,17 @@ impl SavesViewModel {
         }
     }
 
+    /// Returns the current save-relay sync status.
     pub const fn sync_status(&self) -> SaveSyncStatus {
         self.sync_status
     }
 
+    /// Returns the currently focused control on the Saves page.
     pub const fn focus(&self) -> SavesFocus {
         self.focus
     }
 
+    /// Returns the backup index armed for a second confirmation, if any.
     pub const fn pending_restore_confirm(&self) -> Option<usize> {
         self.pending_restore_confirm
     }
@@ -402,6 +410,8 @@ impl SavesViewModel {
         }
     }
 
+    /// Executes `Confirm` on the currently focused Saves control, enforcing
+    /// two-step confirmation before emitting `SavesEffect::RestoreBackup`.
     fn handle_confirm(&mut self) -> Option<SavesEffect> {
         match self.focus {
             SavesFocus::Slot(index) => {
@@ -426,6 +436,7 @@ impl SavesViewModel {
                 if self.backups.is_empty() {
                     return None;
                 }
+                // First Confirm arms the restore; only a second Confirm emits RestoreBackup.
                 if let Some(armed) = self.pending_restore_confirm.take() {
                     Some(SavesEffect::RestoreBackup {
                         backup_index: armed,
@@ -450,6 +461,7 @@ impl SavesViewModel {
         }
     }
 
+    /// Moves focus by `delta` steps through currently reachable Saves controls.
     fn move_focus(&mut self, delta: isize) {
         let order = self.focus_order();
         if order.is_empty() {
@@ -459,6 +471,8 @@ impl SavesViewModel {
         self.focus = cycle_focus(&order, self.focus, delta);
     }
 
+    /// Re-anchors focus onto the first reachable control if the active target
+    /// is no longer valid (for example after `Retry` disappears).
     fn ensure_valid_focus(&mut self) {
         let order = self.focus_order();
         if !order.contains(&self.focus) {
@@ -501,6 +515,7 @@ impl LicenseInfo {
 }
 
 impl Default for LicenseInfo {
+    // Uses the default GPL-3.0-only license and attribution metadata.
     fn default() -> Self {
         Self::gpl_v3_default()
     }
@@ -514,6 +529,7 @@ pub enum AboutError {
 }
 
 impl fmt::Display for AboutError {
+    // Formats a plain-language validation error for invalid About metadata.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyAppVersion => f.write_str("app version must not be empty"),
@@ -560,18 +576,22 @@ impl AboutSummary {
         })
     }
 
+    /// Returns the trimmed application version string.
     pub fn app_version(&self) -> &str {
         &self.app_version
     }
 
+    /// Returns the normalized supported copy identity.
     pub const fn supported_copy(&self) -> CopyIdentity {
         self.supported_copy
     }
 
+    /// Returns the target architecture/platform profile.
     pub const fn target_profile(&self) -> TargetProfile {
         self.target_profile
     }
 
+    /// Returns the GPL-3.0 license and attribution metadata.
     pub const fn license(&self) -> LicenseInfo {
         self.license
     }
@@ -597,6 +617,8 @@ impl AboutSummary {
     }
 }
 
+/// Returns `true` if `value` contains path separators or home-tilde syntax
+/// that could leak private filesystem paths into UI text.
 fn contains_path_syntax(value: &str) -> bool {
     value.contains('/') || value.contains('\\') || value.contains('~')
 }
@@ -633,6 +655,7 @@ pub struct AboutViewModel {
 }
 
 impl AboutViewModel {
+    /// Creates an About view model focused on `LicenseDetails` with details collapsed.
     pub const fn new(summary: AboutSummary) -> Self {
         Self {
             summary,
@@ -641,14 +664,17 @@ impl AboutViewModel {
         }
     }
 
+    /// Returns the redacted About summary metadata.
     pub const fn summary(&self) -> &AboutSummary {
         &self.summary
     }
 
+    /// Returns the currently focused control on the About page.
     pub const fn focus(&self) -> AboutFocus {
         self.focus
     }
 
+    /// Returns whether the license/attribution drawer is expanded.
     pub const fn license_expanded(&self) -> bool {
         self.license_expanded
     }
@@ -682,13 +708,18 @@ impl AboutViewModel {
     }
 }
 
+/// Cycles through `order` by `delta` modulo `order.len()` with Euclidean
+/// wrap-around. `order` must be non-empty; when `current` is absent, stepping
+/// starts from index `0`.
 fn cycle_focus<T: Copy + PartialEq>(order: &[T], current: T, delta: isize) -> T {
     let current_pos = order.iter().position(|&item| item == current).unwrap_or(0);
     let len = order.len() as isize;
+    // Use `rem_euclid` so negative deltas wrap cleanly to the tail of `order`.
     let next_pos = (current_pos as isize + delta).rem_euclid(len) as usize;
     order[next_pos]
 }
 
+/// Trims whitespace and converts empty strings into `None`.
 fn non_empty_trimmed(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -761,18 +792,22 @@ impl ContinueViewModel {
         }
     }
 
+    /// Returns the Continue card summary metadata.
     pub const fn card(&self) -> &ContinueCardSummary {
         &self.card
     }
 
+    /// Returns whether a verified generated runtime is ready to launch.
     pub const fn generation_verified(&self) -> bool {
         self.generation_verified
     }
 
+    /// Returns whether the primary Continue action can launch the game.
     pub const fn can_continue(&self) -> bool {
         self.generation_verified
     }
 
+    /// Returns the primary button label (`"Continue"` when verified, `"Setup Required"` otherwise).
     pub const fn primary_action_label(&self) -> &'static str {
         if self.generation_verified {
             "Continue"
@@ -781,14 +816,17 @@ impl ContinueViewModel {
         }
     }
 
+    /// Updates the displayed save-relay sync status.
     pub fn set_sync_status(&mut self, status: SaveSyncStatus) {
         self.card.sync_status = status;
     }
 
+    /// Updates the observed save-file modification timestamp (Unix seconds).
     pub fn set_file_mtime(&mut self, file_mtime_unix_secs: Option<u64>) {
         self.card.file_mtime_unix_secs = file_mtime_unix_secs;
     }
 
+    /// Updates whether a verified generated runtime exists.
     pub fn set_generation_verified(&mut self, verified: bool) {
         self.generation_verified = verified;
     }
@@ -811,6 +849,7 @@ pub enum ToolchainConsent {
 }
 
 impl ToolchainConsent {
+    /// Returns `true` when local build stages may run (`NotRequired` or `Granted`).
     pub const fn allows_build(self) -> bool {
         matches!(self, Self::NotRequired | Self::Granted)
     }
@@ -890,10 +929,12 @@ impl SetupViewModel {
         vm
     }
 
+    /// Returns the current underlying setup state.
     pub const fn state(&self) -> SetupState {
         self.state
     }
 
+    /// Returns whether a previously verified runtime generation already exists.
     pub const fn generation_verified(&self) -> bool {
         self.generation_verified
     }
@@ -903,18 +944,22 @@ impl SetupViewModel {
         self.progress_per_mille
     }
 
+    /// Returns the current redacted status line for display.
     pub fn status_message(&self) -> &str {
         &self.status_message
     }
 
+    /// Returns the user's toolchain provisioning consent state.
     pub const fn toolchain_consent(&self) -> ToolchainConsent {
         self.toolchain_consent
     }
 
+    /// Returns the currently focused control on the Setup page.
     pub const fn focus(&self) -> SetupFocus {
         self.focus
     }
 
+    /// Returns the active or terminal setup stage, or `None` when `Ready`.
     pub const fn stage(&self) -> Option<SetupStage> {
         match self.state {
             SetupState::InProgress { stage, .. }
@@ -924,6 +969,7 @@ impl SetupViewModel {
         }
     }
 
+    /// Returns a human-readable label for the current setup stage or terminal outcome.
     pub const fn stage_label(&self) -> &'static str {
         match self.state {
             SetupState::InProgress {
@@ -940,6 +986,7 @@ impl SetupViewModel {
         }
     }
 
+    /// Returns the typed copy-rejection reason when setup failed at copy verification.
     pub const fn refusal_reason(&self) -> Option<CopyRefusalReason> {
         match self.state {
             SetupState::Failed {
@@ -950,6 +997,7 @@ impl SetupViewModel {
         }
     }
 
+    /// Returns a plain-language copy refusal message when setup failed at copy verification.
     pub const fn refusal_message(&self) -> Option<&'static str> {
         match self.refusal_reason() {
             Some(reason) => Some(copy_refusal_message(reason)),
@@ -957,6 +1005,7 @@ impl SetupViewModel {
         }
     }
 
+    /// Returns a plain-language failure message for any failed setup state.
     pub const fn failure_message(&self) -> Option<&'static str> {
         match self.state {
             SetupState::Failed {
@@ -983,6 +1032,7 @@ impl SetupViewModel {
     pub fn set_progress(&mut self, progress_per_mille: u16, status_message: impl Into<String>) {
         self.progress_per_mille = progress_per_mille.min(1000);
         let msg = status_message.into();
+        // Scrub strings containing path separators or `~` so local paths never reach UI state.
         self.status_message = if contains_path_syntax(&msg) {
             "<redacted>".to_owned()
         } else {
@@ -1043,6 +1093,7 @@ impl SetupViewModel {
                     Some(SetupEffect::ToggleToolchainConsent)
                 }
                 SetupFocus::PrimaryAction => {
+                    // Gate starting/retrying a local build until toolchain consent is granted.
                     if !self.toolchain_consent.allows_build() {
                         self.status_message =
                             "Toolchain consent is required before building.".to_owned();
@@ -1058,6 +1109,10 @@ impl SetupViewModel {
         }
     }
 
+    /// Sets default progress per-mille and status text matching `self.state`.
+    ///
+    /// `Failed` and `Cancelled` update only `self.status_message` and preserve
+    /// `self.progress_per_mille`.
     fn apply_default_progress(&mut self) {
         match self.state {
             SetupState::InProgress {
@@ -1087,6 +1142,8 @@ impl SetupViewModel {
         }
     }
 
+    /// Keeps Setup focus on a valid control, prioritizing `PrimaryAction`
+    /// after failure or cancellation so retry is immediately reachable.
     fn ensure_valid_focus(&mut self) {
         let order = self.focus_order();
         if order.is_empty() {
@@ -1161,26 +1218,32 @@ impl SettingsViewModel {
         }
     }
 
+    /// Returns an immutable reference to the underlying [`LauncherFocus`].
     pub const fn launcher_focus(&self) -> &LauncherFocus {
         &self.launcher_focus
     }
 
+    /// Returns a mutable reference to the underlying [`LauncherFocus`].
     pub fn launcher_focus_mut(&mut self) -> &mut LauncherFocus {
         &mut self.launcher_focus
     }
 
+    /// Returns the currently focused per-field control on the Settings page.
     pub const fn focus(&self) -> SettingsFocus {
         self.focus
     }
 
+    /// Returns whether the Settings draft editor is currently open.
     pub const fn is_open(&self) -> bool {
         self.launcher_focus.draft_settings().is_some()
     }
 
+    /// Returns the currently committed settings.
     pub const fn committed(&self) -> Settings {
         self.launcher_focus.settings()
     }
 
+    /// Returns the uncommitted draft settings while open, or `None` when closed.
     pub const fn draft(&self) -> Option<Settings> {
         self.launcher_focus.draft_settings()
     }
@@ -1218,6 +1281,7 @@ impl SettingsViewModel {
         }
     }
 
+    /// Returns whether the open draft differs from the committed settings or cached scales.
     pub fn is_dirty(&self) -> bool {
         match self.launcher_focus.draft_settings() {
             Some(draft) => {
@@ -1249,6 +1313,7 @@ impl SettingsViewModel {
         self.focus = SettingsFocus::Apply;
     }
 
+    /// Replaces the open draft with `settings`, returning `false` if Settings is closed.
     pub fn set_draft_settings(&mut self, settings: Settings) -> bool {
         self.launcher_focus.set_draft_settings(settings)
     }
@@ -1285,6 +1350,7 @@ impl SettingsViewModel {
         }
     }
 
+    /// Adjusts the currently focused setting by `delta`, or swaps `Apply`/`Back` focus.
     fn adjust_focused(&mut self, delta: i8) {
         match self.focus {
             SettingsFocus::ResolutionScale => {
@@ -1310,6 +1376,8 @@ impl SettingsViewModel {
         }
     }
 
+    /// Confirms the focused Settings item: cycles scalar/toggle fields or
+    /// commits/discards on `Apply`/`Back`.
     fn confirm_focused(&mut self) -> Option<SettingsEffect> {
         match self.focus {
             SettingsFocus::ResolutionScale => {
@@ -1349,6 +1417,7 @@ impl SettingsViewModel {
         }
     }
 
+    /// Mirrors `Back` vs non-`Back` focus into the underlying [`LauncherFocus`].
     fn sync_control_focus(&mut self) {
         if self.focus == SettingsFocus::Back {
             self.launcher_focus.set_settings_control_focus(false);

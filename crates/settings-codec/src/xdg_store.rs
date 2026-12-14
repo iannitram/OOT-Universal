@@ -13,6 +13,7 @@ pub enum StoreError {
 }
 
 impl fmt::Display for StoreError {
+    // Delegates display formatting to the XDG path or file error variant.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Path(error) => error.fmt(f),
@@ -22,6 +23,7 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {
+    // Exposes the inner `SettingsPathError` or `FileError`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Path(error) => Some(error),
@@ -31,12 +33,14 @@ impl std::error::Error for StoreError {
 }
 
 impl From<xdg_path::SettingsPathError> for StoreError {
+    // Converts an XDG path error into `StoreError::Path`.
     fn from(error: xdg_path::SettingsPathError) -> Self {
         Self::Path(error)
     }
 }
 
 impl From<FileError> for StoreError {
+    // Converts a file codec/I/O error into `StoreError::File`.
     fn from(error: FileError) -> Self {
         Self::File(error)
     }
@@ -75,8 +79,10 @@ pub fn save_current_user(settings: &Settings) -> Result<(), StoreError> {
     save_at(&xdg_path::resolve_current_user()?, settings)
 }
 
+/// Ensures the config directory exists with mode `0o700` and atomically writes `settings` at `path`.
 fn save_at(path: &Path, settings: &Settings) -> Result<(), StoreError> {
     let parent = path.parent().expect("resolved settings path has a parent");
+    // Create missing parent directories with private `0o700` permissions; existing dirs keep their mode.
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

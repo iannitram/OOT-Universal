@@ -66,6 +66,7 @@ pub enum InvocationError {
 }
 
 impl fmt::Display for InvocationError {
+    // Formats a plain-language validation error for invalid launch paths.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RelativeExecutable => f.write_str("runtime executable path must be absolute"),
@@ -163,6 +164,7 @@ impl RuntimeInvocation {
             IniEdit::set("HOS_FPS_UNLOCKED", "0"),
             IniEdit::set("RELINK_NO_UPDATE_CHECK", "1"),
         ];
+        // Emit HOS_WINDOW_SIZE only within runtime-safe bounds; otherwise clear any stale value.
         match config.resolution() {
             LaunchResolution::Explicit { width, height }
                 if (MIN_WINDOW_SIDE..=MAX_WINDOW_SIDE).contains(&width.get())
@@ -226,6 +228,7 @@ impl RuntimeInvocation {
         mut self,
         diagnostics: &RendererDiagnostics,
     ) -> Result<Self, InvocationError> {
+        // Reject relative, non-UTF-8, or multiline paths before writing to relink_env.txt.
         let frame_log = match &diagnostics.frame_log {
             None => None,
             Some(path) => {
@@ -299,6 +302,8 @@ fn runtime_view_of(executable: &Path) -> PathBuf {
     std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf())
 }
 
+/// Returns the executable path without symlink resolution on non-Linux hosts,
+/// matching what those platforms report to the runtime.
 #[cfg(not(target_os = "linux"))]
 fn runtime_view_of(executable: &Path) -> PathBuf {
     executable.to_path_buf()

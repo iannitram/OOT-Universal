@@ -86,6 +86,7 @@ pub enum LaunchConfigError {
 }
 
 impl fmt::Display for LaunchConfigError {
+    // Formats the schema mismatch error for display.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion(version) => {
@@ -110,7 +111,11 @@ pub struct RuntimeLaunchConfig {
 
 impl RuntimeLaunchConfig {
     /// Translates validated [`Settings`] into typed runtime launch parameters.
+    ///
+    /// Returns `UnsupportedSchemaVersion` if `settings.schema_version()` does not
+    /// match `SETTINGS_SCHEMA_VERSION`.
     pub fn from_settings(settings: &Settings) -> Result<Self, LaunchConfigError> {
+        // Reject unknown schema versions before translating any individual field.
         if settings.schema_version() != SETTINGS_SCHEMA_VERSION {
             return Err(LaunchConfigError::UnsupportedSchemaVersion(
                 settings.schema_version(),
@@ -141,14 +146,17 @@ impl RuntimeLaunchConfig {
         })
     }
 
+    /// Returns the resolved launch-time display resolution target.
     pub const fn resolution(self) -> LaunchResolution {
         self.resolution
     }
 
+    /// Returns the resolved launch-time frame rate cap.
     pub const fn frame_cap(self) -> LaunchFrameCap {
         self.frame_cap
     }
 
+    /// Returns the resolved launch-time upscaler mode.
     pub const fn upscaler(self) -> LaunchUpscaler {
         self.upscaler
     }
@@ -196,6 +204,7 @@ impl RuntimeLaunchConfig {
 }
 
 impl Default for RuntimeLaunchConfig {
+    // Mirrors `Settings::default()`: native resolution, 60 FPS cap, upscaler off, extras disabled.
     fn default() -> Self {
         Self {
             resolution: LaunchResolution::Native,

@@ -65,6 +65,7 @@ pub enum LinuxInstallError {
 }
 
 impl std::fmt::Display for LinuxInstallError {
+    // Formats a plain-language install layout or version activation error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::DataHome(e) => write!(f, "{e}"),
@@ -87,6 +88,7 @@ impl std::fmt::Display for LinuxInstallError {
 impl std::error::Error for LinuxInstallError {}
 
 impl From<std::io::Error> for LinuxInstallError {
+    // Wraps an I/O error into `LinuxInstallError::Io`.
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
     }
@@ -122,6 +124,8 @@ impl LinuxInstallLayout {
         Self::resolve(xdg.as_deref(), home.as_deref())
     }
 
+    /// Validates `data_home` for Desktop Entry and Steam shortcut compatibility
+    /// and computes every path in the per-user install layout.
     fn from_data_home(data_home: PathBuf) -> Result<Self, LinuxInstallError> {
         let text = data_home
             .to_str()
@@ -285,6 +289,7 @@ pub fn activate_version(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    // Stage a relative symlink (`versions/<version>`) and atomically rename it onto `current`.
     symlink(Path::new("versions").join(version), &temp)?;
     if let Err(e) = std::fs::rename(&temp, layout.current_link()) {
         let _ = std::fs::remove_file(&temp);

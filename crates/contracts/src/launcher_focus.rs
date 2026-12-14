@@ -95,6 +95,7 @@ pub const fn upscaler_from_filter(filter: u8) -> Upscaler {
     }
 }
 
+/// Clamps `value` to the closed interval `[min, max]`.
 const fn clamp_u8(value: u8, min: u8, max: u8) -> u8 {
     if value < min {
         min
@@ -105,7 +106,9 @@ const fn clamp_u8(value: u8, min: u8, max: u8) -> u8 {
     }
 }
 
+/// Adds a signed `delta` to `current` and clamps the result to `[min, max]`.
 const fn step_clamped(current: u8, delta: i8, min: u8, max: u8) -> u8 {
+    // Widen to `i16` so negative deltas and `u8::MAX` additions cannot wrap.
     let next = (current as i16) + (delta as i16);
     if next < min as i16 {
         min
@@ -401,6 +404,8 @@ impl LauncherFocus {
         }
     }
 
+    /// Processes one action while on the Continue page, toggling focus or
+    /// opening Settings / emitting `Effect::Continue`.
     fn handle_continue(&mut self, action: Action, focus: ContinueControl) -> Option<Effect> {
         match action {
             Action::Next | Action::Previous => {
@@ -423,6 +428,8 @@ impl LauncherFocus {
         }
     }
 
+    /// Transitions to the Settings page with `Apply` focused and draft seeded
+    /// from the committed settings.
     fn enter_settings(&mut self) {
         self.page = Page::Settings {
             focus: SettingsControl::Apply,
@@ -432,6 +439,8 @@ impl LauncherFocus {
         };
     }
 
+    /// Processes one action while on the Settings page; `Apply` promotes the
+    /// draft to committed state and emits `Effect::ApplySettings`.
     fn handle_settings(
         &mut self,
         action: Action,
@@ -473,6 +482,7 @@ impl LauncherFocus {
         }
     }
 
+    /// Leaves Settings and restores focus to the Settings button on Continue.
     fn return_to_continue(&mut self) {
         self.page = Page::Continue {
             focus: ContinueControl::Settings,

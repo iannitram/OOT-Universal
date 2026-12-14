@@ -24,6 +24,7 @@ pub enum SettingsPathError {
 }
 
 impl fmt::Display for SettingsPathError {
+    // Formats a plain-language diagnostic for an invalid Android files root.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyRoot => f.write_str("Android files directory is empty"),
@@ -47,6 +48,7 @@ pub fn resolve_files_dir(files_dir: &Path) -> Result<PathBuf, SettingsPathError>
     if files_dir.as_os_str().is_empty() {
         return Err(SettingsPathError::EmptyRoot);
     }
+    // Check raw encoded bytes for embedded NULs before any OS path handling.
     if files_dir.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(SettingsPathError::NulByte);
     }
@@ -59,6 +61,7 @@ pub fn resolve_files_dir(files_dir: &Path) -> Result<PathBuf, SettingsPathError>
     {
         return Err(SettingsPathError::Traversal);
     }
+    // When running tests on Windows, allow only drive-letter disk prefixes (reject UNC/device).
     if let Some(Component::Prefix(prefix)) = files_dir.components().next() {
         if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
             return Err(SettingsPathError::UnsupportedPrefix);

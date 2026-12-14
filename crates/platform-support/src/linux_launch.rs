@@ -44,6 +44,8 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
+    /// Creates a validated launch specification from an absolute `executable`,
+    /// bounded `arguments`, and an absolute working `directory`.
     pub fn new(
         executable: impl Into<PathBuf>,
         arguments: impl IntoIterator<Item = OsString>,
@@ -61,6 +63,8 @@ impl LaunchSpec {
         Ok(spec)
     }
 
+    /// Sets explicit environment variable overrides applied in both direct and
+    /// scoped launches, validating count, key syntax, and byte budget.
     pub fn with_environment(
         mut self,
         environment: impl IntoIterator<Item = (OsString, OsString)>,
@@ -94,6 +98,8 @@ impl LaunchSpec {
         Ok(self)
     }
 
+    /// Validates absolute paths, item counts, NUL-free bytes, 64 KiB total
+    /// payload budget, environment keys, and inherited descriptor bounds (`> 2`).
     fn validate(&self) -> Result<(), LaunchError> {
         if !self.executable.is_absolute() || !self.directory.is_absolute() {
             return Err(LaunchError::InvalidRequest(
@@ -108,6 +114,7 @@ impl LaunchSpec {
                 "too many arguments or environment overrides",
             ));
         }
+        // Account for NUL terminators across all strings to enforce the 64 KiB request cap.
         let mut total = 0usize;
         for value in std::iter::once(self.executable.as_os_str())
             .chain(std::iter::once(self.directory.as_os_str()))
@@ -143,6 +150,7 @@ impl LaunchSpec {
                 "invalid removed environment key",
             ));
         }
+        // Reject stdin/stdout/stderr (0, 1, 2) so standard null redirection is never overridden.
         if self.inherited_fds.iter().any(|fd| *fd <= 2) {
             return Err(LaunchError::InvalidRequest(
                 "inherited descriptors must be above stderr",
@@ -151,6 +159,8 @@ impl LaunchSpec {
         Ok(())
     }
 
+    /// Builds a `Command` for `program` with null stdio, environment removals
+    /// and overrides, working directory, and `pre_exec` FD inheritance.
     fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         for key in &self.environment_removed {
@@ -173,8 +183,11 @@ impl LaunchSpec {
     }
 }
 
+/// Clears `FD_CLOEXEC` on `fd` via `fcntl(F_SETFD, 0)` so an inherited lock
+/// descriptor remains open in the exec'd child process.
 fn clear_close_on_exec(fd: RawFd) -> io::Result<()> {
     unsafe extern "C" {
+        // POSIX fcntl(2) used here only with F_SETFD to clear FD_CLOEXEC between fork and exec.
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     }
     const F_SETFD: i32 = 2;
@@ -185,6 +198,8 @@ fn clear_close_on_exec(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Collects an iterator into a `Vec`, failing with `InvalidRequest` if it
+/// exceeds `MAX_ARGUMENTS`.
 fn collect_limited<T>(items: impl IntoIterator<Item = T>) -> Result<Vec<T>, LaunchError> {
     let mut values = Vec::new();
     for item in items {
@@ -208,6 +223,7 @@ pub struct ScopeOptions {
 }
 
 impl Default for ScopeOptions {
+    // Defaults to no systemd-run runner with 2s handoff and 1s cleanup deadlines.
     fn default() -> Self {
         Self {
             systemd_run: None,
@@ -257,6 +273,7 @@ pub enum LaunchError {
 }
 
 impl fmt::Display for LaunchError {
+    // Formats a plain-language launch or scope-handoff failure.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidRequest(message) => formatter.write_str(message),
@@ -273,6 +290,7 @@ impl fmt::Display for LaunchError {
 }
 
 impl std::error::Error for LaunchError {
+    // Exposes the underlying `io::Error` for `Io` and `RunnerCleanup` variants.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) | Self::RunnerCleanup { source: error, .. } => Some(error),
@@ -282,6 +300,7 @@ impl std::error::Error for LaunchError {
 }
 
 impl From<io::Error> for LaunchError {
+    // Wraps a spawn or OS I/O error into `LaunchError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -310,6 +329,7 @@ pub fn spawn_cancellable(
     })
 }
 
+/// Testable entry point wrapping [`spawn_controlled`] with the real [`stop_runner`] cleanup.
 fn spawn_with(
     spec: &LaunchSpec,
     options: &ScopeOptions,
@@ -319,6 +339,9 @@ fn spawn_with(
     spawn_controlled(spec, options, cancelled, cgroup, &mut stop_runner)
 }
 
+/// Validates request/runner bounds, probes whether the caller is inside a `.service`
+/// cgroup, attempts a gated `systemd-run --scope` handoff, and falls back at most
+/// once to direct execution after proved runner cleanup.
 fn spawn_controlled(
     spec: &LaunchSpec,
     options: &ScopeOptions,
@@ -327,6 +350,7 @@ fn spawn_controlled(
     cleanup: &mut impl FnMut(Child, Duration) -> Result<(), LaunchError>,
 ) -> Result<Launched, LaunchError> {
     spec.validate()?;
+    // Enforce bounded timeouts and NUL-free absolute runner path before spawning anything.
     if options.handoff_timeout.is_zero()
         || options.handoff_timeout > Duration::from_secs(30)
         || options.cleanup_timeout.is_zero()
@@ -349,6 +373,7 @@ fn spawn_controlled(
         Ok(Some(path)) => path,
         _ => return direct(spec, DirectReason::CgroupUnavailable, cancelled),
     };
+    // Only escape via systemd-run when our own cgroup leaf is a `.service` unit.
     if !parent
         .rsplit('/')
         .next()
@@ -357,6 +382,8 @@ fn spawn_controlled(
         return direct(spec, DirectReason::OutsideService, cancelled);
     }
 
+    // Create a socketpair gate: the scoped shell blocks on `read` until we observe
+    // its cgroup transition and write `"go\n"`.
     let (gate, mut permission) = UnixStream::pair()?;
     permission.set_write_timeout(Some(
         options.handoff_timeout.min(Duration::from_millis(100)),
@@ -399,6 +426,7 @@ fn spawn_controlled(
             Err(_) => break DirectReason::RunnerExited,
         }
         match cgroup(Some(child.id())) {
+            // Confirm the child has moved to a sibling/outside cgroup, not our service or a sub-cgroup.
             Ok(Some(path)) if path != parent && !path.starts_with(&(parent.clone() + "/")) => {
                 if cancelled() {
                     was_cancelled = true;
@@ -421,6 +449,7 @@ fn spawn_controlled(
         }
         std::thread::sleep(POLL_INTERVAL.min(remaining));
     };
+    // Close the permission socket and wait for runner termination before any fallback launch.
     drop(permission);
     cleanup(child, options.cleanup_timeout)?;
     if was_cancelled {
@@ -429,6 +458,7 @@ fn spawn_controlled(
     direct(spec, reason, cancelled)
 }
 
+/// Spawns the target executable directly in the current cgroup after a final cancellation check.
 fn direct(
     spec: &LaunchSpec,
     reason: DirectReason,
@@ -447,18 +477,23 @@ fn direct(
     })
 }
 
+/// Terminates and reaps an abandoned scope runner process group within `timeout`.
 fn stop_runner(child: Child, timeout: Duration) -> Result<(), LaunchError> {
     stop_runner_with(child, timeout, kill_group)
 }
 
+/// Sends `SIGKILL` to the process group `-pgid` via libc `kill(2)`.
 fn kill_group(pgid: i32) -> i32 {
     unsafe extern "C" {
+        // POSIX kill(2) used with a negated pgid to terminate the entire runner process group.
         fn kill(pid: i32, signal: i32) -> i32;
     }
     const SIGKILL: i32 = 9;
     unsafe { kill(-pgid, SIGKILL) }
 }
 
+/// Signals and reaps `child`'s process group, returning `RunnerCleanup` if
+/// termination cannot be proved within `timeout` so no duplicate launch occurs.
 fn stop_runner_with(
     mut child: Child,
     timeout: Duration,
@@ -481,6 +516,7 @@ fn stop_runner_with(
     let result = signal_group(child.id() as i32);
     if result != 0 {
         let source = io::Error::last_os_error();
+        // `3` is `ESRCH` (process group already exited before SIGKILL); any other error is fatal.
         if source.raw_os_error() != Some(3) {
             return Err(LaunchError::RunnerCleanup {
                 source,
@@ -509,6 +545,9 @@ fn stop_runner_with(
     }
 }
 
+/// Reads up to `MAX_CGROUP_BYTES + 1` bytes from a procfs cgroup file to detect
+/// and reject oversized inputs with `InvalidData`, returning `Ok(None)` when
+/// the file is absent or lacks a `0::` entry.
 fn read_cgroup(path: &Path) -> io::Result<Option<String>> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -516,6 +555,7 @@ fn read_cgroup(path: &Path) -> io::Result<Option<String>> {
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
+    // Bound reads to 64 KiB + 1 to reject unexpectedly huge procfs/test inputs.
     file.take((MAX_CGROUP_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_CGROUP_BYTES {
@@ -529,6 +569,8 @@ fn read_cgroup(path: &Path) -> io::Result<Option<String>> {
     unified_cgroup(text)
 }
 
+/// Parses the single `0::<path>` cgroup v2 entry from `/proc/<pid>/cgroup` text,
+/// rejecting duplicate entries, relative paths, NULs, or `.`/`..` segments.
 fn unified_cgroup(text: &str) -> io::Result<Option<String>> {
     let mut found = None;
     for line in text.lines() {
