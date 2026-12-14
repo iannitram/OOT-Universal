@@ -1,5 +1,6 @@
 //! Save handling for OOT Universal. Local backup and synthetic relay decision probes.
 
+pub mod relay;
 pub mod relay_decision;
 pub mod session;
 pub mod session_store;
