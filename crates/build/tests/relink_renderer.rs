@@ -236,6 +236,22 @@ fn fake_build_publishes_a_verified_generation_with_the_pinned_command_and_scrubb
 }
 
 #[test]
+fn parent_ngx_sdk_env_var_is_not_inherited_by_the_renderer_worker() {
+    let fx = fixture();
+    let elf = fx.drop_elf(&["libc.so.6"]);
+    let python = fx.python(&copy_elf(&elf));
+    std::env::set_var("RELINK_NGX_SDK", "dummy");
+    let result = build_relink_renderer(&fx.spec(python), &fx.out, || false);
+    std::env::remove_var("RELINK_NGX_SDK");
+    result.expect("renderer build should succeed with parent RELINK_NGX_SDK scrubbed");
+    let env = fs::read_to_string(fx.temp.0.join("env.txt")).unwrap();
+    assert!(
+        !env.lines().any(|line| line.starts_with("RELINK_NGX_SDK=")),
+        "RELINK_NGX_SDK must be scrubbed even when set in the parent environment"
+    );
+}
+
+#[test]
 fn pkg_config_directories_are_passed_when_named() {
     let fx = fixture();
     let elf = fx.drop_elf(&[]);
