@@ -130,7 +130,10 @@ mod desktop {
                         execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
                     }
                 }
-                AppEffect::StartSetup { .. } | AppEffect::Session(_) | AppEffect::Saves(_) => {}
+                AppEffect::StartSetup { .. }
+                | AppEffect::Session(_)
+                | AppEffect::Saves(_)
+                | AppEffect::Steam(_) => {}
             },
         ));
         *controller_slot.borrow_mut() = Rc::downgrade(&controller);
