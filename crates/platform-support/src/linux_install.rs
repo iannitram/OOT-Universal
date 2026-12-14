@@ -57,6 +57,8 @@ pub enum LinuxInstallError {
     ForbiddenExecChar,
     /// The version directory does not exist as a real directory.
     MissingVersionDir,
+    /// `bin/oot-universal` in the version directory is not an executable file.
+    MissingLauncher,
     /// `current` exists and is not a symlink; it is never replaced.
     CurrentNotSymlink,
     Io(std::io::Error),
@@ -73,6 +75,9 @@ impl std::fmt::Display for LinuxInstallError {
                 f.write_str("launcher path contains a character Steam shortcuts forbid")
             }
             Self::MissingVersionDir => f.write_str("version directory does not exist"),
+            Self::MissingLauncher => {
+                f.write_str("version directory has no executable launcher in bin/")
+            }
             Self::CurrentNotSymlink => f.write_str("`current` exists and is not a symlink"),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -128,10 +133,15 @@ impl LinuxInstallLayout {
         } else {
             text.to_owned()
         };
-        let exec_path = format!(
-            "{}/{APP_DIR_NAME}/app/{CURRENT_LINK_NAME}/bin/{LAUNCHER_NAME}",
-            text.trim_end_matches('/')
-        );
+        // One directory, one spelling: `.` segments and repeated or trailing
+        // slashes would otherwise change the Exec string, and with it the AppID.
+        let normalised = text
+            .split('/')
+            .filter(|segment| !segment.is_empty() && *segment != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        let exec_path =
+            format!("/{normalised}/{APP_DIR_NAME}/app/{CURRENT_LINK_NAME}/bin/{LAUNCHER_NAME}");
         // Steam shortcut paths forbid these on top of the Desktop Entry rules.
         if exec_path
             .bytes()
@@ -246,12 +256,17 @@ pub fn activate_version(
     layout: &LinuxInstallLayout,
     version: &str,
 ) -> Result<(), LinuxInstallError> {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     let dir = layout.version_dir(version)?;
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.is_dir() => {}
         _ => return Err(LinuxInstallError::MissingVersionDir),
+    }
+    // Fail closed: `current` must keep resolving to a runnable launcher.
+    match std::fs::metadata(layout.version_launcher(version)?) {
+        Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {}
+        _ => return Err(LinuxInstallError::MissingLauncher),
     }
     match std::fs::symlink_metadata(layout.current_link()) {
         Ok(meta) if !meta.file_type().is_symlink() => {
@@ -357,6 +372,25 @@ mod tests {
         );
         assert!(!l.exec_path().contains("versions"));
         assert_eq!(l.desktop_exec_value(), format!("\"{}\"", l.exec_path()));
+    }
+
+    #[test]
+    fn equivalent_data_home_spellings_give_one_exec_path() {
+        let canonical = "/home/example/.local/share/oot-universal/app/current/bin/oot-universal";
+        for spelling in [
+            "/home/example/.local/share",
+            "/home/example/.local/share/",
+            "/home/example/./.local/share",
+            "/home/example//.local/share",
+            "//home/example/.local/./share//",
+            "/home/example/.local/share/.",
+        ] {
+            let l = LinuxInstallLayout::resolve(Some(OsStr::new(spelling)), None).unwrap();
+            assert_eq!(l.exec_path(), canonical, "{spelling:?}");
+        }
+        let from_home =
+            LinuxInstallLayout::resolve(None, Some(OsStr::new("/home/example/./"))).unwrap();
+        assert_eq!(from_home.exec_path(), canonical);
     }
 
     #[test]
@@ -480,7 +514,14 @@ mod tests {
         fn install(layout: &LinuxInstallLayout, version: &str) {
             let bin = layout.version_dir(version).unwrap().join("bin");
             fs::create_dir_all(&bin).unwrap();
-            fs::write(bin.join(LAUNCHER_NAME), version).unwrap();
+            write_launcher(&bin, version, 0o755);
+        }
+
+        fn write_launcher(bin: &Path, body: &str, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            let file = bin.join(LAUNCHER_NAME);
+            fs::write(&file, body).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
         }
 
         #[test]
@@ -544,6 +585,48 @@ mod tests {
             activate_version(&layout, "1.0.0").unwrap();
             assert!(activate_version(&layout, "2.0.0").is_err());
             assert_eq!(current_version(&layout).unwrap().as_deref(), Some("1.0.0"));
+        }
+
+        #[test]
+        fn activation_refuses_a_version_without_a_usable_launcher() {
+            let scratch = Scratch::new("launcher");
+            let layout = layout_in(&scratch);
+            install(&layout, "1.0.0");
+            activate_version(&layout, "1.0.0").unwrap();
+
+            // Empty directory, as left by an interrupted unpack.
+            fs::create_dir_all(layout.version_dir("2.0.0").unwrap()).unwrap();
+            // bin/ exists but the launcher is missing.
+            fs::create_dir_all(layout.version_dir("2.1.0").unwrap().join("bin")).unwrap();
+            // Launcher is not executable.
+            let plain = layout.version_dir("2.2.0").unwrap().join("bin");
+            fs::create_dir_all(&plain).unwrap();
+            write_launcher(&plain, "x", 0o644);
+            // Launcher is a directory.
+            fs::create_dir_all(
+                layout
+                    .version_dir("2.3.0")
+                    .unwrap()
+                    .join("bin")
+                    .join(LAUNCHER_NAME),
+            )
+            .unwrap();
+            // Launcher is a dangling symlink.
+            let dangling = layout.version_dir("2.4.0").unwrap().join("bin");
+            fs::create_dir_all(&dangling).unwrap();
+            std::os::unix::fs::symlink("gone", dangling.join(LAUNCHER_NAME)).unwrap();
+
+            for bad in ["2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0"] {
+                assert!(
+                    matches!(
+                        activate_version(&layout, bad),
+                        Err(LinuxInstallError::MissingLauncher)
+                    ),
+                    "{bad}"
+                );
+                assert_eq!(current_version(&layout).unwrap().as_deref(), Some("1.0.0"));
+                assert_eq!(fs::read_to_string(layout.exec_path()).unwrap(), "1.0.0");
+            }
         }
     }
 }
