@@ -7,9 +7,15 @@
 //! filesystem, network or runtime state.
 
 mod app;
+pub mod file_picker;
+pub mod headless;
 mod input;
+pub mod services;
 mod view;
 
 pub use app::{App, AppEffect, AppEvent};
 pub use input::Nav;
-pub use view::{AboutSnapshot, SavesSnapshot, Snapshot};
+pub use view::{
+    read_latest_save_mtime_unix_secs, AboutSnapshot, ContinueSnapshot, SavesSnapshot,
+    SettingsSnapshot, SetupSnapshot, Snapshot,
+};

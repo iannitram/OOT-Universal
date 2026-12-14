@@ -1,7 +1,7 @@
 //! The single controller input the launcher understands.
 
 use oot_contracts::launcher_focus::Action as FocusAction;
-use oot_contracts::{AboutAction, PageNavAction, SavesAction};
+use oot_contracts::{AboutAction, PageNavAction, SavesAction, SettingsAction, SetupAction};
 
 /// One controller or keyboard press, already reduced to intent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +66,32 @@ impl Nav {
                 Some(false) => Some(AboutAction::Previous),
                 None => None,
             },
+        }
+    }
+
+    /// Mapping onto the Setup page model.
+    pub const fn setup_action(self) -> Option<SetupAction> {
+        match self {
+            Self::Confirm => Some(SetupAction::Confirm),
+            Self::Back => Some(SetupAction::Back),
+            _ => match self.step() {
+                Some(true) => Some(SetupAction::Next),
+                Some(false) => Some(SetupAction::Previous),
+                None => None,
+            },
+        }
+    }
+
+    /// Mapping onto the per-field Settings page model.
+    pub const fn settings_action(self) -> Option<SettingsAction> {
+        match self {
+            Self::Up => Some(SettingsAction::PreviousField),
+            Self::Down => Some(SettingsAction::NextField),
+            Self::Left => Some(SettingsAction::Decrement),
+            Self::Right => Some(SettingsAction::Increment),
+            Self::Confirm => Some(SettingsAction::Confirm),
+            Self::Back => Some(SettingsAction::Back),
+            Self::Menu | Self::PageNext | Self::PagePrev => None,
         }
     }
 

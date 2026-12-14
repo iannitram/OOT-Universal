@@ -31,11 +31,13 @@ impl FrameCap {
     }
 }
 
-/// Portable upscaler setting. Platform-specific implementations remain open.
+/// Portable upscaler setting (0..=2 tiers, provisional R10).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Upscaler {
     Off,
     PlatformDefault,
+    /// Provisional (R10): higher upscaling filter tier (`upscaling=2`).
+    High,
 }
 
 /// In-memory settings values for the current schema.

@@ -401,3 +401,127 @@ fn verified_generation_starts_with_setup_ready_and_ignores_unsolicited_events() 
     assert_eq!(a.press(Nav::Confirm), None);
     assert_eq!(a.snapshot().setup, SetupState::Ready { attempt });
 }
+
+#[test]
+fn continue_card_shows_relay_metadata_and_mtime_only() {
+    let mut a = app(true);
+    let card = &a.snapshot().continue_card;
+    assert!(card.has_save);
+    assert_eq!(card.save_name.as_deref(), Some("Slot"));
+    assert_eq!(card.progress_summary.as_deref(), Some("Authored"));
+    assert_eq!(card.last_device.as_deref(), Some("device-a"));
+    assert_eq!(card.updated_at_utc.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(card.file_mtime_unix_secs, None);
+    assert!(card.can_continue);
+
+    a.apply(AppEvent::SaveMtime(Some(1_734_000_000)));
+    assert_eq!(
+        a.snapshot().continue_card.file_mtime_unix_secs,
+        Some(1_734_000_000)
+    );
+}
+
+#[test]
+fn setup_view_surfaces_stage_progress_refusal_and_toolchain_consent() {
+    use oot_contracts::setup_progress::CopyRefusalReason;
+    use oot_contracts::{SetupFocus, ToolchainConsent};
+
+    let mut a = app(false);
+    a.set_toolchain_consent(ToolchainConsent::Pending);
+    assert_eq!(
+        a.start(),
+        None,
+        "cannot start build before toolchain consent"
+    );
+    assert_eq!(
+        a.snapshot().setup_view.toolchain_consent,
+        ToolchainConsent::Pending
+    );
+
+    // Confirming PrimaryAction while consent is Pending routes focus to ToolchainConsent.
+    assert_eq!(a.press(Nav::Confirm), None);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::ToolchainConsent);
+    // Confirming ToolchainConsent grants consent; moving to PrimaryAction starts setup.
+    assert_eq!(a.press(Nav::Confirm), None);
+    assert_eq!(
+        a.snapshot().setup_view.toolchain_consent,
+        ToolchainConsent::Granted
+    );
+    assert_eq!(a.press(Nav::Down), None);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::PrimaryAction);
+    let effect = a.press(Nav::Confirm).expect("setup starts once consented");
+    let attempt = a.snapshot().setup_attempt;
+    assert_eq!(effect, AppEffect::StartSetup { attempt });
+
+    a.apply(AppEvent::SetupProgress {
+        attempt,
+        progress_per_mille: 400,
+    });
+    assert_eq!(a.snapshot().setup_view.progress_per_mille, 400);
+
+    a.apply(AppEvent::Setup(SetupEvent::Failed {
+        attempt,
+        failure: SetupFailure::CopyRejected {
+            reason: CopyRefusalReason::WrongUpdate,
+        },
+    }));
+    let sv = &a.snapshot().setup_view;
+    assert_eq!(sv.refusal_reason, Some(CopyRefusalReason::WrongUpdate));
+    assert!(sv.refusal_message.is_some());
+}
+
+#[test]
+fn settings_page_supports_per_field_controller_editing() {
+    use oot_contracts::SettingsFocus;
+
+    let mut a = app(true);
+    a.press(Nav::Menu);
+    assert_eq!(a.snapshot().page, LauncherPage::Settings);
+    assert_eq!(a.snapshot().settings_view.focus, SettingsFocus::Apply);
+    assert_eq!(a.snapshot().settings_view.resolution_scale, 1);
+    assert_eq!(a.snapshot().settings_view.upscaling_filter, 0);
+    assert_eq!(a.snapshot().settings_view.hos_fps_cap, 0);
+    assert!(!a.snapshot().settings_view.extras_enabled);
+
+    // Down -> Back -> ResolutionScale
+    press(&mut a, &[Nav::Down, Nav::Down]);
+    assert_eq!(
+        a.snapshot().settings_view.focus,
+        SettingsFocus::ResolutionScale
+    );
+    a.press(Nav::Right);
+    assert_eq!(a.snapshot().settings_view.resolution_scale, 2);
+
+    // Down -> UpscalingFilter
+    a.press(Nav::Down);
+    assert_eq!(
+        a.snapshot().settings_view.focus,
+        SettingsFocus::UpscalingFilter
+    );
+    a.press(Nav::Right);
+    assert_eq!(a.snapshot().settings_view.upscaling_filter, 1);
+
+    // Down -> FrameCap -> toggle to 30 FPS (HOS_FPS_CAP=30)
+    a.press(Nav::Down);
+    assert_eq!(a.snapshot().settings_view.focus, SettingsFocus::FrameCap);
+    a.press(Nav::Confirm);
+    assert_eq!(a.snapshot().settings_view.hos_fps_cap, 30);
+
+    // Down -> Extras -> stays off unless toggled
+    a.press(Nav::Down);
+    assert_eq!(a.snapshot().settings_view.focus, SettingsFocus::Extras);
+    assert!(!a.snapshot().settings_view.extras_enabled);
+
+    // Down -> Apply -> Confirm commits
+    a.press(Nav::Down);
+    assert_eq!(a.snapshot().settings_view.focus, SettingsFocus::Apply);
+    let effect = a.press(Nav::Confirm).expect("apply settings");
+    let AppEffect::ApplySettings(applied) = effect else {
+        panic!("expected ApplySettings, got {effect:?}");
+    };
+    assert_eq!(applied.frame_cap(), FrameCap::Fps30);
+    assert_eq!(applied.upscaler(), Upscaler::PlatformDefault);
+    assert!(!applied.extras_enabled());
+    assert_eq!(a.snapshot().settings, applied);
+    assert_eq!(a.snapshot().page, LauncherPage::Continue);
+}

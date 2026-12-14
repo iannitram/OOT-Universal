@@ -7,7 +7,12 @@
 
 use std::fmt;
 
-use crate::{CopyIdentity, TargetProfile};
+use crate::launcher_focus::{
+    hos_fps_cap, Action as FocusAction, Effect as FocusEffect, LauncherFocus, MAX_RESOLUTION_SCALE,
+    MAX_UPSCALING_FILTER,
+};
+use crate::setup_progress::{CopyRefusalReason, SetupFailure, SetupStage, SetupState};
+use crate::{CopyIdentity, Settings, TargetProfile};
 
 /// Top-level pages exposed by the launcher shell.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -399,13 +404,7 @@ impl SavesViewModel {
             self.focus = SavesFocus::Back;
             return;
         }
-        let current_pos = order
-            .iter()
-            .position(|&item| item == self.focus)
-            .unwrap_or(0);
-        let len = order.len() as isize;
-        let next_pos = (current_pos as isize + delta).rem_euclid(len) as usize;
-        self.focus = order[next_pos];
+        self.focus = cycle_focus(&order, self.focus, delta);
     }
 
     fn ensure_valid_focus(&mut self) {
@@ -631,6 +630,682 @@ impl AboutViewModel {
     }
 }
 
+fn cycle_focus<T: Copy + PartialEq>(order: &[T], current: T, delta: isize) -> T {
+    let current_pos = order.iter().position(|&item| item == current).unwrap_or(0);
+    let len = order.len() as isize;
+    let next_pos = (current_pos as isize + delta).rem_euclid(len) as usize;
+    order[next_pos]
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Provisional (R15): plain-data metadata displayed on the Continue card.
+///
+/// Save progress, device, and timestamp come strictly from save-relay metadata
+/// and filesystem mtime; the launcher never parses binary save file contents.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContinueCardSummary {
+    pub save_name: Option<String>,
+    pub progress_summary: Option<String>,
+    pub last_device: Option<String>,
+    pub updated_at_utc: Option<String>,
+    pub file_mtime_unix_secs: Option<u64>,
+    pub sync_status: SaveSyncStatus,
+}
+
+impl ContinueCardSummary {
+    /// Provisional (R15): builds the Continue card strictly from relay metadata
+    /// and save-file mtime without reading or parsing save file bytes.
+    pub fn from_relay_and_mtime(
+        slot: Option<&SaveSlotSummary>,
+        file_mtime_unix_secs: Option<u64>,
+        sync_status: SaveSyncStatus,
+    ) -> Self {
+        match slot {
+            Some(slot) => Self {
+                save_name: non_empty_trimmed(&slot.display_name)
+                    .or_else(|| non_empty_trimmed(&slot.slot_id)),
+                progress_summary: non_empty_trimmed(&slot.progress_summary),
+                last_device: non_empty_trimmed(&slot.last_device),
+                updated_at_utc: non_empty_trimmed(&slot.updated_at_utc),
+                file_mtime_unix_secs,
+                sync_status,
+            },
+            None => Self {
+                save_name: None,
+                progress_summary: None,
+                last_device: None,
+                updated_at_utc: None,
+                file_mtime_unix_secs,
+                sync_status,
+            },
+        }
+    }
+}
+
+/// Pure, controller-first view model for the Continue card (provisional R15).
+///
+/// Progress comes strictly from relay metadata and filesystem mtime; save
+/// formats are never parsed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContinueViewModel {
+    card: ContinueCardSummary,
+    generation_verified: bool,
+}
+
+impl ContinueViewModel {
+    /// Creates a Continue view model from relay metadata, mtime, and setup readiness.
+    pub fn new(card: ContinueCardSummary, generation_verified: bool) -> Self {
+        Self {
+            card,
+            generation_verified,
+        }
+    }
+
+    pub const fn card(&self) -> &ContinueCardSummary {
+        &self.card
+    }
+
+    pub const fn generation_verified(&self) -> bool {
+        self.generation_verified
+    }
+
+    pub const fn can_continue(&self) -> bool {
+        self.generation_verified
+    }
+
+    pub const fn primary_action_label(&self) -> &'static str {
+        if self.generation_verified {
+            "Continue"
+        } else {
+            "Setup Required"
+        }
+    }
+
+    pub fn set_sync_status(&mut self, status: SaveSyncStatus) {
+        self.card.sync_status = status;
+    }
+
+    pub fn set_file_mtime(&mut self, file_mtime_unix_secs: Option<u64>) {
+        self.card.file_mtime_unix_secs = file_mtime_unix_secs;
+    }
+
+    pub fn set_generation_verified(&mut self, verified: bool) {
+        self.generation_verified = verified;
+    }
+
+    /// Updates relay-derived fields without parsing save bytes (provisional R15).
+    pub fn set_relay_slot(&mut self, slot: Option<&SaveSlotSummary>) {
+        let mtime = self.card.file_mtime_unix_secs;
+        let sync = self.card.sync_status;
+        self.card = ContinueCardSummary::from_relay_and_mtime(slot, mtime, sync);
+    }
+}
+
+/// Explicit user consent state for running a local build toolchain during Setup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolchainConsent {
+    NotRequired,
+    Pending,
+    Granted,
+    Declined,
+}
+
+impl ToolchainConsent {
+    pub const fn allows_build(self) -> bool {
+        matches!(self, Self::NotRequired | Self::Granted)
+    }
+}
+
+/// Focus targets on the Setup page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupFocus {
+    SelectCopy,
+    ToolchainConsent,
+    PrimaryAction,
+    Back,
+}
+
+/// Controller actions understood by [`SetupViewModel`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupAction {
+    Next,
+    Previous,
+    Confirm,
+    Back,
+}
+
+/// Effects emitted by [`SetupViewModel`] for adapter execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupEffect {
+    BrowseCopy,
+    ToggleToolchainConsent,
+    StartOrRetrySetup,
+    ExitToContinue,
+}
+
+/// Plain-language refusal reason for a rejected game copy.
+pub const fn copy_refusal_message(reason: CopyRefusalReason) -> &'static str {
+    match reason {
+        CopyRefusalReason::WrongGame => {
+            "Selected copy is not the supported game (program ID mismatch)."
+        }
+        CopyRefusalReason::WrongUpdate => {
+            "Selected copy does not match the required update version."
+        }
+        CopyRefusalReason::WrongBuild => "Selected copy does not match the supported build ID.",
+        CopyRefusalReason::Damaged => "Selected copy failed integrity or decompression checks.",
+        CopyRefusalReason::Incomplete => {
+            "Selected copy is missing required executable or RomFS files."
+        }
+        CopyRefusalReason::FileChanged => {
+            "Selected copy changed or was not a regular file during verification."
+        }
+    }
+}
+
+/// Pure, controller-first view model for the Setup page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupViewModel {
+    state: SetupState,
+    generation_verified: bool,
+    progress_per_mille: u16,
+    status_message: String,
+    toolchain_consent: ToolchainConsent,
+    focus: SetupFocus,
+}
+
+impl SetupViewModel {
+    /// Creates a Setup view model matching the initial setup state.
+    pub fn new(state: SetupState, generation_verified: bool) -> Self {
+        let mut vm = Self {
+            state,
+            generation_verified,
+            progress_per_mille: 0,
+            status_message: String::new(),
+            toolchain_consent: ToolchainConsent::NotRequired,
+            focus: SetupFocus::PrimaryAction,
+        };
+        vm.apply_default_progress();
+        vm.ensure_valid_focus();
+        vm
+    }
+
+    pub const fn state(&self) -> SetupState {
+        self.state
+    }
+
+    pub const fn generation_verified(&self) -> bool {
+        self.generation_verified
+    }
+
+    /// Progress in per-mille (`0..=1000`).
+    pub const fn progress_per_mille(&self) -> u16 {
+        self.progress_per_mille
+    }
+
+    pub fn status_message(&self) -> &str {
+        &self.status_message
+    }
+
+    pub const fn toolchain_consent(&self) -> ToolchainConsent {
+        self.toolchain_consent
+    }
+
+    pub const fn focus(&self) -> SetupFocus {
+        self.focus
+    }
+
+    pub const fn stage(&self) -> Option<SetupStage> {
+        match self.state {
+            SetupState::InProgress { stage, .. }
+            | SetupState::Failed { stage, .. }
+            | SetupState::Cancelled { stage, .. } => Some(stage),
+            SetupState::Ready { .. } => None,
+        }
+    }
+
+    pub const fn stage_label(&self) -> &'static str {
+        match self.state {
+            SetupState::InProgress {
+                stage: SetupStage::CopyVerification,
+                ..
+            } => "Copy verification",
+            SetupState::InProgress {
+                stage: SetupStage::SyntheticBuild,
+                ..
+            } => "Build",
+            SetupState::Ready { .. } => "Ready",
+            SetupState::Failed { .. } => "Failed",
+            SetupState::Cancelled { .. } => "Cancelled",
+        }
+    }
+
+    pub const fn refusal_reason(&self) -> Option<CopyRefusalReason> {
+        match self.state {
+            SetupState::Failed {
+                failure: SetupFailure::CopyRejected { reason },
+                ..
+            } => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub const fn refusal_message(&self) -> Option<&'static str> {
+        match self.refusal_reason() {
+            Some(reason) => Some(copy_refusal_message(reason)),
+            None => None,
+        }
+    }
+
+    pub const fn failure_message(&self) -> Option<&'static str> {
+        match self.state {
+            SetupState::Failed {
+                failure: SetupFailure::CopyRejected { reason },
+                ..
+            } => Some(copy_refusal_message(reason)),
+            SetupState::Failed {
+                failure: SetupFailure::BuildFailed,
+                ..
+            } => Some("Local build failed. Verify toolchain availability and retry."),
+            _ => None,
+        }
+    }
+
+    /// Synchronizes the view model with a new [`SetupState`] and verification flag.
+    pub fn sync_state(&mut self, state: SetupState, generation_verified: bool) {
+        self.state = state;
+        self.generation_verified = generation_verified;
+        self.apply_default_progress();
+        self.ensure_valid_focus();
+    }
+
+    /// Updates progress (`0..=1000`) and status text, redacting any path syntax.
+    pub fn set_progress(&mut self, progress_per_mille: u16, status_message: impl Into<String>) {
+        self.progress_per_mille = progress_per_mille.min(1000);
+        let msg = status_message.into();
+        self.status_message = if contains_path_syntax(&msg) {
+            "<redacted>".to_owned()
+        } else {
+            msg
+        };
+    }
+
+    /// Sets the toolchain consent state and keeps focus valid.
+    pub fn set_toolchain_consent(&mut self, consent: ToolchainConsent) {
+        self.toolchain_consent = consent;
+        self.ensure_valid_focus();
+    }
+
+    /// Ordered list of currently reachable focus targets.
+    pub fn focus_order(&self) -> Vec<SetupFocus> {
+        let mut order = Vec::with_capacity(4);
+        if !matches!(self.state, SetupState::Ready { .. }) {
+            order.push(SetupFocus::SelectCopy);
+            if self.toolchain_consent != ToolchainConsent::NotRequired {
+                order.push(SetupFocus::ToolchainConsent);
+            }
+            order.push(SetupFocus::PrimaryAction);
+        }
+        if self.generation_verified {
+            order.push(SetupFocus::Back);
+        }
+        order
+    }
+
+    /// Applies one controller action and returns any emitted effect.
+    pub fn handle(&mut self, action: SetupAction) -> Option<SetupEffect> {
+        let order = self.focus_order();
+        if order.is_empty() {
+            return None;
+        }
+        match action {
+            SetupAction::Next => {
+                self.focus = cycle_focus(&order, self.focus, 1);
+                None
+            }
+            SetupAction::Previous => {
+                self.focus = cycle_focus(&order, self.focus, -1);
+                None
+            }
+            SetupAction::Back => self
+                .generation_verified
+                .then_some(SetupEffect::ExitToContinue),
+            SetupAction::Confirm => match self.focus {
+                SetupFocus::SelectCopy => Some(SetupEffect::BrowseCopy),
+                SetupFocus::ToolchainConsent => {
+                    self.toolchain_consent = match self.toolchain_consent {
+                        ToolchainConsent::Granted => ToolchainConsent::Declined,
+                        ToolchainConsent::Pending | ToolchainConsent::Declined => {
+                            ToolchainConsent::Granted
+                        }
+                        ToolchainConsent::NotRequired => ToolchainConsent::NotRequired,
+                    };
+                    Some(SetupEffect::ToggleToolchainConsent)
+                }
+                SetupFocus::PrimaryAction => {
+                    if !self.toolchain_consent.allows_build() {
+                        self.status_message =
+                            "Toolchain consent is required before building.".to_owned();
+                        self.focus = SetupFocus::ToolchainConsent;
+                        return None;
+                    }
+                    Some(SetupEffect::StartOrRetrySetup)
+                }
+                SetupFocus::Back => self
+                    .generation_verified
+                    .then_some(SetupEffect::ExitToContinue),
+            },
+        }
+    }
+
+    fn apply_default_progress(&mut self) {
+        match self.state {
+            SetupState::InProgress {
+                stage: SetupStage::CopyVerification,
+                ..
+            } => {
+                self.progress_per_mille = 0;
+                self.status_message = "Verifying game copy...".to_owned();
+            }
+            SetupState::InProgress {
+                stage: SetupStage::SyntheticBuild,
+                ..
+            } => {
+                self.progress_per_mille = 500;
+                self.status_message = "Building verified runtime...".to_owned();
+            }
+            SetupState::Ready { .. } => {
+                self.progress_per_mille = 1000;
+                self.status_message = "Setup complete.".to_owned();
+            }
+            SetupState::Failed { .. } => {
+                self.status_message = self.failure_message().unwrap_or("Setup failed.").to_owned();
+            }
+            SetupState::Cancelled { .. } => {
+                self.status_message = "Setup cancelled.".to_owned();
+            }
+        }
+    }
+
+    fn ensure_valid_focus(&mut self) {
+        let order = self.focus_order();
+        if order.is_empty() {
+            return;
+        }
+        if matches!(
+            self.state,
+            SetupState::Failed { .. } | SetupState::Cancelled { .. }
+        ) && order.contains(&SetupFocus::PrimaryAction)
+        {
+            self.focus = SetupFocus::PrimaryAction;
+        } else if !order.contains(&self.focus) {
+            self.focus = order[0];
+        }
+    }
+}
+
+/// Focus targets on the Settings page (provisional R10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsFocus {
+    ResolutionScale,
+    UpscalingFilter,
+    FrameCap,
+    Extras,
+    Apply,
+    Back,
+}
+
+/// Controller actions understood by [`SettingsViewModel`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsAction {
+    NextField,
+    PreviousField,
+    Increment,
+    Decrement,
+    Confirm,
+    Back,
+}
+
+/// Effects emitted by [`SettingsViewModel`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsEffect {
+    Apply(Settings),
+    Discard,
+}
+
+/// Pure, controller-first per-field editor for the Settings page.
+///
+/// Field mapping (resolution scale `0..=4`, upscaling filter `0..=2`,
+/// `HOS_FPS_CAP`, extras off by default) is provisional (R10).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettingsViewModel {
+    launcher_focus: LauncherFocus,
+    focus: SettingsFocus,
+}
+
+impl SettingsViewModel {
+    const FOCUS_ORDER: [SettingsFocus; 6] = [
+        SettingsFocus::ResolutionScale,
+        SettingsFocus::UpscalingFilter,
+        SettingsFocus::FrameCap,
+        SettingsFocus::Extras,
+        SettingsFocus::Apply,
+        SettingsFocus::Back,
+    ];
+
+    /// Creates a Settings view model wrapping [`LauncherFocus`].
+    pub const fn new(settings: Settings) -> Self {
+        Self {
+            launcher_focus: LauncherFocus::new(settings),
+            focus: SettingsFocus::Apply,
+        }
+    }
+
+    pub const fn launcher_focus(&self) -> &LauncherFocus {
+        &self.launcher_focus
+    }
+
+    pub fn launcher_focus_mut(&mut self) -> &mut LauncherFocus {
+        &mut self.launcher_focus
+    }
+
+    pub const fn focus(&self) -> SettingsFocus {
+        self.focus
+    }
+
+    pub const fn is_open(&self) -> bool {
+        self.launcher_focus.draft_settings().is_some()
+    }
+
+    pub const fn committed(&self) -> Settings {
+        self.launcher_focus.settings()
+    }
+
+    pub const fn draft(&self) -> Option<Settings> {
+        self.launcher_focus.draft_settings()
+    }
+
+    /// Active resolution scale (`0..=4`, provisional R10).
+    pub const fn resolution_scale(&self) -> u8 {
+        match self.launcher_focus.draft_resolution_scale() {
+            Some(scale) => scale,
+            None => self.launcher_focus.resolution_scale(),
+        }
+    }
+
+    /// Active upscaling filter (`0..=2`, provisional R10).
+    pub const fn upscaling_filter(&self) -> u8 {
+        match self.launcher_focus.draft_upscaling_filter() {
+            Some(filter) => filter,
+            None => self.launcher_focus.upscaling_filter(),
+        }
+    }
+
+    /// Active `HOS_FPS_CAP` value (`0` for 60 FPS, `30` for 30 FPS, provisional R10).
+    pub const fn hos_fps_cap(&self) -> u32 {
+        let active = match self.launcher_focus.draft_settings() {
+            Some(draft) => draft,
+            None => self.launcher_focus.settings(),
+        };
+        hos_fps_cap(active.frame_cap())
+    }
+
+    /// Whether optional base extras are enabled (off by default, provisional R10).
+    pub const fn extras_enabled(&self) -> bool {
+        match self.launcher_focus.draft_settings() {
+            Some(draft) => draft.extras_enabled(),
+            None => self.launcher_focus.settings().extras_enabled(),
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        match self.launcher_focus.draft_settings() {
+            Some(draft) => {
+                draft != self.launcher_focus.settings()
+                    || self.resolution_scale() != self.launcher_focus.resolution_scale()
+                    || self.upscaling_filter() != self.launcher_focus.upscaling_filter()
+            }
+            None => false,
+        }
+    }
+
+    /// Opens the Settings draft from the committed settings, focusing `Apply`.
+    pub fn open(&mut self) {
+        if !self.is_open() {
+            if self.launcher_focus.focus() == crate::launcher_focus::Focus::Continue {
+                self.launcher_focus.handle(FocusAction::Next);
+            }
+            self.launcher_focus.handle(FocusAction::Confirm);
+        }
+        self.focus = SettingsFocus::Apply;
+        self.sync_control_focus();
+    }
+
+    /// Closes the Settings draft, discarding uncommitted changes.
+    pub fn close(&mut self) {
+        if self.is_open() {
+            self.launcher_focus.handle(FocusAction::Back);
+        }
+        self.focus = SettingsFocus::Apply;
+    }
+
+    pub fn set_draft_settings(&mut self, settings: Settings) -> bool {
+        self.launcher_focus.set_draft_settings(settings)
+    }
+
+    /// Applies one per-field Settings action and returns any commit/discard effect.
+    pub fn handle(&mut self, action: SettingsAction) -> Option<SettingsEffect> {
+        if !self.is_open() {
+            return None;
+        }
+        match action {
+            SettingsAction::NextField => {
+                self.focus = cycle_focus(&Self::FOCUS_ORDER, self.focus, 1);
+                self.sync_control_focus();
+                None
+            }
+            SettingsAction::PreviousField => {
+                self.focus = cycle_focus(&Self::FOCUS_ORDER, self.focus, -1);
+                self.sync_control_focus();
+                None
+            }
+            SettingsAction::Increment => {
+                self.adjust_focused(1);
+                None
+            }
+            SettingsAction::Decrement => {
+                self.adjust_focused(-1);
+                None
+            }
+            SettingsAction::Back => {
+                self.close();
+                Some(SettingsEffect::Discard)
+            }
+            SettingsAction::Confirm => self.confirm_focused(),
+        }
+    }
+
+    fn adjust_focused(&mut self, delta: i8) {
+        match self.focus {
+            SettingsFocus::ResolutionScale => {
+                self.launcher_focus.step_resolution_scale(delta);
+            }
+            SettingsFocus::UpscalingFilter => {
+                self.launcher_focus.step_upscaling_filter(delta);
+            }
+            SettingsFocus::FrameCap => {
+                self.launcher_focus.toggle_frame_cap();
+            }
+            SettingsFocus::Extras => {
+                self.launcher_focus.toggle_extras();
+            }
+            SettingsFocus::Apply | SettingsFocus::Back => {
+                self.focus = if self.focus == SettingsFocus::Apply {
+                    SettingsFocus::Back
+                } else {
+                    SettingsFocus::Apply
+                };
+                self.sync_control_focus();
+            }
+        }
+    }
+
+    fn confirm_focused(&mut self) -> Option<SettingsEffect> {
+        match self.focus {
+            SettingsFocus::ResolutionScale => {
+                let next = (self.resolution_scale() + 1) % (MAX_RESOLUTION_SCALE + 1);
+                let delta = next as i8 - self.resolution_scale() as i8;
+                self.launcher_focus.step_resolution_scale(delta);
+                None
+            }
+            SettingsFocus::UpscalingFilter => {
+                let next = (self.upscaling_filter() + 1) % (MAX_UPSCALING_FILTER + 1);
+                let delta = next as i8 - self.upscaling_filter() as i8;
+                self.launcher_focus.step_upscaling_filter(delta);
+                None
+            }
+            SettingsFocus::FrameCap => {
+                self.launcher_focus.toggle_frame_cap();
+                None
+            }
+            SettingsFocus::Extras => {
+                self.launcher_focus.toggle_extras();
+                None
+            }
+            SettingsFocus::Apply => {
+                self.launcher_focus.set_settings_control_focus(true);
+                match self.launcher_focus.handle(FocusAction::Confirm) {
+                    Some(FocusEffect::ApplySettings(settings)) => {
+                        self.focus = SettingsFocus::Apply;
+                        Some(SettingsEffect::Apply(settings))
+                    }
+                    _ => None,
+                }
+            }
+            SettingsFocus::Back => {
+                self.close();
+                Some(SettingsEffect::Discard)
+            }
+        }
+    }
+
+    fn sync_control_focus(&mut self) {
+        if self.focus == SettingsFocus::Back {
+            self.launcher_focus.set_settings_control_focus(false);
+        } else {
+            self.launcher_focus.set_settings_control_focus(true);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,5 +1506,126 @@ mod tests {
             vm.handle(AboutAction::Confirm),
             Some(AboutEffect::ExitToContinue)
         );
+    }
+
+    #[test]
+    fn continue_card_uses_only_relay_metadata_and_mtime() {
+        let slot = sample_slot("slot-1");
+        let card = ContinueCardSummary::from_relay_and_mtime(
+            Some(&slot),
+            Some(1_733_260_800),
+            SaveSyncStatus::Synced,
+        );
+        assert_eq!(card.save_name.as_deref(), Some("Link"));
+        assert_eq!(card.progress_summary.as_deref(), Some("Forest Temple"));
+        assert_eq!(card.last_device.as_deref(), Some("Steam Deck"));
+        assert_eq!(card.updated_at_utc.as_deref(), Some("2026-12-03T21:00:00Z"));
+        assert_eq!(card.file_mtime_unix_secs, Some(1_733_260_800));
+
+        let mut vm = ContinueViewModel::new(card, false);
+        assert!(!vm.can_continue());
+        assert_eq!(vm.primary_action_label(), "Setup Required");
+        vm.set_generation_verified(true);
+        assert!(vm.can_continue());
+        assert_eq!(vm.primary_action_label(), "Continue");
+        vm.set_relay_slot(None);
+        assert_eq!(vm.card().save_name, None);
+        assert_eq!(vm.card().progress_summary, None);
+        assert_eq!(vm.card().file_mtime_unix_secs, Some(1_733_260_800));
+    }
+
+    #[test]
+    fn setup_view_model_tracks_progress_refusals_and_toolchain_consent() {
+        let failed = SetupState::Failed {
+            attempt: crate::setup_progress::SetupProgress::new().attempt(),
+            stage: SetupStage::CopyVerification,
+            failure: SetupFailure::CopyRejected {
+                reason: CopyRefusalReason::WrongBuild,
+            },
+        };
+        let mut vm = SetupViewModel::new(failed, false);
+        assert_eq!(vm.stage(), Some(SetupStage::CopyVerification));
+        assert_eq!(vm.stage_label(), "Failed");
+        assert_eq!(vm.refusal_reason(), Some(CopyRefusalReason::WrongBuild));
+        assert!(vm.refusal_message().is_some());
+        assert_eq!(vm.focus(), SetupFocus::PrimaryAction);
+
+        vm.set_toolchain_consent(ToolchainConsent::Pending);
+        assert_eq!(
+            vm.handle(SetupAction::Confirm),
+            None,
+            "build/retry is refused until toolchain consent is granted"
+        );
+        assert_eq!(vm.focus(), SetupFocus::ToolchainConsent);
+        assert_eq!(
+            vm.handle(SetupAction::Confirm),
+            Some(SetupEffect::ToggleToolchainConsent)
+        );
+        assert_eq!(vm.toolchain_consent(), ToolchainConsent::Granted);
+        assert_eq!(vm.handle(SetupAction::Next), None);
+        assert_eq!(vm.focus(), SetupFocus::PrimaryAction);
+        assert_eq!(
+            vm.handle(SetupAction::Confirm),
+            Some(SetupEffect::StartOrRetrySetup)
+        );
+
+        vm.set_progress(750, "Compiling /secret/path/file.c");
+        assert_eq!(vm.progress_per_mille(), 750);
+        assert_eq!(vm.status_message(), "<redacted>");
+    }
+
+    #[test]
+    fn settings_view_model_edits_all_provisional_r10_fields() {
+        let mut vm = SettingsViewModel::new(Settings::default());
+        assert!(!vm.is_open());
+        assert_eq!(vm.resolution_scale(), 1);
+        assert_eq!(vm.upscaling_filter(), 0);
+        assert_eq!(vm.hos_fps_cap(), 0);
+        assert!(!vm.extras_enabled());
+
+        vm.open();
+        assert!(vm.is_open());
+        assert_eq!(vm.focus(), SettingsFocus::Apply);
+
+        // Move through Back -> ResolutionScale -> UpscalingFilter -> FrameCap -> Extras.
+        assert_eq!(vm.handle(SettingsAction::NextField), None);
+        assert_eq!(vm.focus(), SettingsFocus::Back);
+        assert_eq!(vm.handle(SettingsAction::NextField), None);
+        assert_eq!(vm.focus(), SettingsFocus::ResolutionScale);
+        vm.handle(SettingsAction::Increment);
+        vm.handle(SettingsAction::Increment);
+        assert_eq!(vm.resolution_scale(), 3);
+
+        vm.handle(SettingsAction::NextField);
+        assert_eq!(vm.focus(), SettingsFocus::UpscalingFilter);
+        vm.handle(SettingsAction::Increment);
+        vm.handle(SettingsAction::Increment);
+        vm.handle(SettingsAction::Increment); // clamps at 2
+        assert_eq!(vm.upscaling_filter(), 2);
+
+        vm.handle(SettingsAction::NextField);
+        assert_eq!(vm.focus(), SettingsFocus::FrameCap);
+        vm.handle(SettingsAction::Confirm);
+        assert_eq!(vm.hos_fps_cap(), 30);
+
+        vm.handle(SettingsAction::NextField);
+        assert_eq!(vm.focus(), SettingsFocus::Extras);
+        assert!(!vm.extras_enabled());
+        vm.handle(SettingsAction::Confirm);
+        assert!(vm.extras_enabled());
+        assert!(vm.is_dirty());
+
+        // Apply commits all edits.
+        vm.handle(SettingsAction::NextField);
+        assert_eq!(vm.focus(), SettingsFocus::Apply);
+        let Some(SettingsEffect::Apply(applied)) = vm.handle(SettingsAction::Confirm) else {
+            panic!("expected Apply");
+        };
+        assert!(!vm.is_open());
+        assert_eq!(applied.frame_cap(), crate::FrameCap::Fps30);
+        assert!(applied.extras_enabled());
+        assert_eq!(vm.hos_fps_cap(), 30);
+        assert_eq!(vm.resolution_scale(), 3);
+        assert_eq!(vm.upscaling_filter(), 2);
     }
 }
