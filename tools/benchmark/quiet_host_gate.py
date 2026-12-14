@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,30 +94,48 @@ def run_gate(command, *, read_load=read_loadavg_1m, read_profile=read_platform_p
     """Run command and return the sidecar record, including its exit_code."""
     started = mono()
     start_utc = utc_now()
-    samples = [_sample("before", 0.0, read_load, read_profile)]
+    samples = []
     interrupted = False
     launched = False
     command_code = None
     proc = None
+
+    def take(phase, offset):
+        # A signal can land inside a sensor read; record it as an interrupted, unreadable sample.
+        nonlocal interrupted
+        try:
+            samples.append(_sample(phase, offset, read_load, read_profile))
+        except KeyboardInterrupt:
+            interrupted = True
+            samples.append({"phase": phase, "t_s": round(offset, 3), "loadavg_1m": None,
+                            "platform_profile": None, "load_error": "unreadable",
+                            "profile_error": "unreadable"})
+
     try:
-        proc = popen(command)
-        launched = True
-        while True:
-            try:
-                command_code = proc.wait(timeout=interval)
-                break
-            except subprocess.TimeoutExpired:
-                samples.append(_sample("during", mono() - started, read_load, read_profile))
+        take("before", 0.0)
+        if not interrupted:
+            proc = popen(command)
+            launched = True
+            while True:
+                try:
+                    command_code = proc.wait(timeout=interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    take("during", mono() - started)
+                    if interrupted:
+                        break
     except KeyboardInterrupt:
         interrupted = True
-    except OSError:
-        pass
+    except (OSError, ValueError, TypeError):
+        # Launch failures (missing binary, bad argv) are recorded as "could not be launched".
+        launched = proc is not None
     finally:
-        if interrupted and proc is not None:
-            command_code = _stop_and_collect(proc)
+        if proc is not None and (interrupted or command_code is None):
+            command_code, stop_interrupted = _stop_and_collect(proc)
+            interrupted = interrupted or stop_interrupted
         stopped = mono()
         stop_utc = utc_now()
-        samples.append(_sample("after", stopped - started, read_load, read_profile))
+        take("after", stopped - started)
 
     violations = _violations(samples, max_load)
     if not launched:
@@ -153,24 +172,37 @@ def run_gate(command, *, read_load=read_loadavg_1m, read_profile=read_platform_p
 
 
 def _stop_and_collect(proc):
-    try:
-        _stop(proc)
-        return proc.poll() if hasattr(proc, "poll") else proc.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    """Stop proc; return (exit code or None, whether another interrupt arrived meanwhile)."""
+    interrupted = False
+    for _ in range(3):
+        try:
+            _stop(proc)
+            return proc.poll() if hasattr(proc, "poll") else proc.wait(timeout=5), interrupted
+        except KeyboardInterrupt:
+            interrupted = True
+            try:
+                proc.kill()
+            except (OSError, KeyboardInterrupt):
+                pass
+        except (OSError, subprocess.TimeoutExpired):
+            return None, interrupted
+    return None, interrupted
 
 
-def metadata_fragment(result):
-    """Measured host fields for the benchmark metadata, or None if the gate broke."""
+METADATA_FORMATS = {
+    # parse_gpu_pass_timing.py --metadata and compare_wait_gpu_samples.py each accept
+    # an exact key set, so the fragment carries only the keys of the chosen tool.
+    "parse": ("loadavg_1m", "platform_profile"),
+    "compare": ("host_load", "profile"),
+}
+
+
+def metadata_fragment(result, fmt):
+    """Measured host fields for one tool's metadata, or None if the gate broke."""
     if not result["gate_held"] or result["platform_profiles"] != [REQUIRED_PROFILE]:
         return None
-    load = result["max_loadavg_1m"]
-    return {
-        "loadavg_1m": load,
-        "host_load": load,
-        "platform_profile": REQUIRED_PROFILE,
-        "profile": REQUIRED_PROFILE,
-    }
+    load_key, profile_key = METADATA_FORMATS[fmt]
+    return {load_key: result["max_loadavg_1m"], profile_key: REQUIRED_PROFILE}
 
 
 def merge_metadata(base, fragment):
@@ -182,12 +214,21 @@ def merge_metadata(base, fragment):
 
 def _write_json(path, value):
     path = Path(path)
-    temp = path.with_name(path.name + ".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.replace(temp, path)
+    # mkstemp creates a fresh 0600 file (O_EXCL), so a planted name or symlink is never followed.
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def _read_base(path):
@@ -204,6 +245,9 @@ def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_pro
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sidecar", type=Path, required=True, help="start/stop and samples JSON, always written")
     parser.add_argument("--metadata-out", type=Path, help="measured metadata JSON, written only if the gate held")
+    parser.add_argument("--metadata-format", choices=sorted(METADATA_FORMATS),
+                        help="which tool the metadata is for: parse (parse_gpu_pass_timing.py --metadata) "
+                             "or compare (compare_wait_gpu_samples.py)")
     parser.add_argument("--merge", type=Path, help="caller metadata JSON; measured fields overwrite it")
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between samples while running")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...]")
@@ -213,9 +257,14 @@ def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_pro
         parser.error("a command is required after --")
     if not math.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be positive")
+    if args.metadata_out and not args.metadata_format:
+        parser.error("--metadata-out needs --metadata-format")
     if args.merge and not args.metadata_out:
         parser.error("--merge needs --metadata-out")
     base = _read_base(args.merge) if args.merge else {}
+    if args.metadata_out:
+        # Never leave metadata from an earlier run where a failed or interrupted run could be mistaken for it.
+        Path(args.metadata_out).unlink(missing_ok=True)
 
     previous = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -226,7 +275,7 @@ def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_pro
         signal.signal(signal.SIGTERM, previous)
     _write_json(args.sidecar, result)
     if args.metadata_out:
-        fragment = metadata_fragment(result)
+        fragment = metadata_fragment(result, args.metadata_format)
         if fragment is not None:
             _write_json(args.metadata_out, merge_metadata(base, fragment))
     for item in result["violations"]:
