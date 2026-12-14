@@ -43,14 +43,18 @@ pub struct CompressedNamedAsset<'a> {
 }
 
 impl<'a> CompressedNamedAsset<'a> {
+    /// Creates a borrowed compressed synthetic asset descriptor. Validation runs in
+    /// [`read_compressed_synthetic_fixture`].
     pub const fn new(name: &'a str, frame: &'a [u8]) -> Self {
         Self { name, frame }
     }
 
+    /// Returns the asset's relative fixture name.
     pub const fn name(&self) -> &'a str {
         self.name
     }
 
+    /// Returns the raw Zstandard frame bytes for this asset.
     pub const fn frame(&self) -> &'a [u8] {
         self.frame
     }
@@ -63,10 +67,12 @@ impl<'a> NamedAsset<'a> {
         Self { name, bytes }
     }
 
+    /// Returns the asset's relative fixture name.
     pub const fn name(&self) -> &'a str {
         self.name
     }
 
+    /// Returns the borrowed asset payload bytes.
     pub const fn bytes(&self) -> &'a [u8] {
         self.bytes
     }
@@ -82,10 +88,12 @@ pub struct NamedAssetReader<'a> {
 }
 
 impl<'a> NamedAssetReader<'a> {
+    /// Wraps a readable byte stream with its fixture asset name for [`read_synthetic_fixture`].
     pub fn new(name: &'a str, reader: &'a mut dyn io::Read) -> Self {
         Self { name, reader }
     }
 
+    /// Returns the asset's relative fixture name.
     pub const fn name(&self) -> &'a str {
         self.name
     }
@@ -175,6 +183,7 @@ pub enum SyntheticAcceptanceError {
 }
 
 impl fmt::Display for SyntheticAcceptanceError {
+    // Format a diagnostic describing why synthetic asset validation failed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedIdentity(error) => write!(f, "{error}"),
@@ -209,6 +218,7 @@ impl fmt::Display for SyntheticAcceptanceError {
 }
 
 impl std::error::Error for SyntheticAcceptanceError {
+    // Expose the underlying `UnsupportedIdentity` error when identity validation failed.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::UnsupportedIdentity(error) => Some(error),
@@ -283,6 +293,7 @@ impl FixtureDirectoryError {
 }
 
 impl fmt::Display for FixtureDirectoryError {
+    // Format a diagnostic for fixture directory validation, I/O, or acceptance failures.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Identity(error) => write!(f, "{error}"),
@@ -300,6 +311,7 @@ impl fmt::Display for FixtureDirectoryError {
 }
 
 impl std::error::Error for FixtureDirectoryError {
+    // Expose underlying identity, I/O, or acceptance errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Identity(error) => Some(error),
@@ -359,6 +371,7 @@ pub fn read_synthetic_fixture_directory(
     read_synthetic_fixture(identity, &mut readers).map_err(FixtureDirectoryError::Acceptance)
 }
 
+// Check `root` for `..` traversal or Windows verbatim components containing `.` / `/` / `:`.
 fn has_ambiguous_root_component(root: &Path) -> bool {
     if root.components().any(|part| part == Component::ParentDir) {
         return true;
@@ -383,6 +396,8 @@ fn has_ambiguous_root_component(root: &Path) -> bool {
     false
 }
 
+// Verify via `symlink_metadata` that `path` exists, is not a link/reparse point,
+// and has the expected file or directory type.
 fn check_fixed_path(path: &Path, directory: bool) -> Result<(), FixtureDirectoryError> {
     let metadata = fs::symlink_metadata(path).map_err(|source| FixtureDirectoryError::Io {
         path: path.to_owned(),
@@ -412,6 +427,7 @@ fn check_fixed_path(path: &Path, directory: bool) -> Result<(), FixtureDirectory
     Ok(())
 }
 
+// Check the Windows `FILE_ATTRIBUTE_REPARSE_POINT` flag on fixture metadata.
 #[cfg(windows)]
 fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -419,12 +435,14 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+// Non-Windows targets have no Windows reparse-point attribute.
 #[cfg(not(windows))]
 fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
 impl fmt::Display for OwnedSyntheticAcceptanceError {
+    // Format a diagnostic for owned synthetic stream/frame validation failures.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Validation(error) => write!(f, "{error}"),
@@ -439,6 +457,7 @@ impl fmt::Display for OwnedSyntheticAcceptanceError {
 }
 
 impl std::error::Error for OwnedSyntheticAcceptanceError {
+    // Expose underlying validation, Zstandard decode, or I/O errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Validation(error) => Some(error),
@@ -492,6 +511,7 @@ pub fn read_compressed_synthetic_fixture_with_limits(
 }
 
 impl From<SyntheticAcceptanceError> for OwnedSyntheticAcceptanceError {
+    // Wrap preflight or payload validation failures into `OwnedSyntheticAcceptanceError`.
     fn from(error: SyntheticAcceptanceError) -> Self {
         Self::Validation(error)
     }
@@ -525,6 +545,8 @@ pub fn read_synthetic_fixture<'a>(
     )
 }
 
+// Validate identity, asset count, name length, duplicates, and required fixture names
+// before decoding or reading any asset payloads.
 fn preflight_owned<'a>(
     identity: &CopyIdentity,
     count: usize,
@@ -565,6 +587,8 @@ fn preflight_owned<'a>(
     Ok(supported)
 }
 
+// Consume validated asset streams/frames, enforce `MAX_ASSET_BYTES`, verify exact
+// authored fixture bytes, and return an owned acceptance token.
 fn accept_owned(
     supported: SupportedIdentity,
     assets: impl Iterator<Item = Result<(&'static str, Vec<u8>), OwnedSyntheticAcceptanceError>>,
@@ -659,6 +683,7 @@ pub fn validate_synthetic_fixture<'a>(
     })
 }
 
+// Check that decoded/read bytes match the fixed authored fixture manifest and payload.
 fn validate_asset_bytes(manifest: &[u8], payload: &[u8]) -> Result<(), SyntheticAcceptanceError> {
     if manifest != MANIFEST_BYTES {
         return Err(SyntheticAcceptanceError::CorruptAsset(MANIFEST_NAME));
@@ -669,6 +694,7 @@ fn validate_asset_bytes(manifest: &[u8], payload: &[u8]) -> Result<(), Synthetic
     Ok(())
 }
 
+// Read at most `MAX_ASSET_BYTES + 1` bytes from `reader` so oversized inputs fail boundedly.
 fn read_bounded<R: io::Read>(reader: R) -> io::Result<Vec<u8>> {
     let mut limited = io::Read::take(reader, (MAX_ASSET_BYTES + 1) as u64);
     let mut bytes = Vec::new();
@@ -676,6 +702,7 @@ fn read_bounded<R: io::Read>(reader: R) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// Map a validated asset name to its static label for error diagnostics.
 fn known_asset_name(name: &str) -> &'static str {
     match name {
         MANIFEST_NAME => MANIFEST_NAME,

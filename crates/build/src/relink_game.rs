@@ -200,10 +200,12 @@ impl GameBuildSpec {
     }
 }
 
+// Construct the scrubbed sandbox environment for `nx2/make_game.py` (`RELINK_NGX_SDK` unset).
 fn game_env(spec: &GameBuildSpec, scratch: &Path) -> Result<Vec<(String, String)>, BuildError> {
     base_sandbox_env(&spec.tool_path, &spec.pkg_config_path, &spec.cpm, scratch)
 }
 
+// Construct the fixed `python -I -u nx2/make_game.py` invocation arguments.
 fn game_args(
     spec: &GameBuildSpec,
     extracted: &Path,
@@ -271,6 +273,7 @@ where
     F: FnMut() -> bool,
     O: FnMut(ProgressEvent),
 {
+    // 1. Validate directories, scripts, sandbox paths, and production cache key inputs.
     check_cancelled(&mut cancelled)?;
     if spec.jobs == 0 || spec.jobs > MAX_JOBS {
         return Err(invalid("jobs must be 1 to 64"));
@@ -304,6 +307,7 @@ where
     // Validate sandbox and path invariants before touching output_root or staging.
     launch_game(&validated, Path::new("/scratch"))?;
 
+    // 2. Re-verify extracted copy integrity and prepare private staging/scratch dirs.
     // C10: re-verify the extracted ExeFS/RomFS tree against `accepted` before every build,
     // propagating caller cancellation throughout the verification walk and hashing.
     verify_extracted_copy_cancellable(&extracted, accepted, &mut cancelled).map_err(|error| {
@@ -319,6 +323,7 @@ where
     let scratch = staging.path().join(SCRATCH_NAME);
     let mut worker_drained = true;
 
+    // 3. Run `nx2/make_game.py` in the contained worker while streaming stdout progress events.
     let outcome = (|| {
         for dir in ["home", "tmp", "work", "out"] {
             fs::create_dir_all(scratch.join(dir))?;
@@ -365,6 +370,8 @@ where
             });
         }
 
+        // 4. Move built `relink`, `relink_vk.so`, `image.bin`, and tolerated `romfs/`/`cache/`
+        // into staging, clean scratch/log, verify ELF/hashes, and publish keyed generation.
         let scratch_out = scratch.join("out");
         let out_meta = fs::symlink_metadata(&scratch_out).map_err(|_| {
             BuildError::UnexpectedOutput("the build output directory is missing".into())
@@ -422,10 +429,12 @@ where
     outcome
 }
 
+// Construct an `InvalidGameManifest` verification error.
 fn bad_manifest(reason: &'static str) -> VerifyError {
     VerifyError::InvalidGameManifest(reason)
 }
 
+// Validate `path` has no NUL or `..` and no symlink along any existing prefix component.
 fn normalize_verify_path(path: &Path) -> Result<PathBuf, VerifyError> {
     if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.contains('\0')) {
         return Err(VerifyError::UnexpectedGameEntries);
@@ -516,6 +525,7 @@ fn check_tolerated_tree(root: &Path) -> Result<(), VerifyError> {
     Ok(())
 }
 
+// Stream up to `limit` bytes from `file`, returning `(size, lowercase_sha256)`.
 fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
     let mut file = file.take(limit + 1);
     let mut hasher = Sha256::new();
@@ -563,6 +573,7 @@ fn measure(dir: &Path, name: &str) -> Result<GameFileRecord, VerifyError> {
     Ok(GameFileRecord { size, sha256 })
 }
 
+// Format the 8-line `artifact.manifest` body for a Linux game generation.
 fn render_manifest(record: &GameArtifactRecord) -> String {
     format!(
         "format_version={}\nartifact_id={}\nrelink_size={}\nrelink_sha256={}\nrelink_vk_size={}\nrelink_vk_sha256={}\nimage_size={}\nimage_sha256={}\n",
@@ -577,6 +588,7 @@ fn render_manifest(record: &GameArtifactRecord) -> String {
     )
 }
 
+// Format the 5-line `artifact.key` receipt binding cache key, accepted copy, and manifest.
 fn render_key_receipt(receipt: &GameKeyReceipt) -> String {
     format!(
         "format_version={}\nartifact_id={}\ncache_key={}\naccepted_digest={}\nmanifest_sha256={}\n",
@@ -588,6 +600,7 @@ fn render_key_receipt(receipt: &GameKeyReceipt) -> String {
     )
 }
 
+// Safely open a non-symlink regular text file and read up to `max_bytes`.
 fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Vec<u8>, VerifyError> {
     let file = open_regular_file(path)?;
     if file.metadata()?.len() > max_bytes as u64 {
@@ -601,6 +614,7 @@ fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Vec<u8>, VerifyErr
     Ok(bytes)
 }
 
+// Read and strictly parse `<dir>/artifact.manifest`, also returning its SHA-256 digest.
 fn parse_manifest(dir: &Path) -> Result<(GameArtifactRecord, [u8; 32]), VerifyError> {
     let bytes = read_bounded_text(&dir.join(MANIFEST_NAME), MAX_GAME_MANIFEST_BYTES)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| bad_manifest("manifest is not UTF-8"))?;
@@ -705,6 +719,8 @@ pub fn read_relink_game_key_receipt(generation: &Path) -> Result<GameKeyReceipt,
     })
 }
 
+// Verify generation directory layout, parse `artifact.manifest`, and verify ELF roles,
+// sizes, and SHA-256 digests of `relink`, `relink_vk.so`, and `image.bin`.
 fn verify_game_generation_inner(
     generation: &Path,
 ) -> Result<(PathBuf, GameArtifactRecord, [u8; 32]), VerifyError> {
@@ -844,12 +860,15 @@ pub fn publish_keyed_relink_game_generation(
     publish_game_generation_inner(output_root, staged, Some((cache_key, accepted_digest)))
 }
 
+// Exclusively create `path`, write `contents`, and `fsync` to disk.
 fn write_new_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(contents)?;
     file.sync_all()
 }
 
+// Measure staged game artifacts, derive content-addressed `generation-<16hex>`,
+// reuse an identically verified existing generation if present, or write/verify/rename.
 fn publish_game_generation_inner(
     output_root: &Path,
     staged: &Path,
@@ -949,6 +968,7 @@ pub struct GameRetentionPolicy {
 }
 
 impl Default for GameRetentionPolicy {
+    // Default to keeping 2 rollbacks within a 64 GiB generation-root disk budget.
     fn default() -> Self {
         Self {
             keep_rollbacks: DEFAULT_KEEP_ROLLBACKS,
@@ -1006,6 +1026,7 @@ pub enum GameRetentionError {
 }
 
 impl fmt::Display for GameRetentionError {
+    // Format a diagnostic for retention policy, symlink refusal, lock, or eviction failures.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPolicy(reason) => write!(f, "invalid game retention policy: {reason}"),
@@ -1035,6 +1056,7 @@ impl fmt::Display for GameRetentionError {
 }
 
 impl std::error::Error for GameRetentionError {
+    // Expose underlying verification or I/O errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidActiveGeneration(error) => Some(error),
@@ -1045,6 +1067,7 @@ impl std::error::Error for GameRetentionError {
 }
 
 impl From<io::Error> for GameRetentionError {
+    // Wrap standard I/O errors in `GameRetentionError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -1114,15 +1137,18 @@ impl GameGenerationLock {
         }
     }
 
+    /// Return the canonical path of the locked `generation-*` directory.
     pub fn generation(&self) -> &Path {
         &self.generation
     }
 
+    /// Return the path of the sibling advisory `.lock` file.
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
     }
 }
 
+// Validate `path` is non-empty, absolute, and free of NUL and `..` components.
 fn normalize_retention_path(path: &Path) -> Result<PathBuf, GameRetentionError> {
     if path.as_os_str().is_empty()
         || !path.is_absolute()
@@ -1143,6 +1169,7 @@ fn normalize_retention_path(path: &Path) -> Result<PathBuf, GameRetentionError> 
     Ok(normalized)
 }
 
+// Walk `normalized` via `lstat` to refuse symlinks and non-directory parent entries.
 fn check_retention_ancestors_not_symlink(normalized: &Path) -> Result<(), GameRetentionError> {
     let mut cursor = PathBuf::new();
     for component in normalized.components() {
@@ -1158,10 +1185,12 @@ fn check_retention_ancestors_not_symlink(normalized: &Path) -> Result<(), GameRe
     Ok(())
 }
 
+// Compute the sibling advisory lock file path `<root>/.<gen_name>.lock`.
 fn sibling_lock_path(root: &Path, gen_name: &str) -> PathBuf {
     root.join(format!(".{gen_name}.lock"))
 }
 
+// Open `path` with `O_NOFOLLOW`, rejecting symlinks, non-regular files, and `(dev, ino)` swaps.
 fn open_lock_file(path: &Path, create: bool) -> Result<File, GameRetentionError> {
     if !create {
         match fs::symlink_metadata(path) {
@@ -1208,6 +1237,7 @@ fn open_lock_file(path: &Path, create: bool) -> Result<File, GameRetentionError>
     Ok(file)
 }
 
+// Return Linux `O_NOFOLLOW` bitmask for the current CPU architecture.
 fn libc_o_nofollow() -> i32 {
     if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
         0o100_000
@@ -1216,6 +1246,7 @@ fn libc_o_nofollow() -> i32 {
     }
 }
 
+// Verify `dir` exists as a real directory and not a symlink.
 fn check_real_dir_no_symlink(dir: &Path) -> Result<(), GameRetentionError> {
     let meta = fs::symlink_metadata(dir)?;
     if meta.file_type().is_symlink() {
@@ -1227,6 +1258,7 @@ fn check_real_dir_no_symlink(dir: &Path) -> Result<(), GameRetentionError> {
     Ok(())
 }
 
+// Verify `candidate` is a direct non-symlink `generation-*` child of `canon_root`.
 fn validate_direct_generation_child(
     canon_root: &Path,
     candidate: &Path,
@@ -1255,6 +1287,8 @@ fn validate_direct_generation_child(
     Ok((name, child_path))
 }
 
+// Probe non-blocking exclusive lock on a generation's sibling lock file to see
+// whether another process currently holds a shared [`GameGenerationLock`].
 fn is_lock_held(
     canon_root: &Path,
     gen_name: &str,
@@ -1278,6 +1312,7 @@ fn is_lock_held(
     }
 }
 
+// Acquire an exclusive advisory lock on `gen_name`'s sibling lock file prior to eviction.
 fn acquire_exclusive_lock_for_evict(
     canon_root: &Path,
     gen_name: &str,
@@ -1379,6 +1414,7 @@ pub fn evict_relink_game_generation(
     Ok(freed)
 }
 
+// Read `artifact.manifest` (or directory fallback) mtime in nanoseconds for rollback ordering.
 fn manifest_mtime_nanos(generation: &Path) -> u128 {
     let target = generation.join(MANIFEST_NAME);
     fs::symlink_metadata(&target)
@@ -1398,6 +1434,7 @@ fn manifest_mtime_nanos(generation: &Path) -> u128 {
 pub fn prune_relink_game_generations(
     request: &GameRetentionRequest<'_>,
 ) -> Result<GameRetentionReport, GameRetentionError> {
+    // 1. Validate `output_root` and resolve protected (`active` + `in_use`) and ranked rollbacks.
     let normalized_root = normalize_retention_path(request.output_root)?;
     check_retention_ancestors_not_symlink(&normalized_root)?;
     check_real_dir_no_symlink(&normalized_root)?;
@@ -1427,6 +1464,7 @@ pub fn prune_relink_game_generations(
         rollback_rank.entry(name).or_insert(idx);
     }
 
+    // 2. Bounded scan of `output_root` into protected, rollback, and stale-staging buckets.
     let mut report = GameRetentionReport::default();
     let mut entries = fs::read_dir(&canon_root)?;
     let mut seen_entries = Vec::new();
@@ -1505,6 +1543,7 @@ pub fn prune_relink_game_generations(
         b_active.cmp(&a_active).then_with(|| a.0.cmp(&b.0))
     });
 
+    // 3. Keep `active`/in-use/locked generations, then verified rollbacks within count/disk budget.
     for (_, path, bytes) in protected_entries {
         report.retained_bytes = report.retained_bytes.saturating_add(bytes);
         report.kept.push(path);
@@ -1536,6 +1575,7 @@ pub fn prune_relink_game_generations(
         }
     }
 
+    // 4. Evict excess/corrupt generations under exclusive lock and delete stale `staging-*` trees.
     for candidate in to_evict {
         match acquire_exclusive_lock_for_evict(&canon_root, &candidate.name, &candidate.path) {
             Ok((held_lock, lock_path)) => {

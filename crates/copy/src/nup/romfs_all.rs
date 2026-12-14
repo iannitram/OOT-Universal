@@ -49,6 +49,7 @@ pub struct RomFsByteBudget {
 }
 
 impl Default for RomFsByteBudget {
+    // Default to the 64 GiB stored and logical whole-RomFS verification caps.
     fn default() -> Self {
         Self {
             max_stored_bytes: ROMFS_ALL_DEFAULT_MAX_STORED_BYTES,
@@ -145,6 +146,7 @@ pub(crate) fn validate_portable_segment(bytes: &[u8]) -> Option<&str> {
     Some(name)
 }
 
+// Read and validate a single portable directory/file name from the TOC string table.
 fn read_name<'a>(entry: &[u8], names: &'a [u8]) -> Result<&'a str, NupMetadataError> {
     let offset = u32_at(entry, 0);
     let len = u32_at(entry, 4);
@@ -154,6 +156,8 @@ fn read_name<'a>(entry: &[u8], names: &'a [u8]) -> Result<&'a str, NupMetadataEr
     validate_portable_segment(slice).ok_or(NupMetadataError::RomFsAllInvalidPath)
 }
 
+// Validate codec/flags/reserved fields, empty-file invariants, 16-byte alignment,
+// physical container bounds, and per-record size caps for one RomFS file entry.
 fn validate_romfs_record(
     entry: &VerifiedRomFsEntry,
     blob_offset: u64,
@@ -215,6 +219,11 @@ pub fn verify_nup_romfs_all<R: Read + Seek>(
     Ok(verification)
 }
 
+/// Walk and stream-verify every reachable RomFS file inside an already-checked TOC snapshot.
+///
+/// Used by both [`verify_nup_romfs_all`] and NUP extraction so the TOC is parsed
+/// and hashed only once. Returns the verification summary along with the
+/// lexicographically sorted list of verified file entries.
 pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
     reader: &mut R,
     snapshot: &CheckedTocSnapshot,
@@ -233,6 +242,8 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
         ));
     }
 
+    // 1. Iteratively walk the reachable RomFS tree (DFS via explicit stack) and
+    // enforce path-safety, sibling uniqueness, depth, file-count, and logical budgets.
     let mut entries = Vec::new();
     let mut compressed_file_count = 0u32;
     let mut total_logical_bytes = 0u64;
@@ -344,11 +355,14 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
             }
         }
 
+        // Push subdirectories in reverse order so the DFS stack visits them in TOC order.
         for sub in sub_dirs.into_iter().rev() {
             stack.push(sub);
         }
     }
 
+    // 2. Canonicalize entry order for deterministic manifest hashing, then deduplicate
+    // identical extents and reject overlapping non-identical extents.
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     let empty_digest: [u8; 32] = Sha256::digest(b"").into();
@@ -402,6 +416,7 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
         unique_extents.push(extent);
     }
 
+    // 3. Enforce aggregate stored-byte budget across deduplicated physical extents.
     let mut unique_stored_bytes = 0u64;
     for extent in &unique_extents {
         unique_stored_bytes = unique_stored_bytes
@@ -426,6 +441,7 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
         });
     }
 
+    // 4. Stream and SHA-256 verify each unique extent, checking cancellation between records.
     for (index, extent) in unique_extents.iter().enumerate() {
         if cancelled.load(Ordering::Relaxed) {
             return Err(NupMetadataError::Cancelled);
@@ -486,6 +502,7 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
     Ok((verification, entries))
 }
 
+// Translate low-level streaming/Zstandard errors into RomFS-specific metadata errors.
 fn map_stream_error(error: StreamWriteError) -> NupMetadataError {
     match error {
         StreamWriteError::Cancelled => NupMetadataError::Cancelled,
@@ -510,6 +527,7 @@ fn map_stream_error(error: StreamWriteError) -> NupMetadataError {
     }
 }
 
+// Compute the domain-separated SHA-256 digest over sorted verified RomFS entries.
 fn romfs_manifest_digest(entries: &[VerifiedRomFsEntry]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(ROMFS_MANIFEST_DOMAIN);

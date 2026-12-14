@@ -24,6 +24,7 @@ pub const SYNTHETIC_LIMITS: DecodeLimits = DecodeLimits {
     output_bytes: 1024 * 1024,
 };
 
+// Construct an InvalidData I/O error with a static diagnostic message.
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

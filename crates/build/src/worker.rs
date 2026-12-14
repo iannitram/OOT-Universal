@@ -65,6 +65,7 @@ struct LogState {
     error: Option<io::Error>,
 }
 
+// Map a `WorkerStream` variant to its per-stream byte budget index (`0` = stdout, `1` = stderr).
 fn slot(stream: WorkerStream) -> usize {
     match stream {
         WorkerStream::Stdout => 0,
@@ -78,6 +79,8 @@ struct Sink {
 }
 
 impl Sink {
+    // Strip trailing `\r`, write the line to the bounded log file, and forward a
+    // capped UTF-8-lossy view to the optional line observer.
     fn line(&self, stream: WorkerStream, bytes: &[u8]) {
         let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
         self.write_log(stream, bytes);
@@ -87,6 +90,7 @@ impl Sink {
         }
     }
 
+    // Return the per-stream log byte budget under lock (tolerating poison).
     fn log_max(&self) -> u64 {
         self.log
             .lock()
@@ -94,6 +98,8 @@ impl Sink {
             .max
     }
 
+    // Append `bytes` + `\n` to the log file up to the stream's `max` byte cap,
+    // recording truncation or the first write error without failing the worker.
     fn write_log(&self, stream: WorkerStream, bytes: &[u8]) {
         let mut log = self.log.lock().unwrap_or_else(|poison| poison.into_inner());
         let i = slot(stream);
@@ -116,6 +122,8 @@ impl Sink {
     }
 }
 
+// Read `reader` into bounded lines and dispatch each complete line (plus trailing
+// non-empty bytes on EOF) to `sink`.
 fn capture_lines<R: Read>(mut reader: R, stream: WorkerStream, sink: &Sink) -> io::Result<()> {
     // The log may keep a line longer than the observer sees, up to one stream's budget.
     let line_cap = sink.log_max().max(MAX_WORKER_LINE_BYTES as u64);
@@ -141,6 +149,7 @@ fn capture_lines<R: Read>(mut reader: R, stream: WorkerStream, sink: &Sink) -> i
     Ok(())
 }
 
+// Spawn a background reader thread draining one worker pipe (`stdout` or `stderr`).
 fn spawn_capture<R: Read + Send + 'static>(
     reader: R,
     stream: WorkerStream,
@@ -152,6 +161,7 @@ fn spawn_capture<R: Read + Send + 'static>(
         .map_err(BuildError::SharedLibraryDiagnostics)
 }
 
+// Join a pipe-reader thread and map panics or read failures to `BuildError`.
 fn join_capture(handle: JoinHandle<io::Result<()>>) -> Result<(), BuildError> {
     handle
         .join()
@@ -161,6 +171,8 @@ fn join_capture(handle: JoinHandle<io::Result<()>>) -> Result<(), BuildError> {
         .map_err(BuildError::SharedLibraryDiagnostics)
 }
 
+// Rewind and read back only the bytes written by this runner, appending a
+// truncation notice if either stream hit its byte cap.
 fn read_back(sink: &Sink) -> Result<String, BuildError> {
     let mut log = sink.log.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(error) = log.error.take() {
@@ -184,6 +196,8 @@ fn read_back(sink: &Sink) -> Result<String, BuildError> {
     Ok(text)
 }
 
+// Terminate and drain `child`'s process group after a setup error, escalating
+// to `SharedLibraryWorkerDrain` if the group cannot be confirmed dead.
 fn terminate_then(child: &mut RunningChild, error: BuildError) -> BuildError {
     match child.terminate() {
         Ok(()) => error,
@@ -203,6 +217,7 @@ pub(crate) fn run_worker<F>(
 where
     F: FnMut() -> bool,
 {
+    // 1. Exclusively create the bounded diagnostic log file before spawning.
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -219,6 +234,7 @@ where
         }),
         observer: spec.observer.clone(),
     });
+    // 2. Launch the worker in an isolated process group with piped stdout/stderr.
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).current_dir(&spec.current_dir);
     if spec.clear_env {
@@ -241,6 +257,7 @@ where
         .stderr
         .take()
         .expect("piped worker stderr is present");
+    // 3. Start bounded pipe reader threads, killing the worker if thread spawn fails.
     let stdout_capture = match spawn_capture(stdout, WorkerStream::Stdout, sink.clone()) {
         Ok(capture) => capture,
         Err(error) => return Err(terminate_then(&mut child, error)),
@@ -249,6 +266,7 @@ where
         Ok(capture) => capture,
         Err(error) => return Err(terminate_then(&mut child, error)),
     };
+    // 4. Wait with deadline/cancellation; only join reader threads once the group is dead.
     let wait_result = super::wait_cancellable_with_timeout(&mut child, cancelled, spec.deadline);
     if matches!(&wait_result, Err(BuildError::SharedLibraryWorkerDrain(_))) {
         // Readers may still be blocked on a pipe a live descendant holds: do not join them.

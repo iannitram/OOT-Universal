@@ -57,15 +57,20 @@ mod win32 {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        // Allocate an anonymous Windows Job Object handle.
         fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> RawHandle;
+        // Configure Job Object limit flags (e.g. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
         fn SetInformationJobObject(
             job: RawHandle,
             class: u32,
             info: *const core::ffi::c_void,
             len: u32,
         ) -> i32;
+        // Bind a suspended child process handle into the Job Object before it can fork.
         fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        // Terminate every process currently assigned to the Job Object.
         fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
+        // Query active/terminated process counts in the Job Object to confirm drain.
         fn QueryInformationJobObject(
             job: RawHandle,
             class: u32,
@@ -73,9 +78,12 @@ mod win32 {
             len: u32,
             returned: *mut u32,
         ) -> i32;
+        // Resume the child's primary thread once it is bound to the Job Object.
         fn ResumeThread(thread: RawHandle) -> u32;
     }
 
+    /// Spawn `command` suspended, assign it to a `KILL_ON_JOB_CLOSE` Windows Job
+    /// Object, and resume the main thread so descendants cannot escape cleanup.
     pub fn spawn(mut command: Command) -> io::Result<RunningChild> {
         let handle = unsafe { CreateJobObjectW(null_mut(), null_mut()) };
         if handle.is_null() {
@@ -134,6 +142,8 @@ mod win32 {
         })
     }
 
+    /// Terminate all processes in `job` and poll until `active_processes == 0`
+    /// (up to 5 seconds) so staging files are not still held open on return.
     pub fn terminate_job(job: OwnedHandle) -> io::Result<()> {
         if unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
@@ -274,6 +284,7 @@ pub enum BuildError {
 }
 
 impl std::fmt::Display for BuildError {
+    // Format a diagnostic describing build cancellation, worker failure, or verification error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => write!(f, "build cancelled"),
@@ -342,6 +353,7 @@ impl std::fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {
+    // Expose underlying I/O, lookup, copy, cache-key, or verification errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error)
@@ -433,6 +445,7 @@ pub enum CacheLookupError {
 }
 
 impl std::fmt::Display for CacheLookupError {
+    // Format a diagnostic for cache-root enumeration or candidate-cap failures.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "cache lookup I/O failed: {error}"),
@@ -447,6 +460,7 @@ impl std::fmt::Display for CacheLookupError {
 }
 
 impl std::error::Error for CacheLookupError {
+    // Expose underlying I/O errors encountered while scanning the build root.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -456,12 +470,14 @@ impl std::error::Error for CacheLookupError {
 }
 
 impl From<io::Error> for CacheLookupError {
+    // Wrap directory-read or canonicalization I/O errors in `CacheLookupError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl std::fmt::Display for VerifyError {
+    // Format a diagnostic for manifest, size, digest, key-receipt, or ELF verification failures.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "artifact verification I/O failed: {error}"),
@@ -601,6 +617,7 @@ pub fn lookup_verified_generation(
     Ok(None)
 }
 
+// Parse and validate a 3-line synthetic `artifact.key` receipt under `MAX_KEY_RECEIPT_BYTES`.
 fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
     if !bytes.ends_with(b"\n") {
         return Err(VerifyError::MalformedKeyReceipt("missing final newline"));
@@ -630,6 +647,7 @@ fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
     let key_bytes = decode_hex_32(key).ok_or(VerifyError::MalformedKeyReceipt("invalid fields"))?;
     Ok((CacheKey::from_bytes(key_bytes), manifest.to_owned()))
 }
+/// Decode 64 lowercase hexadecimal characters into a 32-byte digest, or `None` if invalid.
 pub(crate) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
     if !valid_hex(value, 64) {
         return None;
@@ -642,12 +660,14 @@ pub(crate) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
     }
     Some(bytes)
 }
+/// Return true if `value` has exact length `len` and contains only lowercase hex digits.
 pub(crate) fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
+// Decode a single lowercase hexadecimal ASCII byte into `0..16`.
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -657,6 +677,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 impl std::error::Error for VerifyError {
+    // Expose underlying I/O errors during artifact verification.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -666,6 +687,7 @@ impl std::error::Error for VerifyError {
 }
 
 impl From<io::Error> for VerifyError {
+    // Wrap I/O errors in `VerifyError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -681,6 +703,8 @@ pub fn verify_generation(generation: &Path) -> Result<ArtifactRecord, VerifyErro
     verify_generation_inner(generation).map(|(record, _)| record)
 }
 
+// Read and verify `<generation>/artifact.manifest` and the compiled probe binary,
+// returning the parsed `ArtifactRecord` and the raw manifest SHA-256 digest.
 fn verify_generation_inner(generation: &Path) -> Result<(ArtifactRecord, [u8; 32]), VerifyError> {
     let manifest = open_regular_file(&generation.join(MANIFEST_NAME))?;
     let metadata = manifest.metadata()?;
@@ -726,6 +750,7 @@ fn verify_generation_inner(generation: &Path) -> Result<(ArtifactRecord, [u8; 32
 }
 
 impl From<io::Error> for BuildError {
+    // Wrap generic filesystem or process I/O errors in `BuildError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -828,6 +853,8 @@ where
     outcome.map(|()| generation)
 }
 
+// Convert Windows `\\?\` extended-length paths into regular drive/UNC paths for
+// PowerShell (`pwsh.exe`), rejecting raw volume-GUID paths.
 #[cfg(windows)]
 fn powershell_compatible_path(path: &Path) -> io::Result<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -976,6 +1003,8 @@ pub fn verify_relink_dll_generation(generation: &Path) -> Result<DllArtifactReco
     })
 }
 
+/// Verify an immutable Linux synthetic shared-library generation (`oot-bridge.so`
+/// + `artifact.manifest`), checking ELF64 x86-64 shared-object headers, size, and SHA-256.
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_relink_so_generation_inner(
     generation: &Path,
@@ -1065,6 +1094,7 @@ pub(crate) fn verify_relink_so_generation_inner(
     })
 }
 
+// Validate that `path` is a Linux ELF64 x86-64 shared object without an interpreter.
 #[cfg(target_os = "linux")]
 fn validate_linux_shared_object(path: &Path) -> Result<(), VerifyError> {
     validate_linux_elf(path, ElfRole::SharedObject)
@@ -1081,6 +1111,7 @@ pub(crate) enum ElfRole {
 
 #[cfg(target_os = "linux")]
 impl ElfRole {
+    // Map an ELF validation failure message to the role-specific `VerifyError` variant.
     fn invalid(self, reason: &'static str) -> VerifyError {
         match self {
             Self::SharedObject => VerifyError::InvalidSharedLibrary(reason),
@@ -1089,6 +1120,8 @@ impl ElfRole {
     }
 }
 
+/// Validate ELF64 little-endian x86-64 `ET_DYN` headers and bounded program headers
+/// for `role` (`PT_LOAD`, `PT_DYNAMIC`, and `PT_INTERP` absent for SO / required for PIE).
 #[cfg(target_os = "linux")]
 pub(crate) fn validate_linux_elf(path: &Path, role: ElfRole) -> Result<(), VerifyError> {
     use std::io::Seek;
@@ -1263,6 +1296,7 @@ where
     build(config, Some(snapshot), Some(key), &mut cancelled)
 }
 
+// Compute the base-neutral `CacheKey` covering staged fixture files, target, compiler, and ABI.
 fn key_for_fixture(
     snapshot: Option<&oot_copy::synthetic::OwnedSyntheticAcceptance>,
     target: &TargetTriple,
@@ -1281,6 +1315,8 @@ fn key_for_fixture(
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error).into())
 }
 
+// Shared synthetic build orchestrator: cleans stale staging dirs, optionally hits
+// verified cache for `key`, builds in private staging, and atomically publishes.
 fn build<F>(
     config: &BuildConfig,
     snapshot: Option<&oot_copy::synthetic::OwnedSyntheticAcceptance>,
@@ -1320,6 +1356,8 @@ where
     outcome.map(|()| generation)
 }
 
+// Stage fixture sources, compile with fixed options, execute the probe to verify
+// exact stdout, and write `artifact.manifest` (plus `artifact.key` when keyed).
 fn build_in_staging<F>(
     config: &BuildConfig,
     staging: &Path,
@@ -1403,6 +1441,7 @@ where
     Ok(())
 }
 
+// Exclusively write `artifact.key` binding `key` to the verified manifest SHA-256.
 fn write_key_receipt(
     staging: &Path,
     key: CacheKey,
@@ -1421,6 +1460,8 @@ fn write_key_receipt(
         .map_err(BuildError::Publication)
 }
 
+// Hash the regular probe executable under `MAX_EXECUTABLE_BYTES`, write
+// `artifact.manifest`, and return the manifest's SHA-256 digest.
 fn write_manifest(
     staging: &Path,
     executable: &Path,
@@ -1440,6 +1481,7 @@ fn write_manifest(
     Ok(Sha256::digest(manifest.as_bytes()).into())
 }
 
+// Open `path` only if both `symlink_metadata` and `fstat` confirm a regular file.
 fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     require_regular_file(&fs::symlink_metadata(path)?)?;
     let file = fs::File::open(path)?;
@@ -1447,6 +1489,7 @@ fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
+// Reject non-regular files (symlinks, directories, FIFOs, sockets, device nodes).
 fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
     if metadata.is_file() {
         return Ok(());
@@ -1457,6 +1500,7 @@ fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
     ))
 }
 
+// Stream up to `MAX_EXECUTABLE_BYTES` from `file` and return `(size, sha256)`.
 fn hash_bounded(file: fs::File) -> io::Result<(u64, [u8; 32])> {
     let mut file = file.take(MAX_EXECUTABLE_BYTES + 1);
     let mut hasher = Sha256::new();
@@ -1479,6 +1523,7 @@ fn hash_bounded(file: fs::File) -> io::Result<(u64, [u8; 32])> {
     Ok((size, hasher.finalize().into()))
 }
 
+// Encode `bytes` as lowercase hexadecimal characters.
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -1489,6 +1534,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     encoded
 }
 
+// Strictly parse the 4-line synthetic `artifact.manifest` under `MAX_MANIFEST_BYTES`.
 fn parse_manifest(bytes: &[u8]) -> Result<ArtifactRecord, VerifyError> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(VerifyError::MetadataTooLarge);
@@ -1563,6 +1609,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<ArtifactRecord, VerifyError> {
     })
 }
 
+// Run the compiled probe inside `staging`, capturing stdout/stderr to private files
+// while polling for cancellation, then remove the temporary capture files.
 fn run_probe<F>(
     executable: &Path,
     staging: &Path,
@@ -1608,11 +1656,13 @@ struct RunningChild {
     process_group: Option<i32>,
 }
 
+// Spawn `command` contained inside a Windows Job Object so descendants are tracked.
 #[cfg(windows)]
 fn spawn_contained(command: Command) -> io::Result<RunningChild> {
     win32::spawn(command)
 }
 
+// Spawn `command` as a direct child process on non-Windows targets.
 #[cfg(not(windows))]
 fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
     let child = command.spawn()?;
@@ -1623,6 +1673,8 @@ fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
     })
 }
 
+/// Spawn `command` in its own Linux process group (`pgid == pid`) so cancellation
+/// or timeout can kill and drain the worker together with all descendants.
 #[cfg(target_os = "linux")]
 pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<RunningChild> {
     use std::os::unix::process::CommandExt;
@@ -1640,8 +1692,10 @@ pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<R
 mod linux_process {
     use std::io;
     unsafe extern "C" {
+        // POSIX `kill(2)`; negative `pid` targets an entire process group.
         fn kill(pid: i32, signal: i32) -> i32;
     }
+    // Send `SIGKILL` to every member of process group `pgid`, treating `ESRCH` as drained.
     pub fn kill_group(pgid: i32) -> io::Result<()> {
         const SIGKILL: i32 = 9;
         if unsafe { kill(-pgid, SIGKILL) } == 0 {
@@ -1654,6 +1708,7 @@ mod linux_process {
             Err(error)
         }
     }
+    // Poll `/proc` up to 5 seconds until no non-zombie/non-dead member of `pgid` remains.
     pub fn drain_group(pgid: i32) -> io::Result<()> {
         const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
         let deadline = std::time::Instant::now() + DEADLINE;
@@ -1671,6 +1726,7 @@ mod linux_process {
         }
     }
 
+    // Scan `/proc/<pid>/stat` (capped at `MAX_PROC_ENTRIES`) for any live process in `pgid`.
     fn has_live_members(pgid: i32) -> io::Result<bool> {
         const MAX_PROC_ENTRIES: usize = 131_072;
         for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
@@ -1716,6 +1772,7 @@ mod linux_process {
 }
 
 impl RunningChild {
+    // Terminate and drain the associated Windows Job Object once, if present.
     #[cfg(windows)]
     fn drain_job(&mut self) -> io::Result<()> {
         if let Some(job) = self.job.take() {
@@ -1724,6 +1781,7 @@ impl RunningChild {
         Ok(())
     }
 
+    // Kill the child (and its process group or Windows job) and wait for complete drain.
     fn terminate(&mut self) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -1760,6 +1818,7 @@ impl RunningChild {
 }
 
 impl Drop for RunningChild {
+    // Ensure a dropped child/job is terminated so background descendants do not leak.
     fn drop(&mut self) {
         #[cfg(windows)]
         let _ = self.drain_job();
@@ -1769,6 +1828,7 @@ impl Drop for RunningChild {
     }
 }
 
+// Poll `child` until exit or cancellation without a wall-clock timeout.
 fn wait_cancellable<F: FnMut() -> bool>(
     child: &mut RunningChild,
     cancelled: &mut F,
@@ -1776,6 +1836,8 @@ fn wait_cancellable<F: FnMut() -> bool>(
     wait_cancellable_inner(child, cancelled, None)
 }
 
+/// Poll `child` until exit, cancellation, or `timeout`, draining any Linux
+/// process-group descendants before returning.
 #[cfg(target_os = "linux")]
 pub(crate) fn wait_cancellable_with_timeout<F: FnMut() -> bool>(
     child: &mut RunningChild,
@@ -1785,6 +1847,8 @@ pub(crate) fn wait_cancellable_with_timeout<F: FnMut() -> bool>(
     wait_cancellable_inner(child, cancelled, Some(timeout))
 }
 
+// Poll `child.try_wait()` with 10 ms backoff, draining descendants on exit,
+// cancellation, or deadline expiration.
 fn wait_cancellable_inner<F: FnMut() -> bool>(
     child: &mut RunningChild,
     cancelled: &mut F,
@@ -1833,6 +1897,7 @@ fn wait_cancellable_inner<F: FnMut() -> bool>(
     }
 }
 
+// Map a termination/drain failure into `SharedLibraryWorkerDrain` for process-group workers.
 #[cfg(target_os = "linux")]
 fn termination_error(child: &RunningChild, error: io::Error) -> BuildError {
     if child.process_group.is_some() {
@@ -1842,11 +1907,13 @@ fn termination_error(child: &RunningChild, error: io::Error) -> BuildError {
     }
 }
 
+// Map a termination failure to `BuildError::Io` on non-Linux targets.
 #[cfg(not(target_os = "linux"))]
 fn termination_error(_child: &RunningChild, error: io::Error) -> BuildError {
     BuildError::Io(error)
 }
 
+// Poll `cancelled`, returning `Err(BuildError::Cancelled)` if requested.
 fn check_cancelled<F: FnMut() -> bool>(cancelled: &mut F) -> Result<(), BuildError> {
     if cancelled() {
         Err(BuildError::Cancelled)
@@ -1863,12 +1930,14 @@ struct StagingGuard {
 }
 
 impl StagingGuard {
+    // Borrow the reserved private staging directory path.
     fn path(&self) -> &Path {
         &self.path
     }
 }
 
 impl Drop for StagingGuard {
+    // Unregister this staging path from `ACTIVE_STAGING` once its scope exits.
     fn drop(&mut self) {
         let mut active = ACTIVE_STAGING
             .lock()
@@ -1877,6 +1946,7 @@ impl Drop for StagingGuard {
     }
 }
 
+/// Return true if `path` is currently registered as an active in-process staging directory.
 pub(crate) fn is_active_staging(path: &Path) -> bool {
     ACTIVE_STAGING
         .lock()
@@ -1884,6 +1954,7 @@ pub(crate) fn is_active_staging(path: &Path) -> bool {
         .contains(path)
 }
 
+// Best-effort removal of inactive leftover `staging-*` directories in `root`, skipping reparse points.
 fn cleanup_stale_staging_dirs(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -1912,6 +1983,8 @@ fn cleanup_stale_staging_dirs(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Reserve a unique `staging-<id>` directory registered in `ACTIVE_STAGING` alongside
+// its collision-free target `generation-<id>` path.
 fn create_staging_dir(root: &Path) -> Result<(StagingGuard, PathBuf), BuildError> {
     for _ in 0..100 {
         let id = next_id();
@@ -1952,6 +2025,7 @@ fn create_staging_dir(root: &Path) -> Result<(StagingGuard, PathBuf), BuildError
     .into())
 }
 
+// Create a staging directory with restrictive `0o700` permissions on Unix.
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -1959,11 +2033,13 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
     builder.mode(0o700).create(path)
 }
 
+// Create a staging directory on non-Unix targets.
 #[cfg(not(unix))]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir(path)
 }
 
+// Generate a process- and time-scoped unique identifier for staging and scratch files.
 fn next_id() -> String {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let nonce = SystemTime::now()
@@ -1973,6 +2049,7 @@ fn next_id() -> String {
     format!("{}-{nonce}-{id}", std::process::id())
 }
 
+// Return the platform filename for the compiled synthetic probe executable.
 fn binary_name() -> &'static std::ffi::OsStr {
     #[cfg(windows)]
     {

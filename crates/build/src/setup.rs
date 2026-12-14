@@ -37,6 +37,7 @@ pub enum SetupError {
 }
 
 impl std::fmt::Display for SetupError {
+    // Format a human-readable diagnostic for synthetic setup failures.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotInProgress => f.write_str("setup attempt is not in progress"),
@@ -47,6 +48,7 @@ impl std::fmt::Display for SetupError {
 }
 
 impl std::error::Error for SetupError {
+    // Expose underlying copy-verification or build errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Copy(error) => Some(error),
@@ -63,12 +65,14 @@ pub struct SetupRunner {
 }
 
 impl SetupRunner {
+    /// Create a new runner starting at the initial synthetic setup attempt and stage.
     pub fn new() -> Self {
         Self {
             progress: SetupProgress::new(),
         }
     }
 
+    /// Return the current synthetic setup progress state.
     pub const fn state(&self) -> SetupState {
         self.progress.state()
     }
@@ -138,6 +142,8 @@ impl SetupRunner {
         )
     }
 
+    // Run the two-stage synthetic setup flow (copy acceptance -> synthetic build),
+    // advancing `SetupProgress` and notifying `observe` on every state change.
     fn run_with<F, O, B>(
         &mut self,
         identity: &CopyIdentity,
@@ -236,6 +242,7 @@ pub enum CopyGateError {
 }
 
 impl std::fmt::Display for CopyGateError {
+    // Format a user-facing description of copy refusal, extraction failure, or cancellation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Rejected { reason, detail } => {
@@ -250,6 +257,7 @@ impl std::fmt::Display for CopyGateError {
 impl std::error::Error for CopyGateError {}
 
 impl From<NupMetadataError> for CopyGateError {
+    // Map NUP verification cancellation or refusal reasons into `CopyGateError`.
     fn from(error: NupMetadataError) -> Self {
         match error {
             NupMetadataError::Cancelled => Self::Cancelled,
@@ -269,6 +277,7 @@ pub enum BuildStepError {
 }
 
 impl std::fmt::Display for BuildStepError {
+    // Format a production build-step failure or cancellation diagnostic.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Failed(detail) => write!(f, "build step failed: {detail}"),
@@ -280,6 +289,7 @@ impl std::fmt::Display for BuildStepError {
 impl std::error::Error for BuildStepError {}
 
 impl From<BuildError> for BuildStepError {
+    // Map `BuildError::Cancelled` to cancellation and other build errors to failure text.
     fn from(error: BuildError) -> Self {
         match error {
             BuildError::Cancelled => Self::Cancelled,
@@ -307,11 +317,13 @@ pub trait CopyGate {
     type VerifiedCopy;
     type ExtractedCopy;
 
+    /// Verify the user's game copy and return an opaque verified-copy token.
     fn verify_copy(
         &mut self,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self::VerifiedCopy, CopyGateError>;
 
+    /// Extract verified ExeFS/RomFS payloads and return an extracted-copy handle.
     fn extract_copy(
         &mut self,
         verified: &Self::VerifiedCopy,
@@ -325,21 +337,25 @@ pub trait ProductionBuildRunner<Extracted> {
     type RendererArtifact;
     type GameArtifact;
 
+    /// Probe required build tools and report whether provisioning is needed.
     fn check_toolchain(
         &mut self,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ToolchainCheckOutcome, BuildStepError>;
 
+    /// Install or repair missing toolchain prerequisites when `check_toolchain` requested it.
     fn provision_toolchain(
         &mut self,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<(), BuildStepError>;
 
+    /// Materialize the pinned and hash-verified ProjectReLink source tree.
     fn stage_source(
         &mut self,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self::StagedSource, BuildStepError>;
 
+    /// Build or reuse the cached `relink_vk.so` renderer artifact, forwarding progress.
     fn build_renderer(
         &mut self,
         source: &Self::StagedSource,
@@ -347,6 +363,7 @@ pub trait ProductionBuildRunner<Extracted> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<RendererBuildOutcome<Self::RendererArtifact>, BuildStepError>;
 
+    /// Build the game executable (`relink`) from extracted assets, staged source, and renderer.
     fn build_game(
         &mut self,
         extracted: &Extracted,
@@ -356,6 +373,7 @@ pub trait ProductionBuildRunner<Extracted> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self::GameArtifact, BuildStepError>;
 
+    /// Verify staged outputs and atomically publish the final generation directory.
     fn verify_and_publish(
         &mut self,
         game: &Self::GameArtifact,
@@ -424,6 +442,7 @@ pub enum ProductionSetupError {
 }
 
 impl std::fmt::Display for ProductionSetupError {
+    // Format a stage-tagged diagnostic for production setup failure or cancellation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotInProgress => f.write_str("production setup attempt is not in progress"),
@@ -437,6 +456,7 @@ impl std::fmt::Display for ProductionSetupError {
 }
 
 impl std::error::Error for ProductionSetupError {
+    // Expose wrapped copy-gate or build-step errors.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Copy(error) => Some(error),
@@ -460,6 +480,7 @@ where
     C: CopyGate,
     B: ProductionBuildRunner<C::ExtractedCopy>,
 {
+    /// Create a new production setup runner in the initial `CopyVerify` stage.
     pub fn new(copy_gate: C, build_runner: B) -> Self {
         Self {
             progress: ProductionSetupProgress::new(),
@@ -468,26 +489,32 @@ where
         }
     }
 
+    /// Return the current production setup progress state.
     pub const fn state(&self) -> ProductionSetupState {
         self.progress.state()
     }
 
+    /// Advance the state machine to a new retry attempt after failure or cancellation.
     pub fn retry(&mut self) -> Result<u64, RetryError> {
         self.progress.retry().map(|attempt| attempt.get())
     }
 
+    /// Borrow the underlying [`CopyGate`] implementation.
     pub fn copy_gate(&self) -> &C {
         &self.copy_gate
     }
 
+    /// Mutably borrow the underlying [`CopyGate`] implementation.
     pub fn copy_gate_mut(&mut self) -> &mut C {
         &mut self.copy_gate
     }
 
+    /// Borrow the underlying [`ProductionBuildRunner`] implementation.
     pub fn build_runner(&self) -> &B {
         &self.build_runner
     }
 
+    /// Mutably borrow the underlying [`ProductionBuildRunner`] implementation.
     pub fn build_runner_mut(&mut self) -> &mut B {
         &mut self.build_runner
     }
@@ -511,6 +538,7 @@ where
             _ => return Err(ProductionSetupError::NotInProgress),
         };
 
+        // Stage 1: verify NUP copy integrity before touching extraction or build state.
         self.check_cancel(
             attempt,
             ProductionSetupStage::CopyVerify,
@@ -542,6 +570,7 @@ where
         };
         self.record_complete(attempt, ProductionSetupStage::CopyVerify, &mut observe);
 
+        // Stage 2: extract verified ExeFS and RomFS payloads to disk.
         self.check_cancel(
             attempt,
             ProductionSetupStage::CopyExtract,
@@ -568,6 +597,7 @@ where
         };
         self.record_complete(attempt, ProductionSetupStage::CopyExtract, &mut observe);
 
+        // Stages 3 & 4: probe build toolchain and provision only when needed.
         self.check_cancel(
             attempt,
             ProductionSetupStage::ToolchainCheck,
@@ -613,6 +643,7 @@ where
             }
         }
 
+        // Stage 5: stage the pinned and hash-verified ProjectReLink source tree.
         self.check_cancel(
             attempt,
             ProductionSetupStage::SourceStage,
@@ -628,6 +659,7 @@ where
         )?;
         self.record_complete(attempt, ProductionSetupStage::SourceStage, &mut observe);
 
+        // Stage 6: build or reuse the cached `relink_vk.so` renderer, forwarding progress.
         self.check_cancel(
             attempt,
             ProductionSetupStage::RendererBuild,
@@ -676,6 +708,7 @@ where
             }
         };
 
+        // Stage 7: build the `relink` game binary from extracted assets and staged source.
         self.check_cancel(
             attempt,
             ProductionSetupStage::GameBuild,
@@ -717,6 +750,7 @@ where
         };
         self.record_complete(attempt, ProductionSetupStage::GameBuild, &mut observe);
 
+        // Stage 8: verify generated artifacts and atomically publish the final generation.
         self.check_cancel(
             attempt,
             ProductionSetupStage::VerifyPublish,
@@ -738,6 +772,7 @@ where
         })
     }
 
+    // Execute one build-runner stage and map cancellation/error into state transitions.
     fn run_build_step<T, S, O>(
         &mut self,
         attempt: AttemptId,
@@ -760,6 +795,7 @@ where
         }
     }
 
+    // Poll `cancelled` before starting `stage`, recording cancellation if requested.
     fn check_cancel<F, O>(
         &mut self,
         attempt: AttemptId,
@@ -778,6 +814,7 @@ where
         }
     }
 
+    // Record stage cancellation in `ProductionSetupProgress` and emit the new state.
     fn record_cancel<O>(
         &mut self,
         attempt: AttemptId,
@@ -793,6 +830,7 @@ where
         ProductionSetupError::Cancelled { stage }
     }
 
+    // Record a typed failure in `ProductionSetupProgress` and emit the new state.
     fn record_fail<O>(
         &mut self,
         attempt: AttemptId,
@@ -806,6 +844,7 @@ where
         observe(ProductionSetupNotice::State(self.progress.state()));
     }
 
+    // Record stage completion in `ProductionSetupProgress` and emit the new state.
     fn record_complete<O>(
         &mut self,
         attempt: AttemptId,
@@ -819,6 +858,7 @@ where
         observe(ProductionSetupNotice::State(self.progress.state()));
     }
 
+    // Record stage skip (ready/cached) in `ProductionSetupProgress` and emit the new state.
     fn record_skip<O>(&mut self, attempt: AttemptId, stage: ProductionSetupStage, observe: &mut O)
     where
         O: FnMut(ProductionSetupNotice),

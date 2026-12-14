@@ -339,12 +339,14 @@ impl NupMetadataError {
 }
 
 impl From<&NupMetadataError> for oot_contracts::setup_progress::CopyRefusalReason {
+    // Delegate error classification to `NupMetadataError::refusal_reason`.
     fn from(error: &NupMetadataError) -> Self {
         error.refusal_reason()
     }
 }
 
 impl fmt::Display for NupMetadataError {
+    // Format a human-readable diagnostic explaining why NUP inspection or verification failed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "could not read NUP metadata: {error}"),
@@ -509,6 +511,8 @@ pub fn verify_nup_resource_table_contents<R: Read + Seek>(
     })
 }
 
+// Read and verify the TOC snapshot once, select the supported update, and run
+// `verify_inner` against the resolved `RESTBL` record.
 fn verify_selected_resource_table_with<R: Read + Seek, T>(
     reader: &mut R,
     verify_inner: impl FnOnce(&mut dyn Read) -> Result<(u64, [u8; 32], T), NupMetadataError>,
@@ -527,6 +531,7 @@ fn verify_resource_table_in_snapshot<R: Read + Seek, T>(
     update: NupUpdate,
     verify_inner: impl FnOnce(&mut dyn Read) -> Result<(u64, [u8; 32], T), NupMetadataError>,
 ) -> Result<(ResourceTableRecord, [u8; 32], T), NupMetadataError> {
+    // Enforce 64 MiB stored/logical caps before seeking to the `RESTBL` extent.
     let record = resolve_resource_table(&snapshot.toc, &snapshot.layout, update)?;
     validate_resource_table_extent(&record, snapshot.blob_offset, snapshot.physical_size)?;
     if record.stored_size > RESOURCE_TABLE_VERIFY_MAX_STORED_BYTES {
@@ -537,6 +542,8 @@ fn verify_resource_table_in_snapshot<R: Read + Seek, T>(
             "64 MiB logical record",
         ));
     }
+    // Stream either a raw inner `.zs` frame or an outer NUP-compressed frame
+    // wrapping the inner `.zs` frame, then confirm full extent consumption and digest.
     reader.seek(SeekFrom::Start(record.offset))?;
     let mut extent = reader.take(record.stored_size);
     let (logical_size, digest, inner_result) = if record.codec == 0 {
@@ -564,6 +571,7 @@ fn verify_resource_table_in_snapshot<R: Read + Seek, T>(
 }
 
 impl std::error::Error for NupMetadataError {
+    // Expose underlying I/O or codec errors when wrapped by metadata failure variants.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error)
@@ -578,6 +586,7 @@ impl std::error::Error for NupMetadataError {
 }
 
 impl From<io::Error> for NupMetadataError {
+    // Wrap standard I/O errors in `NupMetadataError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -588,6 +597,8 @@ impl From<io::Error> for NupMetadataError {
 /// The reader must point to one stable package. This function starts at offset
 /// zero, seeks to determine physical length and reads only the header and TOC.
 pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, NupMetadataError> {
+    // 1. Validate the fixed NUP v1 header and stream the TOC header + title rows
+    // through SHA-256 without buffering the full TOC in memory.
     let (header, _, _, toc_size, _) = read_nup_header(reader)?;
 
     let mut toc = BufReader::new(reader.take(toc_size));
@@ -614,6 +625,8 @@ pub fn inspect_nup_update<R: Read + Seek>(reader: &mut R) -> Result<NupUpdate, N
         }
     }
 
+    // 2. Hash the remaining TOC tables so the full TOC digest can be checked
+    // against `header[0x18..0x38]` before trusting the selected update row.
     let mut remaining = layout.tail_bytes;
     let mut chunk = [0; 8192];
     while remaining > 0 {
@@ -687,6 +700,8 @@ pub fn inspect_nup_main_identity<R: Read + Seek>(
 pub fn inspect_nup_exefs_modules<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupExeFsModuleCensus, NupMetadataError> {
+    // 1. Validate the TOC snapshot and collect direct ExeFS file records,
+    // rejecting subdirectories, invalid names, and case-colliding duplicates.
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
     let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
@@ -752,6 +767,8 @@ pub fn inspect_nup_exefs_modules<R: Read + Seek>(
         }
         entries.push((name.to_owned(), record));
     }
+    // 2. Read only bounded leading prefixes (`96` bytes for `main`, `4` bytes for
+    // other NSO modules) under the 64 MiB / 4,096-block prefix budget.
     let module_count = entries
         .iter()
         .filter(|(name, _)| name != b"main.npdm")
@@ -848,6 +865,8 @@ fn verify_exefs_in_snapshot<R: Read + Seek>(
     snapshot: &CheckedTocSnapshot,
     update: NupUpdate,
 ) -> Result<(NupExeFsVerification, ExeFsRecords), NupMetadataError> {
+    // 1. Verify the reachable directory tree and scan all direct ExeFS files,
+    // enforcing valid portable names, case uniqueness, and non-overlapping extents.
     let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
     if !tree.reached[update.exefs_directory as usize] {
         return Err(NupMetadataError::Invalid(
@@ -924,6 +943,7 @@ fn verify_exefs_in_snapshot<R: Read + Seek>(
         }
         modules.push((name.to_vec(), record));
     }
+    // 2. Enforce aggregate stored/decoded byte limits before streaming any payloads.
     extents.sort_unstable_by_key(|extent| extent.0);
     if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(NupMetadataError::ExeFsUnsafeRecord);
@@ -947,6 +967,8 @@ fn verify_exefs_in_snapshot<R: Read + Seek>(
                 "2 GiB aggregate decoded output",
             ))?;
     }
+    // 3. Reorder `main` first so its NSO identity is verified alongside all other
+    // modules, charging Zstandard blocks against the shared 131,072-block budget.
     let main_position = modules
         .iter()
         .position(|(name, _)| name == b"main")
@@ -1001,6 +1023,7 @@ fn verify_exefs_in_snapshot<R: Read + Seek>(
             ));
         }
     }
+    // 4. Stream and validate `main.npdm` (if present) using remaining block budget.
     if let Some(record) = &npdm {
         let remaining = EXEFS_VERIFY_MAX_BLOCKS.checked_sub(blocks).ok_or(
             NupMetadataError::MainVerificationLimit("131,072 aggregate Zstandard blocks"),
@@ -1029,10 +1052,12 @@ fn verify_exefs_in_snapshot<R: Read + Seek>(
     Ok((verification, records))
 }
 
+// Convert total ExeFS child count to `u32` after subtracting an optional `main.npdm`.
 fn modules_count_excluding_npdm(count: usize, npdm: bool) -> Result<u32, NupMetadataError> {
     u32::try_from(count - usize::from(npdm)).map_err(|_| NupMetadataError::ExeFsModuleLimit)
 }
 
+/// Return true if `stem` (lowercased) matches a Windows reserved DOS device name.
 pub(super) fn is_windows_reserved_stem(stem: &[u8]) -> bool {
     matches!(
         stem,
@@ -1061,6 +1086,8 @@ pub(super) fn is_windows_reserved_stem(stem: &[u8]) -> bool {
     )
 }
 
+// Reject empty, oversized, non-ASCII-portable, traversal, `.part`, Windows-reserved,
+// or non-lowercase `main`/`main.npdm` direct ExeFS entry names.
 fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
     let folded = name.to_ascii_lowercase();
     let basename = folded.split(|&byte| byte == b'.').next().unwrap_or(&folded);
@@ -1084,6 +1111,8 @@ fn validate_exefs_name(name: &[u8]) -> Result<(), NupMetadataError> {
     Ok(())
 }
 
+// Verify codec, flags, reserved bytes, non-empty sizes, 16-byte offset alignment,
+// and physical bounds for an ExeFS module record.
 fn validate_module_extent(
     record: &MainRecord,
     blob_offset: u64,
@@ -1105,6 +1134,7 @@ fn validate_module_extent(
     Ok(())
 }
 
+// Charge a module's prefix read against the 64 MiB aggregate prefix budget.
 fn account_prefix_work(
     stored_work: &mut u64,
     record: &MainRecord,
@@ -1211,6 +1241,7 @@ struct MainSelection {
     blob_offset: u64,
 }
 
+// Read and SHA-256 verify the TOC, select the supported update, and locate its direct `main` record.
 fn read_main_selection<R: Read + Seek>(reader: &mut R) -> Result<MainSelection, NupMetadataError> {
     let snapshot = read_checked_toc_snapshot(reader)?;
     let toc = snapshot.toc;
@@ -1236,6 +1267,8 @@ pub(crate) struct CheckedTocSnapshot {
     blob_offset: u64,
 }
 
+/// Read the NUP v1 header, load the TOC (up to 64 MiB), verify its SHA-256
+/// digest against the header, and validate the TOC table layout spans.
 pub(crate) fn read_checked_toc_snapshot<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<CheckedTocSnapshot, NupMetadataError> {
@@ -1263,6 +1296,7 @@ pub(crate) fn read_checked_toc_snapshot<R: Read + Seek>(
     })
 }
 
+// Verify `NSO0` magic and the supported 4-byte build ID prefix from `nso_header`.
 fn verify_nso_identity(
     update: NupUpdate,
     nso_header: [u8; NSO_HEADER_BYTES],
@@ -1287,6 +1321,7 @@ pub(super) struct StreamedMain {
     pub blocks: usize,
 }
 
+// Enforce the 1 GiB stored and decoded size limits for `main`.
 fn validate_verification_limits(record: &MainRecord) -> Result<(), NupMetadataError> {
     if record.stored_size > MAIN_VERIFY_MAX_STORED_BYTES {
         return Err(NupMetadataError::MainVerificationLimit(
@@ -1301,6 +1336,7 @@ fn validate_verification_limits(record: &MainRecord) -> Result<(), NupMetadataEr
     Ok(())
 }
 
+// Stream an uncompressed `main` record through SHA-256 while capturing its NSO header prefix.
 fn stream_raw_main<R: Read>(
     reader: &mut R,
     record: &MainRecord,
@@ -1321,6 +1357,9 @@ fn stream_raw_main<R: Read>(
     }
 }
 
+/// Stream an uncompressed NUP record to `writer` while computing SHA-256,
+/// capturing the leading `NSO_HEADER_BYTES`, invoking `observe` per chunk, and
+/// checking `cancelled` between 64 KiB reads.
 pub(crate) fn stream_raw_to_writer<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -1346,6 +1385,7 @@ pub(crate) fn stream_raw_to_writer<R: Read, W: Write>(
         if cancelled.load(Ordering::Relaxed) {
             return Err(compressed::StreamWriteError::Cancelled);
         }
+        // Request one byte beyond `remaining` to detect trailing data past `logical_size`.
         let remaining = logical_size.saturating_sub(read_total);
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
@@ -1386,6 +1426,7 @@ pub(crate) fn stream_raw_to_writer<R: Read, W: Write>(
     })
 }
 
+// Copy any slice overlapping `[0, NSO_HEADER_BYTES)` into `header`.
 fn copy_prefix(header: &mut [u8; NSO_HEADER_BYTES], offset: u64, bytes: &[u8]) {
     let offset = offset as usize;
     if offset < header.len() {
@@ -1405,6 +1446,8 @@ struct MainRecord {
     sha256: [u8; 32],
 }
 
+// Select the unique supported title/update row from the checked TOC and verify
+// that its root, ExeFS, and RomFS directory indices are in range.
 fn selected_update(toc: &[u8], layout: &TocLayout) -> Result<NupUpdate, NupMetadataError> {
     let title_count = usize::try_from(layout.title_count)
         .map_err(|_| NupMetadataError::Invalid("title count does not fit memory address space"))?;
@@ -1439,6 +1482,8 @@ fn selected_update(toc: &[u8], layout: &TocLayout) -> Result<NupUpdate, NupMetad
     Ok(update)
 }
 
+// Validate the reachable directory tree and locate the unique direct `main`
+// file record inside `update.exefs_directory`.
 fn resolve_direct_main(
     toc: &[u8],
     layout: &TocLayout,
@@ -1514,6 +1559,8 @@ struct ReachableTree<'a> {
     reached: Vec<bool>,
 }
 
+// Iteratively traverse the selected title's directory graph from `root_directory`
+// to prove it is a cycle-free tree with disjoint child ranges and in-bounds indices.
 fn validate_reachable_tree<'a>(
     toc: &'a [u8],
     layout: &TocLayout,
@@ -1614,6 +1661,8 @@ struct ResourceTableRecord {
     reserved: [u8; 14],
 }
 
+// Resolve `System/Resource/<ROMFS_TABLE_NAME>` under the selected title's
+// reachable RomFS directory, rejecting missing or ambiguous entries.
 fn resolve_resource_table(
     toc: &[u8],
     layout: &TocLayout,
@@ -1685,6 +1734,8 @@ fn resolve_resource_table(
     found.ok_or(NupMetadataError::MissingResourceTable)
 }
 
+// Find the single direct child directory named `wanted` under `parent`, rejecting
+// collisions with files or duplicate directories of the same name.
 fn unique_directory_named(
     toc: &[u8],
     layout: &TocLayout,
@@ -1742,6 +1793,8 @@ fn unique_directory_named(
     found.ok_or(NupMetadataError::MissingResourceTable)
 }
 
+// Verify codec, flags, reserved bytes, non-empty sizes, 16-byte alignment, and
+// physical bounds for the `RESTBL` file record.
 fn validate_resource_table_extent(
     record: &ResourceTableRecord,
     blob_offset: u64,
@@ -1772,6 +1825,7 @@ fn validate_resource_table_extent(
     Ok(())
 }
 
+// Ensure `[offset, offset + len)` lies within the TOC string table without overflow.
 fn check_name_range(offset: u32, len: u32, names_len: usize) -> Result<(), NupMetadataError> {
     let end = (offset as usize)
         .checked_add(len as usize)
@@ -1784,6 +1838,7 @@ fn check_name_range(offset: u32, len: u32, names_len: usize) -> Result<(), NupMe
     Ok(())
 }
 
+// Decode a directory row's name bounds and `[first_child, end)` slice in the child table.
 fn directory_child_range(
     toc: &[u8],
     dirs_start: u64,
@@ -1806,6 +1861,7 @@ fn directory_child_range(
     Ok((first_child, end))
 }
 
+// Map either the base program ID or its patch title ID (`+ 0x800`) to `SUPPORTED_PROGRAM_ID`.
 fn canonical_supported_program_id(title_id: u64) -> Option<u64> {
     if title_id == SUPPORTED_PROGRAM_ID || title_id == SUPPORTED_PROGRAM_ID + TITLE_PATCH_ID_OFFSET
     {
@@ -1815,6 +1871,7 @@ fn canonical_supported_program_id(title_id: u64) -> Option<u64> {
     }
 }
 
+// Decode a 64-byte TOC title entry into `NupUpdate`.
 fn parse_update_title(title: &[u8], title_index: u32, program_id: u64) -> NupUpdate {
     NupUpdate {
         program_id,
@@ -1826,6 +1883,8 @@ fn parse_update_title(title: &[u8], title_index: u32, program_id: u64) -> NupUpd
     }
 }
 
+// Seek to the start and end of `reader`, read the 128-byte NUP v1 header, and
+// validate magic, physical file size, 16-byte blob alignment, and the 64 MiB TOC cap.
 fn read_nup_header<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<([u8; HEADER_BYTES], u64, u64, u64, u64), NupMetadataError> {
@@ -1857,6 +1916,8 @@ fn read_nup_header<R: Read + Seek>(
     Ok((header, file_size, toc_offset, toc_size, blob_offset))
 }
 
+// Verify codec, flags, reserved bytes, minimum 96-byte NSO logical size,
+// 16-byte alignment, and container bounds for the `main` record.
 fn validate_main_extent(
     record: &MainRecord,
     blob_offset: u64,
@@ -1896,6 +1957,8 @@ struct TocLayout {
     tail_bytes: u64,
 }
 
+// Parse the 48-byte `TOC\x01` header and verify that title, directory, file,
+// child, and string-table spans fit consistently inside `toc_size` without overflow.
 fn parse_toc_layout(
     header: &[u8; TOC_HEADER_BYTES],
     toc_size: u64,
@@ -1940,6 +2003,7 @@ fn parse_toc_layout(
     })
 }
 
+// Decode a little-endian `u32` from `bytes[offset..offset + 4]`.
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(
         bytes[offset..offset + 4]
@@ -1948,6 +2012,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     )
 }
 
+// Decode a little-endian `u64` from `bytes[offset..offset + 8]`.
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(
         bytes[offset..offset + 8]

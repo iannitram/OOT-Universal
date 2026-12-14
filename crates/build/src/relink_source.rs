@@ -105,6 +105,7 @@ pub enum SourceError {
 }
 
 impl fmt::Display for SourceError {
+    // Format a diagnostic describing manifest, git export, patch scope, or hash failures.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Manifest(m) => write!(f, "patch manifest: {m}"),
@@ -145,18 +146,22 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
+// Attach a short operation context to an `io::Error`.
 fn io_err(context: &str, e: std::io::Error) -> SourceError {
     SourceError::Io(format!("{context}: {e}"))
 }
 
+// Encode `bytes` as lowercase hexadecimal text.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+// Compute the lowercase hex SHA-256 digest of `bytes`.
 fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+// Return true if `s` has exact length `len` and contains only lowercase hex digits.
 fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -170,6 +175,7 @@ fn is_safe_relative_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+// Restrict patch filenames to single non-hidden portable filenames (`[A-Za-z0-9._-]`).
 fn is_safe_patch_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
@@ -268,6 +274,7 @@ impl PatchManifest {
         if patches.is_empty() {
             return Err(bad("no patches listed".into()));
         }
+        // Ensure every patch declares a non-empty, matching set of `before` and `after` files.
         for patch in &patches {
             let before: BTreeSet<&str> = patch.before.iter().map(|f| f.path.as_str()).collect();
             let after: BTreeSet<&str> = patch.after.iter().map(|f| f.path.as_str()).collect();
@@ -299,6 +306,8 @@ impl PatchManifest {
     }
 }
 
+// Construct a `git --git-dir` command isolated from system config and inherited
+// object/alternate/namespace environment overrides.
 fn git(git_dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -312,6 +321,7 @@ fn git(git_dir: &Path) -> Command {
     command
 }
 
+// Execute a git command with closed stdin and capture its output.
 fn run_git(mut command: Command) -> Result<std::process::Output, SourceError> {
     command
         .stdin(Stdio::null())
@@ -319,6 +329,7 @@ fn run_git(mut command: Command) -> Result<std::process::Output, SourceError> {
         .map_err(|e| io_err("running git", e))
 }
 
+// Confirm `pin` resolves to an exact commit object inside `git_dir` without network access.
 fn verify_pin(git_dir: &Path, pin: &str) -> Result<(), SourceError> {
     let mut command = git(git_dir);
     command.args(["rev-parse", "--verify", "--quiet"]);
@@ -340,6 +351,8 @@ struct TreeEntry {
     path: String,
 }
 
+// List every entry in `pin`'s tree via `git ls-tree -r -z`, rejecting symlinks,
+// submodules, non-blob entries, and unsafe relative paths.
 fn list_tree(git_dir: &Path, pin: &str) -> Result<Vec<TreeEntry>, SourceError> {
     let mut command = git(git_dir);
     command.args(["ls-tree", "-r", "-z", "--full-tree", pin]);
@@ -374,6 +387,8 @@ fn list_tree(git_dir: &Path, pin: &str) -> Result<Vec<TreeEntry>, SourceError> {
     Ok(entries)
 }
 
+// Stream every verified blob from `pin` via a single `git cat-file --batch`
+// process into `staging`, enforcing `MAX_BLOB_BYTES` and executable mode bits.
 fn export_tree(git_dir: &Path, pin: &str, staging: &Path) -> Result<usize, SourceError> {
     let entries = list_tree(git_dir, pin)?;
     let mut command = git(git_dir);
@@ -447,10 +462,12 @@ fn export_tree(git_dir: &Path, pin: &str, staging: &Path) -> Result<usize, Sourc
     Ok(entries.len())
 }
 
+// Read and SHA-256 hash a file in staging, returning `None` if absent/unreadable.
 fn hash_file(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
 }
 
+// Verify every declared file in `files` inside `staging` matches its expected SHA-256.
 fn check_files(
     staging: &Path,
     files: &[FileHash],
@@ -465,6 +482,8 @@ fn check_files(
     Ok(())
 }
 
+// Invoke `git apply` inside `staging` with `GIT_CEILING_DIRECTORIES` and clean git
+// env vars so git never discovers or mutates an enclosing repository.
 fn git_apply(staging: &Path, patch: &[u8], numstat: bool) -> std::io::Result<std::process::Output> {
     let mut command = Command::new("git");
     command
@@ -505,6 +524,8 @@ fn git_apply(staging: &Path, patch: &[u8], numstat: bool) -> std::io::Result<std
     output
 }
 
+// Dry-run `git apply --numstat` to verify the patch touches only its declared
+// files, then apply the patch to `staging`.
 fn apply_patch(staging: &Path, patch: &PatchEntry, bytes: &[u8]) -> Result<(), SourceError> {
     let scope = |detail: String| SourceError::PatchScope {
         name: patch.name.clone(),
@@ -541,6 +562,7 @@ fn apply_patch(staging: &Path, patch: &PatchEntry, bytes: &[u8]) -> Result<(), S
     Ok(())
 }
 
+// Read a patch file under `MAX_PATCH_BYTES` and verify its SHA-256 matches `patch.sha256`.
 fn read_patch(dir: &Path, patch: &PatchEntry) -> Result<Vec<u8>, SourceError> {
     let path = dir.join(&patch.name);
     let file = fs::File::open(&path).map_err(|e| io_err(&format!("opening {}", patch.name), e))?;
@@ -566,6 +588,8 @@ fn read_patch(dir: &Path, patch: &PatchEntry) -> Result<Vec<u8>, SourceError> {
     Ok(bytes)
 }
 
+// Export the pinned base tree into `staging`, then verify and apply each patch in
+// order while checking pre- and post-patch SHA-256 hashes of all touched files.
 fn stage_inner(
     git_dir: &Path,
     manifest: &PatchManifest,
@@ -616,6 +640,8 @@ pub fn stage_relink_source(
     patch_dir: &Path,
     staging: &Path,
 ) -> Result<SourceProvenance, SourceError> {
+    // Validate pin syntax and presence in `git_dir`, create an exclusive `staging`
+    // directory, and clean it up if export or any patch verification fails.
     if !is_lower_hex(&manifest.pin, 40) {
         return Err(SourceError::Manifest("pin must be 40 lowercase hex".into()));
     }

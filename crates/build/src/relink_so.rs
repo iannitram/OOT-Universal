@@ -24,6 +24,9 @@ where
     build_relink_so_with_timeout(config, repository, WORKER_TIMEOUT, cancelled)
 }
 
+// Launch the Linux shared-library worker script with `timeout`, verify the
+// staged SO and manifest before renaming into the published generation directory,
+// and clean up staging on failure unless process-group drain failed.
 fn build_relink_so_with_timeout<F>(
     config: &BuildConfig,
     repository: &Path,
@@ -33,6 +36,7 @@ fn build_relink_so_with_timeout<F>(
 where
     F: FnMut() -> bool,
 {
+    // 1. Validate and canonicalize trusted inputs, then allocate a private staging directory.
     check_cancelled(&mut cancelled)?;
     if !config.compiler.is_absolute()
         || !repository.is_absolute()
@@ -59,6 +63,7 @@ where
     let (staging, generation) = create_staging_dir(&root)?;
     let worker_tmp = staging.path().join("worker-tmp");
     let mut worker_drained = true;
+    // 2. Run the contained bash worker with an isolated `TMPDIR` and bounded diagnostic log.
     let outcome = (|| {
         fs::create_dir(&worker_tmp)?;
         let spec = WorkerSpec {
@@ -93,6 +98,7 @@ where
                 stderr: report.diagnostics,
             });
         }
+        // 3. Remove worker scratch, verify staged artifacts, then atomically publish.
         fs::remove_dir_all(&worker_tmp)?;
         verify_relink_so_generation_inner(staging.path())
             .map_err(BuildError::SharedLibraryVerification)?;

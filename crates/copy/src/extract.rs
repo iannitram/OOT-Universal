@@ -83,6 +83,7 @@ pub enum ExtractError {
 }
 
 impl fmt::Display for ExtractError {
+    // Format a descriptive error message for extraction or post-extract verification failures.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("extraction cancelled"),
@@ -107,6 +108,7 @@ impl fmt::Display for ExtractError {
 }
 
 impl std::error::Error for ExtractError {
+    // Expose wrapped I/O or NUP metadata errors for error-chain inspection.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -117,12 +119,14 @@ impl std::error::Error for ExtractError {
 }
 
 impl From<io::Error> for ExtractError {
+    // Wrap I/O errors in `ExtractError::Io`.
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
 
 impl From<NupMetadataError> for ExtractError {
+    // Promote NUP cancellation to `ExtractError::Cancelled` and wrap other NUP errors.
     fn from(error: NupMetadataError) -> Self {
         match error {
             NupMetadataError::Cancelled => Self::Cancelled,
@@ -136,16 +140,19 @@ struct PartFileGuard {
 }
 
 impl PartFileGuard {
+    // Arm a cleanup guard that removes `path` on drop unless disarmed after rename.
     fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
+    // Disarm the guard once the temporary `.part` file has been atomically renamed.
     fn disarm(&mut self) {
         self.path = None;
     }
 }
 
 impl Drop for PartFileGuard {
+    // Best-effort removal of an unfinished `.part` file when extraction aborts early.
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             let _ = fs::remove_file(path);
@@ -307,6 +314,7 @@ pub fn extract_nup_file(
     extract_nup(accepted, &mut source, dest_root, progress, cancelled)
 }
 
+// Validate every ExeFS/RomFS source path and reject case-folded collisions before writing to disk.
 fn validate_extract_sources(
     exefs_sources: &[AcceptedSourceRecord],
     romfs_sources: &[AcceptedSourceRecord],
@@ -355,6 +363,7 @@ pub fn extract_nup<R: StableSource>(
     }
     let dest_root = normalize_dest_root(dest_root)?;
 
+    // 1. Confirm `source` still matches the accepted TOC digest and package size.
     let before = source.fingerprint()?;
     verify_source_matches_accepted(source, accepted, before)?;
 
@@ -377,6 +386,7 @@ pub fn extract_nup<R: StableSource>(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(ExtractError::Io(error)),
     }
+    // 2. Sweep stale `.part` staging files from previous interrupted runs.
     sweep_stale_parts(&dest_root)?;
     sweep_stale_parts(&exefs_root)?;
     let mut swept_dirs = HashSet::new();
@@ -402,6 +412,7 @@ pub fn extract_nup<R: StableSource>(
         total_logical_bytes,
     });
 
+    // 3. Stream every ExeFS then RomFS file: skip only after verifying SHA-256 of existing files.
     for (area_root, single_segment, records) in [
         (&exefs_root, true, accepted.exefs_sources()),
         (&romfs_root, false, accepted.romfs_sources()),
@@ -434,6 +445,7 @@ pub fn extract_nup<R: StableSource>(
         }
     }
 
+    // 4. Re-confirm source stability, then write and fsync `extract.manifest` last.
     if cancelled.load(Ordering::Relaxed) {
         return Err(ExtractError::Cancelled);
     }
@@ -470,6 +482,7 @@ pub fn extract_nup<R: StableSource>(
     })
 }
 
+// Re-hash the source TOC and check fingerprint stability against the accepted token.
 fn verify_source_matches_accepted<R: StableSource>(
     source: &mut R,
     accepted: &AcceptedCopy,
@@ -495,6 +508,8 @@ fn verify_source_matches_accepted<R: StableSource>(
     Ok(())
 }
 
+// Stream one accepted NUP record into a temporary `.part` file, verify size and
+// SHA-256, sync to disk, and atomically rename to `dst`.
 fn extract_one_record<R: StableSource>(
     source: &mut R,
     expected_fp: crate::nup::SourceFingerprint,
@@ -562,6 +577,8 @@ fn extract_one_record<R: StableSource>(
         }
     }
 
+    // Flush and fsync the `.part` file before replacing `dst` so crash-recovery
+    // never observes a truncated or empty target file.
     out.flush()?;
     out.sync_all()?;
     drop(out);
@@ -575,6 +592,7 @@ fn extract_one_record<R: StableSource>(
     Ok(())
 }
 
+// Remove an unlinked-safe regular `.part` staging file if present, refusing links.
 fn remove_stale_part(part: &Path) -> Result<(), ExtractError> {
     match fs::symlink_metadata(part) {
         Ok(meta) => {
@@ -595,6 +613,7 @@ fn remove_stale_part(part: &Path) -> Result<(), ExtractError> {
     }
 }
 
+// Delete any leftover `.oot-extract-*.part` or `extract.manifest.part` files in `dir`.
 fn sweep_stale_parts(dir: &Path) -> Result<(), ExtractError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -640,6 +659,8 @@ pub fn verify_extracted_copy_cancellable<F: FnMut() -> bool>(
     verify_extracted_copy_inner(dest_root, accepted, &mut cancelled)
 }
 
+// Validate `extract.manifest`, top-level layout (no drift or symlinks), and every
+// extracted file's SHA-256 in `exefs/` and `romfs/`.
 fn verify_extracted_copy_inner(
     dest_root: &Path,
     accepted: &AcceptedCopy,
@@ -725,6 +746,7 @@ fn verify_extracted_copy_inner(
     Ok(manifest)
 }
 
+// Sum logical byte sizes across all accepted ExeFS and RomFS records with overflow check.
 fn expected_total_logical_bytes(accepted: &AcceptedCopy) -> Result<u64, ExtractError> {
     accepted
         .exefs_sources()
@@ -734,6 +756,8 @@ fn expected_total_logical_bytes(accepted: &AcceptedCopy) -> Result<u64, ExtractE
         .ok_or_else(|| ExtractError::UnsafePath("total logical size overflow".to_owned()))
 }
 
+// Walk `area_root` without following symlinks to reject unexpected files/dirs,
+// then check the exact size and SHA-256 of every expected record.
 fn verify_extracted_area(
     area_root: &Path,
     area_name: &str,
@@ -849,6 +873,7 @@ enum FileMatch {
     DigestMismatch,
 }
 
+// Return true iff `dst` exists as a non-symlink regular file matching size and SHA-256.
 fn verify_existing(
     dst: &Path,
     expected_size: u64,
@@ -862,6 +887,8 @@ fn verify_existing(
     ))
 }
 
+// Open `dst` safely (`O_NOFOLLOW` / reparse check), confirm `(dev, ino)` did not
+// swap after `symlink_metadata`, and stream SHA-256 to classify match vs mismatch.
 fn check_regular_file_sha256(
     dst: &Path,
     expected_size: u64,
@@ -926,6 +953,8 @@ fn check_regular_file_sha256(
     }
 }
 
+// Write `extract.manifest` to a `.part` file, fsync, atomically rename, and
+// best-effort sync `dest_root` directory metadata on Unix.
 fn write_manifest_atomic(
     dest_root: &Path,
     manifest_path: &Path,
@@ -961,6 +990,7 @@ fn write_manifest_atomic(
     Ok(())
 }
 
+// Reject empty, NUL-containing, or `..`-containing destination root paths.
 fn normalize_dest_root(dest_root: &Path) -> Result<PathBuf, ExtractError> {
     if dest_root.as_os_str().is_empty() {
         return Err(ExtractError::UnsafePath(
@@ -992,6 +1022,7 @@ fn normalize_dest_root(dest_root: &Path) -> Result<PathBuf, ExtractError> {
     Ok(normalized)
 }
 
+// Verify that `meta` describes a real directory and not a symlink or reparse point.
 fn check_dir_meta(dir: &Path, meta: &fs::Metadata) -> Result<(), ExtractError> {
     if meta.file_type().is_symlink() || is_reparse_point(meta) {
         return Err(ExtractError::SymlinkRefused(dir.to_path_buf()));
@@ -1005,11 +1036,13 @@ fn check_dir_meta(dir: &Path, meta: &fs::Metadata) -> Result<(), ExtractError> {
     Ok(())
 }
 
+// Verify via `symlink_metadata` that an existing directory is not a symlink/reparse point.
 fn check_existing_dir_not_link(dir: &Path) -> Result<(), ExtractError> {
     let meta = fs::symlink_metadata(dir)?;
     check_dir_meta(dir, &meta)
 }
 
+// Create `dir` if missing and verify via `symlink_metadata` that it is a real directory.
 fn ensure_real_dir(dir: &Path) -> Result<(), ExtractError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => check_dir_meta(dir, &meta),
@@ -1025,6 +1058,8 @@ fn ensure_real_dir(dir: &Path) -> Result<(), ExtractError> {
     }
 }
 
+// Create intermediate parent directories safely without following symlinks and
+// sweep any stale `.part` files once per newly visited directory.
 fn ensure_parent_dirs(
     base: &Path,
     segments: &[&str],
@@ -1042,6 +1077,7 @@ fn ensure_parent_dirs(
     Ok(current)
 }
 
+// If `path` exists, verify it is a regular file and not a symlink, reparse point, or dir.
 fn check_file_not_symlink_or_dir(path: &Path) -> Result<(), ExtractError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -1061,6 +1097,7 @@ fn check_file_not_symlink_or_dir(path: &Path) -> Result<(), ExtractError> {
     }
 }
 
+// Generate a unique `.oot-extract-<id>.part` sibling path in `dst`'s parent directory.
 fn part_path_for(dst: &Path) -> Result<PathBuf, ExtractError> {
     let parent = dst
         .parent()
@@ -1069,6 +1106,7 @@ fn part_path_for(dst: &Path) -> Result<PathBuf, ExtractError> {
     Ok(parent.join(format!(".oot-extract-{id}.part")))
 }
 
+// Exclusively create a new regular `.part` file on Unix using `O_NOFOLLOW` when known.
 #[cfg(unix)]
 fn create_part_file(path: &Path) -> Result<File, ExtractError> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1085,6 +1123,7 @@ fn create_part_file(path: &Path) -> Result<File, ExtractError> {
     Ok(file)
 }
 
+// Exclusively create a new regular `.part` file on non-Unix targets and verify file type.
 #[cfg(not(unix))]
 fn create_part_file(path: &Path) -> Result<File, ExtractError> {
     let file = fs::OpenOptions::new()
@@ -1098,6 +1137,7 @@ fn create_part_file(path: &Path) -> Result<File, ExtractError> {
     Ok(file)
 }
 
+// Encode `bytes` as lowercase hexadecimal characters.
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -1108,6 +1148,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     out
 }
 
+// Decode exactly `N * 2` lowercase hex characters into a fixed-size byte array.
 fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != N * 2 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
@@ -1119,6 +1160,7 @@ fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+// Parse one `key=value` manifest line, requiring the exact expected `key`.
 fn parse_kv<'a>(line: Option<&'a str>, key: &str) -> Result<&'a str, ExtractError> {
     let line = line.ok_or(ExtractError::InvalidManifest("missing expected field"))?;
     let (found_key, value) = line
@@ -1130,30 +1172,35 @@ fn parse_kv<'a>(line: Option<&'a str>, key: &str) -> Result<&'a str, ExtractErro
     Ok(value)
 }
 
+// Parse a manifest field value as `u32`.
 fn parse_kv_u32(line: Option<&str>, key: &str) -> Result<u32, ExtractError> {
     parse_kv(line, key)?
         .parse()
         .map_err(|_| ExtractError::InvalidManifest("invalid u32 field"))
 }
 
+// Parse a manifest field value as `u64`.
 fn parse_kv_u64(line: Option<&str>, key: &str) -> Result<u64, ExtractError> {
     parse_kv(line, key)?
         .parse()
         .map_err(|_| ExtractError::InvalidManifest("invalid u64 field"))
 }
 
+// Parse a manifest field value as `usize`.
 fn parse_kv_usize(line: Option<&str>, key: &str) -> Result<usize, ExtractError> {
     parse_kv(line, key)?
         .parse()
         .map_err(|_| ExtractError::InvalidManifest("invalid usize field"))
 }
 
+// Parse a 16-char big-endian hex manifest field value as `u64`.
 fn parse_kv_hex_u64(line: Option<&str>, key: &str) -> Result<u64, ExtractError> {
     let bytes = decode_hex::<8>(parse_kv(line, key)?)
         .ok_or(ExtractError::InvalidManifest("invalid hex u64 field"))?;
     Ok(u64::from_be_bytes(bytes))
 }
 
+// Parse a `2 * N`-char lowercase hex manifest field value into `[u8; N]`.
 fn parse_kv_hex_array<const N: usize>(
     line: Option<&str>,
     key: &str,

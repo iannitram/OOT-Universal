@@ -12,6 +12,7 @@ pub(super) const MAX_PREFIX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PREFIX_WINDOW: u64 = 64 * 1024 * 1024;
 const MAX_PREFIX_BLOCKS: usize = 1024;
 
+// Map low-level ruzstd frame errors into metadata limit or decode errors.
 fn decoder_error(error: FrameDecoderError) -> NupMetadataError {
     match error {
         FrameDecoderError::WindowSizeTooBig { .. } => {
@@ -21,6 +22,12 @@ fn decoder_error(error: FrameDecoderError) -> NupMetadataError {
     }
 }
 
+/// Decode up to `PREFIX` decompressed leading bytes from a Zstandard frame.
+///
+/// Bounds compressed input at 16 MiB, window size at 64 MiB, and block count
+/// at `block_limit.min(1024)`. Returns the number of blocks decoded once
+/// `header` is filled, or fails if the frame terminates early or mismatches
+/// `logical_size`.
 pub(super) fn read_prefix<const PREFIX: usize>(
     source: impl Read,
     stored_size: u64,
@@ -47,6 +54,8 @@ pub(super) fn read_prefix<const PREFIX: usize>(
         ));
     }
 
+    // Decode at most one block per iteration so prefix extraction stops as soon
+    // as `header` is populated without decompressing the entire record.
     let mut received = 0;
     for blocks in 0..block_limit.min(MAX_PREFIX_BLOCKS) {
         if let Err(error) = decoder.decode_blocks(&mut source, BlockDecodingStrategy::UptoBlocks(1))
@@ -71,6 +80,9 @@ pub(super) fn read_prefix<const PREFIX: usize>(
     ))
 }
 
+/// Decode the leading NSO header bytes from a compressed `main` executable record.
+///
+/// Wraps [`read_prefix`] and translates prefix errors into `main`-specific variants.
 pub(super) fn read_header(
     source: impl Read,
     stored_size: u64,
@@ -93,6 +105,7 @@ pub(super) fn read_header(
     }
 }
 
+/// Stream-verify a complete compressed `main` record under the default 65,536-block cap.
 pub(super) fn verify_main<R: Read>(
     reader: &mut R,
     stored_size: u64,
@@ -132,6 +145,8 @@ pub(crate) enum StreamWriteError {
     Cancelled,
 }
 
+/// Stream-verify one compressed record while passing decoded `(offset, slice)` chunks
+/// to `observe`, capping blocks at `MAIN_VERIFY_MAX_BLOCKS` and discarding decoded bytes.
 pub(super) fn verify_main_with_observer<R: Read>(
     reader: &mut R,
     stored_size: u64,
@@ -182,6 +197,8 @@ pub(crate) fn stream_zstd_to_writer<R: Read, W: Write>(
             NupMetadataError::MainVerificationLimit("aggregate Zstandard block budget"),
         ));
     }
+    // Bound compressed reads to `stored_size` and enforce the 64 MiB window limit
+    // before reading any frame payload.
     let mut source = reader.take(stored_size);
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAIN_VERIFY_MAX_WINDOW_BYTES);
@@ -203,6 +220,7 @@ pub(crate) fn stream_zstd_to_writer<R: Read, W: Write>(
         if cancelled.load(Ordering::Relaxed) {
             return Err(StreamWriteError::Cancelled);
         }
+        // Request one byte past `remaining` so unexpected extra decoded output is detected.
         let remaining = logical_size.saturating_sub(decoded_size);
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
@@ -237,6 +255,7 @@ pub(crate) fn stream_zstd_to_writer<R: Read, W: Write>(
         }
     }
 
+    // Require exact consumption of `stored_size` and `logical_size` plus checksum match.
     if source.limit() != 0 {
         return Err(StreamWriteError::Metadata(
             NupMetadataError::MainTrailingData,
@@ -266,6 +285,7 @@ enum FrameReadError {
 }
 
 impl FrameReadError {
+    // Convert a block-level frame read error into a `main`-level metadata error.
     fn for_main(self) -> NupMetadataError {
         match self {
             Self::Decoder(error) => decoder_error(error),
@@ -275,6 +295,7 @@ impl FrameReadError {
         }
     }
 
+    // Convert a block-level frame read error into an `io::Error`.
     fn into_io(self) -> io::Error {
         match self {
             Self::Decoder(error) => io::Error::new(io::ErrorKind::InvalidData, error),
@@ -297,6 +318,8 @@ impl FrameReadError {
     }
 }
 
+// Pull up to `output.len()` decoded bytes from `decoder`, decoding at most one
+// block per step while enforcing `block_limit` and optional `block_size_limit`.
 fn read_frame_chunk(
     decoder: &mut FrameDecoder,
     source: &mut impl Read,
@@ -338,6 +361,7 @@ fn read_frame_chunk(
     }
 }
 
+// Verify the optional RFC 8878 content checksum once a Zstandard frame finishes.
 fn check_checksum(decoder: &FrameDecoder) -> Result<(), FrameReadError> {
     if let Some(expected) = decoder.get_checksum_from_data() {
         let actual = decoder
@@ -364,6 +388,7 @@ pub(super) struct TableFrame<R> {
     decoded: u64,
 }
 
+// Construct a tagged `InvalidData` error for nested `RESTBL` frame decoding.
 fn table_error(layer: &str, error: impl std::fmt::Display) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -372,6 +397,11 @@ fn table_error(layer: &str, error: impl std::fmt::Display) -> io::Error {
 }
 
 impl<R: Read> TableFrame<R> {
+    /// Initialize a bounded Zstandard reader for one `RESTBL` frame layer.
+    ///
+    /// Inspects the 6-byte frame prefix to validate standard Zstandard magic,
+    /// clears reserved descriptor bits, checks any declared content size
+    /// against `size_limit` and `expected_size`, and derives a per-block cap.
     pub(super) fn new(
         mut input: R,
         layer: &'static str,
@@ -422,12 +452,15 @@ impl<R: Read> TableFrame<R> {
         })
     }
 
+    /// Return the expected decoded size if known from the NUP record or frame header.
     pub(super) fn expected_size(&self) -> Option<u64> {
         self.expected_size
     }
 }
 
 impl<R: Read> Read for TableFrame<R> {
+    // Decode bounded chunks from the table frame, enforcing total decoded size
+    // and checking the frame checksum upon EOF.
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() {
             return Ok(0);
@@ -471,6 +504,7 @@ struct HashedRecord<R> {
 }
 
 impl<R: Read> Read for HashedRecord<R> {
+    // Pass reads through while updating the running SHA-256 digest and byte counter.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.source.read(buffer)?;
         self.hasher.update(&buffer[..count]);
@@ -479,6 +513,9 @@ impl<R: Read> Read for HashedRecord<R> {
     }
 }
 
+// Wrap `source` in a SHA-256 hashing reader, decode one inner `RESTBL`
+// Zstandard frame under `size_limit`, reject trailing inner bytes, and return
+// `(compressed_bytes, sha256, result)`.
 fn verify_resource_table_frame<R: Read, T>(
     source: R,
     size_limit: u64,
@@ -503,6 +540,7 @@ fn verify_resource_table_frame<R: Read, T>(
     Ok((record.length, record.hasher.finalize().into(), result))
 }
 
+/// Verify and discard a compressed inner `RESTBL` stream up to 1 GiB decoded bytes.
 pub(super) fn verify_resource_table_inner(
     source: impl Read,
 ) -> Result<(u64, [u8; 32], u64), NupMetadataError> {
@@ -511,6 +549,8 @@ pub(super) fn verify_resource_table_inner(
     })
 }
 
+/// Decode and structurally validate a compressed inner `RESTBL` stream against
+/// `required`, returning `(compressed_bytes, sha256, summary)`.
 pub(super) fn verify_resource_table_inner_contents(
     source: impl Read,
     required: Vec<resource_table::RequiredAsset<'_>>,
