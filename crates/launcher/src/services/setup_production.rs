@@ -165,6 +165,20 @@ fn validate_executable_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const LINUX_P_PID: i32 = 1;
+const LINUX_WNOHANG: i32 = 1;
+const LINUX_WEXITED: i32 = 4;
+const LINUX_WNOWAIT: i32 = 0x0100_0000;
+
+/// 128-byte aligned buffer matching Linux `siginfo_t` (`__SI_MAX_SIZE = 128`).
+#[repr(C, align(8))]
+struct LinuxSigInfo {
+    si_signo: i32,
+    si_errno: i32,
+    si_code: i32,
+    _pad: [u8; 116],
+}
+
 struct ShaderProcessGuard {
     child: Option<Child>,
     pgid: i32,
@@ -180,14 +194,19 @@ impl ShaderProcessGuard {
         }
     }
 
-    /// Terminates the shader warmup process group if still running and reaps the child process.
+    /// Terminates the entire isolated process group while the leader PID is still unreaped,
+    /// then reaps the leader and disarms `pgid`.
     fn terminate_and_wait(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if matches!(child.try_wait(), Ok(None)) {
-                self.kill_group();
-                let _ = child.kill();
-            }
+            // Signal the entire process group BEFORE reaping `child` so `pgid` remains
+            // pinned in the kernel PID table and no forked descendant survives or holds pipes open.
+            self.kill_group();
+            self.pgid = 0;
+            let _ = child.kill();
             let _ = child.wait();
+        } else if self.pgid > 0 {
+            self.kill_group();
+            self.pgid = 0;
         }
     }
 }
@@ -203,6 +222,31 @@ extern "C" {
     /// POSIX `kill(2)` used to signal the isolated shader preparation process group.
     #[link_name = "kill"]
     fn kill_pid(pid: i32, sig: i32) -> i32;
+
+    /// POSIX `waitid(2)` used with `WEXITED | WNOHANG | WNOWAIT` to detect leader exit before reaping.
+    fn waitid(idtype: i32, id: u32, infop: *mut LinuxSigInfo, options: i32) -> i32;
+}
+
+/// Checks via `waitid(..., WEXITED | WNOHANG | WNOWAIT)` whether child `pid` has exited without reaping it yet.
+fn peek_leader_exited(pid: u32) -> io::Result<bool> {
+    let mut info = LinuxSigInfo {
+        si_signo: 0,
+        si_errno: 0,
+        si_code: 0,
+        _pad: [0; 116],
+    };
+    let rc = unsafe {
+        waitid(
+            LINUX_P_PID,
+            pid,
+            &mut info,
+            LINUX_WEXITED | LINUX_WNOHANG | LINUX_WNOWAIT,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.si_signo != 0)
 }
 
 /// Spawns a bounded line reader forwarding up to [`MAX_SHADER_PREP_LINES_PER_STREAM`] lines
@@ -360,17 +404,29 @@ fn run_shader_prep_process(
             ));
         }
 
-        let try_status = guard
+        let child_id = guard
             .child
-            .as_mut()
+            .as_ref()
             .expect("child present while polling")
-            .try_wait();
-        match try_status {
-            Ok(Some(status)) => {
-                guard.child = None;
-                break status;
+            .id();
+        match peek_leader_exited(child_id) {
+            Ok(true) => {
+                // Kill any surviving forked group members while the zombie leader still pins `pgid`
+                // so no descendant leaks or holds stdout/stderr open during `join_readers`.
+                guard.kill_group();
+                guard.pgid = 0;
+                let mut child = guard.child.take().expect("child present when reaping");
+                match child.wait() {
+                    Ok(status) => break status,
+                    Err(_) => {
+                        join_readers(&mut handles);
+                        return Err(ShaderPrepError::Failed(
+                            "failed waiting for shader preparation process".to_owned(),
+                        ));
+                    }
+                }
             }
-            Ok(None) => {
+            Ok(false) => {
                 if let Ok(line) = rx.recv_timeout(SHADER_PREP_POLL_INTERVAL) {
                     handle_line(&line);
                 }
