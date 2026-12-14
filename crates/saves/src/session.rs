@@ -843,7 +843,7 @@ fn scan_forbidden_entries<E>(
     Ok(())
 }
 
-fn classify_forbidden_name(name: &str) -> Option<ForbiddenCategory> {
+pub(crate) fn classify_forbidden_name(name: &str) -> Option<ForbiddenCategory> {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with(".save-relay-") {
         return Some(ForbiddenCategory::ReservedRelayMetadata);
