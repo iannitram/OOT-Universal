@@ -425,10 +425,8 @@ fn fake_make_game_publishes_verified_keyed_generation_with_scrubbed_env_and_args
     let spec = fx.spec(python);
     let expected_key = spec.cache_key(&fx.accepted).unwrap();
 
-    std::env::set_var("RELINK_NGX_SDK", "dummy-parent-ngx");
-    let result = build_relink_game(&spec, &fx.accepted, &fx.out, |_| {}, || false);
-    std::env::remove_var("RELINK_NGX_SDK");
-    let generation = result.expect("game build should succeed");
+    let generation = build_relink_game(&spec, &fx.accepted, &fx.out, |_| {}, || false)
+        .expect("game build should succeed");
 
     assert_eq!(
         entries(&generation),
@@ -1069,4 +1067,258 @@ fn retention_and_eviction_refuse_traversing_symlinks() {
     let err = evict_relink_game_generation(&fx.out, &g2, Some(&g1)).unwrap_err();
     assert!(matches!(err, GameRetentionError::SymlinkRefused(_)));
     assert_eq!(fs::read(&sentinel).unwrap(), b"must-survive");
+}
+
+#[test]
+fn parent_ngx_sdk_subprocess_entry() {
+    if std::env::var_os("OOT_RELINK_GAME_NGX_CHILD").is_none() {
+        return;
+    }
+    assert_eq!(
+        std::env::var_os("RELINK_NGX_SDK").as_deref(),
+        Some(std::ffi::OsStr::new("dummy-parent-ngx"))
+    );
+    let fx = fixture();
+    let python = fx.python(&fx.copy_outputs_script());
+    let spec = fx.spec(python);
+    let generation = build_relink_game(&spec, &fx.accepted, &fx.out, |_| {}, || false)
+        .expect("game build should succeed with parent RELINK_NGX_SDK set");
+    assert!(generation.is_dir());
+    let env = fs::read_to_string(fx.temp.0.join("env.txt")).unwrap();
+    assert!(
+        !env.lines().any(|line| line.starts_with("RELINK_NGX_SDK=")),
+        "RELINK_NGX_SDK must be scrubbed even when set in parent environment"
+    );
+}
+
+#[test]
+fn parent_ngx_sdk_env_var_is_scrubbed_in_subprocess() {
+    let exe = std::env::current_exe().unwrap();
+    let output = std::process::Command::new(exe)
+        .args(["--exact", "parent_ngx_sdk_subprocess_entry", "--nocapture"])
+        .env("OOT_RELINK_GAME_NGX_CHILD", "1")
+        .env("RELINK_NGX_SDK", "dummy-parent-ngx")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "subprocess failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn trailing_slash_dot_and_parent_traversal_symlinks_are_refused() {
+    let fx = fixture();
+    let invoked = fx.temp.0.join("worker-ran");
+    let python = fx.python(&format!(
+        "touch '{}'\n{}",
+        invoked.display(),
+        fx.copy_outputs_script()
+    ));
+
+    // 1. Symlinked `extracted` with trailing `/` and `/.` must be refused.
+    let linked_extracted = fx.temp.0.join("linked-extracted");
+    symlink(&fx.extracted, &linked_extracted).unwrap();
+    for bad_path in [
+        PathBuf::from(format!("{}/", linked_extracted.display())),
+        linked_extracted.join("."),
+        fx.extracted.join("../extracted-main"),
+    ] {
+        let mut spec = fx.spec(python.clone());
+        spec.extracted = bad_path;
+        let err = build_relink_game(&spec, &fx.accepted, &fx.out, |_| {}, || false).unwrap_err();
+        assert!(
+            matches!(err, BuildError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+            "{err:?}"
+        );
+    }
+
+    // 2. Symlinked `output_root` (including trailing `/` / `/.`) and symlinked ancestor before create_dir_all.
+    let linked_out = fx.temp.0.join("linked-out");
+    symlink(&fx.out, &linked_out).unwrap();
+    for bad_out in [
+        PathBuf::from(format!("{}/", linked_out.display())),
+        linked_out.join("."),
+        linked_out.join("nested/uncreated"),
+        fx.out.join("../out"),
+    ] {
+        let err = build_relink_game(
+            &fx.spec(python.clone()),
+            &fx.accepted,
+            &bad_out,
+            |_| {},
+            || false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BuildError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+            "{err:?}"
+        );
+    }
+    assert!(
+        !fx.out.join("nested").exists(),
+        "create_dir_all must never traverse symlinked ancestor"
+    );
+
+    // 3. Symlinked `nx2/make_game.py` and `..` in `tool_path` / `read_only_dirs` / `Flatpak`.
+    let real_script = fx.temp.0.join("real_make_game.py");
+    fs::write(&real_script, "# real\n").unwrap();
+    fs::remove_file(fx.source.join("nx2/make_game.py")).unwrap();
+    symlink(&real_script, fx.source.join("nx2/make_game.py")).unwrap();
+    let err = build_relink_game(
+        &fx.spec(python.clone()),
+        &fx.accepted,
+        &fx.out,
+        |_| {},
+        || false,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BuildError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+        "{err:?}"
+    );
+    fs::remove_file(fx.source.join("nx2/make_game.py")).unwrap();
+    fs::write(fx.source.join("nx2/make_game.py"), "# authored\n").unwrap();
+
+    for mutate in [
+        (|s: &mut GameBuildSpec| s.tool_path = vec![PathBuf::from("/usr/../usr/bin")])
+            as fn(&mut GameBuildSpec),
+        |s| s.pkg_config_path = vec![PathBuf::from("/sdk/../a")],
+        |s| s.read_only_dirs = vec![PathBuf::from("/venv/../other")],
+        |s| s.python = PathBuf::from("/usr/../bin/python3"),
+    ] {
+        let mut spec = fx.spec(python.clone());
+        mutate(&mut spec);
+        let err = build_relink_game(&spec, &fx.accepted, &fx.out, |_| {}, || false).unwrap_err();
+        assert!(
+            matches!(err, BuildError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+            "{err:?}"
+        );
+    }
+    assert!(!invoked.exists(), "worker must never run on rejected paths");
+
+    // 4. Trailing `/` and `/.` on symlinked generation for verify, lock, prune, and evict.
+    let gen1 =
+        build_relink_game(&fx.spec(python), &fx.accepted, &fx.out, |_| {}, || false).unwrap();
+    let link_gen = fx.out.join("generation-linked");
+    symlink(&gen1, &link_gen).unwrap();
+    let expected_key = fx
+        .spec(PathBuf::from("/bin/true"))
+        .cache_key(&fx.accepted)
+        .unwrap();
+
+    for bad_gen in [
+        PathBuf::from(format!("{}/", link_gen.display())),
+        link_gen.join("."),
+        fx.out.join("../out").join(gen1.file_name().unwrap()),
+    ] {
+        assert!(verify_relink_game_generation(&bad_gen).is_err());
+        assert!(verify_keyed_relink_game_generation(
+            &bad_gen,
+            expected_key,
+            fx.accepted.accepted_digest()
+        )
+        .is_err());
+        assert!(GameGenerationLock::acquire(&bad_gen).is_err());
+        assert!(evict_relink_game_generation(&fx.out, &bad_gen, None).is_err());
+    }
+    let policy = GameRetentionPolicy::default();
+    for bad_out in [
+        PathBuf::from(format!("{}/", linked_out.display())),
+        linked_out.join("."),
+        fx.out.join("../out"),
+    ] {
+        assert!(prune_relink_game_generations(&GameRetentionRequest {
+            output_root: &bad_out,
+            active: None,
+            rollback_order: &[],
+            in_use: &[],
+            policy: &policy,
+        })
+        .is_err());
+    }
+    fs::remove_file(&link_gen).unwrap();
+    assert!(verify_relink_game_generation(&gen1).is_ok());
+}
+
+#[test]
+fn cancellation_during_extracted_copy_reverification_stops_before_worker() {
+    let fx = fixture();
+    let invoked = fx.temp.0.join("worker-ran");
+    let python = fx.python(&format!(
+        "touch '{}'\n{}",
+        invoked.display(),
+        fx.copy_outputs_script()
+    ));
+
+    // Return false for the initial check, then true on the 3rd poll (mid-verification).
+    let mut polls = 0usize;
+    let err = build_relink_game(
+        &fx.spec(python),
+        &fx.accepted,
+        &fx.out,
+        |_| {},
+        || {
+            polls += 1;
+            polls >= 3
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, BuildError::Cancelled), "{err:?}");
+    assert!(
+        !invoked.exists(),
+        "worker must not run after verification cancel"
+    );
+    assert!(
+        entries(&fx.out).is_empty(),
+        "no staging created on verification cancel"
+    );
+}
+
+#[test]
+fn concurrent_lock_acquire_and_eviction_never_race_into_deleted_generation() {
+    let fx = fixture();
+    for round in 0..8u8 {
+        let g = build_distinct_generation(&fx, 10 + round, 512);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+        let b1 = barrier.clone();
+        let g1 = g.clone();
+        let lock_thread = std::thread::spawn(move || {
+            b1.wait();
+            GameGenerationLock::acquire(&g1)
+        });
+
+        let b2 = barrier.clone();
+        let out = fx.out.clone();
+        let g2 = g.clone();
+        let evict_thread = std::thread::spawn(move || {
+            b2.wait();
+            evict_relink_game_generation(&out, &g2, None)
+        });
+
+        let lock_res = lock_thread.join().unwrap();
+        let evict_res = evict_thread.join().unwrap();
+
+        match (lock_res, evict_res) {
+            (Ok(lock), Err(GameRetentionError::GenerationInUse(_))) => {
+                // Lock won: generation must still exist until lock is dropped.
+                assert!(lock.generation().is_dir());
+                drop(lock);
+                evict_relink_game_generation(&fx.out, &g, None).unwrap();
+            }
+            (Err(_), Ok(_)) => {
+                // Evict won: generation must be gone and lock acquisition failed closed.
+                assert!(!g.exists());
+            }
+            (Ok(_), Ok(_)) => {
+                panic!("lock acquire and eviction must never both succeed on round {round}");
+            }
+            (other_lock, other_evict) => {
+                panic!("unexpected race outcome on round {round}: lock={other_lock:?}, evict={other_evict:?}");
+            }
+        }
+    }
 }

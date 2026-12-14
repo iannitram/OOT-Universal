@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// Artifact id carried by the manifest of a renderer generation.
@@ -151,20 +151,107 @@ pub(crate) fn plain_text(path: &Path) -> Result<&str, BuildError> {
         .ok_or_else(|| invalid("paths must be plain UTF-8 without ':', '=', ',' or control chars"))
 }
 
-pub(crate) fn plain_absolute<'a>(
-    path: &'a Path,
+/// Normalize an absolute path by stripping trailing `/` and `.` components while
+/// rejecting empty, relative, NUL-containing, or `..` (`ParentDir`) paths.
+pub(crate) fn normalize_absolute_no_parent(
+    path: &Path,
     what: &'static str,
-) -> Result<&'a str, BuildError> {
-    if !path.is_absolute() {
+) -> Result<PathBuf, BuildError> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
         return Err(invalid(what));
     }
-    plain_text(path)
+    if path.to_str().is_some_and(|s| s.contains('\0')) {
+        return Err(invalid(what));
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => return Err(invalid(what)),
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(invalid(what));
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn normalize_plain_absolute(
+    path: &Path,
+    what: &'static str,
+) -> Result<PathBuf, BuildError> {
+    let normalized = normalize_absolute_no_parent(path, what)?;
+    plain_text(&normalized)?;
+    Ok(normalized)
+}
+
+pub(crate) fn check_existing_ancestors_not_symlink(
+    normalized: &Path,
+    what: &'static str,
+) -> Result<(), BuildError> {
+    let mut cursor = PathBuf::new();
+    for component in normalized.components() {
+        cursor.push(component.as_os_str());
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(invalid(what));
+                }
+                if cursor != normalized && !meta.file_type().is_dir() {
+                    return Err(invalid(what));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_regular_script(
+    source: &Path,
+    dir: &str,
+    file: &str,
+    what: &'static str,
+) -> Result<(), BuildError> {
+    let sub = source.join(dir);
+    let sub_meta = fs::symlink_metadata(&sub).map_err(|_| invalid(what))?;
+    if sub_meta.file_type().is_symlink() || !sub_meta.file_type().is_dir() {
+        return Err(invalid(what));
+    }
+    let script = sub.join(file);
+    let script_meta = fs::symlink_metadata(&script).map_err(|_| invalid(what))?;
+    if script_meta.file_type().is_symlink() || !script_meta.file_type().is_file() {
+        return Err(invalid(what));
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_output_root(output_root: &Path) -> Result<PathBuf, BuildError> {
+    let normalized = normalize_absolute_no_parent(
+        output_root,
+        "output root must be an absolute path without '..'",
+    )?;
+    check_existing_ancestors_not_symlink(
+        &normalized,
+        "output root and its ancestors must not be symlinks",
+    )?;
+    fs::create_dir_all(&normalized)?;
+    let meta = fs::symlink_metadata(&normalized)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(invalid("output root must be a real directory"));
+    }
+    Ok(normalized.canonicalize()?)
 }
 
 fn join_paths(paths: &[PathBuf]) -> Result<String, BuildError> {
     let mut parts = Vec::with_capacity(paths.len());
     for path in paths {
-        parts.push(plain_text(path)?);
+        let normalized = normalize_plain_absolute(
+            path,
+            "PATH and PKG_CONFIG_PATH entries must be absolute paths without '..'",
+        )?;
+        parts.push(normalized.to_string_lossy().into_owned());
     }
     Ok(parts.join(":"))
 }
@@ -250,12 +337,28 @@ pub(crate) fn build_sandbox_launch(
     env: Vec<(String, String)>,
     script_args: Vec<OsString>,
 ) -> Result<Launch, BuildError> {
+    let python = normalize_plain_absolute(python, "python must be an absolute path without '..'")?;
+    let source = normalize_plain_absolute(source, "source must be an absolute path without '..'")?;
+    let cpm = normalize_plain_absolute(cpm, "RX_CPM must be an absolute path without '..'")?;
+    let scratch =
+        normalize_plain_absolute(scratch, "scratch must be an absolute path without '..'")?;
+    let mut normalized_extra = Vec::with_capacity(extra_read_only_dirs.len());
+    for dir in extra_read_only_dirs {
+        normalized_extra.push(normalize_plain_absolute(
+            dir,
+            "read-only directory must be an absolute path without '..'",
+        )?);
+    }
+    let mut normalized_ro = Vec::with_capacity(read_only_dirs.len());
     for dir in read_only_dirs {
-        plain_absolute(dir, "read_only_dirs entries must be absolute paths")?;
+        normalized_ro.push(normalize_plain_absolute(
+            dir,
+            "read_only_dirs entries must be absolute paths without '..'",
+        )?);
     }
     match sandbox {
         RendererSandbox::Direct => Ok(Launch {
-            program: python.to_path_buf(),
+            program: python,
             args: script_args,
             env: env
                 .into_iter()
@@ -276,27 +379,34 @@ pub(crate) fn build_sandbox_launch(
             {
                 return Err(invalid("invalid Flatpak SDK reference"));
             }
-            plain_absolute(flatpak, "flatpak must be an absolute path")?;
-            plain_absolute(home, "home must be an absolute path")?;
-            plain_absolute(data_home, "data_home must be an absolute path")?;
-            plain_absolute(runtime_dir, "runtime_dir must be an absolute path")?;
+            let flatpak =
+                normalize_plain_absolute(flatpak, "flatpak must be an absolute path without '..'")?;
+            let home =
+                normalize_plain_absolute(home, "home must be an absolute path without '..'")?;
+            let data_home = normalize_plain_absolute(
+                data_home,
+                "data_home must be an absolute path without '..'",
+            )?;
+            let runtime_dir = normalize_plain_absolute(
+                runtime_dir,
+                "runtime_dir must be an absolute path without '..'",
+            )?;
             let mut args: Vec<OsString> = vec![
                 "run".into(),
                 "--devel".into(),
                 "--unshare=network".into(),
                 "--nofilesystem=host".into(),
                 "--nofilesystem=home".into(),
-                format!("--command={}", plain_text(python)?).into(),
-                format!("--cwd={}", plain_text(source)?).into(),
-                flatpak_dir(scratch, "")?,
-                flatpak_dir(source, ":ro")?,
-                flatpak_dir(cpm, ":ro")?,
+                format!("--command={}", plain_text(&python)?).into(),
+                format!("--cwd={}", plain_text(&source)?).into(),
+                flatpak_dir(&scratch, "")?,
+                flatpak_dir(&source, ":ro")?,
+                flatpak_dir(&cpm, ":ro")?,
             ];
-            for dir in extra_read_only_dirs {
-                plain_absolute(dir, "read-only directory must be an absolute path")?;
+            for dir in &normalized_extra {
                 args.push(flatpak_dir(dir, ":ro")?);
             }
-            for dir in read_only_dirs {
+            for dir in &normalized_ro {
                 args.push(flatpak_dir(dir, ":ro")?);
             }
             for (key, value) in env {
@@ -305,15 +415,12 @@ pub(crate) fn build_sandbox_launch(
             args.push(sdk_ref.clone().into());
             args.extend(script_args);
             Ok(Launch {
-                program: flatpak.clone(),
+                program: flatpak,
                 args,
                 env: vec![
-                    ("HOME".into(), home.clone().into_os_string()),
-                    ("XDG_DATA_HOME".into(), data_home.clone().into_os_string()),
-                    (
-                        "XDG_RUNTIME_DIR".into(),
-                        runtime_dir.clone().into_os_string(),
-                    ),
+                    ("HOME".into(), home.into_os_string()),
+                    ("XDG_DATA_HOME".into(), data_home.into_os_string()),
+                    ("XDG_RUNTIME_DIR".into(), runtime_dir.into_os_string()),
                     ("PATH".into(), "/usr/bin:/bin".into()),
                 ],
             })
@@ -339,14 +446,68 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
 }
 
 pub(crate) fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
-    if !path.is_absolute() {
+    let normalized = normalize_absolute_no_parent(path, what)?;
+    check_existing_ancestors_not_symlink(&normalized, what)?;
+    let meta = fs::symlink_metadata(&normalized)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err(invalid(what));
     }
-    let canonical = path.canonicalize()?;
+    let canonical = normalized.canonicalize()?;
     if !canonical.is_dir() {
         return Err(invalid(what));
     }
     Ok(canonical)
+}
+
+pub(crate) fn validate_host_sandbox_paths(
+    python: &Path,
+    tool_path: &[PathBuf],
+    pkg_config_path: &[PathBuf],
+    read_only_dirs: &[PathBuf],
+    sandbox: &RendererSandbox,
+) -> Result<(), BuildError> {
+    let python = normalize_plain_absolute(python, "python must be an absolute path without '..'")?;
+    if let Some(parent) = python.parent() {
+        check_existing_ancestors_not_symlink(
+            parent,
+            "python parent path must not traverse symlinks",
+        )?;
+    }
+    for (paths, msg) in [
+        (tool_path, "tool_path entries must not traverse symlinks"),
+        (
+            pkg_config_path,
+            "pkg_config_path entries must not traverse symlinks",
+        ),
+        (
+            read_only_dirs,
+            "read_only_dirs entries must not traverse symlinks",
+        ),
+    ] {
+        for dir in paths {
+            let normalized = normalize_plain_absolute(dir, msg)?;
+            check_existing_ancestors_not_symlink(&normalized, msg)?;
+        }
+    }
+    if let RendererSandbox::Flatpak {
+        flatpak,
+        home,
+        data_home,
+        runtime_dir,
+        ..
+    } = sandbox
+    {
+        for (path, msg) in [
+            (flatpak, "flatpak path must not traverse symlinks"),
+            (home, "home path must not traverse symlinks"),
+            (data_home, "data_home path must not traverse symlinks"),
+            (runtime_dir, "runtime_dir path must not traverse symlinks"),
+        ] {
+            let normalized = normalize_plain_absolute(path, msg)?;
+            check_existing_ancestors_not_symlink(&normalized, msg)?;
+        }
+    }
+    Ok(())
 }
 
 /// Build and atomically publish a game-free `relink_vk.so` generation under `output_root`.
@@ -366,21 +527,27 @@ where
     if spec.jobs == 0 || spec.jobs > MAX_JOBS {
         return Err(invalid("jobs must be 1 to 64"));
     }
-    if !spec.python.is_absolute() || !output_root.is_absolute() {
-        return Err(invalid("python and output root must be absolute paths"));
-    }
     let source = require_dir(&spec.source, "source must be an absolute directory")?;
     let cpm = require_dir(&spec.cpm, "RX_CPM must be an absolute directory")?;
-    if !source.join("nx2/build.py").is_file() {
-        return Err(invalid("source has no nx2/build.py"));
-    }
+    require_regular_script(
+        &source,
+        "nx2",
+        "build.py",
+        "source has no regular nx2/build.py",
+    )?;
+    validate_host_sandbox_paths(
+        &spec.python,
+        &spec.tool_path,
+        &spec.pkg_config_path,
+        &spec.read_only_dirs,
+        &spec.sandbox,
+    )?;
     let mut spec = spec.clone();
     spec.source = source.clone();
     spec.cpm = cpm;
     // Refuse bad paths and a bad Flatpak reference before anything is created.
     launch(&spec, Path::new("/scratch"))?;
-    fs::create_dir_all(output_root)?;
-    let root = output_root.canonicalize()?;
+    let root = prepare_output_root(output_root)?;
     let (staging, generation) = create_staging_dir(&root)?;
     let scratch = staging.path().join(SCRATCH_NAME);
     let mut worker_drained = true;

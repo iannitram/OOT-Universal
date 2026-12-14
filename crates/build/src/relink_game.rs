@@ -14,8 +14,9 @@
 
 use super::relink_progress::{parse_progress_line, ProgressEvent};
 use super::relink_renderer::{
-    base_sandbox_env, build_sandbox_launch, invalid, plain_absolute, plain_text, require_dir,
-    Launch, RendererSandbox, DEFAULT_SDK_PATH,
+    base_sandbox_env, build_sandbox_launch, invalid, normalize_plain_absolute, plain_text,
+    prepare_output_root, require_dir, require_regular_script, validate_host_sandbox_paths, Launch,
+    RendererSandbox, DEFAULT_SDK_PATH,
 };
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{
@@ -25,7 +26,7 @@ use super::{
     TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME, MAX_CACHE_LOOKUP_CANDIDATES,
     MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
 };
-use oot_copy::extract::{verify_extracted_copy, ExtractError};
+use oot_copy::extract::{verify_extracted_copy_cancellable, ExtractError};
 use oot_copy::nup::AcceptedCopy;
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
@@ -36,7 +37,6 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -204,9 +204,13 @@ fn game_env(spec: &GameBuildSpec, scratch: &Path) -> Result<Vec<(String, String)
     base_sandbox_env(&spec.tool_path, &spec.pkg_config_path, &spec.cpm, scratch)
 }
 
-fn game_args(spec: &GameBuildSpec, scratch: &Path) -> Result<Vec<OsString>, BuildError> {
-    let exefs = spec.extracted.join("exefs");
-    let romfs = spec.extracted.join("romfs");
+fn game_args(
+    spec: &GameBuildSpec,
+    extracted: &Path,
+    scratch: &Path,
+) -> Result<Vec<OsString>, BuildError> {
+    let exefs = extracted.join("exefs");
+    let romfs = extracted.join("romfs");
     let out = scratch.join("out");
     let work = scratch.join("work");
     Ok(vec![
@@ -230,31 +234,23 @@ fn game_args(spec: &GameBuildSpec, scratch: &Path) -> Result<Vec<OsString>, Buil
 /// Lay out the `make_game.py` worker start. Crate-visible for tests verifying the
 /// Flatpak `--unshare=network` / `--nofilesystem=host` / `--nofilesystem=home` contract.
 pub(crate) fn launch_game(spec: &GameBuildSpec, scratch: &Path) -> Result<Launch, BuildError> {
-    plain_absolute(&spec.extracted, "extracted must be an absolute path")?;
+    let extracted = normalize_plain_absolute(
+        &spec.extracted,
+        "extracted must be an absolute path without '..'",
+    )?;
     let env = game_env(spec, scratch)?;
-    let args = game_args(spec, scratch)?;
+    let args = game_args(spec, &extracted, scratch)?;
     build_sandbox_launch(
         &spec.sandbox,
         &spec.python,
         &spec.source,
         &spec.cpm,
         scratch,
-        std::slice::from_ref(&spec.extracted),
+        std::slice::from_ref(&extracted),
         &spec.read_only_dirs,
         env,
         args,
     )
-}
-
-fn require_real_dir_for_build(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
-    if !path.is_absolute() {
-        return Err(invalid(what));
-    }
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(invalid(what));
-    }
-    require_dir(path, what)
 }
 
 /// Build, verify, and atomically publish a keyed Linux game generation under `output_root`.
@@ -279,18 +275,25 @@ where
     if spec.jobs == 0 || spec.jobs > MAX_JOBS {
         return Err(invalid("jobs must be 1 to 64"));
     }
-    if !spec.python.is_absolute() || !output_root.is_absolute() {
-        return Err(invalid("python and output root must be absolute paths"));
-    }
     let source = require_dir(&spec.source, "source must be an absolute directory")?;
     let cpm = require_dir(&spec.cpm, "RX_CPM must be an absolute directory")?;
-    let extracted = require_real_dir_for_build(
+    let extracted = require_dir(
         &spec.extracted,
         "extracted must be an absolute non-symlink directory",
     )?;
-    if !source.join("nx2/make_game.py").is_file() {
-        return Err(invalid("source has no nx2/make_game.py"));
-    }
+    require_regular_script(
+        &source,
+        "nx2",
+        "make_game.py",
+        "source has no regular nx2/make_game.py",
+    )?;
+    validate_host_sandbox_paths(
+        &spec.python,
+        &spec.tool_path,
+        &spec.pkg_config_path,
+        &spec.read_only_dirs,
+        &spec.sandbox,
+    )?;
 
     let cache_key = spec.cache_key(accepted).map_err(BuildError::CacheKey)?;
 
@@ -301,21 +304,17 @@ where
     // Validate sandbox and path invariants before touching output_root or staging.
     launch_game(&validated, Path::new("/scratch"))?;
 
-    // C10: re-verify the extracted ExeFS/RomFS tree against `accepted` before every build.
-    let cancel_flag = AtomicBool::new(false);
-    verify_extracted_copy(&extracted, accepted, &cancel_flag).map_err(|error| match error {
-        ExtractError::Cancelled => BuildError::Cancelled,
-        other => BuildError::ExtractedCopyVerification(other),
+    // C10: re-verify the extracted ExeFS/RomFS tree against `accepted` before every build,
+    // propagating caller cancellation throughout the verification walk and hashing.
+    verify_extracted_copy_cancellable(&extracted, accepted, &mut cancelled).map_err(|error| {
+        match error {
+            ExtractError::Cancelled => BuildError::Cancelled,
+            other => BuildError::ExtractedCopyVerification(other),
+        }
     })?;
     check_cancelled(&mut cancelled)?;
 
-    if let Ok(meta) = fs::symlink_metadata(output_root) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(invalid("output root must be a real directory"));
-        }
-    }
-    fs::create_dir_all(output_root)?;
-    let root = output_root.canonicalize()?;
+    let root = prepare_output_root(output_root)?;
     let (staging, _) = create_staging_dir(&root)?;
     let scratch = staging.path().join(SCRATCH_NAME);
     let mut worker_drained = true;
@@ -427,13 +426,43 @@ fn bad_manifest(reason: &'static str) -> VerifyError {
     VerifyError::InvalidGameManifest(reason)
 }
 
+fn normalize_verify_path(path: &Path) -> Result<PathBuf, VerifyError> {
+    if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.contains('\0')) {
+        return Err(VerifyError::UnexpectedGameEntries);
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => return Err(VerifyError::UnexpectedGameEntries),
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(VerifyError::UnexpectedGameEntries);
+    }
+    let mut cursor = PathBuf::new();
+    for component in normalized.components() {
+        cursor.push(component.as_os_str());
+        let meta = fs::symlink_metadata(&cursor)?;
+        if meta.file_type().is_symlink() {
+            return Err(VerifyError::UnexpectedGameEntries);
+        }
+        if cursor != normalized && !meta.file_type().is_dir() {
+            return Err(VerifyError::UnexpectedGameEntries);
+        }
+    }
+    Ok(normalized)
+}
+
 /// Check one directory entry set against the allowlist, lstat only.
-fn check_layout(dir: &Path, allow_manifest: bool) -> Result<(), VerifyError> {
-    if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+fn check_layout(dir: &Path, allow_manifest: bool) -> Result<PathBuf, VerifyError> {
+    let dir = normalize_verify_path(dir)?;
+    let meta = fs::symlink_metadata(&dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err(VerifyError::UnexpectedGameEntries);
     }
     let mut seen = 0_usize;
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         seen += 1;
         if seen > 5 + TOLERATED_DIRS.len() {
@@ -455,7 +484,7 @@ fn check_layout(dir: &Path, allow_manifest: bool) -> Result<(), VerifyError> {
             check_tolerated_tree(&entry.path())?;
         }
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// Walk a tolerated tree without opening files: regular files and directories
@@ -626,6 +655,7 @@ fn parse_manifest(dir: &Path) -> Result<(GameArtifactRecord, [u8; 32]), VerifyEr
 
 /// Read and strictly parse `<generation>/artifact.key` without following symlinks.
 pub fn read_relink_game_key_receipt(generation: &Path) -> Result<GameKeyReceipt, VerifyError> {
+    let generation = normalize_verify_path(generation)?;
     let path = generation.join(KEY_RECEIPT_NAME);
     let bytes = match read_bounded_text(&path, MAX_GAME_KEY_RECEIPT_BYTES) {
         Ok(bytes) => bytes,
@@ -677,15 +707,15 @@ pub fn read_relink_game_key_receipt(generation: &Path) -> Result<GameKeyReceipt,
 
 fn verify_game_generation_inner(
     generation: &Path,
-) -> Result<(GameArtifactRecord, [u8; 32]), VerifyError> {
-    check_layout(generation, true)?;
-    let (expected, manifest_sha256) = parse_manifest(generation)?;
+) -> Result<(PathBuf, GameArtifactRecord, [u8; 32]), VerifyError> {
+    let generation = check_layout(generation, true)?;
+    let (expected, manifest_sha256) = parse_manifest(&generation)?;
     for (name, want) in [
         (RELINK_NAME, &expected.relink),
         (RELINK_VK_NAME, &expected.relink_vk),
         (IMAGE_NAME, &expected.image),
     ] {
-        let actual = measure(generation, name)?;
+        let actual = measure(&generation, name)?;
         if actual.size != want.size {
             return Err(VerifyError::SizeMismatch {
                 expected: want.size,
@@ -696,7 +726,7 @@ fn verify_game_generation_inner(
             return Err(VerifyError::DigestMismatch);
         }
     }
-    Ok((expected, manifest_sha256))
+    Ok((generation, expected, manifest_sha256))
 }
 
 /// Verify an immutable published (or staged) game install generation: strict
@@ -705,10 +735,10 @@ fn verify_game_generation_inner(
 /// format and `manifest_sha256` binding are also verified. `romfs/` and
 /// `cache/` are checked for shape only and never hashed.
 pub fn verify_relink_game_generation(generation: &Path) -> Result<GameArtifactRecord, VerifyError> {
-    let (record, manifest_sha256) = verify_game_generation_inner(generation)?;
+    let (generation, record, manifest_sha256) = verify_game_generation_inner(generation)?;
     match fs::symlink_metadata(generation.join(KEY_RECEIPT_NAME)) {
         Ok(_) => {
-            let receipt = read_relink_game_key_receipt(generation)?;
+            let receipt = read_relink_game_key_receipt(&generation)?;
             if receipt.manifest_sha256 != manifest_sha256 {
                 return Err(VerifyError::KeyManifestMismatch);
             }
@@ -726,8 +756,8 @@ pub fn verify_keyed_relink_game_generation(
     expected_key: ProductionCacheKey,
     expected_accepted_digest: [u8; 32],
 ) -> Result<GameKeyedRecord, VerifyError> {
-    let (artifact, manifest_sha256) = verify_game_generation_inner(generation)?;
-    let receipt = read_relink_game_key_receipt(generation)?;
+    let (generation, artifact, manifest_sha256) = verify_game_generation_inner(generation)?;
+    let receipt = read_relink_game_key_receipt(&generation)?;
     if receipt.cache_key != expected_key || receipt.accepted_digest != expected_accepted_digest {
         return Err(VerifyError::KeyMismatch);
     }
@@ -744,7 +774,19 @@ pub fn lookup_verified_relink_game_generation(
     expected_key: ProductionCacheKey,
     expected_accepted_digest: [u8; 32],
 ) -> Result<Option<PathBuf>, CacheLookupError> {
-    let root = match output_root.canonicalize() {
+    let normalized = match normalize_verify_path(output_root) {
+        Ok(path) => path,
+        Err(VerifyError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(VerifyError::Io(error)) => return Err(error.into()),
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid output_root for cache lookup",
+            )
+            .into());
+        }
+    };
+    let root = match normalized.canonicalize() {
         Ok(root) => root,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -813,13 +855,14 @@ fn publish_game_generation_inner(
     staged: &Path,
     key_binding: Option<(ProductionCacheKey, [u8; 32])>,
 ) -> Result<PathBuf, VerifyError> {
-    check_layout(staged, false)?;
+    let output_root = normalize_verify_path(output_root)?;
+    let staged = check_layout(staged, false)?;
     let record = GameArtifactRecord {
         format_version: 1,
         artifact_id: RELINK_GAME_ARTIFACT_ID.to_owned(),
-        relink: measure(staged, RELINK_NAME)?,
-        relink_vk: measure(staged, RELINK_VK_NAME)?,
-        image: measure(staged, IMAGE_NAME)?,
+        relink: measure(&staged, RELINK_NAME)?,
+        relink_vk: measure(&staged, RELINK_VK_NAME)?,
+        image: measure(&staged, IMAGE_NAME)?,
     };
     let manifest = render_manifest(&record);
     let manifest_sha256: [u8; 32] = Sha256::digest(manifest.as_bytes()).into();
@@ -869,17 +912,17 @@ fn publish_game_generation_inner(
         }
         if let Some(ref expected) = receipt {
             let verified = verify_keyed_relink_game_generation(
-                staged,
+                &staged,
                 expected.cache_key,
                 expected.accepted_digest,
             )?;
             if verified.artifact != record || verified.receipt != *expected {
                 return Err(VerifyError::DigestMismatch);
             }
-        } else if verify_relink_game_generation(staged)? != record {
+        } else if verify_relink_game_generation(&staged)? != record {
             return Err(VerifyError::DigestMismatch);
         }
-        fs::rename(staged, &generation)?;
+        fs::rename(&staged, &generation)?;
         Ok(())
     })();
     if outcome.is_err() {
@@ -1022,36 +1065,50 @@ impl GameGenerationLock {
     /// Take a shared advisory lock on `generation` without blocking.
     ///
     /// Refuses symlinks, non-generation directories, or generations currently locked
-    /// exclusively for eviction.
+    /// exclusively for eviction. Re-verifies the directory after acquiring the lock
+    /// so a concurrent eviction cannot leave a lock on a deleted generation.
     pub fn acquire(generation: &Path) -> Result<Self, GameRetentionError> {
-        if !generation.is_absolute()
-            || generation
-                .components()
-                .any(|c| matches!(c, Component::ParentDir))
-        {
-            return Err(GameRetentionError::NotAChild(generation.to_path_buf()));
-        }
+        let generation = normalize_retention_path(generation)?;
+        check_retention_ancestors_not_symlink(&generation)?;
         let Some(parent) = generation.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            return Err(GameRetentionError::NotAChild(generation.to_path_buf()));
+            return Err(GameRetentionError::NotAChild(generation));
         };
-        let Some(name) = generation.file_name().and_then(|n| n.to_str()) else {
-            return Err(GameRetentionError::NotAChild(generation.to_path_buf()));
+        let Some(name) = generation
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+        else {
+            return Err(GameRetentionError::NotAChild(generation));
         };
         if !name.starts_with("generation-") {
-            return Err(GameRetentionError::NotAChild(generation.to_path_buf()));
+            return Err(GameRetentionError::NotAChild(generation));
         }
         check_real_dir_no_symlink(parent)?;
-        check_real_dir_no_symlink(generation)?;
+        check_real_dir_no_symlink(&generation)?;
         let canon_parent = parent.canonicalize()?;
-        let canon_gen = canon_parent.join(name);
-        let lock_path = sibling_lock_path(&canon_parent, name);
+        check_real_dir_no_symlink(&canon_parent)?;
+        let canon_gen = canon_parent.join(&name);
+        check_real_dir_no_symlink(&canon_gen)?;
+        let lock_path = sibling_lock_path(&canon_parent, &name);
         let file = open_lock_file(&lock_path, true)?;
         match file.try_lock_shared() {
-            Ok(()) => Ok(Self {
-                _file: file,
-                generation: canon_gen,
-                lock_path,
-            }),
+            Ok(()) => {
+                // Re-verify after acquiring the shared lock so we never hold a lock on
+                // a generation that was concurrently evicted or unlinked.
+                check_real_dir_no_symlink(&canon_gen)?;
+                let lock_meta = fs::symlink_metadata(&lock_path)?;
+                let opened_meta = file.metadata()?;
+                if lock_meta.file_type().is_symlink()
+                    || (opened_meta.dev(), opened_meta.ino()) != (lock_meta.dev(), lock_meta.ino())
+                {
+                    return Err(GameRetentionError::GenerationInUse(canon_gen));
+                }
+                Ok(Self {
+                    _file: file,
+                    generation: canon_gen,
+                    lock_path,
+                })
+            }
             Err(TryLockError::WouldBlock) => Err(GameRetentionError::GenerationInUse(canon_gen)),
             Err(TryLockError::Error(error)) => Err(GameRetentionError::Io(error)),
         }
@@ -1064,6 +1121,41 @@ impl GameGenerationLock {
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
     }
+}
+
+fn normalize_retention_path(path: &Path) -> Result<PathBuf, GameRetentionError> {
+    if path.as_os_str().is_empty()
+        || !path.is_absolute()
+        || path.to_str().is_some_and(|s| s.contains('\0'))
+    {
+        return Err(GameRetentionError::NotAChild(path.to_path_buf()));
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => return Err(GameRetentionError::NotAChild(path.to_path_buf())),
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(GameRetentionError::NotAChild(path.to_path_buf()));
+    }
+    Ok(normalized)
+}
+
+fn check_retention_ancestors_not_symlink(normalized: &Path) -> Result<(), GameRetentionError> {
+    let mut cursor = PathBuf::new();
+    for component in normalized.components() {
+        cursor.push(component.as_os_str());
+        let meta = fs::symlink_metadata(&cursor)?;
+        if meta.file_type().is_symlink() {
+            return Err(GameRetentionError::SymlinkRefused(cursor));
+        }
+        if cursor != normalized && !meta.file_type().is_dir() {
+            return Err(GameRetentionError::UnsafeEntry(cursor));
+        }
+    }
+    Ok(())
 }
 
 fn sibling_lock_path(root: &Path, gen_name: &str) -> PathBuf {
@@ -1139,47 +1231,66 @@ fn validate_direct_generation_child(
     canon_root: &Path,
     candidate: &Path,
 ) -> Result<(String, PathBuf), GameRetentionError> {
-    if !candidate.is_absolute()
-        || candidate
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(GameRetentionError::NotAChild(candidate.to_path_buf()));
-    }
-    let Some(parent) = candidate.parent() else {
-        return Err(GameRetentionError::NotAChild(candidate.to_path_buf()));
+    let normalized = normalize_retention_path(candidate)?;
+    check_retention_ancestors_not_symlink(&normalized)?;
+    let Some(parent) = normalized.parent() else {
+        return Err(GameRetentionError::NotAChild(normalized));
     };
-    let Some(name) = candidate.file_name().and_then(|n| n.to_str()) else {
-        return Err(GameRetentionError::NotAChild(candidate.to_path_buf()));
+    let Some(name) = normalized
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+    else {
+        return Err(GameRetentionError::NotAChild(normalized));
     };
     if !name.starts_with("generation-") {
-        return Err(GameRetentionError::NotAChild(candidate.to_path_buf()));
+        return Err(GameRetentionError::NotAChild(normalized));
     }
     check_real_dir_no_symlink(parent)?;
     if parent.canonicalize()? != canon_root {
-        return Err(GameRetentionError::NotAChild(candidate.to_path_buf()));
+        return Err(GameRetentionError::NotAChild(normalized));
     }
-    let child_path = canon_root.join(name);
+    let child_path = canon_root.join(&name);
     check_real_dir_no_symlink(&child_path)?;
-    Ok((name.to_owned(), child_path))
+    Ok((name, child_path))
 }
 
-fn try_exclusive_lock_if_exists(
+fn is_lock_held(
     canon_root: &Path,
     gen_name: &str,
     gen_path: &Path,
-) -> Result<Option<File>, GameRetentionError> {
+) -> Result<bool, GameRetentionError> {
     let lock_path = sibling_lock_path(canon_root, gen_name);
     match open_lock_file(&lock_path, false) {
         Ok(file) => match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => {
-                Err(GameRetentionError::GenerationInUse(gen_path.to_path_buf()))
-            }
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(error)) => Err(GameRetentionError::Io(error)),
         },
-        Err(GameRetentionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(GameRetentionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(GameRetentionError::SymlinkRefused(_)) => {
+            Err(GameRetentionError::SymlinkRefused(lock_path))
+        }
+        Err(GameRetentionError::UnsafeEntry(_)) => {
+            Err(GameRetentionError::UnsafeEntry(gen_path.to_path_buf()))
+        }
         Err(error) => Err(error),
+    }
+}
+
+fn acquire_exclusive_lock_for_evict(
+    canon_root: &Path,
+    gen_name: &str,
+    gen_path: &Path,
+) -> Result<(File, PathBuf), GameRetentionError> {
+    let lock_path = sibling_lock_path(canon_root, gen_name);
+    let file = open_lock_file(&lock_path, true)?;
+    match file.try_lock() {
+        Ok(()) => Ok((file, lock_path)),
+        Err(TryLockError::WouldBlock) => {
+            Err(GameRetentionError::GenerationInUse(gen_path.to_path_buf()))
+        }
+        Err(TryLockError::Error(error)) => Err(GameRetentionError::Io(error)),
     }
 }
 
@@ -1239,17 +1350,17 @@ fn remove_verified_real_tree(root: &Path) -> Result<u64, GameRetentionError> {
 /// Explicitly evict one published game generation under `output_root`, returning freed bytes.
 ///
 /// Refuses deleting `active`, any generation held by [`GameGenerationLock`], any path outside
-/// `output_root`, or any tree containing symlinks.
+/// `output_root`, or any tree containing symlinks. Holds the exclusive advisory lock across
+/// verification and directory removal to prevent concurrent [`GameGenerationLock::acquire`] races.
 pub fn evict_relink_game_generation(
     output_root: &Path,
     generation: &Path,
     active: Option<&Path>,
 ) -> Result<u64, GameRetentionError> {
-    if !output_root.is_absolute() {
-        return Err(GameRetentionError::NotAChild(output_root.to_path_buf()));
-    }
-    check_real_dir_no_symlink(output_root)?;
-    let canon_root = output_root.canonicalize()?;
+    let normalized_root = normalize_retention_path(output_root)?;
+    check_retention_ancestors_not_symlink(&normalized_root)?;
+    check_real_dir_no_symlink(&normalized_root)?;
+    let canon_root = normalized_root.canonicalize()?;
     let (target_name, target_path) = validate_direct_generation_child(&canon_root, generation)?;
 
     if let Some(active_path) = active {
@@ -1259,11 +1370,12 @@ pub fn evict_relink_game_generation(
         }
     }
 
-    let held_lock = try_exclusive_lock_if_exists(&canon_root, &target_name, &target_path)?;
+    let (held_lock, lock_path) =
+        acquire_exclusive_lock_for_evict(&canon_root, &target_name, &target_path)?;
+    check_real_dir_no_symlink(&target_path)?;
     let freed = remove_verified_real_tree(&target_path)?;
-    if held_lock.is_some() {
-        let _ = fs::remove_file(sibling_lock_path(&canon_root, &target_name));
-    }
+    let _ = fs::remove_file(lock_path);
+    drop(held_lock);
     Ok(freed)
 }
 
@@ -1286,13 +1398,10 @@ fn manifest_mtime_nanos(generation: &Path) -> u128 {
 pub fn prune_relink_game_generations(
     request: &GameRetentionRequest<'_>,
 ) -> Result<GameRetentionReport, GameRetentionError> {
-    if !request.output_root.is_absolute() {
-        return Err(GameRetentionError::NotAChild(
-            request.output_root.to_path_buf(),
-        ));
-    }
-    check_real_dir_no_symlink(request.output_root)?;
-    let canon_root = request.output_root.canonicalize()?;
+    let normalized_root = normalize_retention_path(request.output_root)?;
+    check_retention_ancestors_not_symlink(&normalized_root)?;
+    check_real_dir_no_symlink(&normalized_root)?;
+    let canon_root = normalized_root.canonicalize()?;
 
     let active_name = if let Some(active_path) = request.active {
         let (name, path) = validate_direct_generation_child(&canon_root, active_path)?;
@@ -1333,7 +1442,6 @@ pub fn prune_relink_game_generations(
         explicit_rank: Option<usize>,
         mtime_nanos: u128,
         verified: bool,
-        held_lock: Option<File>,
     }
 
     let mut protected_entries: Vec<(String, PathBuf, u64)> = Vec::new();
@@ -1364,32 +1472,20 @@ pub fn prune_relink_game_generations(
         }
         seen_names.insert(name.clone());
         let (bytes, _, _) = inspect_real_dir_tree(&path)?;
-        let lock_state = try_exclusive_lock_if_exists(&canon_root, &name, &path);
-        match lock_state {
-            Err(GameRetentionError::GenerationInUse(_)) => {
-                protected_entries.push((name, path, bytes));
-                continue;
-            }
-            Err(error) => return Err(error),
-            Ok(held_lock) => {
-                if protected_names.contains(&name) {
-                    drop(held_lock);
-                    protected_entries.push((name, path, bytes));
-                } else {
-                    let verified = verify_relink_game_generation(&path).is_ok();
-                    let explicit_rank = rollback_rank.get(&name).copied();
-                    let mtime_nanos = manifest_mtime_nanos(&path);
-                    rollback_candidates.push(Candidate {
-                        name,
-                        path,
-                        bytes,
-                        explicit_rank,
-                        mtime_nanos,
-                        verified,
-                        held_lock,
-                    });
-                }
-            }
+        if is_lock_held(&canon_root, &name, &path)? || protected_names.contains(&name) {
+            protected_entries.push((name, path, bytes));
+        } else {
+            let verified = verify_relink_game_generation(&path).is_ok();
+            let explicit_rank = rollback_rank.get(&name).copied();
+            let mtime_nanos = manifest_mtime_nanos(&path);
+            rollback_candidates.push(Candidate {
+                name,
+                path,
+                bytes,
+                explicit_rank,
+                mtime_nanos,
+                verified,
+            });
         }
     }
 
@@ -1441,12 +1537,22 @@ pub fn prune_relink_game_generations(
     }
 
     for candidate in to_evict {
-        let freed = remove_verified_real_tree(&candidate.path)?;
-        if candidate.held_lock.is_some() {
-            let _ = fs::remove_file(sibling_lock_path(&canon_root, &candidate.name));
+        match acquire_exclusive_lock_for_evict(&canon_root, &candidate.name, &candidate.path) {
+            Ok((held_lock, lock_path)) => {
+                check_real_dir_no_symlink(&candidate.path)?;
+                let freed = remove_verified_real_tree(&candidate.path)?;
+                let _ = fs::remove_file(lock_path);
+                drop(held_lock);
+                report.freed_bytes = report.freed_bytes.saturating_add(freed);
+                report.removed.push(candidate.path);
+            }
+            Err(GameRetentionError::GenerationInUse(_)) => {
+                // Concurrent GameGenerationLock::acquire took the shared lock; keep safely.
+                report.retained_bytes = report.retained_bytes.saturating_add(candidate.bytes);
+                report.kept.push(candidate.path);
+            }
+            Err(error) => return Err(error),
         }
-        report.freed_bytes = report.freed_bytes.saturating_add(freed);
-        report.removed.push(candidate.path);
     }
 
     for staging in staging_candidates {

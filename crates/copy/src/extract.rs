@@ -627,7 +627,25 @@ pub fn verify_extracted_copy(
     accepted: &AcceptedCopy,
     cancelled: &AtomicBool,
 ) -> Result<ExtractManifest, ExtractError> {
-    if cancelled.load(Ordering::Relaxed) {
+    verify_extracted_copy_cancellable(dest_root, accepted, || cancelled.load(Ordering::Relaxed))
+}
+
+/// Re-verifies an already extracted ExeFS/RomFS tree and `extract.manifest`
+/// against `accepted`, polling `cancelled` during directory walks and hashing.
+pub fn verify_extracted_copy_cancellable<F: FnMut() -> bool>(
+    dest_root: &Path,
+    accepted: &AcceptedCopy,
+    mut cancelled: F,
+) -> Result<ExtractManifest, ExtractError> {
+    verify_extracted_copy_inner(dest_root, accepted, &mut cancelled)
+}
+
+fn verify_extracted_copy_inner(
+    dest_root: &Path,
+    accepted: &AcceptedCopy,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<ExtractManifest, ExtractError> {
+    if cancelled() {
         return Err(ExtractError::Cancelled);
     }
     let dest_root = normalize_dest_root(dest_root)?;
@@ -662,7 +680,7 @@ pub fn verify_extracted_copy(
 
     let mut seen_top = HashSet::new();
     for entry in fs::read_dir(&dest_root)? {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err(ExtractError::Cancelled);
         }
         let entry = entry?;
@@ -721,7 +739,7 @@ fn verify_extracted_area(
     area_name: &str,
     single_segment: bool,
     records: &[AcceptedSourceRecord],
-    cancelled: &AtomicBool,
+    cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<(), ExtractError> {
     let mut expected_files = HashSet::with_capacity(records.len());
     let mut expected_dirs = HashSet::new();
@@ -751,7 +769,7 @@ fn verify_extracted_area(
             )));
         }
         for entry in fs::read_dir(&dir)? {
-            if cancelled.load(Ordering::Relaxed) {
+            if cancelled() {
                 return Err(ExtractError::Cancelled);
             }
             visited += 1;
@@ -797,7 +815,7 @@ fn verify_extracted_area(
     }
 
     for record in records {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err(ExtractError::Cancelled);
         }
         let mut dst = area_root.to_path_buf();
@@ -837,8 +855,9 @@ fn verify_existing(
     expected_sha256: &[u8; 32],
     cancelled: &AtomicBool,
 ) -> Result<bool, ExtractError> {
+    let mut check_cancelled = || cancelled.load(Ordering::Relaxed);
     Ok(matches!(
-        check_regular_file_sha256(dst, expected_size, expected_sha256, cancelled)?,
+        check_regular_file_sha256(dst, expected_size, expected_sha256, &mut check_cancelled)?,
         FileMatch::Match
     ))
 }
@@ -847,7 +866,7 @@ fn check_regular_file_sha256(
     dst: &Path,
     expected_size: u64,
     expected_sha256: &[u8; 32],
-    cancelled: &AtomicBool,
+    cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<FileMatch, ExtractError> {
     let link_meta = match fs::symlink_metadata(dst) {
         Ok(meta) => meta,
@@ -883,7 +902,7 @@ fn check_regular_file_sha256(
     let mut buffer = [0u8; MAIN_VERIFY_BUFFER_BYTES];
     let mut total = 0u64;
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err(ExtractError::Cancelled);
         }
         let count = file.read(&mut buffer)?;
