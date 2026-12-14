@@ -95,24 +95,32 @@ second evidence route reads the renderer's own screenshots. The pinned
 renderer's `RX_VK_SHOTS` writes PNG shots, bounded by its SHOT_EVERY,
 FROM, TO and GO companion settings (pin `vk_replay.cpp`, around lines 3468
 and 3540-3549; read the exact variable names there before a run). `RX_VK_FLASH` makes the renderer log
-`vk: flash at present` lines (around line 3715).
+`vk: flash at present` lines (around line 3715), but it also stops the
+every-frame shots: with it set, a normal `vk_` shot is written only every
+300th present (the comment at that line says so) and `flash_<present>_{a,b,c}.png`
+triplets appear. A flash run therefore cannot supply the contiguous shots the
+CSV needs, and the extractor refuses a directory that mixes them
+(also `RX_VK_SHOT_MADE`'s `vk_NNNNNN_made.png`).
 
 Procedure, to be run only on the owner's install:
 
 1. Set `RX_VK_SHOTS` to a new private directory, with the every-frame
-   setting and a from/to window of at least 60 shots, plus
-   `RX_VK_FLASH=1` if flash lines are wanted. Pick the fixed crop (`w:h:x:y`)
+   setting and a from/to window of at least 60 shots. Leave `RX_VK_FLASH` and
+   `RX_VK_SHOT_MADE` unset for this run; count flash lines in a separate run.
+   Pick the fixed crop (`w:h:x:y`)
    over the fairy/ambient region once, and reuse it for both policies.
 2. Run each policy (default and `RX_VK_WAIT_GPU=0`) on the same stationary
    scene and camera, under the quiet-host gate, keeping the renderer log.
-3. Extract each run:
+3. Extract each run (only `vk_<present>.png` files are read; present numbers
+   must advance by exactly `--shot-every`, otherwise the tool refuses):
    `python3 tools/probes/steamos/extract_shot_luma.py --shots <dir> --crop w:h:x:y --output <run>.csv --shot-every <N> --log <renderer log>`.
    The CSV has the `frame,time_s,full_yavg,region_yavg` header above and
    `ffmpeg` (signalstats YAVG, full range 0-255) must be on the path. The output file is never
    overwritten. `time_s` is labelled from `--shot-every` and the nominal
    `--fps`, so it is a label, not a measurement.
-4. The tool prints the number of `vk: flash at present` lines; record it
-   beside the metadata.
+4. `--log` prints the number of `vk: flash at present` lines; for a shot run
+   without `RX_VK_FLASH` it is expected to be 0. Flash counts come from a
+   separate `RX_VK_FLASH=1` run whose directory is not passed to the extractor.
 
 Caveats. The header comment at pin `vk_replay.cpp:11` describes shots under
 `HOS_HEADLESS`, while the gate near line 3543 looks unconditional, so shots
