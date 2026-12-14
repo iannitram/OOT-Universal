@@ -23,6 +23,7 @@ usage:
   oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running]
   oot-install status [--xdg-data-home DIR] [--home DIR]";
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Command {
     Package {
         version: String,
