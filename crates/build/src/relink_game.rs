@@ -56,6 +56,9 @@ fn bad_manifest(reason: &'static str) -> VerifyError {
 
 /// Check one directory entry set against the allowlist, lstat only.
 fn check_layout(dir: &Path, allow_manifest: bool) -> Result<(), VerifyError> {
+    if !fs::symlink_metadata(dir)?.file_type().is_dir() {
+        return Err(VerifyError::UnexpectedGameEntries);
+    }
     let mut seen = 0_usize;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -267,7 +270,8 @@ pub fn verify_relink_game_generation(generation: &Path) -> Result<GameArtifactRe
 /// optionally `romfs/` and `cache/`, and no manifest. The manifest is written,
 /// the result verified, and the stage renamed to a content-addressed
 /// `generation-*` directory. If that generation already exists and verifies it
-/// is reused and the stage is left untouched. A failure leaves the stage as it
+/// holds exactly the measured record it is reused and the stage is left
+/// untouched; one that verifies but holds a different record is refused. A failure leaves the stage as it
 /// was given.
 pub fn publish_relink_game_generation(
     output_root: &Path,
@@ -286,7 +290,9 @@ pub fn publish_relink_game_generation(
     let generation = output_root.join(format!("generation-{}", &digest[..16]));
     match fs::symlink_metadata(&generation) {
         Ok(_) => {
-            verify_relink_game_generation(&generation)?;
+            if verify_relink_game_generation(&generation)? != record {
+                return Err(VerifyError::DigestMismatch);
+            }
             return Ok(generation);
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -306,3 +306,45 @@ fn publish_refuses_a_stage_with_extra_entries_or_a_manifest() {
     ));
     assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
 }
+
+#[test]
+fn reuse_refuses_a_generation_that_does_not_hold_the_staged_install() {
+    let temp = TempDir::new();
+    let out = temp.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let generation = publish_relink_game_generation(&out, &stage(&temp.0)).unwrap();
+
+    // Replace the generation with a different, self-consistent install.
+    let other_root = temp.0.join("other");
+    fs::create_dir(&other_root).unwrap();
+    let other_stage = stage(&other_root);
+    fs::write(other_stage.join("image.bin"), b"different").unwrap();
+    let other_out = other_root.join("out");
+    fs::create_dir(&other_out).unwrap();
+    let other = publish_relink_game_generation(&other_out, &other_stage).unwrap();
+    fs::remove_dir_all(&generation).unwrap();
+    fs::rename(&other, &generation).unwrap();
+    verify_relink_game_generation(&generation).unwrap();
+
+    let again = stage(&temp.0);
+    assert!(matches!(
+        publish_relink_game_generation(&out, &again),
+        Err(VerifyError::DigestMismatch)
+    ));
+    // The stage is left untouched.
+    assert!(again.join("image.bin").is_file());
+}
+
+#[test]
+fn a_symlinked_generation_is_refused_on_reuse_and_on_verify() {
+    let temp = TempDir::new();
+    let out = temp.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let generation = publish_relink_game_generation(&out, &stage(&temp.0)).unwrap();
+    let real = temp.0.join("real-generation");
+    fs::rename(&generation, &real).unwrap();
+    symlink(&real, &generation).unwrap();
+
+    assert!(verify_relink_game_generation(&generation).is_err());
+    assert!(publish_relink_game_generation(&out, &stage(&temp.0)).is_err());
+}
