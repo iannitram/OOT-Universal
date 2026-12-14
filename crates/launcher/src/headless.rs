@@ -12,21 +12,30 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use oot_contracts::continue_session::{Effect as SessionEffect, OperationId};
+use oot_contracts::continue_session::{
+    Effect as SessionEffect, Event as SessionEvent, OperationId,
+};
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
+#[cfg(target_os = "linux")]
+use oot_contracts::SaveSlotSummary;
 use oot_contracts::{
     AboutSummary, Architecture, CopyIdentity, LaunchMode, LauncherPage, LicenseInfo,
-    SaveSyncStatus, SavesViewModel, Settings, SteamAction, SteamShortcutState, TargetPlatform,
-    TargetProfile, ToolchainConsent,
+    SaveBackupSummary, SaveSyncStatus, SavesEffect, SavesViewModel, Settings, SteamAction,
+    SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
 };
 
+use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
+#[cfg(target_os = "linux")]
+use crate::services::RuntimeShaderPrepHook;
 use crate::services::{
-    SettingsService, SettingsServiceError, SettingsStore, SetupRequest, SetupService,
-    SetupServiceError, SteamActionOutcome, SteamConfig, SteamService, SteamServiceError,
-    SyntheticSetupService,
+    ProductionSetupConfig, ProductionSetupService, SettingsService, SettingsServiceError,
+    SettingsStore, SetupRequest, SetupService, SetupServiceError, SteamActionOutcome, SteamConfig,
+    SteamService, SteamServiceError, SyntheticSetupService,
 };
-use crate::{read_latest_save_mtime_unix_secs, App, AppEffect, AppEvent, Nav, Snapshot};
+use crate::{
+    read_latest_save_mtime_unix_secs, App, AppEffect, AppEvent, Nav, Snapshot, SteamSnapshot,
+};
 
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -37,6 +46,22 @@ pub struct HeadlessConfig {
     pub verified: bool,
     pub auto_setup: bool,
     pub game_mode: bool,
+    pub import_legacy_saves: bool,
+    pub production_setup: bool,
+    pub setup_nup: Option<PathBuf>,
+    pub grant_toolchain_consent: bool,
+    pub prepare_shaders: bool,
+    pub browse_root: Option<PathBuf>,
+    pub extracted_dir: Option<PathBuf>,
+    pub git_dir: Option<PathBuf>,
+    pub patch_dir: Option<PathBuf>,
+    pub patch_manifest: Option<PathBuf>,
+    pub source_staging_root: Option<PathBuf>,
+    pub output_root: Option<PathBuf>,
+    pub rx_cpm: Option<PathBuf>,
+    pub toolchain_work_dir: Option<PathBuf>,
+    pub tool_search_dirs: Vec<PathBuf>,
+    pub cpuinfo_path: Option<PathBuf>,
     pub steam_action: Option<SteamAction>,
     pub steam_root: Option<PathBuf>,
     pub steam_home: Option<PathBuf>,
@@ -53,11 +78,39 @@ pub struct HeadlessConfig {
     pub cli_navs: Vec<Nav>,
 }
 
+impl HeadlessConfig {
+    /// Returns the [`LaunchMode`] implied by `game_mode`.
+    pub const fn launch_mode(&self) -> LaunchMode {
+        if self.game_mode {
+            LaunchMode::GameMode
+        } else {
+            LaunchMode::Standard
+        }
+    }
+}
+
+/// Redacted summary of a one-time legacy save import (`R6`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LegacyImportSummary {
+    pub files: usize,
+    pub bytes: u64,
+    pub skipped: usize,
+}
+
 /// Summary of a Linux session run, redacted of host paths.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionSummary {
     pub exit: String,
     pub sync_status: SaveSyncStatus,
+    pub error: Option<String>,
+}
+
+/// Redacted outcome of retrying a pending post-exit session push (`SessionEffect::Push`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionPushOutcome {
+    pub event: SessionEvent,
+    pub sync_status: SaveSyncStatus,
+    pub mtime: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -81,6 +134,48 @@ pub struct HeadlessOutcome {
     pub snapshot: Snapshot,
     pub session_summary: Option<SessionSummary>,
     pub steam_summary: Option<SteamSummary>,
+    pub legacy_import_summary: Option<LegacyImportSummary>,
+    pub selected_copy_file: Option<String>,
+    pub saves_action_summary: Option<String>,
+}
+
+/// Returns `true` when `text` contains path separators, `~`, control bytes, or drive prefixes.
+fn contains_host_path_syntax(text: &str) -> bool {
+    if text
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
+    {
+        return true;
+    }
+    text.split_whitespace().any(|word| {
+        let trimmed = word.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | '(' | ')'));
+        let b = trimmed.as_bytes();
+        b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    })
+}
+
+/// Redacts any filesystem paths (including space- or colon-containing paths) from `raw`
+/// while preserving path-free diagnostic prefixes.
+pub fn redact_host_paths(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if !contains_host_path_syntax(trimmed) {
+        return trimmed.to_owned();
+    }
+    let mut safe_prefixes = Vec::new();
+    for segment in trimmed.split(": ") {
+        if contains_host_path_syntax(segment) || segment.len() > 96 {
+            break;
+        }
+        safe_prefixes.push(segment);
+    }
+    if safe_prefixes.is_empty() {
+        "<redacted path>".to_owned()
+    } else {
+        format!("{}: <redacted path>", safe_prefixes.join(": "))
+    }
 }
 
 /// Errors returned by CLI parsing or headless execution.
@@ -91,16 +186,18 @@ pub enum HeadlessError {
     Settings(SettingsServiceError),
     Setup(SetupServiceError),
     Steam(SteamServiceError),
+    FilePicker(FilePickerError),
+    Saves(String),
     MissingRuntimePath,
     ContinueNotLaunched,
     Io(io::Error),
-    #[cfg(target_os = "linux")]
     Layout(String),
     SessionUnsupportedOnHost,
 }
 
 impl fmt::Display for HeadlessError {
-    /// Formats a user-facing description of the headless CLI or execution failure.
+    /// Formats a user-facing description of the headless CLI or execution failure,
+    /// redacting any host paths from layout and save diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(msg) => f.write_str(msg),
@@ -108,15 +205,16 @@ impl fmt::Display for HeadlessError {
             Self::Settings(err) => write!(f, "settings service error: {err}"),
             Self::Setup(err) => write!(f, "setup service error: {err}"),
             Self::Steam(err) => write!(f, "Steam service error: {err}"),
+            Self::FilePicker(err) => write!(f, "file picker error: {err}"),
+            Self::Saves(msg) => write!(f, "save action error: {}", redact_host_paths(msg)),
             Self::MissingRuntimePath => {
                 f.write_str("--runtime <path> is required to launch a Continue session")
             }
             Self::ContinueNotLaunched => {
                 f.write_str("--continue requested but Continue did not start a session")
             }
-            Self::Io(err) => write!(f, "I/O error: {err}"),
-            #[cfg(target_os = "linux")]
-            Self::Layout(msg) => write!(f, "save layout error: {msg}"),
+            Self::Io(err) => write!(f, "I/O error: {}", err.kind()),
+            Self::Layout(msg) => write!(f, "save layout error: {}", redact_host_paths(msg)),
             Self::SessionUnsupportedOnHost => {
                 f.write_str("live session execution is only wired on Linux")
             }
@@ -151,6 +249,13 @@ impl From<SteamServiceError> for HeadlessError {
     /// Wraps a Steam service error into [`HeadlessError::Steam`].
     fn from(err: SteamServiceError) -> Self {
         Self::Steam(err)
+    }
+}
+
+impl From<FilePickerError> for HeadlessError {
+    /// Wraps a file picker error into [`HeadlessError::FilePicker`].
+    fn from(err: FilePickerError) -> Self {
+        Self::FilePicker(err)
     }
 }
 
@@ -199,6 +304,49 @@ where
             "--verified" => cfg.verified = true,
             "--auto-setup" => cfg.auto_setup = true,
             "--game-mode" => cfg.game_mode = true,
+            "--import-legacy-saves" => cfg.import_legacy_saves = true,
+            "--production-setup" => cfg.production_setup = true,
+            "--grant-toolchain-consent" => cfg.grant_toolchain_consent = true,
+            "--prepare-shaders" => cfg.prepare_shaders = true,
+            "--setup-nup" => {
+                cfg.setup_nup = Some(next_path_value(&mut iter, "--setup-nup", false)?);
+            }
+            "--browse-root" => {
+                cfg.browse_root = Some(next_path_value(&mut iter, "--browse-root", false)?);
+            }
+            "--extracted-dir" => {
+                cfg.extracted_dir = Some(next_path_value(&mut iter, "--extracted-dir", false)?);
+            }
+            "--git-dir" => {
+                cfg.git_dir = Some(next_path_value(&mut iter, "--git-dir", false)?);
+            }
+            "--patch-dir" => {
+                cfg.patch_dir = Some(next_path_value(&mut iter, "--patch-dir", false)?);
+            }
+            "--patch-manifest" => {
+                cfg.patch_manifest = Some(next_path_value(&mut iter, "--patch-manifest", false)?);
+            }
+            "--source-staging-root" => {
+                cfg.source_staging_root =
+                    Some(next_path_value(&mut iter, "--source-staging-root", false)?);
+            }
+            "--output-root" => {
+                cfg.output_root = Some(next_path_value(&mut iter, "--output-root", false)?);
+            }
+            "--rx-cpm" => {
+                cfg.rx_cpm = Some(next_path_value(&mut iter, "--rx-cpm", false)?);
+            }
+            "--toolchain-work-dir" => {
+                cfg.toolchain_work_dir =
+                    Some(next_path_value(&mut iter, "--toolchain-work-dir", false)?);
+            }
+            "--tool-search-dir" => {
+                cfg.tool_search_dirs
+                    .push(next_path_value(&mut iter, "--tool-search-dir", false)?);
+            }
+            "--cpuinfo-path" => {
+                cfg.cpuinfo_path = Some(next_path_value(&mut iter, "--cpuinfo-path", false)?);
+            }
             "--add-to-steam" => set_steam_action(&mut cfg.steam_action, SteamAction::AddToSteam)?,
             "--remove-from-steam" => {
                 set_steam_action(&mut cfg.steam_action, SteamAction::RemoveFromSteam)?
@@ -239,7 +387,7 @@ where
                 cfg.runtime = Some(PathBuf::from(next_value(&mut iter, "--runtime")?));
             }
             "--user-dir" => {
-                cfg.user_dir = Some(PathBuf::from(next_value(&mut iter, "--user-dir")?));
+                cfg.user_dir = Some(next_path_value(&mut iter, "--user-dir", false)?);
             }
             "--nav" => {
                 let raw = next_value(&mut iter, "--nav")?;
@@ -337,21 +485,30 @@ pub fn is_steam_deck_env(value: Option<&OsStr>) -> bool {
     value == Some(OsStr::new("1"))
 }
 
-/// Resolves Game Mode (`SteamDeck=1`) and CLI Steam-home defaults from the host environment.
-pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
-    if is_steam_deck_env(std::env::var_os("SteamDeck").as_deref()) {
+/// Resolves Game Mode (`SteamDeck=1`) and CLI Steam-home defaults from explicit environment values.
+pub fn resolve_env_defaults_from(
+    config: &mut HeadlessConfig,
+    steam_deck: Option<&OsStr>,
+    home: Option<&OsStr>,
+) {
+    if is_steam_deck_env(steam_deck) {
         config.game_mode = true;
     }
     if config.steam_action.is_some() && config.steam_home.is_none() {
-        config.steam_home = std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
+        config.steam_home = home.filter(|v| !v.is_empty()).map(PathBuf::from);
     }
+}
+
+/// Resolves Game Mode (`SteamDeck=1`) and CLI Steam-home defaults from the host environment.
+pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
+    let steam_deck = std::env::var_os("SteamDeck");
+    let home = std::env::var_os("HOME");
+    resolve_env_defaults_from(config, steam_deck.as_deref(), home.as_deref());
 }
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -359,40 +516,89 @@ pub fn run_headless(
     config: &HeadlessConfig,
     script_navs: &[Nav],
 ) -> Result<HeadlessOutcome, HeadlessError> {
-    #[cfg(target_os = "linux")]
-    let linux_layout = resolve_linux_layout(config)?;
+    run_headless_inner(config, script_navs, None)
+}
 
-    let effective_user_dir = resolve_user_dir(
+/// Runs the headless launcher using an explicit [`ProductionSetupConfig`].
+pub fn run_headless_with_production_setup(
+    config: &HeadlessConfig,
+    script_navs: &[Nav],
+    prod_config: ProductionSetupConfig,
+) -> Result<HeadlessOutcome, HeadlessError> {
+    run_headless_inner(config, script_navs, Some(prod_config))
+}
+
+enum SetupRunner {
+    Synthetic(SyntheticSetupService),
+    Production(Box<ProductionSetupService>),
+}
+
+struct DriverState<'a> {
+    config: &'a HeadlessConfig,
+    settings_service: Option<SettingsService>,
+    setup_runner: SetupRunner,
+    active_picker: Option<FilePicker>,
+    selected_nup: Option<PathBuf>,
+    selected_copy_file: Option<String>,
+    session_summary: Option<SessionSummary>,
+    saves_action_summary: Option<String>,
+    #[cfg(target_os = "linux")]
+    linux_layout: Option<oot_platform_support::linux_paths::LinuxSaveLayout>,
+}
+
+/// Executes the core headless launcher workflow against an optional explicit [`ProductionSetupConfig`].
+fn run_headless_inner(
+    config: &HeadlessConfig,
+    script_navs: &[Nav],
+    explicit_prod_config: Option<ProductionSetupConfig>,
+) -> Result<HeadlessOutcome, HeadlessError> {
+    #[cfg(target_os = "linux")]
+    let linux_layout = resolve_linux_layout_for_config(config)?;
+
+    let effective_user_dir = resolve_user_dir_for_config(
         config,
         #[cfg(target_os = "linux")]
         linux_layout.as_ref(),
     );
 
-    let mut settings_service = init_settings_service(config, effective_user_dir.as_deref())?;
+    let legacy_import_summary = if config.import_legacy_saves {
+        Some(run_legacy_save_import(
+            #[cfg(target_os = "linux")]
+            linux_layout.as_ref(),
+        )?)
+    } else {
+        None
+    };
+
+    let settings_service = init_settings_service(config, effective_user_dir.as_deref())?;
     let initial_settings = settings_service
         .as_ref()
         .map_or_else(Settings::default, SettingsService::current);
 
-    let launch_mode = if config.game_mode {
-        LaunchMode::GameMode
-    } else {
-        LaunchMode::Standard
-    };
+    let saves_vm = build_saves_view_model(
+        effective_user_dir.as_deref(),
+        #[cfg(target_os = "linux")]
+        linux_layout.as_ref(),
+    );
 
     let mut app = App::with_launch_mode(
         initial_settings,
-        SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
+        saves_vm,
         default_about_summary(),
         config.verified,
-        launch_mode,
+        config.launch_mode(),
     );
+
+    let use_production =
+        explicit_prod_config.is_some() || config.production_setup || config.setup_nup.is_some();
+    if use_production && config.grant_toolchain_consent {
+        app.set_toolchain_consent(ToolchainConsent::Granted);
+    }
 
     let mut steam_summary = None;
     if let Some(action) = config.steam_action {
-        let svc = build_steam_service(config)?;
-        let outcome = svc.execute(action)?;
-        let summary = summarize_steam_outcome(action, &outcome);
-        app.apply(AppEvent::Steam(outcome.to_snapshot()));
+        let (snap, summary) = execute_steam_effect(config, action)?;
+        app.apply(AppEvent::Steam(snap));
         steam_summary = Some(summary);
     }
 
@@ -401,36 +607,58 @@ pub fn run_headless(
         app.set_save_mtime(mtime);
     }
 
-    let mut setup_service = SyntheticSetupService::new();
-    let mut session_summary = None;
+    let setup_runner = if use_production {
+        SetupRunner::Production(Box::new(build_production_setup_service(
+            config,
+            explicit_prod_config,
+        )?))
+    } else {
+        SetupRunner::Synthetic(SyntheticSetupService::new())
+    };
+
+    let mut state = DriverState {
+        config,
+        settings_service,
+        setup_runner,
+        active_picker: None,
+        selected_nup: config.setup_nup.clone(),
+        selected_copy_file: config
+            .setup_nup
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
+        session_summary: None,
+        saves_action_summary: None,
+        #[cfg(target_os = "linux")]
+        linux_layout,
+    };
 
     if config.auto_setup {
         if let Some(effect) = app.start() {
-            dispatch_effect(
-                &mut app,
-                effect,
-                config,
-                &mut settings_service,
-                &mut setup_service,
-                &mut session_summary,
-                #[cfg(target_os = "linux")]
-                linux_layout.as_ref(),
-            )?;
+            dispatch_effect(&mut app, effect, &mut state)?;
         }
     }
 
     for &nav in config.cli_navs.iter().chain(script_navs.iter()) {
+        if let Some(picker) = state.active_picker.as_mut() {
+            match picker.press(nav)? {
+                Some(FilePickerEffect::SelectedFile(path)) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    state.selected_nup = Some(path);
+                    state.selected_copy_file = name;
+                    state.active_picker = None;
+                    app.mark_setup_unstarted();
+                    app.set_setup_progress(0, "Selected game copy ready for verification.");
+                }
+                Some(FilePickerEffect::Cancelled) => {
+                    state.active_picker = None;
+                }
+                Some(FilePickerEffect::EnteredDirectory) | None => {}
+            }
+            continue;
+        }
         if let Some(effect) = app.press(nav) {
-            dispatch_effect(
-                &mut app,
-                effect,
-                config,
-                &mut settings_service,
-                &mut setup_service,
-                &mut session_summary,
-                #[cfg(target_os = "linux")]
-                linux_layout.as_ref(),
-            )?;
+            dispatch_effect(&mut app, effect, &mut state)?;
         }
     }
 
@@ -440,26 +668,31 @@ pub fn run_headless(
             app.press(Nav::Left);
         }
         let effect = app.press(Nav::Confirm);
-        let Some(effect @ AppEffect::Session(SessionEffect::Pull { .. })) = effect else {
+        let Some(
+            effect @ AppEffect::Session(SessionEffect::Pull { .. } | SessionEffect::Push { .. }),
+        ) = effect
+        else {
             return Err(HeadlessError::ContinueNotLaunched);
         };
-        dispatch_effect(
-            &mut app,
-            effect,
-            config,
-            &mut settings_service,
-            &mut setup_service,
-            &mut session_summary,
-            #[cfg(target_os = "linux")]
-            linux_layout.as_ref(),
-        )?;
+        dispatch_effect(&mut app, effect, &mut state)?;
     }
 
     Ok(HeadlessOutcome {
         snapshot: app.snapshot(),
-        session_summary,
+        session_summary: state.session_summary,
         steam_summary,
+        legacy_import_summary,
+        selected_copy_file: state.selected_copy_file,
+        saves_action_summary: state.saves_action_summary,
     })
+}
+
+/// Formats a [`LegacyImportSummary`] deterministically without exposing host paths.
+pub fn render_legacy_import_summary(summary: &LegacyImportSummary) -> String {
+    format!(
+        "legacy_import.files={}\nlegacy_import.bytes={}\nlegacy_import.skipped={}\n",
+        summary.files, summary.bytes, summary.skipped
+    )
 }
 
 /// Formats a [`SteamSummary`] deterministically without exposing host paths.
@@ -542,6 +775,15 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
     if let Some(steam) = &outcome.steam_summary {
         out.push_str(&render_steam_summary(steam));
     }
+    if let Some(import) = &outcome.legacy_import_summary {
+        out.push_str(&render_legacy_import_summary(import));
+    }
+    if let Some(file) = &outcome.selected_copy_file {
+        out.push_str(&format!("selected_copy_file={file}\n"));
+    }
+    if let Some(saves_summary) = &outcome.saves_action_summary {
+        out.push_str(&format!("saves_action={saves_summary}\n"));
+    }
     out
 }
 
@@ -549,36 +791,71 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
 fn dispatch_effect(
     app: &mut App,
     effect: AppEffect,
-    config: &HeadlessConfig,
-    settings_service: &mut Option<SettingsService>,
-    setup_service: &mut SyntheticSetupService,
-    session_summary: &mut Option<SessionSummary>,
-    #[cfg(target_os = "linux")] linux_layout: Option<
-        &oot_platform_support::linux_paths::LinuxSaveLayout,
-    >,
+    state: &mut DriverState<'_>,
 ) -> Result<(), HeadlessError> {
     match effect {
         AppEffect::ApplySettings(settings) => {
-            if let Some(svc) = settings_service.as_mut() {
+            if let Some(svc) = state.settings_service.as_mut() {
                 svc.apply(settings)?;
             }
             Ok(())
         }
-        AppEffect::StartSetup { attempt } => {
-            if !config.auto_setup {
-                return Ok(());
+        AppEffect::BrowseCopy => {
+            if let Some(root) = &state.config.browse_root {
+                state.active_picker = Some(FilePicker::open(root, PickerLimits::default())?);
             }
-            let outcome = setup_service.run_setup(
-                &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
-                &mut |update| {
-                    if let Some(SetupEvent::StageCompleted { .. }) = update.event {
-                        app.apply(AppEvent::SetupProgress {
-                            attempt,
-                            progress_per_mille: update.progress_per_mille,
-                        });
+            Ok(())
+        }
+        AppEffect::StartSetup { attempt } => {
+            let consent = if state.config.grant_toolchain_consent {
+                ToolchainConsent::Granted
+            } else {
+                app.snapshot().setup_view.toolchain_consent
+            };
+            let outcome = match &mut state.setup_runner {
+                SetupRunner::Synthetic(svc) => svc.run_setup(
+                    &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
+                    &mut |update| {
+                        if let Some(SetupEvent::StageCompleted { .. }) = update.event {
+                            app.apply(AppEvent::SetupProgress {
+                                attempt,
+                                progress_per_mille: update.progress_per_mille,
+                            });
+                        }
+                    },
+                )?,
+                SetupRunner::Production(svc) => {
+                    let Some(nup_path) = state.selected_nup.clone() else {
+                        app.mark_setup_unstarted();
+                        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                            "NUP package path is required for production setup",
+                        )));
+                    };
+                    match svc.run_setup(
+                        &SetupRequest::for_nup(attempt, nup_path, consent),
+                        &mut |update| {
+                            app.set_setup_progress(
+                                update.progress_per_mille,
+                                update.status_message,
+                            );
+                            app.apply(AppEvent::SetupProgress {
+                                attempt,
+                                progress_per_mille: update.progress_per_mille,
+                            });
+                        },
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(SetupServiceError::ToolchainConsentRequired) => {
+                            app.set_toolchain_consent(ToolchainConsent::Pending);
+                            app.mark_setup_unstarted();
+                            return Err(HeadlessError::Setup(
+                                SetupServiceError::ToolchainConsentRequired,
+                            ));
+                        }
+                        Err(err) => return Err(HeadlessError::Setup(err)),
                     }
-                },
-            )?;
+                }
+            };
             for ev in outcome.events {
                 app.apply(AppEvent::Setup(ev));
             }
@@ -587,21 +864,50 @@ fn dispatch_effect(
         AppEffect::Session(SessionEffect::Pull { operation }) => run_session_effect(
             app,
             operation,
-            config,
-            settings_service.as_ref(),
-            session_summary,
+            state.config,
+            state.settings_service.as_ref(),
+            &mut state.session_summary,
             #[cfg(target_os = "linux")]
-            linux_layout,
+            state.linux_layout.as_ref(),
+        ),
+        AppEffect::Session(SessionEffect::Push { operation }) => run_session_push_effect(
+            app,
+            operation,
+            &mut state.session_summary,
+            #[cfg(target_os = "linux")]
+            state.linux_layout.as_ref(),
         ),
         AppEffect::Steam(action) => {
-            let svc = build_steam_service(config)?;
-            if let Some(event) = svc.handle_effect(AppEffect::Steam(action))? {
-                app.apply(event);
-            }
+            let (snap, _) = execute_steam_effect(state.config, action)?;
+            app.apply(AppEvent::Steam(snap));
             Ok(())
         }
-        AppEffect::Session(_) | AppEffect::Saves(_) => Ok(()),
+        AppEffect::Saves(saves_effect) => {
+            let result = execute_saves_effect(
+                saves_effect,
+                app.snapshot().saves.sync_status,
+                #[cfg(target_os = "linux")]
+                state.linux_layout.as_ref(),
+            )?;
+            app.set_saves_backups(result.backups);
+            app.apply(AppEvent::SyncStatus(result.sync_status));
+            app.apply(AppEvent::SaveMtime(result.latest_mtime));
+            state.saves_action_summary = Some(result.summary);
+            Ok(())
+        }
+        AppEffect::Session(SessionEffect::Launch { .. }) => Ok(()),
     }
+}
+
+/// Executes one Steam shortcut action and returns the resulting snapshot and summary.
+pub fn execute_steam_effect(
+    config: &HeadlessConfig,
+    action: SteamAction,
+) -> Result<(SteamSnapshot, SteamSummary), HeadlessError> {
+    let svc = build_steam_service(config)?;
+    let outcome = svc.execute(action)?;
+    let summary = summarize_steam_outcome(action, &outcome);
+    Ok((outcome.to_snapshot(), summary))
 }
 
 /// Resolves the launcher executable path for Steam shortcuts from `--steam-exe`, the Linux install layout, or `current_exe`.
@@ -617,7 +923,7 @@ fn resolve_steam_launcher_exe(config: &HeadlessConfig) -> Result<PathBuf, Headle
                     Some(data_home.as_os_str()),
                     None,
                 )
-                .map_err(|e| HeadlessError::Layout(e.to_string()))?,
+                .map_err(|e| HeadlessError::Layout(redact_host_paths(&e.to_string())))?,
             )
         } else {
             let env_xdg = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty());
@@ -669,26 +975,32 @@ fn resolve_installed_launcher_exe(
     }
 
     let app_meta = std::fs::symlink_metadata(layout.app_root())
-        .map_err(|e| HeadlessError::Layout(format!("invalid installed app root: {e}")))?;
+        .map_err(|e| HeadlessError::Layout(format!("invalid installed app root ({})", e.kind())))?;
     if app_meta.file_type().is_symlink() || !app_meta.is_dir() {
         return Err(HeadlessError::Layout(
             "installed app root must be a real directory".to_owned(),
         ));
     }
-    let versions_meta = std::fs::symlink_metadata(layout.versions_dir())
-        .map_err(|e| HeadlessError::Layout(format!("invalid installed versions dir: {e}")))?;
+    let versions_meta = std::fs::symlink_metadata(layout.versions_dir()).map_err(|e| {
+        HeadlessError::Layout(format!("invalid installed versions dir ({})", e.kind()))
+    })?;
     if versions_meta.file_type().is_symlink() || !versions_meta.is_dir() {
         return Err(HeadlessError::Layout(
             "installed versions dir must be a real directory".to_owned(),
         ));
     }
 
-    let canon_app_root = std::fs::canonicalize(layout.app_root())
-        .map_err(|e| HeadlessError::Layout(format!("cannot canonicalize app root: {e}")))?;
-    let canon_versions = std::fs::canonicalize(layout.versions_dir())
-        .map_err(|e| HeadlessError::Layout(format!("cannot canonicalize versions dir: {e}")))?;
+    let canon_app_root = std::fs::canonicalize(layout.app_root()).map_err(|e| {
+        HeadlessError::Layout(format!("cannot canonicalize app root ({})", e.kind()))
+    })?;
+    let canon_versions = std::fs::canonicalize(layout.versions_dir()).map_err(|e| {
+        HeadlessError::Layout(format!("cannot canonicalize versions dir ({})", e.kind()))
+    })?;
     let canon_target = std::fs::canonicalize(current).map_err(|e| {
-        HeadlessError::Layout(format!("installed current symlink target is invalid: {e}"))
+        HeadlessError::Layout(format!(
+            "installed current symlink target is invalid ({})",
+            e.kind()
+        ))
     })?;
 
     if !canon_target.starts_with(&canon_app_root)
@@ -760,9 +1072,72 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
     }
 }
 
+/// Formats a [`LinuxLayoutError`](oot_platform_support::linux_paths::LinuxLayoutError) without host paths.
+#[cfg(target_os = "linux")]
+fn describe_linux_layout_error(
+    err: &oot_platform_support::linux_paths::LinuxLayoutError,
+) -> String {
+    use oot_platform_support::linux_paths::LinuxLayoutError;
+    match err {
+        LinuxLayoutError::Symlink(_) => "refused symlink in save layout".to_owned(),
+        LinuxLayoutError::NotDirectory(_) => "save layout entry is not a directory".to_owned(),
+        LinuxLayoutError::Io { kind, .. } => format!("save layout I/O error ({kind})"),
+        other => redact_host_paths(&other.to_string()),
+    }
+}
+
+/// Validates a programmatic or CLI `--user-dir` override (absolute, no `..` or control bytes, non-root, non-symlink).
+#[cfg(target_os = "linux")]
+fn validate_user_dir_override(user_dir: &Path) -> Result<(), HeadlessError> {
+    let bytes = user_dir.as_os_str().as_encoded_bytes();
+    if bytes.is_empty()
+        || !user_dir.is_absolute()
+        || user_dir.file_name().is_none()
+        || user_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .is_none()
+    {
+        return Err(HeadlessError::Layout(
+            "--user-dir must be a non-root absolute path".to_owned(),
+        ));
+    }
+    if bytes.iter().any(|b| matches!(b, 0 | b'\n' | b'\r'))
+        || user_dir.components().any(|c| {
+            matches!(c, Component::ParentDir) || matches!(c, Component::Normal(s) if s == "..")
+        })
+    {
+        return Err(HeadlessError::Layout(
+            "--user-dir must not contain `..` traversal or control bytes".to_owned(),
+        ));
+    }
+    let mut cursor = PathBuf::new();
+    for component in user_dir.components() {
+        cursor.push(component.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(HeadlessError::Layout(
+                        "--user-dir and its parent directories must be real non-symlink directories"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            Err(err) => {
+                return Err(HeadlessError::Layout(format!(
+                    "--user-dir metadata check failed ({})",
+                    err.kind()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates XDG data/state/user overrides and resolves the Linux save layout when configured.
 #[cfg(target_os = "linux")]
-fn resolve_linux_layout(
+pub fn resolve_linux_layout_for_config(
     config: &HeadlessConfig,
 ) -> Result<Option<oot_platform_support::linux_paths::LinuxSaveLayout>, HeadlessError> {
     use oot_platform_support::linux_paths::{
@@ -771,7 +1146,7 @@ fn resolve_linux_layout(
 
     if let Some(data_home) = config.data_home.as_deref() {
         resolve_linux_save_root(Some(data_home.as_os_str()), None)
-            .map_err(|e| HeadlessError::Layout(e.to_string()))?;
+            .map_err(|e| HeadlessError::Layout(redact_host_paths(&e.to_string())))?;
     }
     if let Some(state_home) = config.state_home.as_deref() {
         resolve_linux_save_layout(
@@ -779,7 +1154,7 @@ fn resolve_linux_layout(
             Some(state_home.as_os_str()),
             None,
         )
-        .map_err(|e| HeadlessError::Layout(e.to_string()))?;
+        .map_err(|e| HeadlessError::Layout(redact_host_paths(&e.to_string())))?;
     }
 
     let mut layout = if config.data_home.is_some() && config.state_home.is_some() {
@@ -789,10 +1164,11 @@ fn resolve_linux_layout(
                 config.state_home.as_deref().map(Path::as_os_str),
                 None,
             )
-            .map_err(|e| HeadlessError::Layout(e.to_string()))?,
+            .map_err(|e| HeadlessError::Layout(redact_host_paths(&e.to_string())))?,
         )
     } else if config.data_home.is_some() || config.state_home.is_some() {
-        if config.steam_action.is_some() && !config.trigger_continue {
+        if config.steam_action.is_some() && !config.trigger_continue && !config.import_legacy_saves
+        {
             None
         } else {
             Some(
@@ -801,7 +1177,7 @@ fn resolve_linux_layout(
                     config.state_home.as_deref().map(Path::as_os_str),
                     None,
                 )
-                .map_err(|e| HeadlessError::Layout(e.to_string()))?,
+                .map_err(|e| HeadlessError::Layout(redact_host_paths(&e.to_string())))?,
             )
         }
     } else {
@@ -809,11 +1185,7 @@ fn resolve_linux_layout(
     };
 
     if let Some(user_dir) = &config.user_dir {
-        if !user_dir.is_absolute() {
-            return Err(HeadlessError::Layout(
-                "--user-dir must be an absolute path".to_owned(),
-            ));
-        }
+        validate_user_dir_override(user_dir)?;
         if let Some(layout) = layout.as_mut() {
             layout.saves = user_dir.clone();
         }
@@ -823,7 +1195,7 @@ fn resolve_linux_layout(
 }
 
 /// Resolves the effective saves directory from `--user-dir` or the Linux XDG save layout.
-fn resolve_user_dir(
+pub fn resolve_user_dir_for_config(
     config: &HeadlessConfig,
     #[cfg(target_os = "linux")] linux_layout: Option<
         &oot_platform_support::linux_paths::LinuxSaveLayout,
@@ -839,8 +1211,486 @@ fn resolve_user_dir(
     None
 }
 
-/// Starts a [`SettingsService`] backed by `--settings-path` or `--config-home`, if provided.
-fn init_settings_service(
+/// Redacted result of executing a [`SavesEffect`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavesActionResult {
+    pub sync_status: SaveSyncStatus,
+    pub latest_mtime: Option<u64>,
+    pub backups: Vec<SaveBackupSummary>,
+    pub summary: String,
+}
+
+/// Builds a [`SavesViewModel`] reflecting local save presence, verified backup receipt, and session state.
+pub fn build_saves_view_model(
+    user_dir: Option<&Path>,
+    #[cfg(target_os = "linux")] linux_layout: Option<
+        &oot_platform_support::linux_paths::LinuxSaveLayout,
+    >,
+) -> SavesViewModel {
+    #[cfg(target_os = "linux")]
+    {
+        let mut slots = Vec::new();
+        let saves_dir = user_dir.or_else(|| linux_layout.map(|l| l.saves.as_path()));
+        if let Some(dir) = saves_dir {
+            if dir_has_regular_file(dir) {
+                slots.push(SaveSlotSummary {
+                    slot_id: "local".to_owned(),
+                    display_name: "Local Save".to_owned(),
+                    progress_summary: String::new(),
+                    last_device: String::new(),
+                    updated_at_utc: String::new(),
+                    has_backup: linux_layout.is_some_and(|l| {
+                        oot_saves::read_receipt(&l.backups, &oot_saves::BackupLimits::default())
+                            .is_ok()
+                    }),
+                });
+            }
+        }
+        let backups = linux_layout.map_or_else(Vec::new, read_backup_summaries);
+        let sync_status = linux_layout
+            .and_then(|l| oot_saves::read_session_state(&l.session_state).ok())
+            .filter(|s| s.pending_push)
+            .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
+        SavesViewModel::new(slots, backups, sync_status)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = user_dir;
+        SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced)
+    }
+}
+
+/// Checks up to 256 directory entries in `dir` without following symlinks and returns `true` if any regular file exists.
+#[cfg(target_os = "linux")]
+fn dir_has_regular_file(dir: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .take(256)
+        .flatten()
+        .any(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+}
+
+/// Reads verified backup receipt metadata from `layout.backups` into [`SaveBackupSummary`] entries.
+#[cfg(target_os = "linux")]
+fn read_backup_summaries(
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
+) -> Vec<SaveBackupSummary> {
+    let Ok(receipt) = oot_saves::read_receipt(&layout.backups, &oot_saves::BackupLimits::default())
+    else {
+        return Vec::new();
+    };
+    vec![SaveBackupSummary {
+        backup_id: receipt.generation,
+        slot_id: "local".to_owned(),
+        created_at_utc: String::new(),
+        verified: true,
+    }]
+}
+
+/// Runs the one-time legacy ProjectReLink save import on Linux and returns a path-free summary.
+#[cfg(target_os = "linux")]
+fn run_legacy_save_import(
+    linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
+) -> Result<LegacyImportSummary, HeadlessError> {
+    let Some(layout) = linux_layout else {
+        return Err(HeadlessError::Layout(
+            "missing XDG data/state layout for legacy save import".to_owned(),
+        ));
+    };
+    let report = layout
+        .import_legacy_saves()
+        .map_err(|e| HeadlessError::Layout(describe_linux_layout_error(&e)))?;
+    Ok(LegacyImportSummary {
+        files: report.files,
+        bytes: report.bytes,
+        skipped: report.skipped,
+    })
+}
+
+/// Rejects legacy save import on non-Linux hosts with [`HeadlessError::Layout`].
+#[cfg(not(target_os = "linux"))]
+fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
+    Err(HeadlessError::Layout(
+        "legacy save import is only supported on Linux".to_owned(),
+    ))
+}
+
+/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, or `RetrySync`) cleanly.
+pub fn execute_saves_effect(
+    effect: SavesEffect,
+    current_status: SaveSyncStatus,
+    #[cfg(target_os = "linux")] linux_layout: Option<
+        &oot_platform_support::linux_paths::LinuxSaveLayout,
+    >,
+) -> Result<SavesActionResult, HeadlessError> {
+    #[cfg(target_os = "linux")]
+    {
+        use oot_saves::{
+            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
+            RetryOutcome, SaveRootLock,
+        };
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        let Some(layout) = linux_layout else {
+            return Err(HeadlessError::Layout(
+                "missing XDG data/state layout for save action".to_owned(),
+            ));
+        };
+        validate_user_dir_override(&layout.saves)?;
+        layout
+            .ensure_layout()
+            .map_err(|e| HeadlessError::Layout(describe_linux_layout_error(&e)))?;
+        let limits = BackupLimits::default();
+
+        match effect {
+            SavesEffect::BackupSlot { .. } => {
+                let _lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let receipt = back_up(&layout.saves, &layout.backups, &limits)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let files = receipt
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
+                    .count();
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: mtime,
+                    backups: read_backup_summaries(layout),
+                    summary: format!("backup:{files}"),
+                })
+            }
+            SavesEffect::RestoreBackup { .. } => {
+                let _lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let saves_parent = layout
+                    .saves
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .ok_or_else(|| {
+                        HeadlessError::Layout(
+                            "saves directory must have a non-empty parent directory".to_owned(),
+                        )
+                    })?;
+                let parent_meta = std::fs::symlink_metadata(saves_parent).map_err(|e| {
+                    HeadlessError::Layout(format!(
+                        "cannot inspect saves parent directory ({})",
+                        e.kind()
+                    ))
+                })?;
+                if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+                    return Err(HeadlessError::Layout(
+                        "saves parent must be a real non-symlink directory".to_owned(),
+                    ));
+                }
+
+                let seq = RESTORE_SEQ.fetch_add(1, Ordering::Relaxed);
+                let pid = std::process::id();
+                // Stage directly beside `layout.saves` so `rename` never crosses filesystems (`EXDEV`).
+                let staging = saves_parent.join(format!(".restore-staging-{pid}-{seq}"));
+                let prev = saves_parent.join(format!(".restore-prev-{pid}-{seq}"));
+                let _ = std::fs::remove_dir_all(&staging);
+                let _ = std::fs::remove_dir_all(&prev);
+
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                builder.create(&staging)?;
+                std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+
+                let receipt = match restore(&layout.backups, &staging, &limits) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(HeadlessError::Saves(redact_host_paths(&err.to_string())));
+                    }
+                };
+                std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+
+                let had_saves = match std::fs::symlink_metadata(&layout.saves) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            let _ = std::fs::remove_dir_all(&staging);
+                            return Err(HeadlessError::Layout(
+                                "saves target must be a real non-symlink directory".to_owned(),
+                            ));
+                        }
+                        true
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(HeadlessError::Io(err));
+                    }
+                };
+                if had_saves {
+                    if let Err(err) = std::fs::rename(&layout.saves, &prev) {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(HeadlessError::Io(err));
+                    }
+                }
+                if let Err(err) = std::fs::rename(&staging, &layout.saves) {
+                    if had_saves {
+                        let _ = std::fs::rename(&prev, &layout.saves);
+                    }
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return Err(HeadlessError::Io(err));
+                }
+                if had_saves {
+                    let _ = std::fs::remove_dir_all(&prev);
+                }
+
+                let files = receipt
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
+                    .count();
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: mtime,
+                    backups: read_backup_summaries(layout),
+                    summary: format!("restore:{files}"),
+                })
+            }
+            SavesEffect::RetrySync => {
+                let lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let mut sess = PersistedSaveRelaySession::open_locked(
+                    lock,
+                    layout.saves.clone(),
+                    layout.backups.clone(),
+                    layout.session_state.clone(),
+                    limits,
+                )
+                .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let mut backend = LocalOnlyBackend::new(limits);
+                let outcome = sess
+                    .retry_pending_push(&mut backend)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let next_status = match outcome {
+                    RetryOutcome::NothingPending
+                    | RetryOutcome::AlreadySynced { .. }
+                    | RetryOutcome::Pushed { .. } => SaveSyncStatus::Synced,
+                    RetryOutcome::DeferredDirtySession => SaveSyncStatus::PendingPush,
+                    RetryOutcome::StillOffline => SaveSyncStatus::OfflineDeferred,
+                    RetryOutcome::PushFailedDeferred => {
+                        SaveSyncStatus::Failed(oot_contracts::SaveSyncFailure::RelayUnavailable)
+                    }
+                    RetryOutcome::Conflict { .. } => SaveSyncStatus::Conflict,
+                };
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                Ok(SavesActionResult {
+                    sync_status: next_status,
+                    latest_mtime: mtime,
+                    backups: read_backup_summaries(layout),
+                    summary: format!("retry:{next_status:?}"),
+                })
+            }
+            SavesEffect::ExitToContinue => Ok(SavesActionResult {
+                sync_status: current_status,
+                latest_mtime: read_latest_save_mtime_unix_secs(&layout.saves)?,
+                backups: read_backup_summaries(layout),
+                summary: "exit".to_owned(),
+            }),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (effect, current_status);
+        Err(HeadlessError::Saves(
+            "save actions are only wired on Linux".to_owned(),
+        ))
+    }
+}
+
+/// Builds a [`ProductionSetupService`] on Linux, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
+#[cfg(target_os = "linux")]
+pub fn build_production_setup_service(
+    config: &HeadlessConfig,
+    explicit: Option<ProductionSetupConfig>,
+) -> Result<ProductionSetupService, HeadlessError> {
+    let prod_cfg = match explicit {
+        Some(cfg) => cfg,
+        None => build_cli_production_setup_config(config)?,
+    };
+    if config.prepare_shaders {
+        Ok(ProductionSetupService::with_shader_prep_hook(
+            prod_cfg,
+            Box::new(RuntimeShaderPrepHook::new()),
+        ))
+    } else {
+        Ok(ProductionSetupService::new(prod_cfg))
+    }
+}
+
+/// Returns [`SetupServiceError::UnsupportedOnHost`] on non-Linux targets.
+#[cfg(not(target_os = "linux"))]
+pub fn build_production_setup_service(
+    _config: &HeadlessConfig,
+    explicit: Option<ProductionSetupConfig>,
+) -> Result<ProductionSetupService, HeadlessError> {
+    let _ = explicit;
+    Err(HeadlessError::Setup(SetupServiceError::UnsupportedOnHost))
+}
+
+/// Opens and reads `--patch-manifest` up to 1 MiB after verifying regular non-symlink file metadata and `(dev, ino)` identity.
+#[cfg(target_os = "linux")]
+fn read_verified_patch_manifest_text(manifest_path: &Path) -> Result<String, HeadlessError> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+    let mut cursor = PathBuf::new();
+    if let Some(parent) = manifest_path.parent() {
+        for component in parent.components() {
+            cursor.push(component.as_os_str());
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                            "patch manifest parent directories must not be symlinks",
+                        )));
+                    }
+                }
+                Err(_) => {
+                    return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                        "patch manifest parent directory does not exist",
+                    )));
+                }
+            }
+        }
+    }
+
+    let sym_meta = std::fs::symlink_metadata(manifest_path).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be an existing regular non-symlink file",
+        ))
+    })?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be an existing regular non-symlink file",
+        )));
+    }
+
+    let file = std::fs::File::open(manifest_path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.file_type().is_file()
+        || open_meta.dev() != sym_meta.dev()
+        || open_meta.ino() != sym_meta.ino()
+    {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest changed or resolved through a symlink during open",
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest exceeds 1 MiB limit",
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be UTF-8",
+        ))
+    })
+}
+
+/// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Linux.
+#[cfg(target_os = "linux")]
+fn build_cli_production_setup_config(
+    config: &HeadlessConfig,
+) -> Result<ProductionSetupConfig, HeadlessError> {
+    use oot_build_probe::relink_source::PatchManifest;
+    use oot_build_probe::toolchain::ToolchainSpec;
+
+    let extracted_dir = config.extracted_dir.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --extracted-dir for production setup"),
+    ))?;
+    let git_dir =
+        config
+            .git_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --git-dir for production setup",
+            )))?;
+    let patch_dir =
+        config
+            .patch_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --patch-dir for production setup",
+            )))?;
+    let manifest_path = config.patch_manifest.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --patch-manifest for production setup"),
+    ))?;
+    let source_staging_root = config
+        .source_staging_root
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --source-staging-root for production setup",
+        )))?;
+    let output_root = config.output_root.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --output-root for production setup"),
+    ))?;
+    let rx_cpm =
+        config
+            .rx_cpm
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --rx-cpm for production setup",
+            )))?;
+    let work_dir = config
+        .toolchain_work_dir
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --toolchain-work-dir for production setup",
+        )))?;
+    if config.tool_search_dirs.is_empty() {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --tool-search-dir for production setup",
+        )));
+    }
+
+    let text = read_verified_patch_manifest_text(&manifest_path)?;
+    let patch_manifest = PatchManifest::parse(&text).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
+    })?;
+
+    let mut toolchain = ToolchainSpec::new(config.tool_search_dirs.clone(), rx_cpm, work_dir);
+    if let Some(cpuinfo) = &config.cpuinfo_path {
+        toolchain.cpuinfo_path = cpuinfo.clone();
+    }
+
+    let mut prod_cfg = ProductionSetupConfig::new(
+        extracted_dir,
+        toolchain,
+        git_dir,
+        patch_manifest,
+        patch_dir,
+        source_staging_root,
+        output_root,
+    );
+    prod_cfg.nup_path = config.setup_nup.clone();
+    Ok(prod_cfg)
+}
+
+/// Initializes [`SettingsService`] when `--settings-path` or `--config-home` is configured.
+pub fn init_settings_service(
     config: &HeadlessConfig,
     user_dir: Option<&Path>,
 ) -> Result<Option<SettingsService>, HeadlessError> {
@@ -882,35 +1732,20 @@ fn fallback_abs_path(leaf: &str) -> PathBuf {
     }
 }
 
-/// Executes a Linux Continue session via `oot_session::run_continue` and feeds events back into `app`.
+/// Prepares the [`oot_contracts::relink_invocation::RuntimeInvocation`] for a Linux session.
 #[cfg(target_os = "linux")]
-fn run_session_effect(
-    app: &mut App,
-    pull_operation: OperationId,
-    config: &HeadlessConfig,
+pub fn prepare_linux_session_invocation(
+    runtime: &Path,
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
     settings_service: Option<&SettingsService>,
-    session_summary: &mut Option<SessionSummary>,
-    linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
-) -> Result<(), HeadlessError> {
-    use oot_contracts::continue_session::ContinueSession;
+    settings: &Settings,
+) -> Result<oot_contracts::relink_invocation::RuntimeInvocation, HeadlessError> {
     use oot_contracts::relink_invocation::RuntimeInvocation;
     use oot_contracts::RuntimeLaunchConfig;
-    use oot_platform_support::linux_launch::ScopeOptions;
-    use oot_saves::{BackupLimits, LocalOnlyBackend};
-    use oot_session::{run_continue, SessionRequest};
-    use std::sync::atomic::AtomicBool;
 
-    let Some(runtime) = config.runtime.as_deref() else {
-        return Err(HeadlessError::MissingRuntimePath);
-    };
-    let Some(layout) = linux_layout else {
-        return Err(HeadlessError::Layout(
-            "missing XDG data/state layout for Linux session".to_owned(),
-        ));
-    };
     layout
         .ensure_layout()
-        .map_err(|e| HeadlessError::Layout(e.to_string()))?;
+        .map_err(|e| HeadlessError::Layout(describe_linux_layout_error(&e)))?;
 
     // Reuse the settings service invocation only when it already targets `runtime` and `layout.saves`.
     let invocation = match settings_service {
@@ -925,28 +1760,197 @@ fn run_session_effect(
             svc.invocation().clone()
         }
         _ => {
-            let launch_cfg = RuntimeLaunchConfig::from_settings(&app.snapshot().settings)
-                .map_err(SettingsServiceError::from)?;
+            let launch_cfg =
+                RuntimeLaunchConfig::from_settings(settings).map_err(SettingsServiceError::from)?;
             RuntimeInvocation::new(&launch_cfg, runtime, &layout.saves)
                 .map_err(SettingsServiceError::from)?
         }
     };
+    Ok(invocation)
+}
+
+/// Executes one blocking Linux Continue session via [`oot_session::run_continue`].
+#[cfg(target_os = "linux")]
+pub fn run_linux_session_blocking(
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+) -> oot_session::SessionReport {
+    use oot_contracts::continue_session::ContinueSession;
+    use oot_platform_support::linux_launch::ScopeOptions;
+    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_session::{run_continue, SessionRequest};
+    use std::sync::atomic::AtomicBool;
 
     // Run the full pull -> launch -> push session pipeline and record the redacted summary.
     let cancel = AtomicBool::new(false);
     let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
-    let report = run_continue(
+    run_continue(
         &SessionRequest {
             layout,
-            invocation: &invocation,
+            invocation,
             scope: &ScopeOptions::default(),
             limits: BackupLimits::default(),
             cancel: &cancel,
         },
         &mut backend,
         &mut flow,
-    );
+    )
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) under [`oot_saves::SaveRootLock`].
+#[cfg(target_os = "linux")]
+pub fn run_linux_session_push_blocking(
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
+    push_operation: OperationId,
+) -> SessionPushOutcome {
+    use oot_contracts::SaveSyncFailure;
+    use oot_saves::{
+        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
+        SaveRootLock,
+    };
+
+    if let Err(err) = layout.ensure_layout() {
+        return SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            mtime: None,
+            error: Some(describe_linux_layout_error(&err)),
+        };
+    }
+
+    let limits = BackupLimits::default();
+    let lock = match SaveRootLock::acquire(&layout.lock, &layout.saves) {
+        Ok(lock) => lock,
+        Err(err) => {
+            let sync_status = match err {
+                LockError::Busy => SaveSyncStatus::HeldElsewhere,
+                _ => SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            };
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status,
+                mtime: read_latest_save_mtime_unix_secs(&layout.saves)
+                    .ok()
+                    .flatten(),
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
+
+    let mut sess = match PersistedSaveRelaySession::open_locked(
+        lock,
+        layout.saves.clone(),
+        layout.backups.clone(),
+        layout.session_state.clone(),
+        limits,
+    ) {
+        Ok(sess) => sess,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+                mtime: read_latest_save_mtime_unix_secs(&layout.saves)
+                    .ok()
+                    .flatten(),
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
+
+    let mut backend = LocalOnlyBackend::new(limits);
+    let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+        .ok()
+        .flatten();
+    match sess.retry_pending_push(&mut backend) {
+        Ok(
+            RetryOutcome::NothingPending
+            | RetryOutcome::AlreadySynced { .. }
+            | RetryOutcome::Pushed { .. },
+        ) => SessionPushOutcome {
+            event: SessionEvent::PushCompleted {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Synced,
+            mtime,
+            error: None,
+        },
+        Ok(RetryOutcome::StillOffline) => SessionPushOutcome {
+            event: SessionEvent::PushCompleted {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::OfflineDeferred,
+            mtime,
+            error: None,
+        },
+        Ok(RetryOutcome::DeferredDirtySession) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::PendingPush,
+            mtime,
+            error: Some("save session remained dirty during push retry".to_owned()),
+        },
+        Ok(RetryOutcome::PushFailedDeferred) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+            mtime,
+            error: Some("relay push failed during retry".to_owned()),
+        },
+        Ok(RetryOutcome::Conflict { .. }) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Conflict,
+            mtime,
+            error: Some("relay conflict detected during push retry".to_owned()),
+        },
+        Err(err) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            mtime,
+            error: Some(redact_host_paths(&err.to_string())),
+        },
+    }
+}
+
+/// Executes a Linux Continue session via `oot_session::run_continue` and feeds events back into `app`.
+#[cfg(target_os = "linux")]
+fn run_session_effect(
+    app: &mut App,
+    pull_operation: OperationId,
+    config: &HeadlessConfig,
+    settings_service: Option<&SettingsService>,
+    session_summary: &mut Option<SessionSummary>,
+    linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
+) -> Result<(), HeadlessError> {
+    let Some(runtime) = config.runtime.as_deref() else {
+        return Err(HeadlessError::MissingRuntimePath);
+    };
+    let Some(layout) = linux_layout else {
+        return Err(HeadlessError::Layout(
+            "missing XDG data/state layout for Linux session".to_owned(),
+        ));
+    };
+
+    let invocation = prepare_linux_session_invocation(
+        runtime,
+        layout,
+        settings_service,
+        &app.snapshot().settings,
+    )?;
+    let report = run_linux_session_blocking(layout, &invocation, pull_operation);
 
     for ev in report.events {
         app.apply(AppEvent::Session(ev));
@@ -958,7 +1962,10 @@ fn run_session_effect(
             .exit
             .map_or_else(|| "None".to_owned(), |e| format!("{e:?}")),
         sync_status: report.sync_status,
-        error: report.error.as_ref().map(ToString::to_string),
+        error: report
+            .error
+            .as_ref()
+            .map(|e| redact_host_paths(&e.to_string())),
     });
     Ok(())
 }
@@ -973,6 +1980,41 @@ fn run_session_effect(
     _session_summary: &mut Option<SessionSummary>,
 ) -> Result<(), HeadlessError> {
     let _ = &config.runtime;
+    Err(HeadlessError::SessionUnsupportedOnHost)
+}
+
+/// Executes a Linux `SessionEffect::Push` retry and feeds the completion back into `app`.
+#[cfg(target_os = "linux")]
+fn run_session_push_effect(
+    app: &mut App,
+    push_operation: OperationId,
+    session_summary: &mut Option<SessionSummary>,
+    linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
+) -> Result<(), HeadlessError> {
+    let Some(layout) = linux_layout else {
+        return Err(HeadlessError::Layout(
+            "missing XDG data/state layout for Linux session push retry".to_owned(),
+        ));
+    };
+    let outcome = run_linux_session_push_blocking(layout, push_operation);
+    app.apply(AppEvent::Session(outcome.event));
+    app.apply(AppEvent::SyncStatus(outcome.sync_status));
+    app.apply(AppEvent::SaveMtime(outcome.mtime));
+    *session_summary = Some(SessionSummary {
+        exit: "RetryPush".to_owned(),
+        sync_status: outcome.sync_status,
+        error: outcome.error,
+    });
+    Ok(())
+}
+
+/// Rejects live session push retries on non-Linux hosts with [`HeadlessError::SessionUnsupportedOnHost`].
+#[cfg(not(target_os = "linux"))]
+fn run_session_push_effect(
+    _app: &mut App,
+    _push_operation: OperationId,
+    _session_summary: &mut Option<SessionSummary>,
+) -> Result<(), HeadlessError> {
     Err(HeadlessError::SessionUnsupportedOnHost)
 }
 

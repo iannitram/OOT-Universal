@@ -64,9 +64,9 @@ pub use setup_production::{
 #[cfg(not(target_os = "linux"))]
 pub use setup_production::{ProductionSetupConfig, ProductionSetupService};
 pub use steam::{
-    SteamActionOutcome, SteamAddOutcome, SteamRemoveOutcome, SteamService,
+    SteamActionOutcome, SteamAddOutcome, SteamConfig, SteamRemoveOutcome, SteamService,
     SteamServiceError, SteamStatusOutcome, SteamUpsertAction, SteamUserAddOutcome,
-    SteamUserRemoveOutcome, SteamUserStatus, SteamConfig,
+    SteamUserRemoveOutcome, SteamUserStatus,
 };
 
 #[cfg(all(test, not(target_os = "linux")))]
