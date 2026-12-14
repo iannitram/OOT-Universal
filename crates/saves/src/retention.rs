@@ -5,14 +5,17 @@
 //! never removes one. [`prune_backups`] keeps the newest verified children (five
 //! by default, owner ruling R14), every child an open conflict still points at,
 //! and removes interrupted `staging-*` leftovers and unpublished children older
-//! than a bound. Age and order come from the time embedded in each name, not
-//! from file times, so they survive copies and need no clock-skew handling.
+//! than a bound. Age and order come from the wall-clock time embedded in each name,
+//! not from file times, so they survive copies but share the clock's faults: the
+//! caller names the backup it just made and that one is always kept. A child whose
+//! receipt cannot be checked is reported and never removed.
 //! Only entries with exactly our names are touched; symlinks are never followed.
 //! The caller must hold the [`SaveRootLock`], which this function demands as proof.
 
 use crate::snapshot::{is_link_like, require_absolute, require_not_nested, require_real_dir};
 use crate::{read_receipt, BackupError, BackupLimits, SaveRootLock};
 use std::{
+    ffi::{OsStr, OsString},
     fmt, fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -22,6 +25,9 @@ use std::{
 pub const DEFAULT_KEEP_NEWEST: usize = 5;
 /// Unpublished or interrupted backup leftovers older than this are removed.
 pub const DEFAULT_ORPHAN_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Directory entries examined per scan; a larger root is handled over several passes.
+pub const MAX_SCAN_ENTRIES: usize = 1024;
 
 /// How many backups to keep and how old an orphan must be before removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,11 +56,18 @@ pub struct RetentionReport {
     pub removed_backups: Vec<PathBuf>,
     /// Staging directories and unpublished children removed as stale.
     pub removed_orphans: Vec<PathBuf>,
+    /// Children whose receipt could not be read or checked (limits, I/O, damage).
+    /// They are left in place and do not count toward the kept bound.
+    pub unverifiable: Vec<PathBuf>,
+    /// The scan stopped at [`MAX_SCAN_ENTRIES`]; call again to continue.
+    pub truncated: bool,
 }
 
 #[derive(Debug)]
 pub enum RetentionError {
     InvalidPolicy(&'static str),
+    /// A protected or just-created path is not a direct child of the backup root as given.
+    NotAChild(PathBuf),
     Backup(BackupError),
     Io(io::Error),
 }
@@ -63,6 +76,11 @@ impl fmt::Display for RetentionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPolicy(reason) => write!(f, "invalid retention policy: {reason}"),
+            Self::NotAChild(path) => write!(
+                f,
+                "protected path is not a direct child of the backup root: {}",
+                path.display()
+            ),
             Self::Backup(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "retention I/O error: {error}"),
         }
@@ -85,13 +103,24 @@ impl From<BackupError> for RetentionError {
 
 /// Prunes `backup_root` under `lock`.
 ///
-/// `protected` lists backup children (as returned in a `SnapshotRecovery`, i.e.
-/// `backup_root.join(name)`) that an open conflict still references. They are
-/// kept in addition to the newest `policy.keep_newest` verified children.
-/// `now` is a parameter so tests need no real waiting.
+/// `just_created` is the child [`crate::run_after_verified_backup`] just returned.
+/// It always counts among the kept newest, because the embedded time is wall-clock
+/// time and a clock reset can make the fresh backup look oldest.
+/// `protected` lists children that an open conflict still references; they are kept
+/// in addition to the newest `policy.keep_newest`. Both must be spelled
+/// `backup_root.join(name)` exactly as `backup_root` is given here, otherwise
+/// [`RetentionError::NotAChild`] is returned and nothing is removed, so a
+/// protection can never be silently lost to a different spelling.
+///
+/// Children whose receipt cannot be read or checked are never removed: they are
+/// listed in [`RetentionReport::unverifiable`]. A pass examines at most
+/// [`MAX_SCAN_ENTRIES`] entries per directory and sets [`RetentionReport::truncated`]
+/// when it stopped early; removals are always correct for the entries seen, so
+/// calling again continues the work. `now` is a parameter so tests need no waiting.
 pub fn prune_backups(
     lock: &SaveRootLock,
     backup_root: &Path,
+    just_created: Option<&Path>,
     protected: &[PathBuf],
     policy: &RetentionPolicy,
     limits: &BackupLimits,
@@ -105,6 +134,15 @@ pub fn prune_backups(
     require_absolute(backup_root)?;
     require_real_dir(backup_root)?;
     require_not_nested(lock.save_dir(), backup_root)?;
+    let fresh = just_created
+        .map(|path| child_name(backup_root, path))
+        .transpose()?;
+    let protected = protected
+        .iter()
+        .map(|path| child_name(backup_root, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pinned =
+        |name: &OsStr| protected.iter().any(|p| p == name) || fresh.as_deref() == Some(name);
 
     let now_nanos = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let is_stale =
@@ -112,8 +150,9 @@ pub fn prune_backups(
 
     let mut report = RetentionReport::default();
     let mut verified: Vec<(Stamp, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(backup_root)? {
-        let entry = entry?;
+    let (entries, truncated) = scan(backup_root)?;
+    report.truncated = truncated;
+    for entry in entries {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
@@ -127,19 +166,25 @@ pub fn prune_backups(
                 report.removed_orphans.push(path);
             }
         } else if let Some(stamp) = Stamp::parse(&name, "update-") {
-            if is_verified(&path, limits) {
-                verified.push((stamp, path));
-            } else if !protected.contains(&path) && is_stale(&stamp) {
-                fs::remove_dir_all(&path)?;
-                report.removed_orphans.push(path);
+            match check(&path, limits) {
+                Check::Verified => verified.push((stamp, path)),
+                Check::Unpublished => {
+                    if !pinned(OsStr::new(&name)) && is_stale(&stamp) {
+                        fs::remove_dir_all(&path)?;
+                        report.removed_orphans.push(path);
+                    }
+                }
+                Check::Unverifiable => report.unverifiable.push(path),
             }
         }
     }
 
-    verified.sort_by(|a, b| b.cmp(a));
+    let is_fresh = |path: &Path| path.file_name() == fresh.as_deref();
+    verified.sort_by_key(|a| std::cmp::Reverse((is_fresh(&a.1), a.0)));
     let mut unprotected_kept = 0;
     for (_, path) in verified {
-        if protected.contains(&path) {
+        let name = path.file_name().unwrap_or_default();
+        if protected.iter().any(|p| p == name) {
             report.kept.push(path);
         } else if unprotected_kept < policy.keep_newest {
             unprotected_kept += 1;
@@ -151,8 +196,9 @@ pub fn prune_backups(
     }
 
     for child in &report.kept {
-        for entry in fs::read_dir(child)? {
-            let entry = entry?;
+        let (entries, truncated) = scan(child)?;
+        report.truncated |= truncated;
+        for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
@@ -165,6 +211,25 @@ pub fn prune_backups(
         }
     }
     Ok(report)
+}
+
+/// The final component of `path`, which must be `backup_root.join(name)`.
+fn child_name(backup_root: &Path, path: &Path) -> Result<OsString, RetentionError> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if parent == backup_root => Ok(name.to_owned()),
+        _ => Err(RetentionError::NotAChild(path.to_owned())),
+    }
+}
+
+/// At most [`MAX_SCAN_ENTRIES`] entries of `dir`, and whether more were left.
+fn scan(dir: &Path) -> io::Result<(Vec<fs::DirEntry>, bool)> {
+    let mut entries = fs::read_dir(dir)?;
+    let mut seen = Vec::new();
+    for entry in entries.by_ref().take(MAX_SCAN_ENTRIES) {
+        seen.push(entry?);
+    }
+    let truncated = entries.next().is_some();
+    Ok((seen, truncated))
 }
 
 /// The time and sequence embedded in `<prefix><pid>-<nanos>-<seq>` (all hex).
@@ -195,9 +260,22 @@ fn is_real_dir(path: &Path) -> io::Result<bool> {
     Ok(metadata.is_dir() && !is_link_like(&metadata))
 }
 
-/// A child counts as verified when its receipt parses and names a real generation directory.
-fn is_verified(child: &Path, limits: &BackupLimits) -> bool {
-    read_receipt(child, limits)
-        .map(|receipt| is_real_dir(&child.join(&receipt.generation)).unwrap_or(false))
-        .unwrap_or(false)
+enum Check {
+    /// The receipt parses and names a real generation directory.
+    Verified,
+    /// There is no receipt at all: the backup was never published.
+    Unpublished,
+    /// The receipt exists but cannot be read or checked; never remove on this.
+    Unverifiable,
+}
+
+fn check(child: &Path, limits: &BackupLimits) -> Check {
+    match read_receipt(child, limits) {
+        Ok(receipt) => match is_real_dir(&child.join(&receipt.generation)) {
+            Ok(true) => Check::Verified,
+            _ => Check::Unverifiable,
+        },
+        Err(BackupError::NoBackup) => Check::Unpublished,
+        Err(_) => Check::Unverifiable,
+    }
 }
