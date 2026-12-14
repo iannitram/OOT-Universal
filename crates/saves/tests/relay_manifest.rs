@@ -79,7 +79,21 @@ fn name_and_include_are_required() {
 #[test]
 fn pattern_rules() {
     for bad in [
-        "", "/abs", "a\\b", "../x", "a/../b", "a/..", "a//b", "a/", "a\0b",
+        "",
+        "/abs",
+        "a\\b",
+        "../x",
+        "a/../b",
+        "a/..",
+        "a//b",
+        "a/",
+        "a\0b",
+        "C:/Users/**",
+        "c:secret",
+        "a/C:x",
+        "a:b",
+        "//server/share",
+        "**/x:y",
     ] {
         assert!(
             matches!(

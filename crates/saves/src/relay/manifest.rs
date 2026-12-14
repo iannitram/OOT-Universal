@@ -27,7 +27,12 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Names the launcher never relays. Each becomes an exclude for the entry itself and
 /// for everything beneath it. Must stay in step with the forbidden-name classifier in
-/// `session.rs`; a unit test enforces that.
+/// `session.rs` for the exact lowercase spellings; a unit test enforces that.
+///
+/// The pinned relay matches patterns case-sensitively and has no character classes, so
+/// a manifest cannot exclude `Cache` or `ROMS` while the classifier (which lowercases)
+/// forbids them. The launcher's pre-sync scan (`SaveRelaySession::pre_launch`) is the
+/// gate for those spellings and refuses the folder before any relay call.
 const EXCLUDED_NAMES: [&str; 20] = [
     "cache",
     "caches",
@@ -279,6 +284,10 @@ fn validate_pattern(pattern: &str) -> Result<(), ManifestError> {
     if pattern.chars().any(char::is_control) {
         return Err(bad());
     }
+    // A ':' would make a segment a Windows drive (`C:/x`, `C:x`) or stream name.
+    if pattern.contains(':') {
+        return Err(bad());
+    }
     if pattern.split('/').any(|seg| seg.is_empty() || seg == "..") {
         return Err(bad());
     }
@@ -401,6 +410,24 @@ mod tests {
                 forbidden,
                 "beneath {beneath}"
             );
+        }
+    }
+
+    #[test]
+    fn mixed_case_spellings_are_left_to_the_launcher_scan() {
+        // The relay matches case-sensitively, so the manifest cannot exclude these;
+        // the classifier still forbids them, which the launcher scan enforces.
+        let manifest = provisional();
+        for name in [
+            "Cache",
+            "Shader_Cache",
+            "Prod.Keys",
+            "save.KEY",
+            "ROMS",
+            "Library",
+        ] {
+            assert!(classify_forbidden_name(name).is_some(), "{name}");
+            assert!(in_scope(&manifest, name), "{name}");
         }
     }
 
