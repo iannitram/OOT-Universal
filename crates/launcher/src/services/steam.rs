@@ -6,7 +6,13 @@
 //! (refusing running Steam unless overridden).
 
 use std::fmt;
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::io;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::path::{Component, Path};
 
 use oot_contracts::{SteamAction, SteamShortcutState};
 
@@ -217,6 +223,8 @@ impl SteamActionOutcome {
 pub enum SteamServiceError {
     /// Explicit `--steam-home` (or `HOME` in CLI) is required to probe Steam's pid file.
     MissingSteamHome,
+    /// An explicit Steam path is empty, relative, contains `..`/forbidden chars, or is a symlink.
+    InvalidPath(String),
     /// Steam shortcut management is only wired on Linux hosts.
     UnsupportedOnHost,
     #[cfg(target_os = "linux")]
@@ -250,6 +258,7 @@ impl fmt::Display for SteamServiceError {
             Self::MissingSteamHome => {
                 f.write_str("--steam-home is required when no home directory is configured")
             }
+            Self::InvalidPath(msg) => f.write_str(msg),
             Self::UnsupportedOnHost => {
                 f.write_str("Steam shortcut integration is only supported on Linux")
             }
@@ -264,7 +273,7 @@ impl fmt::Display for SteamServiceError {
 impl std::error::Error for SteamServiceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::MissingSteamHome | Self::UnsupportedOnHost => None,
+            Self::MissingSteamHome | Self::InvalidPath(_) | Self::UnsupportedOnHost => None,
             #[cfg(target_os = "linux")]
             Self::Locate(err) => Some(err),
             #[cfg(target_os = "linux")]
@@ -366,21 +375,98 @@ impl SteamService {
 }
 
 #[cfg(target_os = "linux")]
+fn validate_steam_path(
+    path: &Path,
+    label: &str,
+    reject_quotes_and_controls: bool,
+    expect_dir: Option<bool>,
+) -> Result<(), SteamServiceError> {
+    if path.as_os_str().is_empty() {
+        return Err(SteamServiceError::InvalidPath(format!(
+            "{label} must not be empty"
+        )));
+    }
+    if !path.is_absolute() {
+        return Err(SteamServiceError::InvalidPath(format!(
+            "{label} must be an absolute path"
+        )));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(SteamServiceError::InvalidPath(format!(
+            "{label} must not contain `..` traversal"
+        )));
+    }
+    let text = path
+        .to_str()
+        .ok_or_else(|| SteamServiceError::InvalidPath(format!("{label} must be valid UTF-8")))?;
+    let has_forbidden = if reject_quotes_and_controls {
+        text.bytes()
+            .any(|b| b == 0 || b.is_ascii_control() || matches!(b, b'"' | b'\''))
+    } else {
+        text.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r'))
+    };
+    if has_forbidden {
+        return Err(SteamServiceError::InvalidPath(format!(
+            "{label} contains forbidden control or quote characters"
+        )));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(SteamServiceError::InvalidPath(format!(
+                    "{label} must not be a symlink"
+                )));
+            }
+            if let Some(must_be_dir) = expect_dir {
+                if must_be_dir && !meta.is_dir() {
+                    return Err(SteamServiceError::InvalidPath(format!(
+                        "{label} must be a directory"
+                    )));
+                }
+                if !must_be_dir && meta.is_dir() {
+                    return Err(SteamServiceError::InvalidPath(format!(
+                        "{label} must not be a directory"
+                    )));
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(SteamServiceError::InvalidPath(format!(
+                "{label} metadata check failed: {err}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 impl SteamService {
     fn build_probe(&self) -> Result<oot_steam::FsSteamProbe, SteamServiceError> {
         let Some(home) = self.config.steam_home.as_deref() else {
             return Err(SteamServiceError::MissingSteamHome);
         };
-        let pid_file = home.join(".steam").join("steam.pid");
+        validate_steam_path(home, "steam_home", false, Some(true))?;
+        let dot_steam = home.join(".steam");
+        validate_steam_path(&dot_steam, "steam_home/.steam", false, Some(true))?;
         let proc_root = self
             .config
             .proc_root
             .as_deref()
-            .unwrap_or_else(|| std::path::Path::new("/proc"));
+            .unwrap_or_else(|| Path::new("/proc"));
+        validate_steam_path(proc_root, "proc_root", false, Some(true))?;
+        let pid_file = dot_steam.join("steam.pid");
         Ok(oot_steam::FsSteamProbe::new(pid_file, proc_root))
     }
 
     fn build_registration(&self) -> Result<oot_steam::Registration, SteamServiceError> {
+        if let Some(root) = self.config.steam_root.as_deref() {
+            validate_steam_path(root, "steam_root", false, Some(true))?;
+        }
+        if let Some(home) = self.config.steam_home.as_deref() {
+            validate_steam_path(home, "steam_home", false, Some(true))?;
+        }
+        validate_steam_path(&self.config.launcher_exe, "launcher_exe", true, Some(false))?;
         let locate_input = oot_steam::SteamLocateInput::new(
             self.config.steam_home.clone(),
             self.config.steam_root.clone(),

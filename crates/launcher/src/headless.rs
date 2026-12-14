@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use oot_contracts::continue_session::{Effect as SessionEffect, OperationId};
 use oot_contracts::launcher_focus::Focus;
@@ -203,10 +203,10 @@ where
             }
             "--allow-running-steam" => cfg.allow_running_steam = true,
             "--steam-root" => {
-                cfg.steam_root = Some(PathBuf::from(next_value(&mut iter, "--steam-root")?));
+                cfg.steam_root = Some(next_path_value(&mut iter, "--steam-root", false)?);
             }
             "--steam-home" => {
-                cfg.steam_home = Some(PathBuf::from(next_value(&mut iter, "--steam-home")?));
+                cfg.steam_home = Some(next_path_value(&mut iter, "--steam-home", false)?);
             }
             "--steam-user" => {
                 let raw = next_value(&mut iter, "--steam-user")?;
@@ -216,7 +216,7 @@ where
                 cfg.steam_user = Some(id);
             }
             "--steam-exe" => {
-                cfg.steam_exe = Some(PathBuf::from(next_value(&mut iter, "--steam-exe")?));
+                cfg.steam_exe = Some(next_path_value(&mut iter, "--steam-exe", true)?);
             }
             "--settings-path" => {
                 cfg.settings_path = Some(PathBuf::from(next_value(&mut iter, "--settings-path")?));
@@ -258,8 +258,53 @@ fn next_value(
     iter: &mut impl Iterator<Item = String>,
     flag: &str,
 ) -> Result<String, HeadlessError> {
-    iter.next()
-        .ok_or_else(|| HeadlessError::Usage(format!("missing value for {flag}")))
+    let val = iter
+        .next()
+        .ok_or_else(|| HeadlessError::Usage(format!("missing value for {flag}")))?;
+    if val.starts_with('-') {
+        return Err(HeadlessError::Usage(format!(
+            "missing value for {flag} (got flag {val})"
+        )));
+    }
+    Ok(val)
+}
+
+fn next_path_value(
+    iter: &mut impl Iterator<Item = String>,
+    flag: &str,
+    reject_quotes: bool,
+) -> Result<PathBuf, HeadlessError> {
+    let raw = next_value(iter, flag)?;
+    validate_cli_path(&raw, flag, reject_quotes)
+}
+
+fn validate_cli_path(raw: &str, flag: &str, reject_quotes: bool) -> Result<PathBuf, HeadlessError> {
+    if raw.is_empty() {
+        return Err(HeadlessError::Usage(format!("{flag} must not be empty")));
+    }
+    let has_forbidden = if reject_quotes {
+        raw.bytes()
+            .any(|b| b == 0 || b.is_ascii_control() || matches!(b, b'"' | b'\''))
+    } else {
+        raw.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r'))
+    };
+    if has_forbidden {
+        return Err(HeadlessError::Usage(format!(
+            "{flag} contains forbidden control or quote characters"
+        )));
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(HeadlessError::Usage(format!(
+            "{flag} must be an absolute path"
+        )));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(HeadlessError::Usage(format!(
+            "{flag} must not contain `..` traversal"
+        )));
+    }
+    Ok(path)
 }
 
 fn set_steam_action(
@@ -287,7 +332,9 @@ pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
         config.game_mode = true;
     }
     if config.steam_action.is_some() && config.steam_home.is_none() {
-        config.steam_home = std::env::var_os("HOME").map(PathBuf::from);
+        config.steam_home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
     }
 }
 
@@ -550,19 +597,96 @@ fn resolve_steam_launcher_exe(config: &HeadlessConfig) -> Result<PathBuf, Headle
         return Ok(exe.clone());
     }
     #[cfg(target_os = "linux")]
-    if let Some(data_home) = config.data_home.as_deref() {
-        if let Ok(layout) = oot_platform_support::linux_install::LinuxInstallLayout::resolve(
-            Some(data_home.as_os_str()),
-            None,
-        ) {
-            if std::fs::symlink_metadata(layout.current_link())
-                .is_ok_and(|meta| meta.file_type().is_symlink())
-            {
-                return Ok(PathBuf::from(layout.exec_path()));
+    {
+        let layout = if let Some(data_home) = config.data_home.as_deref() {
+            Some(
+                oot_platform_support::linux_install::LinuxInstallLayout::resolve(
+                    Some(data_home.as_os_str()),
+                    None,
+                )
+                .map_err(|e| HeadlessError::Layout(e.to_string()))?,
+            )
+        } else {
+            let env_xdg = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty());
+            let env_home = std::env::var_os("HOME").filter(|v| !v.is_empty());
+            if env_xdg.is_some() || env_home.is_some() {
+                oot_platform_support::linux_install::LinuxInstallLayout::resolve(
+                    env_xdg.as_deref(),
+                    env_home.as_deref(),
+                )
+                .ok()
+            } else {
+                None
+            }
+        };
+        if let Some(layout) = layout {
+            if let Some(exe) = resolve_installed_launcher_exe(&layout)? {
+                return Ok(exe);
             }
         }
     }
     Ok(std::env::current_exe()?)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_installed_launcher_exe(
+    layout: &oot_platform_support::linux_install::LinuxInstallLayout,
+) -> Result<Option<PathBuf>, HeadlessError> {
+    let current = layout.current_link();
+    let meta = match std::fs::symlink_metadata(current) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(HeadlessError::Io(err)),
+    };
+    if !meta.file_type().is_symlink() {
+        return Err(HeadlessError::Layout(
+            "installed current entry must be a symlink".to_owned(),
+        ));
+    }
+    let link_target = std::fs::read_link(current)?;
+    if link_target.as_os_str().is_empty()
+        || link_target
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(HeadlessError::Layout(
+            "installed current symlink must not be empty or contain `..`".to_owned(),
+        ));
+    }
+
+    let app_meta = std::fs::symlink_metadata(layout.app_root())
+        .map_err(|e| HeadlessError::Layout(format!("invalid installed app root: {e}")))?;
+    if app_meta.file_type().is_symlink() || !app_meta.is_dir() {
+        return Err(HeadlessError::Layout(
+            "installed app root must be a real directory".to_owned(),
+        ));
+    }
+    let versions_meta = std::fs::symlink_metadata(layout.versions_dir())
+        .map_err(|e| HeadlessError::Layout(format!("invalid installed versions dir: {e}")))?;
+    if versions_meta.file_type().is_symlink() || !versions_meta.is_dir() {
+        return Err(HeadlessError::Layout(
+            "installed versions dir must be a real directory".to_owned(),
+        ));
+    }
+
+    let canon_app_root = std::fs::canonicalize(layout.app_root())
+        .map_err(|e| HeadlessError::Layout(format!("cannot canonicalize app root: {e}")))?;
+    let canon_versions = std::fs::canonicalize(layout.versions_dir())
+        .map_err(|e| HeadlessError::Layout(format!("cannot canonicalize versions dir: {e}")))?;
+    let canon_target = std::fs::canonicalize(current).map_err(|e| {
+        HeadlessError::Layout(format!("installed current symlink target is invalid: {e}"))
+    })?;
+
+    if !canon_target.starts_with(&canon_app_root)
+        || !canon_target.starts_with(&canon_versions)
+        || canon_target == canon_versions
+    {
+        return Err(HeadlessError::Layout(
+            "installed current symlink escapes app versions directory".to_owned(),
+        ));
+    }
+
+    Ok(Some(PathBuf::from(layout.exec_path())))
 }
 
 fn build_steam_service(config: &HeadlessConfig) -> Result<SteamService, HeadlessError> {
@@ -632,6 +756,14 @@ fn resolve_linux_layout(
         resolve_linux_save_root(Some(data_home.as_os_str()), None)
             .map_err(|e| HeadlessError::Layout(e.to_string()))?;
     }
+    if let Some(state_home) = config.state_home.as_deref() {
+        resolve_linux_save_layout(
+            Some(OsStr::new("/oot-validate")),
+            Some(state_home.as_os_str()),
+            None,
+        )
+        .map_err(|e| HeadlessError::Layout(e.to_string()))?;
+    }
 
     let mut layout = if config.data_home.is_some() && config.state_home.is_some() {
         Some(
@@ -643,28 +775,17 @@ fn resolve_linux_layout(
             .map_err(|e| HeadlessError::Layout(e.to_string()))?,
         )
     } else if config.data_home.is_some() || config.state_home.is_some() {
-        let env_data = std::env::var_os("XDG_DATA_HOME");
-        let env_state = std::env::var_os("XDG_STATE_HOME");
-        let env_home = std::env::var_os("HOME");
-        let data = config
-            .data_home
-            .as_deref()
-            .map(|p| p.as_os_str().to_owned())
-            .or(env_data);
-        let state = config
-            .state_home
-            .as_deref()
-            .map(|p| p.as_os_str().to_owned())
-            .or(env_state);
-        let home = config
-            .steam_home
-            .as_deref()
-            .map(|p| p.as_os_str().to_owned())
-            .or(env_home);
-        match resolve_linux_save_layout(data.as_deref(), state.as_deref(), home.as_deref()) {
-            Ok(layout) => Some(layout),
-            Err(_) if !config.trigger_continue => None,
-            Err(e) => return Err(HeadlessError::Layout(e.to_string())),
+        if config.steam_action.is_some() && !config.trigger_continue {
+            None
+        } else {
+            Some(
+                resolve_linux_save_layout(
+                    config.data_home.as_deref().map(Path::as_os_str),
+                    config.state_home.as_deref().map(Path::as_os_str),
+                    None,
+                )
+                .map_err(|e| HeadlessError::Layout(e.to_string()))?,
+            )
         }
     } else {
         resolve_linux_save_layout_from_env().ok()
@@ -696,14 +817,6 @@ fn resolve_user_dir(
     #[cfg(target_os = "linux")]
     if let Some(layout) = linux_layout {
         return Some(layout.saves.clone());
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(data_home) = config.data_home.as_deref() {
-        return oot_platform_support::linux_paths::resolve_linux_save_root(
-            Some(data_home.as_os_str()),
-            None,
-        )
-        .ok();
     }
     None
 }

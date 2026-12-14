@@ -757,6 +757,144 @@ Confirm
         assert!(stdout.contains("continue_focus=Continue"), "{stdout}");
         assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
     }
+
+    #[test]
+    fn linux_empty_home_returns_missing_steam_home_and_invalid_state_home_fails_closed() {
+        let dir = TempDir::new("linux-safety");
+        let steam_root = dir.0.join("steam");
+        fs::create_dir_all(steam_root.join("userdata/1001/config")).unwrap();
+
+        // HOME="" without --steam-home fails with MissingSteamHome (never uses empty/relative path).
+        let empty_home = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("HOME", "")
+            .arg("--steam-status")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .output()
+            .unwrap();
+        assert!(!empty_home.status.success());
+        let stderr = String::from_utf8_lossy(&empty_home.stderr);
+        assert!(stderr.contains("--steam-home is required"), "{stderr}");
+
+        // Invalid --state-home is rejected even without --continue (and even with --add-to-steam).
+        let bad_state = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::RefreshStatus),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(dir.0.join("home")),
+                state_home: Some(PathBuf::from("relative/state")),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(bad_state, HeadlessError::Layout(_)));
+
+        // Partial --data-home without --state-home fails closed when --continue is requested.
+        let partial_continue = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                trigger_continue: true,
+                verified: true,
+                data_home: Some(dir.0.join("data")),
+                runtime: Some(dir.0.join("runtime")),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(partial_continue, HeadlessError::Layout(_)));
+    }
+
+    #[test]
+    fn linux_current_symlink_escape_is_refused_and_xdg_data_home_fallback_resolves_current() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("linux-current-containment");
+        let steam_root = dir.0.join("steam");
+        let steam_home = dir.0.join("home");
+        let config_dir = steam_root.join("userdata/1001/config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(&steam_home).unwrap();
+
+        // 1. Escaping `current` symlink (`../../outside`) must fail closed.
+        let bad_data = dir.0.join("bad-data");
+        let bad_app = bad_data.join("oot-universal/app");
+        let outside = dir.0.join("outside");
+        fs::create_dir_all(bad_app.join("versions")).unwrap();
+        fs::create_dir_all(outside.join("bin")).unwrap();
+        symlink(PathBuf::from("../../outside"), bad_app.join("current")).unwrap();
+
+        let escape_err = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::AddToSteam),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(steam_home.clone()),
+                data_home: Some(bad_data),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(escape_err, HeadlessError::Layout(_)));
+        assert!(!config_dir.join("shortcuts.vdf").exists());
+
+        // 2. Absolute escaping `current` symlink must also fail closed.
+        let bad_data_abs = dir.0.join("bad-data-abs");
+        let bad_app_abs = bad_data_abs.join("oot-universal/app");
+        fs::create_dir_all(bad_app_abs.join("versions")).unwrap();
+        symlink(&outside, bad_app_abs.join("current")).unwrap();
+
+        let abs_escape_err = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::AddToSteam),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(steam_home.clone()),
+                data_home: Some(bad_data_abs),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(abs_escape_err, HeadlessError::Layout(_)));
+
+        // 3. When --data-home and --steam-exe are omitted, XDG_DATA_HOME resolves app/current/bin/oot-universal.
+        let env_data = dir.0.join("env-data");
+        let version_bin = env_data.join("oot-universal/app/versions/2.0.0/bin");
+        fs::create_dir_all(&version_bin).unwrap();
+        write_fake_runtime(&version_bin.join("oot-universal"), "exit 0");
+        symlink(
+            PathBuf::from("versions/2.0.0"),
+            env_data.join("oot-universal/app/current"),
+        )
+        .unwrap();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("XDG_DATA_HOME", &env_data)
+            .arg("--add-to-steam")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .arg("--steam-home")
+            .arg(&steam_home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected_exe = env_data.join("oot-universal/app/current/bin/oot-universal");
+        let expected_app_id = oot_steam::compute_shortcut_appid(
+            &format!("\"{}\"", expected_exe.display()),
+            oot_steam::APP_NAME,
+        );
+        let vdf = oot_steam::ShortcutsVdf::read_file(config_dir.join("shortcuts.vdf")).unwrap();
+        assert!(vdf.entries.iter().any(|e| {
+            e.fields.iter().any(|f| {
+                f.key == "appid"
+                    && matches!(f.value, oot_steam::VdfValue::Int32(id) if id == expected_app_id)
+            })
+        }));
+    }
 }
 
 #[test]
@@ -770,18 +908,23 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
     assert!(!is_steam_deck_env(Some(OsStr::new(""))));
     assert!(!is_steam_deck_env(None));
 
+    let dir = TempDir::new("cli-parse");
+    let fake_steam = dir.0.join("fake-steam");
+    let fake_home = dir.0.join("fake-home");
+    let fake_exe = dir.0.join("fake-exe");
+
     let parsed = parse_args(
         [
             "--game-mode",
             "--add-to-steam",
             "--steam-root",
-            "/tmp/fake-steam",
+            fake_steam.to_str().unwrap(),
             "--steam-home",
-            "/tmp/fake-home",
+            fake_home.to_str().unwrap(),
             "--steam-user",
             "1001",
             "--steam-exe",
-            "/tmp/fake-exe",
+            fake_exe.to_str().unwrap(),
             "--allow-running-steam",
         ]
         .into_iter()
@@ -793,23 +936,30 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
     assert_eq!(parsed.steam_user, Some(1001));
     assert!(parsed.allow_running_steam);
 
-    // Conflicting Steam flags and bad user IDs are usage errors.
-    assert!(matches!(
-        parse_args(
-            ["--add-to-steam", "--remove-from-steam"]
-                .into_iter()
-                .map(str::to_owned)
-        ),
-        Err(HeadlessError::Usage(_))
-    ));
-    assert!(matches!(
-        parse_args(
-            ["--steam-user", "not-a-number"]
-                .into_iter()
-                .map(str::to_owned)
-        ),
-        Err(HeadlessError::Usage(_))
-    ));
+    // `-`-prefixed flag swallowing, relative paths, `..`, and quote/control rejection.
+    let parent_traversal = dir.0.join("..").to_string_lossy().into_owned();
+    let quoted_exe = dir.0.join("\"quoted\"").to_string_lossy().into_owned();
+    for bad_args in [
+        vec!["--steam-root", "--add-to-steam"],
+        vec!["--steam-home", "--game-mode"],
+        vec!["--steam-exe", "--print-state"],
+        vec!["--data-home", "--continue"],
+        vec!["--steam-root", "relative/steam"],
+        vec!["--steam-home", "relative/home"],
+        vec!["--steam-exe", "relative/exe"],
+        vec!["--steam-root", parent_traversal.as_str()],
+        vec!["--steam-exe", quoted_exe.as_str()],
+        vec!["--add-to-steam", "--remove-from-steam"],
+        vec!["--steam-user", "not-a-number"],
+    ] {
+        assert!(
+            matches!(
+                parse_args(bad_args.iter().copied().map(str::to_owned)),
+                Err(HeadlessError::Usage(_))
+            ),
+            "expected Usage error for {bad_args:?}"
+        );
+    }
 
     // `--game-mode` opens on Continue / Focus::Continue even before setup is verified.
     let via_flag = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))

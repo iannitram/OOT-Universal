@@ -303,3 +303,69 @@ fn missing_steam_home_is_explicitly_rejected() {
         Err(SteamServiceError::MissingSteamHome)
     ));
 }
+
+#[test]
+fn symlinked_steam_home_and_dot_steam_and_invalid_paths_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let tree = FakeSteamTree::new("symlinks");
+    let real_home = tree.0.join("real-home");
+    let outside = tree.0.join("outside");
+    fs::create_dir_all(&real_home).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    tree.add_user(1001);
+
+    // Symlinked steam_home is refused before probing.
+    let link_home = tree.0.join("link-home");
+    symlink(&real_home, &link_home).unwrap();
+    let mut cfg = tree.base_config();
+    cfg.steam_home = Some(link_home);
+    assert!(matches!(
+        SteamService::new(cfg).add_to_steam(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+
+    // Symlinked .steam inside steam_home is refused before probing.
+    let dot_steam_link = real_home.join(".steam");
+    symlink(&outside, &dot_steam_link).unwrap();
+    let mut cfg2 = tree.base_config();
+    cfg2.steam_home = Some(real_home.clone());
+    assert!(matches!(
+        SteamService::new(cfg2).add_to_steam(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+
+    // Symlinked steam_root is refused.
+    let link_root = tree.0.join("link-steam");
+    symlink(tree.steam_root(), &link_root).unwrap();
+    let mut cfg3 = tree.base_config();
+    cfg3.steam_root = Some(link_root);
+    assert!(matches!(
+        SteamService::new(cfg3).status(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+
+    // Symlinked launcher_exe is refused.
+    let link_exe = tree.0.join("link-exe");
+    symlink(tree.0.join("missing-target"), &link_exe).unwrap();
+    let mut cfg4 = tree.base_config();
+    cfg4.launcher_exe = link_exe;
+    assert!(matches!(
+        SteamService::new(cfg4).status(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+
+    // Relative / parent-dir steam_home is refused.
+    let mut cfg5 = tree.base_config();
+    cfg5.steam_home = Some(PathBuf::from("relative/home"));
+    assert!(matches!(
+        SteamService::new(cfg5).status(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+    let mut cfg6 = tree.base_config();
+    cfg6.steam_home = Some(tree.home().join("../escape"));
+    assert!(matches!(
+        SteamService::new(cfg6).status(),
+        Err(SteamServiceError::InvalidPath(_))
+    ));
+}
