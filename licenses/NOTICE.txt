@@ -1,0 +1,630 @@
+OOT-Universal — Linux Build Third-Party Notices and Attribution Bundle
+=========================================================================
+
+Audit basis: pinned ProjectReLink v0.7.9.2 (commit 16cba0845075868d211c63674156fa37401d852e)
+with scoped Linux portability patch series (tools/probes/steamos/patches.manifest).
+Licence sign-off: provisional, owner to confirm (R30).
+
+Combined distribution licence
+-----------------------------
+The compiled Linux build outputs (`relink` PIE executable and `relink_vk.so`
+Vulkan renderer shared object) are distributed as a combined work under the
+GNU General Public License, version 3 or later (GPL-3.0-or-later; see root
+`LICENSE`). Each bundled, compiled, header-included, SDK-linked, or runtime-loaded
+component retains its copyright notices and licence terms below.
+
+Configuration exclusions confirmed for Linux builds
+-------------------------------------------------
+- `RELINK_NGX_SDK` stays unset (NGX / NVIDIA DLSS SDK is NOT compiled, linked,
+  or shipped; `crates/build/src/relink_renderer.rs` runs with a cleared
+  environment and omits `RELINK_NGX_SDK`).
+- `third_party/wgpu-native`, `host/rx_nowgpu.c`, and
+  `gpu/render/{rx_nvn.cpp,rx_present_fx.cpp,rx_core.cpp,renderdoc_app.h}` are
+  excluded on Linux (`nx2/build.py` disables `wgpu` on Linux), while
+  `gpu/render/{rx_nvn.h,nvn_api.h}` are header-included (see Section 3).
+- `third_party/zstd` (`zstddeclib.c`) is absent at the selected pin (`host/zstd_native.c`
+  is a ReLink-authored native transcription of the lifted sequence loop);
+  `third_party/zbic` (GPL-2.0) is an offline unpack tool only and is not linked
+  or shipped in `relink` or `relink_vk.so`.
+
+=========================================================================
+1. ProjectReLink / Longshot / Hookshot / Orchid
+=========================================================================
+ProjectReLink (`16cba0845075868d211c63674156fa37401d852e`, v0.7.9.2)
+Licence: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Project ReLink is a modified version of Longshot
+(https://git.magicbean.dev/MagicBeanDev/Longshot), which is itself a fork of
+Hookshot (https://github.com/NotRexed/Hookshot) by NotRexed; both are released
+under the GPL-3.0-or-later.
+
+  Hookshot: Copyright (C) 2026 NotRexed and the Hookshot contributors
+  Longshot: Copyright (C) 2026 the Longshot contributors
+  ProjectReLink: Copyright (C) 2026 pixl27 and the ProjectReLink contributors
+
+Also incorporates IR visual workaround design from Orchid
+(`gpu/vk/eden/shader_recompiler/ir_opt/oot_visual_workaround.h`,
+MythosOfs/Orchid, GPL-3.0-or-later).
+
+=========================================================================
+2. a64-kit Runtime (`third_party/a64-kit/rt/` and lifted runtime)
+=========================================================================
+Source: `third_party/a64-kit/rt/a64.h`, `third_party/a64-kit/rt/a64_rt.c`
+(transformed by `nx2/rtgen.py`), plus lifted runtime tables (`a64_table.c`,
+`a64_hooks.c`, `a64_suyu.c`, `a64_stubs.c`, `hos_image.c`, `nvn2_exports.c`).
+Derived from NotRexed's a64-kit (TOTKPort commit 60de030) and suyu's
+AArch64-to-C translator (`third_party/a64-kit/lift/suyu/arm64_to_c.h`,
+`dougchansan/suyu-v0.0.4` commit `89c5e72412b28c788557991a86f471ea3332f62a`).
+Licence: GPL-2.0-or-later / GPL-3.0-or-later.
+
+For standalone lifted builds (`nx2/lift.py`), `nx2/oot_wide.py` injects C
+widescreen/ultrawide patches referencing sites from NX2navi
+(`recomp/patches-v111.txt`, MIT License):
+  "The matrix-update, UI and movie sites: Copyright (c) 2026 Ivan0xFF"
+
+=========================================================================
+3. `host_srcs` (`host/` and `host/posix/` — 42 C files, 15 headers)
+=========================================================================
+Compiled into the `relink` Linux PIE executable (`nx2/build.py` lines 872-875).
+Combined work under GPL-3.0-or-later, incorporating the following component
+attributions recorded in `host/PROVENANCE.md`, `third_party/a64-kit/NOTICE.TOTKPort.md`,
+and source headers:
+- `host/nvdrv.c`: suyu nvdrv (`src/core/hle/service/nvdrv`, GPL-2.0-or-later)
+  and switchbrew "NV services".
+- `host/nn_hid.c`: Eden SDL rumble mapping (`Eglantine src/input_common/drivers/sdl_driver.cpp`,
+  GPL-3.0); MacNativeGames (`github.com/ly05010419/MacNativeGames`, commit `2d0f0f0`,
+  MIT) mouse-panning and wheel aiming design; `totk-pc-recomp` (`github.com/valentderah/totk-pc-recomp`,
+  MIT) keyboard layout.
+- `host/mods.c`: SkyboundTotk loader (`NotRexed/SkyboundTotk a64-kit/hos/mods.c`, MIT).
+- `host/nvn_native.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT).
+- `host/nvn_layout.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT),
+  based on deko3d `source/dk_image.cpp`:
+    Copyright (C) 2018-2020 fincs
+    Licence: zlib
+- `host/hos_thread.c`: Virtual core design after MacNativeGames `threads.c` and
+  `totk-pc-recomp` `runtime/kernel.c` (MIT).
+- `host/nn_applet.c`: Language detection after SkyboundTotk PR 16 (sardigital).
+- `host/zstd_native.c`: ReLink-authored native transcription of the lifted game
+  sequence loop (no `third_party/zstd` files).
+- Shared headers `gpu/render/rx_nvn.h` and `gpu/render/nvn_api.h` (included by
+  `host/nvn_native.c`, `host/nvn_layout.c`, `gpu/vk/vk_api.h`,
+  `gpu/vk/vk_formats.cpp`, and `gpu/vk/vk_replay.cpp`; `gpu/render/rx_nvn.cpp`,
+  `rx_present_fx.cpp`, `rx_core.cpp`, and `renderdoc_app.h` are excluded on Linux):
+  `gpu/render/rx_nvn.h` carries the d2r-mobile / MacNativeGames MIT NVN layer
+  design (`jhaizhou`) and `deko3d` texture layout declarations (`zlib`);
+  `gpu/render/nvn_api.h` carries the MIT-licensed NVN API type reconstruction:
+
+    Copyright (c) 2020 h1k421
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+=========================================================================
+4. `vk_jobs` (`relink_vk.so` — 214 compiled C/C++ files)
+=========================================================================
+Compiled into `relink_vk.so` (`nx2/build.py` lines 978-1056) via:
+- `gpu/vk/eden/` (143 `.cpp`, 55 `.h`/`.inc`, 198 C/C++ files total): 123
+  `GPL-2.0-or-later` (yuzu Emulator Project, Copyright 2018-2023), 64
+  `GPL-3.0-or-later` + `GPL-2.0-or-later` (Eden + yuzu), 8 `GPL-3.0-or-later`
+  (7 Eden + 1 Orchid `oot_visual_workaround.h`), and 3 ReLink-authored files
+  (`matrix_multiply_nx2.cpp`, `register_map_nx2.cpp`, `mma_layout.h`);
+  `frontend/ampere/lower_to_maxwell.h` notes encoding reference from Mesa NAK
+  `sm70_encode.rs` (MIT, Copyright 2022 Collabora, Ltd.).
+  (`logic_operation_three_input_lut3.py` is WTFPL and not compiled.)
+- `gpu/third_party/suyu/video_core/textures/` (`decoders.cpp`, `astc.cpp`, 4 `.h`):
+  yuzu (`GPL-2.0-or-later`), suyu (`GPL-3.0-or-later`), and University of North
+  Carolina at Chapel Hill (`Apache-2.0`, Copyright 2016) in `astc.cpp`.
+- `gpu/vk/compat/` & `gpu/compat/` (23 headers): yuzu (`GPL-2.0-or-later`), suyu
+  (`GPL-3.0-or-later`), Eden (`GPL-3.0-or-later`), Dolphin (`GPL-2.0-or-later` /
+  `BSD-3-Clause AND GPL-2.0-or-later`, Copyright 2012-2014 Dolphin Emulator Project
+  and Tony Wasserka), Citra (`GPL-2.0-or-later`, Copyright 2014), PPSSPP
+  (`GPL-2.0-or-later`, Copyright 2012), Gekko Emulator (`GPL-2.0-or-later`,
+  Copyright 2005-2012), `CC0-1.0` (Copyright 2014 Jannik Vogel), and Boost
+  Software License (`BSL-1.0`, Copyright 2005-2014 Daniel James, 2016 Austin Appleby)
+  in `gpu/vk/compat/common/container_hash.h`.
+- `gpu/vk/*.cpp` & `*.h` (25 `.cpp`, 51 `.h`, 37 shader headers/sources):
+  ProjectReLink (`GPL-3.0-or-later`), with:
+  - `gpu/vk/vk_texture.cpp`, `gpu/vk/vk_texture.h`, `gpu/vk/vk_xfer.cpp`, `gpu/vk/vk_bank.cpp`:
+    design/structure after `totk-pc-recomp` (MIT, Copyright (c) 2026 the totk-pc-recomp authors).
+  - `gpu/vk/oot_tp_places.h`: destination list from Fast Travel mod
+    (https://github.com/afiaka87/oots2-release), MIT License:
+
+      MIT License
+      Copyright (c) 2026 HanSoloBlaster, afiaka87
+
+      Permission is hereby granted, free of charge, to any person obtaining a copy
+      of this software and associated documentation files (the "Software"), to deal
+      in the Software without restriction, including without limitation the rights
+      to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+      copies of the Software, and to permit persons to whom the Software is
+      furnished to do so, subject to the following conditions:
+
+      The above copyright notice and this permission notice shall be included in all
+      copies or substantial portions of the Software.
+
+      THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+      IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+      FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+      AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+      LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+      OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+      SOFTWARE.
+
+- `host/posix/win32_posix.c`, `host/posix/gdi_posix.c`: compiled directly into
+  `relink_vk.so` for Linux (`GPL-3.0-or-later`).
+
+=========================================================================
+5. libopus 1.5.2 (`third_party/opus/` — 137 C files, 64 headers)
+=========================================================================
+Compiled into `relink` for `host/nn_codec.c`.
+Licence: BSD-3-Clause (`third_party/opus/COPYING`).
+Per-file copyright notices include Xiph.Org Foundation, Skype Limited, CSIRO,
+Jean-Marc Valin, Timothy B. Terriberry, Gregory Maxwell, Mark Borgerding, Erik de
+Castro Lopo, Mozilla Corporation, Amazon, Koen Vos, Vidyo, Google Inc., Octasic
+Inc., and Parrot.
+
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                      Jean-Marc Valin, Timothy B. Terriberry,
+                      CSIRO, Gregory Maxwell, Mark Borgerding,
+                      Erik de Castro Lopo, Mozilla, Amazon
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  - Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+
+  - Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer in the
+  documentation and/or other materials provided with the distribution.
+
+  - Neither the name of Internet Society, IETF or IETF Trust, nor the
+  names of specific contributors, may be used to endorse or promote
+  products derived from this software without specific prior written
+  permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+  OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  Opus is subject to the royalty-free patent licenses which are specified at:
+  Xiph.Org Foundation: https://datatracker.ietf.org/ipr/1524/
+  Microsoft Corporation: https://datatracker.ietf.org/ipr/1914/
+  Broadcom Corporation: https://datatracker.ietf.org/ipr/1526/
+
+=========================================================================
+6. stb single-file libraries (`stb_truetype.h`, `stb_dxt.h`)
+=========================================================================
+- `third_party/stb/stb_truetype.h` (v1.26, nothings/stb commit `f58f558`):
+  compiled into `relink_vk.so` via `host/posix/gdi_posix.c`.
+- `gpu/third_party/stb_dxt/stb_dxt.h` (v1.13, nothings/stb commit `48fb1c9709f973041a7e6992d720ac625266cdd3`):
+  compiled into `relink_vk.so` via `gpu/vk/vk_texture.cpp`.
+Licence: MIT License OR Public Domain (Unlicense), at user's choice.
+
+  ALTERNATIVE A - MIT License
+  Copyright (c) 2017 Sean Barrett
+  Permission is hereby granted, free of charge, to any person obtaining a copy of
+  this software and associated documentation files (the "Software"), to deal in
+  the Software without restriction, including without limitation the rights to
+  use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+  of the Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+7. sirit (`gpu/vk/sirit/` — 20 `.cpp`, 3 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` (`gpu/vk/sirit/src/*.cpp`, including 0-byte `stream.cpp`).
+Source headers on all 22 non-empty `.cpp`/`.h` files (including Eden's mesh-shader
+additions `OpEmitMeshTasksEXT` and `OpSetMeshOutputsEXT` in `sirit.h` and `misc.cpp`):
+
+  Copyright (c) 2019 sirit (and Copyright (c) 2021 sirit in derivatives.cpp)
+  3-Clause BSD License (BSD-3-Clause)
+
+Notice discrepancy flagged for R30 sign-off: the pinned ProjectReLink directory
+`gpu/vk/sirit/` also contains a `LICENSE` file with AGPL-3.0 text alongside
+`LICENSE.txt` with GPL-3.0 text. All compiled source headers declare BSD-3-Clause,
+and GPLv3 Section 13 permits combination if AGPL-3.0 applied; owner confirmation
+required under R30 before final release sign-off.
+
+=========================================================================
+8. ARM ASTC Encoder 5.7.0 (`gpu/third_party/astcenc/` — 22 `.cpp`, 13 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` from upstream tag `5.7.0` (commit `baff485`).
+All 35 `.cpp`/`.h` files carry `SPDX-License-Identifier: Apache-2.0`.
+Full text of the Apache License, Version 2.0 (also applicable to `Vulkan-Headers`
+in Section 11 and `astc.cpp` University of North Carolina at Chapel Hill portion):
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+=========================================================================
+9. AMD FidelityFX API Headers (`gpu/vk/third_party/ffx_api/` — 4 headers)
+=========================================================================
+Included by `gpu/vk/vk_fsr.cpp` and `gpu/vk/vk_fsr.h` in `relink_vk.so`.
+`libamd_fidelityfx_vk.so` is NOT linked or bundled; if present at runtime, it is
+loaded via `dlopen` (MIT License).
+
+  This file is part of the FidelityFX SDK.
+  Copyright (C) 2024 Advanced Micro Devices, Inc.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files(the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions :
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+10. Embedded Assets (`assets/fonts/` and `assets/relink.png`)
+=========================================================================
+- Rubik font (`assets/fonts/Rubik-{Regular,Medium,Bold,ExtraBold}.ttf`), embedded
+  as `relink_fonts.h` into `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/fonts_embed.py`:
+    Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+    Licence: SIL Open Font License, Version 1.1:
+
+  Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+
+  This Font Software is licensed under the SIL Open Font License, Version 1.1.
+  This license is copied below, and is also available with a FAQ at:
+  https://scripts.sil.org/OFL
+
+
+  -----------------------------------------------------------
+  SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+  -----------------------------------------------------------
+
+  PREAMBLE
+  The goals of the Open Font License (OFL) are to stimulate worldwide
+  development of collaborative font projects, to support the font creation
+  efforts of academic and linguistic communities, and to provide a free and
+  open framework in which fonts may be shared and improved in partnership
+  with others.
+
+  The OFL allows the licensed fonts to be used, studied, modified and
+  redistributed freely as long as they are not sold by themselves. The
+  fonts, including any derivative works, can be bundled, embedded,
+  redistributed and/or sold with any software provided that any reserved
+  names are not used by derivative works. The fonts and derivatives,
+  however, cannot be released under any other type of license. The
+  requirement for fonts to remain under this license does not apply
+  to any document created using the fonts or their derivatives.
+
+  DEFINITIONS
+  "Font Software" refers to the set of files released by the Copyright
+  Holder(s) under this license and clearly marked as such. This may
+  include source files, build scripts and documentation.
+
+  "Reserved Font Name" refers to any names specified as such after the
+  copyright statement(s).
+
+  "Original Version" refers to the collection of Font Software components as
+  distributed by the Copyright Holder(s).
+
+  "Modified Version" refers to any derivative made by adding to, deleting,
+  or substituting -- in part or in whole -- any of the components of the
+  Original Version, by changing formats or by porting the Font Software to a
+  new environment.
+
+  "Author" refers to any designer, engineer, programmer, technical
+  writer or other person who contributed to the Font Software.
+
+  PERMISSION & CONDITIONS
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of the Font Software, to use, study, copy, merge, embed, modify,
+  redistribute, and sell modified and unmodified copies of the Font
+  Software, subject to the following conditions:
+
+  1) Neither the Font Software nor any of its individual components,
+  in Original or Modified Versions, may be sold by itself.
+
+  2) Original or Modified Versions of the Font Software may be bundled,
+  redistributed and/or sold with any software, provided that each copy
+  contains the above copyright notice and this license. These can be
+  included either as stand-alone text files, human-readable headers or
+  in the appropriate machine-readable metadata fields within text or
+  binary files as long as those fields can be easily viewed by the user.
+
+  3) No Modified Version of the Font Software may use the Reserved Font
+  Name(s) unless explicit written permission is granted by the corresponding
+  Copyright Holder. This restriction only applies to the primary font name as
+  presented to the users.
+
+  4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+  Software shall not be used to promote, endorse or advertise any
+  Modified Version, except to acknowledge the contribution(s) of the
+  Copyright Holder(s) and the Author(s) or with their explicit written
+  permission.
+
+  5) The Font Software, modified or unmodified, in part or in whole,
+  must be distributed entirely under this license, and must not be
+  distributed under any other license. The requirement for fonts to
+  remain under this license does not apply to any document created
+  using the Font Software.
+
+  TERMINATION
+  This license becomes null and void if any of the above conditions are
+  not met.
+
+  DISCLAIMER
+  THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+  OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+  COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+  INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+  DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+  OTHER DEALINGS IN THE FONT SOFTWARE.
+
+- Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
+  `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
+    Licence: ProjectReLink (`GPL-3.0-or-later`).
+
+=========================================================================
+11. Pinned CPM Header-Only Dependencies (`RX_CPM`, via `prepare_cpm.sh`)
+=========================================================================
+Fetched by `tools/probes/steamos/prepare_cpm.sh` at exact commit SHAs and
+included when compiling `relink_vk.so` (upstream license files preserved in each
+package directory inside `RX_CPM`):
+- `Vulkan-Headers` v1.4.345
+  (`KhronosGroup/Vulkan-Headers` @ `74d8a6cb930c68ef617b202c3ff3c59d919e086b`)
+  Licence: Apache-2.0
+- `SPIRV-Headers` vulkan-sdk-1.4.341.0
+  (`KhronosGroup/SPIRV-Headers` @ `04f10f650d514df88b76d25e83db360142c7b174`)
+  Licence: MIT-style
+- `VulkanMemoryAllocator` v3.3.0
+  (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator` @ `1d8f600fd424278486eade7ed3e877c99f0846b1`)
+  Licence: MIT
+
+=========================================================================
+12. SDK-Linked and Runtime-Loaded Linux System Libraries
+=========================================================================
+- SDL2 / SDL3 (`libSDL3.so.0` / `libSDL2-2.0.so.0`):
+  Dynamically loaded at runtime by `host/hos_sdl.c` via `dlopen` (or optionally
+  placed beside `relink` when `RELINK_SDL2` is set); `crates/build/src/toolchain.rs`
+  probes `sdl2` via `pkg-config`.
+  Licence: zlib (`third_party/sdl2/LICENSE.txt`):
+
+    Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+- FFmpeg (`libavcodec`, `libswscale`, `libswresample`, `libavutil`; optional
+  `libdav1d` when `RELINK_FFMPEG` points to static archives):
+  Linked into `relink` for `host/nn_video.c` via `RELINK_FFMPEG` static archives
+  or SDK/system `pkg-config`.
+  Licence: LGPL-2.1-or-later or GPL-2.0-or-later / GPL-3.0-or-later depending
+  on the SDK/host FFmpeg build configuration (`--enable-gpl` / codec options).
+  When packaging any static or bundled FFmpeg libraries, include the exact
+  configuration notice and corresponding LGPL/GPL text for that FFmpeg build.
+- Vulkan loader (`libvulkan.so.1`): loaded at runtime via `dlopen` (system ICD
+  loader, Apache-2.0 / MIT; not bundled).
+- GNU C Library (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`,
+  `librt.so.1`, `ld-linux-x86-64.so.2`): dynamically linked system runtime
+  (LGPL-2.1-or-later; not bundled).
+- `libstdc++` / `libgcc`: statically linked into `relink_vk.so` via
+  `-static-libstdc++ -static-libgcc` (GPL-3.0-with-GCC-exception).
