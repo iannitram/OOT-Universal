@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oot_package::{
     build_package_bytes, verify_package_bytes, verify_package_file, write_package_file,
-    PackageError, PackageInput, EMBEDDED_NOTICE, LAUNCHER_MEMBER, MANIFEST_MEMBER, NOTICE_MEMBER,
-    PACKAGE_ARTIFACT_ID, PACKAGE_FORMAT_VERSION, R28_RENDERER_NOTE, STEAM_BIN_MEMBER,
+    PackageError, PackageInput, EMBEDDED_NOTICE, LAUNCHER_MEMBER, MANIFEST_MEMBER,
+    MAX_NOTICE_BYTES, NOTICE_MEMBER, PACKAGE_ARTIFACT_ID, PACKAGE_FORMAT_VERSION,
+    R28_RENDERER_NOTE, STEAM_BIN_MEMBER,
 };
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -367,4 +368,47 @@ fn sha256_hex_for_test(data: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[test]
+fn embedded_notice_covers_shipped_rust_and_redtunic_dependencies() {
+    assert!(
+        EMBEDDED_NOTICE.len() <= MAX_NOTICE_BYTES,
+        "EMBEDDED_NOTICE exceeds MAX_NOTICE_BYTES ({} > {})",
+        EMBEDDED_NOTICE.len(),
+        MAX_NOTICE_BYTES
+    );
+    for required in [
+        "bin/oot-universal",
+        "oot-launcher",
+        "bin/oot-steam",
+        "bin/oot-install",
+        "ruzstd",
+        "Copyright (c) 2019 Moritz Borcherding",
+        "Permission is hereby granted, free of charge",
+        "twox-hash",
+        "sha2",
+        "digest",
+        "block-buffer",
+        "crypto-common",
+        "cpufeatures",
+        "generic-array",
+        "typenum",
+        "cfg-if",
+        "serde",
+        "serde_core",
+        "serde_json",
+        "itoa",
+        "zmij",
+        "memchr",
+        "libc",
+        "RedTunic",
+        "GPL-3.0-or-later",
+        "BananaNative",
+    ] {
+        assert!(
+            EMBEDDED_NOTICE.contains(required),
+            "licenses/NOTICE.txt missing shipped binary dependency entry: {required}"
+        );
+    }
 }
