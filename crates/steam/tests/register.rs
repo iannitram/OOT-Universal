@@ -171,6 +171,68 @@ fn corrupt_vdf_is_refused_and_nothing_is_written_for_any_user() {
     assert!(!bad.join("grid").exists());
 }
 
+fn symlinked_grid_tree() -> (Tree, PathBuf, PathBuf) {
+    let tree = Tree::new();
+    let good = tree.user(1001);
+    let bad = tree.user(1002);
+    let elsewhere = tree.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, bad.join("grid")).unwrap();
+    (tree, good, bad)
+}
+
+#[test]
+fn unusable_artwork_dir_refuses_register_before_any_write() {
+    let (tree, good, bad) = symlinked_grid_tree();
+
+    let error = register(&tree.registration(), &IDLE, false).unwrap_err();
+    assert!(matches!(
+        error,
+        RegisterError::Artwork { user_id: 1002, .. }
+    ));
+    assert!(!good.join("shortcuts.vdf").exists());
+    assert!(!good.join("grid").exists());
+    assert!(!bad.join("shortcuts.vdf").exists());
+    assert!(no_backups(&good) && no_backups(&bad));
+}
+
+#[test]
+fn unusable_artwork_slot_refuses_register_before_any_write() {
+    let tree = Tree::new();
+    let good = tree.user(1001);
+    let bad = tree.user(1002);
+    let app_id = tree.registration().spec.app_id().unwrap();
+    fs::create_dir_all(bad.join("grid").join(format!("{app_id}_icon.png"))).unwrap();
+
+    let error = register(&tree.registration(), &IDLE, false).unwrap_err();
+    assert!(matches!(
+        error,
+        RegisterError::Artwork { user_id: 1002, .. }
+    ));
+    assert!(!good.join("shortcuts.vdf").exists());
+    assert!(!bad.join("shortcuts.vdf").exists());
+}
+
+#[test]
+fn unusable_artwork_dir_refuses_unregister_before_any_write() {
+    let tree = Tree::new();
+    let good = tree.user(1001);
+    register(&tree.registration(), &IDLE, false).unwrap();
+    let bad = tree.user(1002);
+    let elsewhere = tree.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, bad.join("grid")).unwrap();
+    let before = fs::read(good.join("shortcuts.vdf")).unwrap();
+
+    let error = unregister(&tree.registration(), &IDLE, false).unwrap_err();
+    assert!(matches!(
+        error,
+        RegisterError::Artwork { user_id: 1002, .. }
+    ));
+    assert_eq!(fs::read(good.join("shortcuts.vdf")).unwrap(), before);
+    assert_eq!(artwork_files(&good), 5);
+}
+
 #[test]
 fn every_user_is_registered_and_existing_files_are_backed_up() {
     let tree = Tree::new();
