@@ -1,0 +1,124 @@
+# Linux Build File-Level Licence and Notice Census
+
+**Audit basis:** Pinned ProjectReLink `16cba0845075868d211c63674156fa37401d852e` (`v0.7.9.2`) with the scoped Linux portability patch series ([`tools/probes/steamos/patches.manifest`](../tools/probes/steamos/patches.manifest)).  
+**Packaging notice bundle:** [`licenses/NOTICE.txt`](NOTICE.txt)  
+**Licence sign-off:** provisional, owner to confirm (R30).
+
+This census covers every source tree, header package, static/SDK library, runtime-loaded shared library, and embedded asset that the Linux build compiles, links, or ships for `relink_vk.so` (standalone renderer via `RX_VK_ONLY=1`) and the full Linux `relink` + `relink_vk.so` + `image.bin` game build.
+
+---
+
+## 1. Combined Distribution Boundary & NGX Exclusion
+
+- **Combined work licence:** `relink` (PIE executable) and `relink_vk.so` (Vulkan backend shared object) link GPL-2.0-or-later and GPL-3.0-or-later components and are distributed as a combined work under **GPL-3.0-or-later** (root [`LICENSE`](../LICENSE)).
+- **`RELINK_NGX_SDK` stays unset (NGX off):**
+  - In [`crates/build/src/relink_renderer.rs`](../crates/build/src/relink_renderer.rs), `build_env` and `launch` run `nx2/build.py` inside a cleared environment (`clear_env: true`) containing only the ten allowlisted variables (plus `PKG_CONFIG_PATH` / `PKG_CONFIG_LIBDIR` when configured) and never pass `RELINK_NGX_SDK`.
+  - In pinned `nx2/build.py`, `NGX_SDK` evaluates to `""` when `RELINK_NGX_SDK` is unset, so `-DRELINK_NGX`, NVIDIA NGX headers, `libnvsdk_ngx.a`, and `vk_ngx_msvc_rt.cpp` are excluded from compilation and linkage.
+
+---
+
+## 2. Compiled & Embedded Component Census (Linux Build)
+
+### 2.1 `host_srcs` (`nx2/build.py` lines 867–875, compiled into `relink`)
+
+On Linux (`LINUX = not toolchain.windows()`), `nx2/build.py` compiles **42 C source files** (plus **15 headers** under `host/` and `host/posix/`) into `relink`:
+
+| File / Group | Count | Declared provenance / file-header licence | Linux build role & notes |
+| --- | --- | --- | --- |
+| `host/*.c` (excluding `display.c`, `mf_av1.c`, `pgo_rt.c`, `rx_nowgpu.c`) | 38 `.c` | Base ProjectReLink (`GPL-3.0-or-later`) / TOTKPort `a64-kit/hos/` (`GPL-3.0-or-later`); specific embedded attributions below | Host OS / HLE runtime (`relink`). `mingw_msvc_shims.c` and `msvc_oldnames.c` compile to empty/dummy units under Linux. |
+| `host/nvdrv.c` | 1 | suyu `nvdrv` (`GPL-2.0-or-later`) + switchbrew "NV services" + ReLink (`GPL-3.0-or-later`) | Compiled in `host_srcs`. |
+| `host/nn_hid.c` | 1 | ReLink (`GPL-3.0-or-later`) + Eden `sdl_driver.cpp` rumble mapping (`GPL-3.0`) + MacNativeGames `2d0f0f0` (`MIT`) + `totk-pc-recomp` (`MIT`) | Compiled in `host_srcs`. |
+| `host/mods.c` | 1 | SkyboundTotk (`NotRexed/SkyboundTotk a64-kit/hos/mods.c`, `MIT`) + ReLink (`GPL-3.0-or-later`) | Compiled in `host_srcs`. |
+| `host/nvn_native.c` | 1 | d2r-mobile / MacNativeGames NVN layer (`MIT`) + ReLink (`GPL-3.0-or-later`) | Compiled in `host_srcs`. |
+| `host/nvn_layout.c` | 1 | d2r-mobile / MacNativeGames (`MIT`) + deko3d `dk_image.cpp` (`zlib`, Copyright (C) 2018-2020 fincs) + ReLink (`GPL-3.0-or-later`) | Compiled in `host_srcs`. |
+| `host/hos_thread.c` | 1 | MacNativeGames / `totk-pc-recomp` design attribution (`MIT`) + ReLink (`GPL-3.0-or-later`) | Compiled in `host_srcs`. |
+| `host/zstd_native.c` | 1 | ReLink-authored (`GPL-3.0-or-later`); transcription of lifted guest loop | Compiled in `host_srcs`; uses no `third_party/zstd` code. |
+| `host/posix/win32_posix.c`, `display_sdl.c`, `linux_stubs.c`, `prof.c` | 4 `.c` | ReLink (`GPL-3.0-or-later`) | Linux POSIX/SDL2 window, thread, memory, and stub shims. |
+| `host/*.h` (8) + `host/posix/*.h` (7) | 15 `.h` | ReLink (`GPL-3.0-or-later`); `host/posix/windows.h` patched by `relink-linux-portability.patch` | Includes `hos.h`, `hos_sdl.h`, `posix/windows.h`, `posix/mmsystem.h`, `posix/psapi.h`, `posix/tlhelp32.h`, `posix/xinput.h`, `posix/io.h`, `posix/direct.h`. |
+
+Exact 38 `host/*.c` files compiled on Linux: `hos_hostcall.c`, `hos_main.c`, `hos_mem.c`, `hos_relaunch.c`, `hos_sdl.c`, `hos_setjmp.c`, `hos_svc.c`, `hos_thread.c`, `hos_update.c`, `mingw_msvc_shims.c`, `mkw_glue.c`, `mods.c`, `mods_exefs.c`, `mouse_native.c`, `msvc_oldnames.c`, `names_native.c`, `nn_applet.c`, `nn_audio.c`, `nn_audio_in.c`, `nn_codec.c`, `nn_diag.c`, `nn_fs.c`, `nn_gs.c`, `nn_hid.c`, `nn_libc.c`, `nn_os_sync.c`, `nn_syncpt.c`, `nn_vi.c`, `nn_video.c`, `no_wgpu_stubs.c`, `nvdrv.c`, `nvn_layout.c`, `nvn_native.c`, `oot_wheel.c`, `pad_sdl.c`, `prompts.c`, `rx_backend.c`, `zstd_native.c`.
+
+Excluded from `host_srcs` on non-PGO Linux builds: `host/display.c` (Win32), `host/mf_av1.c` (Windows Media Foundation), `host/rx_nowgpu.c` (WebGPU fallback), `host/pgo_rt.c` (only when `RX_PGO=gen`).
+
+### 2.2 `a64-kit rt` (`third_party/a64-kit/rt/` and generated guest runtime in `relink`)
+
+| File / Source | Licence / provenance | Linux build role |
+| --- | --- | --- |
+| `third_party/a64-kit/rt/a64.h`, `third_party/a64-kit/rt/a64_rt.c` (rewritten via `nx2/rtgen.py`) | `GPL-2.0-or-later` / `GPL-3.0-or-later` (follows `third_party/a64-kit/lift/suyu/arm64_to_c.h` and `third_party/a64-kit/NOTICE.TOTKPort.md`) | Compiled into `relink`; `a64.h` included by `host_srcs` and lifted C. |
+| Generated lift runtime files (`a64_table.c`, `a64_hooks.c`, `a64_suyu.c`, `a64_stubs.c`, `hos_image.c`, `nvn2_exports.c`, `code_*.c`) | `GPL-2.0-or-later` / `GPL-3.0-or-later` (from `suyu/arm64_to_c.h` + `nx2/lift.py`) | Compiled into `relink` during full game build (absent in `RX_VK_ONLY=1` standalone renderer build). |
+
+### 2.3 `opus` (`third_party/opus/`, libopus 1.5.2, compiled into `relink`)
+
+- **Files compiled:** **137 `.c` files** listed in `third_party/opus/sources.txt` (`celt/`, `silk/`, `silk/float/`, `src/`), plus **64 `.h` headers** included via `-I` (`third_party/opus/include` also included by `host/nn_codec.c`). (Four demo/test `.c` files in `third_party/opus/` are not listed in `sources.txt` and are not compiled.)
+- **Licence:** **BSD-3-Clause** (`third_party/opus/COPYING` + IETF royalty-free patent licence references: IPR 1524, 1914, 1526). Individual source/header files carry BSD-3-Clause notices from Xiph.Org Foundation, Skype Limited, CSIRO, Jean-Marc Valin, Timothy B. Terriberry, Mark Borgerding, Erik de Castro Lopo, Koen Vos, Vidyo, Google Inc., Octasic Inc., Mozilla Corporation, Amazon, and Parrot.
+
+### 2.4 `vk_jobs` (`nx2/build.py` lines 978–1056, compiled into `relink_vk.so`)
+
+On Linux (`RX_VK_ONLY=1` standalone build and full build), `nx2/build.py` compiles **214 C/C++ translation units** into `relink_vk.so` (plus headers and embedded assets):
+
+| Subset | Compiled files | Headers / uncompiled | Declared licence(s) in file headers & provenance |
+| --- | --- | --- | --- |
+| `gpu/vk/eden/` | 143 `.cpp` | 55 `.h`/`.inc` (`logic_operation_three_input_lut3.py` is `WTFPL` and **not** compiled) | 120 files `GPL-2.0-or-later` (yuzu); 64 files `GPL-3.0-or-later` + `GPL-2.0-or-later` (Eden + yuzu); 7 files `GPL-3.0-or-later` (Eden; `lower_to_maxwell.h` notes Mesa NAK `sm70_encode.rs` `MIT` reference; `oot_visual_workaround.h` from Orchid `GPL-3.0-or-later`); 3 ReLink-authored files (`matrix_multiply_nx2.cpp`, `register_map_nx2.cpp`, `mma_layout.h`) under root `GPL-3.0-or-later`. |
+| `gpu/vk/sirit/` | 20 `.cpp` (19 non-empty + 0-byte `stream.cpp`) | 3 `.h` (`sirit.h`, `common_types.h`, `stream.h`) | All 22 non-empty `.cpp`/`.h` files carry `3-Clause BSD License` (`BSD-3-Clause`, `Copyright (c) 2019 sirit` / `2021 sirit`), including Eden's mesh-shader additions in `sirit.h` and `misc.cpp`. **Discrepancy flagged for R30:** `gpu/vk/sirit/LICENSE` contains `AGPL-3.0` text and `gpu/vk/sirit/LICENSE.txt` contains `GPL-3.0` text. |
+| `gpu/third_party/suyu/video_core/textures/` | 2 `.cpp` (`decoders.cpp`, `astc.cpp`) | 4 `.h` | `GPL-2.0-or-later` / `GPL-3.0-or-later` (yuzu / suyu) + `Apache-2.0` (`Copyright 2016 The University of North Carolina at Chapel Hill`) in `astc.cpp`. |
+| `gpu/third_party/astcenc/` (v5.7.0, `baff485`) | 22 `.cpp` | 13 `.h` | `Apache-2.0` (`SPDX-License-Identifier: Apache-2.0` on all 35 files; `LICENSE.txt` preserved). |
+| `gpu/vk/third_party/ffx_api/` | 0 (header-only) | 4 `.h` (`ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`, `vk/ffx_api_vk.h`) | `MIT` (`Copyright (C) 2024 Advanced Micro Devices, Inc.`, `LICENSE.txt`). Optional runtime `libamd_fidelityfx_vk.so` is `MIT`, loaded via `dlopen` if present (not linked or bundled). |
+| `gpu/vk/compat/` & `gpu/compat/` | 0 (header-only) | 23 `.h`/`.hpp` | `GPL-2.0-or-later` / `GPL-3.0-or-later` (yuzu/suyu/Eden/Dolphin/Citra/PPSSPP/Gekko/ReLink), `BSD-3-Clause AND GPL-2.0-or-later` (`bit_field.h`), `CC0-1.0` (`alignment.h`), `BSL-1.0` (`container_hash.h`). |
+| `gpu/vk/*.cpp` (excluding `vk_ngx_msvc_rt.cpp`) | 25 `.cpp` | 51 `.h` + 37 shader `.comp`/`.vert`/`.frag`/`*_spv.h` | ReLink (`GPL-3.0-or-later`), with `totk-pc-recomp` (`MIT`) design in `vk_texture.*`, `vk_xfer.cpp`, `vk_bank.cpp`; Fast Travel mod (`MIT`, `oots2-release`) list in `oot_tp_places.h`; `vk_draw.cpp` & `vk_main.cpp` patched by `relink-linux-portability.patch`. |
+| `host/posix/win32_posix.c`, `host/posix/gdi_posix.c` | 2 `.c` | `host/posix/*.h` | ReLink (`GPL-3.0-or-later`); `gdi_posix.c` patched by `relink-linux-portability.patch` and compiles `stb_truetype.h`. |
+
+### 2.5 `stb` Single-File Libraries (Compiled into `relink_vk.so`)
+
+| File | Upstream pin | Included by | Licence |
+| --- | --- | --- | --- |
+| `third_party/stb/stb_truetype.h` | `nothings/stb` v1.26 (`f58f558`) | `host/posix/gdi_posix.c` | `MIT OR Unlicense` (Public Domain; Sean Barrett 2017) |
+| `gpu/third_party/stb_dxt/stb_dxt.h` | `nothings/stb` v1.13 (`48fb1c9709f973041a7e6992d720ac625266cdd3`) | `gpu/vk/vk_texture.cpp` | `MIT OR Unlicense` (Public Domain; Sean Barrett 2017) |
+
+### 2.6 Embedded Assets (`vk_menu.cpp` -> `relink_vk.so`)
+
+- `assets/fonts/Rubik-{Regular,Medium,Bold,ExtraBold}.ttf` (generated into `relink_fonts.h` by `nx2/fonts_embed.py`): **SIL Open Font License 1.1** (`OFL-1.1`, `assets/fonts/OFL-Rubik.txt`, Copyright 2015 The Rubik Project Authors).
+- `assets/relink.png` (generated into `relink_logo.h` by `nx2/logo_rgba.py`): ProjectReLink (`GPL-3.0-or-later`).
+
+### 2.7 Three CPM Header-Only Packages (`RX_CPM` via `prepare_cpm.sh`)
+
+Prepared on the host by [`tools/probes/steamos/prepare_cpm.sh`](../tools/probes/steamos/prepare_cpm.sh) at exact commit SHAs (upstream license files preserved in each package directory inside `RX_CPM`):
+
+| Package | Version / Tag | Pinned Repo & Commit SHA | Licence |
+| --- | --- | --- | --- |
+| `Vulkan-Headers` | `v1.4.345` | `KhronosGroup/Vulkan-Headers` @ `74d8a6cb930c68ef617b202c3ff3c59d919e086b` | `Apache-2.0` |
+| `SPIRV-Headers` | `vulkan-sdk-1.4.341.0` | `KhronosGroup/SPIRV-Headers` @ `04f10f650d514df88b76d25e83db360142c7b174` | `MIT`-style |
+| `VulkanMemoryAllocator` | `v3.3.0` | `GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator` @ `1d8f600fd424278486eade7ed3e877c99f0846b1` | `MIT` |
+
+---
+
+## 3. SDK-Linked, Runtime-Loaded, and Shipped Linux Dependencies
+
+| Dependency | Mechanism in Linux build | Licence | Shipping / packaging rule |
+| --- | --- | --- | --- |
+| `SDL2` / `SDL3` | `crates/build/src/toolchain.rs` checks `sdl2` via `pkg-config`; at runtime `host/hos_sdl.c` + `host/posix/win32_posix.c` `dlopen` `libSDL3.so.0` or `libSDL2-2.0.so.0`. `nx2/make_game.py` (`BESIDE`) optionally copies `libSDL2-2.0.so.0` if `RELINK_SDL2` is set. | `zlib` (`third_party/sdl2/LICENSE.txt`) | Retain SDL zlib notice in `licenses/NOTICE.txt`; if `libSDL2-2.0.so.0` is bundled, include `third_party/sdl2/LICENSE.txt` / `NOTICE.txt`. |
+| `FFmpeg` (`libavcodec`, `libswscale`, `libswresample`, `libavutil`; optional `libdav1d`) | Linked into `relink` for `host/nn_video.c` via `RELINK_FFMPEG` static `.a` prefix or SDK/system `pkg-config`. (`relink_vk.so` does **not** link FFmpeg.) | `LGPL-2.1-or-later` or `GPL-2.0-or-later` / `GPL-3.0-or-later` depending on SDK/host FFmpeg build options | Verify SDK/host FFmpeg build configuration before bundling static or shared FFmpeg binaries; include matching FFmpeg licence/source offer notice. |
+| `Vulkan loader` (`libvulkan.so.1`) | Loaded at runtime via `dlopen` (`host/posix/win32_posix.c`). | `Apache-2.0` / `MIT` | System/driver provided; not bundled. |
+| `glibc` (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `ld-linux-x86-64.so.2`) | Dynamic `DT_NEEDED` closure verified by `relink_renderer.rs` (`DEFAULT_ALLOWED_NEEDED`). | `LGPL-2.1-or-later` | System provided; not bundled. |
+| `libstdc++` / `libgcc` | Statically linked into `relink_vk.so` via `-static-libstdc++ -static-libgcc`. | `GPL-3.0-with-GCC-exception` | Runtime library exception applies. |
+| `libamd_fidelityfx_vk.so` | Optional runtime `dlopen` in `gpu/vk/vk_fsr.cpp`. | `MIT` | Not linked or bundled by `nx2/build.py` on Linux. |
+
+---
+
+## 4. Discrepancies Resolved vs. `projectrelink-production-boundary.md`
+
+1. **`third_party/wgpu-native/` (named in `third_party/a64-kit/NOTICE.TOTKPort.md`, absent in pinned Git tree):**
+   - `gpu/PROVENANCE.md` confirms `wgpu-native` (`MIT OR Apache-2.0`) is never vendored in the Git tree (Windows downloads it externally or via `WGPU_NATIVE`), and `nx2/build.py` (lines 873, 959) explicitly disables `wgpu` and excludes `host/rx_nowgpu.c` on Linux. It is absent from Linux compilation, linkage, and packaging.
+2. **`third_party/zstd/` (named in `third_party/a64-kit/NOTICE.TOTKPort.md`, absent in pinned Git tree):**
+   - TOTKPort's `zstddeclib.c` (`BSD-3-Clause`) was removed before the ReLink pin. In the pinned tree, `host/zstd_native.c` is a ReLink-authored native transcription of the lifted sequence loop (uses no `third_party/zstd` code), while `third_party/zbic/` (`BSD OR GPL-2.0` + Atmosphere-NX `GPL-2.0` ZBIC, `third_party/zbic/LICENSE`) is an offline NSO unpack tool (`nx2/zbic.py`) never linked into `relink` or `relink_vk.so`.
+3. **Legacy `a64-kit/...` paths in `third_party/a64-kit/NOTICE.TOTKPort.md`:**
+   - `a64-kit/lift/suyu/` → `third_party/a64-kit/lift/suyu/` (present, `GPL-2.0-or-later`).
+   - `a64-kit/gpu/third_party/suyu/` → `gpu/third_party/suyu/` (present; Linux `vk_jobs` compiles `video_core/textures/{decoders.cpp,astc.cpp}`).
+   - `a64-kit/gpu/compat/` → `gpu/compat/` (present; header-only stand-ins).
+   - `a64-kit/gpu/render/{nvn_api.h,rx_nvn.*,rx_present_fx.cpp,renderdoc_app.h,rx_core.cpp}` → `gpu/render/...` (present for Windows WebGPU only; **excluded** from Linux builds).
+   - `a64-kit/hos/{nvn_native.c,nvn_layout.c,hos_thread.c}` → `host/{nvn_native.c,nvn_layout.c,hos_thread.c}` (present and compiled in Linux `host_srcs`; MIT / zlib attributions preserved).
+   - `a64-kit/hos/totk_zstd.c` → absent; replaced by ReLink-authored `host/zstd_native.c`.
+   - `a64-kit/hos/totk_ultrawide*.c` → absent; OoT ultrawide/FOV logic lives in lifter scripts `nx2/oot_wide.py` / `nx2/oot_fov.py` (`GPL-3.0-or-later`), not in `host/`.
+4. **`gpu/vk/sirit/` notice discrepancy (new finding):**
+   - All 22 non-empty source/header files in `gpu/vk/sirit/` carry `3-Clause BSD License` headers, whereas `gpu/vk/sirit/LICENSE` contains `AGPL-3.0` text and `gpu/vk/sirit/LICENSE.txt` contains `GPL-3.0` text. Documented for owner sign-off under R30.
+5. **`NOTICE.md` mention of `stb_dxt`:**
+   - Confirmed present at `gpu/third_party/stb_dxt/stb_dxt.h` (v1.13, `MIT OR Unlicense`) and compiled into `relink_vk.so` by `gpu/vk/vk_texture.cpp` alongside `third_party/stb/stb_truetype.h` (v1.26, `MIT OR Unlicense`) in `host/posix/gdi_posix.c`.

@@ -1,0 +1,322 @@
+OOT-Universal — Linux Build Third-Party Notices and Attribution Bundle
+=========================================================================
+
+Audit basis: pinned ProjectReLink v0.7.9.2 (commit 16cba0845075868d211c63674156fa37401d852e)
+with scoped Linux portability patch series (tools/probes/steamos/patches.manifest).
+Licence sign-off: provisional, owner to confirm (R30).
+
+Combined distribution licence
+-----------------------------
+The compiled Linux build outputs (`relink` PIE executable and `relink_vk.so`
+Vulkan renderer shared object) are distributed as a combined work under the
+GNU General Public License, version 3 or later (GPL-3.0-or-later; see root
+`LICENSE`). Each bundled, compiled, header-included, SDK-linked, or runtime-loaded
+component retains its copyright notices and licence terms below.
+
+Configuration exclusions confirmed for Linux builds
+-------------------------------------------------
+- `RELINK_NGX_SDK` stays unset (NGX / NVIDIA DLSS SDK is NOT compiled, linked,
+  or shipped; `crates/build/src/relink_renderer.rs` runs with a cleared
+  environment and omits `RELINK_NGX_SDK`).
+- `third_party/wgpu-native` and `host/rx_nowgpu.c` / `gpu/render/*` are
+  excluded on Linux (`nx2/build.py` disables `wgpu` on Linux).
+- `third_party/zstd` (`zstddeclib.c`) is absent at the selected pin (`host/zstd_native.c`
+  is a ReLink-authored native transcription of the lifted sequence loop);
+  `third_party/zbic` (GPL-2.0) is an offline unpack tool only and is not linked
+  or shipped in `relink` or `relink_vk.so`.
+
+=========================================================================
+1. ProjectReLink / Longshot / Hookshot / Orchid
+=========================================================================
+ProjectReLink (`16cba0845075868d211c63674156fa37401d852e`, v0.7.9.2)
+Licence: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Project ReLink is a modified version of Longshot
+(https://git.magicbean.dev/MagicBeanDev/Longshot), which is itself a fork of
+Hookshot (https://github.com/NotRexed/Hookshot) by NotRexed; both are released
+under the GPL-3.0-or-later.
+
+  Hookshot: Copyright (C) 2026 NotRexed and the Hookshot contributors
+  Longshot: Copyright (C) 2026 the Longshot contributors
+  ProjectReLink: Copyright (C) 2026 pixl27 and the ProjectReLink contributors
+
+Also incorporates IR visual workaround design from Orchid
+(`gpu/vk/eden/shader_recompiler/ir_opt/oot_visual_workaround.h`,
+MythosOfs/Orchid, GPL-3.0-or-later).
+
+=========================================================================
+2. a64-kit Runtime (`third_party/a64-kit/rt/` and lifted runtime)
+=========================================================================
+Source: `third_party/a64-kit/rt/a64.h`, `third_party/a64-kit/rt/a64_rt.c`
+(transformed by `nx2/rtgen.py`), plus lifted runtime tables (`a64_table.c`,
+`a64_hooks.c`, `a64_suyu.c`, `a64_stubs.c`, `hos_image.c`, `nvn2_exports.c`).
+Derived from NotRexed's a64-kit (TOTKPort commit 60de030) and suyu's
+AArch64-to-C translator (`third_party/a64-kit/lift/suyu/arm64_to_c.h`,
+`dougchansan/suyu-v0.0.4` commit `89c5e72412b28c788557991a86f471ea3332f62a`).
+Licence: GPL-2.0-or-later / GPL-3.0-or-later.
+
+=========================================================================
+3. `host_srcs` (`host/` and `host/posix/` — 42 C files, 15 headers)
+=========================================================================
+Compiled into the `relink` Linux PIE executable (`nx2/build.py` lines 872-875).
+Combined work under GPL-3.0-or-later, incorporating the following component
+attributions recorded in `host/PROVENANCE.md`, `third_party/a64-kit/NOTICE.TOTKPort.md`,
+and source headers:
+- `host/nvdrv.c`: suyu nvdrv (`src/core/hle/service/nvdrv`, GPL-2.0-or-later)
+  and switchbrew "NV services".
+- `host/nn_hid.c`: Eden SDL rumble mapping (`Eglantine src/input_common/drivers/sdl_driver.cpp`,
+  GPL-3.0); MacNativeGames (`github.com/ly05010419/MacNativeGames`, commit `2d0f0f0`,
+  MIT) mouse-panning and wheel aiming design; `totk-pc-recomp` (`github.com/valentderah/totk-pc-recomp`,
+  MIT) keyboard layout.
+- `host/mods.c`: SkyboundTotk loader (`NotRexed/SkyboundTotk a64-kit/hos/mods.c`, MIT).
+- `host/nvn_native.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT).
+- `host/nvn_layout.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT),
+  based on deko3d `source/dk_image.cpp`:
+    Copyright (C) 2018-2020 fincs
+    Licence: zlib
+- `host/hos_thread.c`: Virtual core design after MacNativeGames `threads.c` and
+  `totk-pc-recomp` `runtime/kernel.c` (MIT).
+- `host/nn_applet.c`: Language detection after SkyboundTotk PR 16 (sardigital).
+- `host/zstd_native.c`: ReLink-authored native transcription of the lifted game
+  sequence loop (no `third_party/zstd` files).
+
+=========================================================================
+4. `vk_jobs` (`relink_vk.so` — 214 compiled C/C++ files)
+=========================================================================
+Compiled into `relink_vk.so` (`nx2/build.py` lines 978-1056) via:
+- `gpu/vk/eden/` (143 `.cpp`, 55 `.h`/`.inc`): yuzu Emulator Project (`GPL-2.0-or-later`,
+  Copyright 2018-2023 yuzu Emulator Project) and Eden Emulator Project (`GPL-3.0-or-later`,
+  Copyright 2025-2026 Eden Emulator Project); `frontend/ampere/lower_to_maxwell.h`
+  notes encoding reference from Mesa NAK `sm70_encode.rs` (MIT, Copyright 2022
+  Collabora, Ltd.). (`logic_operation_three_input_lut3.py` is WTFPL and not compiled.)
+- `gpu/third_party/suyu/video_core/textures/` (`decoders.cpp`, `astc.cpp`, 4 `.h`):
+  yuzu (`GPL-2.0-or-later`), suyu (`GPL-3.0-or-later`), and University of North
+  Carolina at Chapel Hill (`Apache-2.0`, Copyright 2016) in `astc.cpp`.
+- `gpu/vk/compat/` & `gpu/compat/` (23 headers): yuzu (`GPL-2.0-or-later`), suyu
+  (`GPL-3.0-or-later`), Eden (`GPL-3.0-or-later`), Dolphin (`GPL-2.0-or-later` /
+  `BSD-3-Clause AND GPL-2.0-or-later`, Copyright 2012-2014 Dolphin Emulator Project
+  and Tony Wasserka), Citra (`GPL-2.0-or-later`, Copyright 2014), PPSSPP
+  (`GPL-2.0-or-later`, Copyright 2012), Gekko Emulator (`GPL-2.0-or-later`,
+  Copyright 2005-2012), `CC0-1.0` (Copyright 2014 Jannik Vogel), and Boost
+  Software License (`BSL-1.0`, Copyright 2005-2014 Daniel James, 2016 Austin Appleby)
+  in `gpu/vk/compat/common/container_hash.h`.
+- `gpu/vk/*.cpp` & `*.h` (25 `.cpp`, 51 `.h`, 37 shader headers/sources):
+  ProjectReLink (`GPL-3.0-or-later`), with:
+  - `gpu/vk/vk_texture.cpp`, `gpu/vk/vk_texture.h`, `gpu/vk/vk_xfer.cpp`, `gpu/vk/vk_bank.cpp`:
+    design/structure after `totk-pc-recomp` (MIT, Copyright (c) 2026 the totk-pc-recomp authors).
+  - `gpu/vk/oot_tp_places.h`: destination list from Fast Travel mod
+    (https://github.com/afiaka87/oots2-release), MIT License:
+
+      MIT License
+      Copyright (c) 2026 HanSoloBlaster, afiaka87
+
+      Permission is hereby granted, free of charge, to any person obtaining a copy
+      of this software and associated documentation files (the "Software"), to deal
+      in the Software without restriction, including without limitation the rights
+      to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+      copies of the Software, and to permit persons to whom the Software is
+      furnished to do so, subject to the following conditions:
+
+      The above copyright notice and this permission notice shall be included in all
+      copies or substantial portions of the Software.
+
+      THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+      IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+      FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+      AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+      LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+      OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+      SOFTWARE.
+
+- `host/posix/win32_posix.c`, `host/posix/gdi_posix.c`: compiled directly into
+  `relink_vk.so` for Linux (`GPL-3.0-or-later`).
+
+=========================================================================
+5. libopus 1.5.2 (`third_party/opus/` — 137 C files, 64 headers)
+=========================================================================
+Compiled into `relink` for `host/nn_codec.c`.
+Licence: BSD-3-Clause (`third_party/opus/COPYING`).
+Per-file copyright notices include Xiph.Org Foundation, Skype Limited, CSIRO,
+Jean-Marc Valin, Timothy B. Terriberry, Gregory Maxwell, Mark Borgerding, Erik de
+Castro Lopo, Mozilla Corporation, Amazon, Koen Vos, Vidyo, Google Inc., Octasic
+Inc., and Parrot.
+
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                      Jean-Marc Valin, Timothy B. Terriberry,
+                      CSIRO, Gregory Maxwell, Mark Borgerding,
+                      Erik de Castro Lopo, Mozilla, Amazon
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  - Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+
+  - Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer in the
+  documentation and/or other materials provided with the distribution.
+
+  - Neither the name of Internet Society, IETF or IETF Trust, nor the
+  names of specific contributors, may be used to endorse or promote
+  products derived from this software without specific prior written
+  permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+  OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  Opus is subject to the royalty-free patent licenses which are specified at:
+  Xiph.Org Foundation: https://datatracker.ietf.org/ipr/1524/
+  Microsoft Corporation: https://datatracker.ietf.org/ipr/1914/
+  Broadcom Corporation: https://datatracker.ietf.org/ipr/1526/
+
+=========================================================================
+6. stb single-file libraries (`stb_truetype.h`, `stb_dxt.h`)
+=========================================================================
+- `third_party/stb/stb_truetype.h` (v1.26, nothings/stb commit `f58f558`):
+  compiled into `relink_vk.so` via `host/posix/gdi_posix.c`.
+- `gpu/third_party/stb_dxt/stb_dxt.h` (v1.13, nothings/stb commit `48fb1c9709f973041a7e6992d720ac625266cdd3`):
+  compiled into `relink_vk.so` via `gpu/vk/vk_texture.cpp`.
+Licence: MIT License OR Public Domain (Unlicense), at user's choice.
+
+  ALTERNATIVE A - MIT License
+  Copyright (c) 2017 Sean Barrett
+  Permission is hereby granted, free of charge, to any person obtaining a copy of
+  this software and associated documentation files (the "Software"), to deal in
+  the Software without restriction, including without limitation the rights to
+  use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+  of the Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+7. sirit (`gpu/vk/sirit/` — 20 `.cpp`, 3 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` (`gpu/vk/sirit/src/*.cpp`, including 0-byte `stream.cpp`).
+Source headers on all 22 non-empty `.cpp`/`.h` files (including Eden's mesh-shader
+additions `OpEmitMeshTasksEXT` and `OpSetMeshOutputsEXT` in `sirit.h` and `misc.cpp`):
+
+  Copyright (c) 2019 sirit (and Copyright (c) 2021 sirit in derivatives.cpp)
+  3-Clause BSD License (BSD-3-Clause)
+
+Notice discrepancy flagged for R30 sign-off: the pinned ProjectReLink directory
+`gpu/vk/sirit/` also contains a `LICENSE` file with AGPL-3.0 text alongside
+`LICENSE.txt` with GPL-3.0 text. All compiled source headers declare BSD-3-Clause,
+and GPLv3 Section 13 permits combination if AGPL-3.0 applied; owner confirmation
+required under R30 before final release sign-off.
+
+=========================================================================
+8. ARM ASTC Encoder 5.7.0 (`gpu/third_party/astcenc/` — 22 `.cpp`, 13 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` from upstream tag `5.7.0` (commit `baff485`).
+All 35 `.cpp`/`.h` files carry `SPDX-License-Identifier: Apache-2.0`;
+full Apache-2.0 text is preserved in `gpu/third_party/astcenc/LICENSE.txt`.
+
+=========================================================================
+9. AMD FidelityFX API Headers (`gpu/vk/third_party/ffx_api/` — 4 headers)
+=========================================================================
+Included by `gpu/vk/vk_fsr.cpp` and `gpu/vk/vk_fsr.h` in `relink_vk.so`.
+`libamd_fidelityfx_vk.so` is NOT linked or bundled; if present at runtime, it is
+loaded via `dlopen` (MIT License).
+
+  This file is part of the FidelityFX SDK.
+  Copyright (C) 2024 Advanced Micro Devices, Inc.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files(the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions :
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+10. Embedded Assets (`assets/fonts/` and `assets/relink.png`)
+=========================================================================
+- Rubik font (`assets/fonts/Rubik-{Regular,Medium,Bold,ExtraBold}.ttf`), embedded
+  as `relink_fonts.h` into `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/fonts_embed.py`:
+    Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+    Licence: SIL Open Font License, Version 1.1 (`assets/fonts/OFL-Rubik.txt`).
+- Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
+  `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
+    Licence: ProjectReLink (`GPL-3.0-or-later`).
+
+=========================================================================
+11. Pinned CPM Header-Only Dependencies (`RX_CPM`, via `prepare_cpm.sh`)
+=========================================================================
+Fetched by `tools/probes/steamos/prepare_cpm.sh` at exact commit SHAs and
+included when compiling `relink_vk.so` (upstream license files preserved in each
+package directory inside `RX_CPM`):
+- `Vulkan-Headers` v1.4.345
+  (`KhronosGroup/Vulkan-Headers` @ `74d8a6cb930c68ef617b202c3ff3c59d919e086b`)
+  Licence: Apache-2.0
+- `SPIRV-Headers` vulkan-sdk-1.4.341.0
+  (`KhronosGroup/SPIRV-Headers` @ `04f10f650d514df88b76d25e83db360142c7b174`)
+  Licence: MIT-style
+- `VulkanMemoryAllocator` v3.3.0
+  (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator` @ `1d8f600fd424278486eade7ed3e877c99f0846b1`)
+  Licence: MIT
+
+=========================================================================
+12. SDK-Linked and Runtime-Loaded Linux System Libraries
+=========================================================================
+- SDL2 / SDL3 (`libSDL3.so.0` / `libSDL2-2.0.so.0`):
+  Dynamically loaded at runtime by `host/hos_sdl.c` via `dlopen` (or optionally
+  placed beside `relink` when `RELINK_SDL2` is set); `crates/build/src/toolchain.rs`
+  probes `sdl2` via `pkg-config`.
+  Licence: zlib (`third_party/sdl2/LICENSE.txt`):
+
+    Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+- FFmpeg (`libavcodec`, `libswscale`, `libswresample`, `libavutil`; optional
+  `libdav1d` when `RELINK_FFMPEG` points to static archives):
+  Linked into `relink` for `host/nn_video.c` via `RELINK_FFMPEG` static archives
+  or SDK/system `pkg-config`.
+  Licence: LGPL-2.1-or-later or GPL-2.0-or-later / GPL-3.0-or-later depending
+  on the SDK/host FFmpeg build configuration (`--enable-gpl` / codec options).
+  When packaging any static or bundled FFmpeg libraries, include the exact
+  configuration notice and corresponding LGPL/GPL text for that FFmpeg build.
+- Vulkan loader (`libvulkan.so.1`): loaded at runtime via `dlopen` (system ICD
+  loader, Apache-2.0 / MIT; not bundled).
+- GNU C Library (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`,
+  `librt.so.1`, `ld-linux-x86-64.so.2`): dynamically linked system runtime
+  (LGPL-2.1-or-later; not bundled).
+- `libstdc++` / `libgcc`: statically linked into `relink_vk.so` via
+  `-static-libstdc++ -static-libgcc` (GPL-3.0-with-GCC-exception).

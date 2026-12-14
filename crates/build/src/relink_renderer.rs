@@ -825,4 +825,25 @@ mod tests {
         assert_eq!(start.program, Path::new("/b/venv/bin/python"));
         assert_eq!(start.args.first().unwrap(), "-I");
     }
+
+    #[test]
+    fn ngx_sdk_stays_unset_in_direct_and_flatpak_launches() {
+        for sandbox in [RendererSandbox::Direct, flatpak(DEFAULT_SDK_REF)] {
+            let start = launch(&spec(sandbox), Path::new("/b/scratch")).unwrap();
+            assert!(
+                !start
+                    .env
+                    .iter()
+                    .any(|(key, _)| key.to_string_lossy() == "RELINK_NGX_SDK"),
+                "RELINK_NGX_SDK must stay unset in process env"
+            );
+            assert!(
+                !start
+                    .args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy().contains("RELINK_NGX_SDK")),
+                "RELINK_NGX_SDK must stay unset in sandbox args"
+            );
+        }
+    }
 }
