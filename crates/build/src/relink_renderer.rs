@@ -133,14 +133,18 @@ pub struct RendererRecord {
     pub needed: Vec<String>,
 }
 
+/// Construct an `InvalidInput` [`BuildError`] with a static diagnostic message.
 pub(crate) fn invalid(message: &'static str) -> BuildError {
     io::Error::new(io::ErrorKind::InvalidInput, message).into()
 }
 
+// Construct an `InvalidSharedLibraryManifest` verification error.
 fn bad_manifest(reason: &'static str) -> VerifyError {
     VerifyError::InvalidSharedLibraryManifest(reason)
 }
 
+/// Validate that `path` is non-empty UTF-8 free of `:`, `=`, `,`, and control
+/// characters so it can safely appear inside `--filesystem=`, `--env=`, or `PATH`.
 pub(crate) fn plain_text(path: &Path) -> Result<&str, BuildError> {
     path.to_str()
         .filter(|text| {
@@ -176,6 +180,7 @@ pub(crate) fn normalize_absolute_no_parent(
     Ok(normalized)
 }
 
+/// Normalize an absolute path without `..` and enforce [`plain_text`] safety.
 pub(crate) fn normalize_plain_absolute(
     path: &Path,
     what: &'static str,
@@ -185,6 +190,8 @@ pub(crate) fn normalize_plain_absolute(
     Ok(normalized)
 }
 
+/// Walk `normalized` component by component via `lstat`, rejecting any existing
+/// symlink or non-directory ancestor before creation or sandbox mounting.
 pub(crate) fn check_existing_ancestors_not_symlink(
     normalized: &Path,
     what: &'static str,
@@ -208,6 +215,7 @@ pub(crate) fn check_existing_ancestors_not_symlink(
     Ok(())
 }
 
+/// Verify `<source>/<dir>/<file>` exists as a non-symlink directory and regular file.
 pub(crate) fn require_regular_script(
     source: &Path,
     dir: &str,
@@ -227,6 +235,8 @@ pub(crate) fn require_regular_script(
     Ok(())
 }
 
+/// Validate `output_root` has no symlink ancestors, create it if missing, and
+/// return its canonical real directory path.
 pub(crate) fn prepare_output_root(output_root: &Path) -> Result<PathBuf, BuildError> {
     let normalized = normalize_absolute_no_parent(
         output_root,
@@ -244,6 +254,7 @@ pub(crate) fn prepare_output_root(output_root: &Path) -> Result<PathBuf, BuildEr
     Ok(normalized.canonicalize()?)
 }
 
+// Validate and join absolute colon-free path entries into a `:`-separated list.
 fn join_paths(paths: &[PathBuf]) -> Result<String, BuildError> {
     let mut parts = Vec::with_capacity(paths.len());
     for path in paths {
@@ -288,6 +299,7 @@ pub(crate) fn base_sandbox_env(
 }
 
 /// The scrubbed build environment, seen inside the sandbox. Nothing is inherited.
+// Extend the scrubbed sandbox environment with standalone renderer flags (`RX_VK_ONLY=1`).
 fn build_env(
     spec: &RendererBuildSpec,
     scratch: &Path,
@@ -301,6 +313,7 @@ fn build_env(
     Ok(env)
 }
 
+// Build the fixed `python -I -u nx2/build.py --standalone --jobs N` argument list.
 fn build_args(spec: &RendererBuildSpec) -> Vec<OsString> {
     vec![
         "-I".into(),
@@ -320,6 +333,7 @@ pub(crate) struct Launch {
     pub env: Vec<(OsString, OsString)>,
 }
 
+// Format a Flatpak `--filesystem=<path><suffix>` bind-mount flag after plain-text validation.
 fn flatpak_dir(path: &Path, suffix: &str) -> Result<OsString, BuildError> {
     Ok(format!("--filesystem={}{suffix}", plain_text(path)?).into())
 }
@@ -445,6 +459,7 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
     )
 }
 
+/// Validate `path` is an absolute, non-symlink existing directory and canonicalize it.
 pub(crate) fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
     let normalized = normalize_absolute_no_parent(path, what)?;
     check_existing_ancestors_not_symlink(&normalized, what)?;
@@ -459,6 +474,7 @@ pub(crate) fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, Bu
     Ok(canonical)
 }
 
+/// Validate host and sandbox path lists so no entry escapes via `..`, control chars, or symlinks.
 pub(crate) fn validate_host_sandbox_paths(
     python: &Path,
     tool_path: &[PathBuf],
@@ -534,6 +550,7 @@ pub fn build_relink_renderer<F>(
 where
     F: FnMut() -> bool,
 {
+    // 1. Validate job count, source script, RX_CPM, and sandbox paths.
     check_cancelled(&mut cancelled)?;
     if spec.jobs == 0 || spec.jobs > MAX_JOBS {
         return Err(invalid("jobs must be 1 to 64"));
@@ -558,6 +575,7 @@ where
     spec.cpm = cpm;
     // Refuse bad paths and a bad Flatpak reference before anything is created.
     launch(&spec, Path::new("/scratch"))?;
+    // 2. Stage isolated scratch dirs and run `nx2/build.py --standalone` in the worker.
     let root = prepare_output_root(output_root)?;
     let (staging, generation) = create_staging_dir(&root)?;
     let scratch = staging.path().join(SCRATCH_NAME);
@@ -593,6 +611,8 @@ where
                 stderr: report.diagnostics,
             });
         }
+        // 3. Verify the built `relink_vk.so` is a regular non-symlink file, move it into staging,
+        // clean scratch, verify ELF/DT_NEEDED, write `artifact.manifest`, re-verify the stage, and atomically publish.
         let work_dir = scratch.join("work");
         let mut cursor = work_dir.clone();
         for component in ["sa", "build"] {
@@ -629,6 +649,7 @@ where
     outcome.map(|()| generation)
 }
 
+// Stream up to `MAX_RENDERER_BYTES` from `file` and return `(size, lowercase_sha256)`.
 fn hash_limited(file: fs::File) -> io::Result<(u64, String)> {
     let mut file = file.take(MAX_RENDERER_BYTES + 1);
     let mut hasher = Sha256::new();
@@ -672,6 +693,7 @@ fn measure(dir: &Path, allowed: &[String]) -> Result<RendererRecord, VerifyError
     })
 }
 
+// Format the 5-line `artifact.manifest` body for a renderer generation.
 fn render_manifest(record: &RendererRecord) -> String {
     format!(
         "format_version={}\nartifact_id={}\nrelink_vk_size={}\nrelink_vk_sha256={}\nneeded={}\n",
@@ -683,6 +705,7 @@ fn render_manifest(record: &RendererRecord) -> String {
     )
 }
 
+// Exclusively write and fsync `artifact.manifest` inside the staging directory.
 fn write_manifest(dir: &Path, record: &RendererRecord) -> io::Result<()> {
     use std::io::Write;
     let mut file = fs::OpenOptions::new()
@@ -693,6 +716,7 @@ fn write_manifest(dir: &Path, record: &RendererRecord) -> io::Result<()> {
     file.sync_all()
 }
 
+// Read and strictly parse `<dir>/artifact.manifest` under the 4 KiB metadata cap.
 fn parse_manifest(dir: &Path) -> Result<RendererRecord, VerifyError> {
     let file = open_regular_file(&dir.join(MANIFEST_NAME))?;
     if file.metadata()?.len() > MAX_MANIFEST_BYTES as u64 {
@@ -798,14 +822,17 @@ pub fn verify_relink_renderer_generation(
     Ok(expected)
 }
 
+// Read a little-endian `u64` at `at` from `bytes`, returning `None` if out of bounds.
 fn le_u64(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
+// Read a little-endian `u32` at `at` from `bytes`, returning `None` if out of bounds.
 fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+// Seek to `offset` and read `len` bytes under `MAX_STRTAB_BYTES`.
 fn read_at(file: &mut fs::File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
     if len > MAX_STRTAB_BYTES {
         return Err(io::Error::new(
@@ -828,6 +855,7 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
     const DT_STRSZ: u64 = 10;
     const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
+    // 1. Parse ELF64 program headers to locate `PT_LOAD` mappings and `PT_DYNAMIC`.
     let malformed = VerifyError::InvalidSharedLibrary;
     let mut file = open_regular_file(path)?;
     let file_size = file.metadata()?.len();
@@ -867,6 +895,7 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
             _ => {}
         }
     }
+    // 2. Scan `.dynamic` entries for `DT_NEEDED` offsets, `DT_STRTAB` vaddr, and `DT_STRSZ`.
     let (dyn_offset, dyn_size) = dynamic.ok_or(malformed("dynamic segment is missing"))?;
     if dyn_size > MAX_DYNAMIC_BYTES
         || dyn_offset
@@ -892,6 +921,7 @@ fn needed_libraries(path: &Path) -> Result<Vec<String>, VerifyError> {
     if needed_offsets.is_empty() {
         return Ok(Vec::new());
     }
+    // 3. Translate `DT_STRTAB` through `PT_LOAD` and read NUL-terminated plain sonames.
     let (Some(vaddr), Some(size)) = (strtab, strsz) else {
         return Err(malformed("string table is missing"));
     };

@@ -70,6 +70,7 @@ pub enum Tool {
 }
 
 impl Tool {
+    // Return the executable basename looked up inside `ToolchainSpec::search_dirs`.
     fn file_name(self) -> &'static str {
         match self {
             Self::Clang => "clang",
@@ -151,6 +152,7 @@ pub enum ToolchainProblem {
 }
 
 impl fmt::Display for ToolchainProblem {
+    // Format a path-free diagnostic describing one missing or broken prerequisite.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ToolMissing(tool) => write!(f, "{} was not found", tool.file_name()),
@@ -206,6 +208,7 @@ pub struct ToolchainFailure {
 }
 
 impl ToolchainFailure {
+    /// Return every preflight problem discovered during [`probe_toolchain`], in check order.
     pub fn problems(&self) -> &[ToolchainProblem] {
         &self.problems
     }
@@ -255,6 +258,7 @@ impl ToolchainFailure {
 }
 
 impl fmt::Display for ToolchainFailure {
+    // Format a summary count followed by each path-free problem description.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} toolchain problem(s)", self.problems.len())?;
         for problem in &self.problems {
@@ -312,6 +316,8 @@ pub struct ToolchainSpec {
 }
 
 impl ToolchainSpec {
+    /// Construct a toolchain probe specification with R5 defaults (`60 GiB` free
+    /// space, LLVM `22`, `/proc/cpuinfo`, and `30s` per-tool timeout).
     pub fn new(search_dirs: Vec<PathBuf>, rx_cpm: PathBuf, work_dir: PathBuf) -> Self {
         Self {
             search_dirs,
@@ -387,6 +393,7 @@ impl ToolchainSpec {
     }
 }
 
+// Reject empty, dot/dotdot, flag-like, or non-portable Flatpak arch/branch names.
 fn is_safe_flatpak_component(value: &str) -> bool {
     !value.is_empty()
         && value != "."
@@ -397,6 +404,7 @@ fn is_safe_flatpak_component(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+// Reject empty, NUL-containing, or `..`-traversal directory arguments.
 fn is_safe_dir_arg(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     !bytes.is_empty()
@@ -413,6 +421,7 @@ pub fn probe_toolchain(spec: &ToolchainSpec) -> Result<ToolchainReport, Toolchai
             problems: vec![ToolchainProblem::SearchPathInvalid],
         });
     };
+    // Run every preflight check independently so all problems are collected in one pass.
     let mut problems = Vec::new();
 
     let compiler = check_llvm(spec, &env, &mut problems);
@@ -462,6 +471,8 @@ fn tool_env(spec: &ToolchainSpec) -> Option<Env> {
     Some(env)
 }
 
+// Locate the first executable regular file matching `tool` in `spec.search_dirs`
+// without consulting ambient `PATH`.
 fn find_tool(spec: &ToolchainSpec, tool: Tool) -> Option<PathBuf> {
     spec.search_dirs
         .iter()
@@ -493,6 +504,7 @@ fn run_tool(
     }
 }
 
+// Retry `spawn` briefly on Linux `ETXTBSY` (errno 26) caused by concurrent writer close races.
 fn spawn_retrying(command: &mut Command) -> io::Result<std::process::Child> {
     // A script written a moment ago can still be open for writing in another thread's fork;
     // Linux reports that as ETXTBSY (26) for a short time.
@@ -508,6 +520,8 @@ fn spawn_retrying(command: &mut Command) -> io::Result<std::process::Child> {
     }
 }
 
+// Execute `path` with a cleared environment (`env`), bounded 64 KiB stdout
+// capture on a helper thread, and polling against `timeout`.
 fn run_path(
     path: &Path,
     args: &[OsString],
@@ -571,6 +585,8 @@ fn llvm_major(line: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+// Probe `clang`, `clang++`, and `ld.lld` versions plus `clang -dumpmachine`,
+// validating minimum LLVM major version, cross-tool alignment, and cache-key safety.
 fn check_llvm(
     spec: &ToolchainSpec,
     env: &Env,
@@ -701,6 +717,7 @@ fn pkg_version(spec: &ToolchainSpec, env: &Env, package: &str) -> Result<Option<
     }
 }
 
+// Probe `sdl2` via `pkg-config --modversion`, deduplicating `pkg-config` failures.
 fn check_sdl2(
     spec: &ToolchainSpec,
     env: &Env,
@@ -744,6 +761,8 @@ fn report_pkg_config_unusable(
     }
 }
 
+// Validate either an explicit `RELINK_FFMPEG` prefix (`include/` + `lib/`) or
+// all four required FFmpeg `pkg-config` packages.
 fn check_ffmpeg(
     spec: &ToolchainSpec,
     env: &Env,
@@ -803,6 +822,7 @@ fn tree_has_marker(root: &Path, marker: &[&str]) -> bool {
     false
 }
 
+// Return true if `path`'s trailing path components match `marker` exactly.
 fn ends_with_components(path: &Path, marker: &[&str]) -> bool {
     let mut components = path.components().rev();
     marker.iter().rev().all(|want| {
@@ -812,6 +832,7 @@ fn ends_with_components(path: &Path, marker: &[&str]) -> bool {
     })
 }
 
+// Verify all required header-only C++ dependencies exist under `spec.rx_cpm`.
 fn check_cpm(spec: &ToolchainSpec, problems: &mut Vec<ToolchainProblem>) {
     for dep in CppDependency::ALL {
         if !tree_has_marker(&spec.rx_cpm, dep.marker()) {
@@ -820,6 +841,7 @@ fn check_cpm(spec: &ToolchainSpec, problems: &mut Vec<ToolchainProblem>) {
     }
 }
 
+// Check `/proc/cpuinfo`-formatted flags for `avx2` support required by the lifted code.
 fn check_avx2(spec: &ToolchainSpec, problems: &mut Vec<ToolchainProblem>) {
     let Ok(text) = fs::read_to_string(&spec.cpuinfo_path) else {
         problems.push(ToolchainProblem::CpuInfoUnreadable);
@@ -835,6 +857,7 @@ fn check_avx2(spec: &ToolchainSpec, problems: &mut Vec<ToolchainProblem>) {
     }
 }
 
+// Check POSIX `df -Pk` output for `spec.work_dir` against `spec.required_free_bytes`.
 fn check_disk(
     spec: &ToolchainSpec,
     env: &Env,

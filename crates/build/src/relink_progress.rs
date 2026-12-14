@@ -74,6 +74,8 @@ pub fn parse_progress_line(line: &str) -> ProgressEvent {
     log(line)
 }
 
+// Parse a `@@...` control line into the matching `ProgressEvent`, or fall back
+// to a redacted log line when the keyword or arguments are malformed.
 fn parse_at_line(rest: &str, whole: &str) -> ProgressEvent {
     let (keyword, args) = split_word(rest);
     match keyword {
@@ -104,6 +106,7 @@ fn parse_at_line(rest: &str, whole: &str) -> ProgressEvent {
     }
 }
 
+// Parse `@@stage <id> <text>` for known stage identifiers (`read`, `lift`, `compile`, `finish`).
 fn parse_stage(args: &str, whole: &str) -> ProgressEvent {
     let (id, text) = split_word(args);
     let stage = match id {
@@ -119,6 +122,7 @@ fn parse_stage(args: &str, whole: &str) -> ProgressEvent {
     }
 }
 
+// Parse `progress <0..1> <text>` emitted under `--progress-lines`.
 fn parse_step_line(rest: &str, whole: &str) -> ProgressEvent {
     let (value, text) = split_word(rest);
     match parse_fraction(value) {
@@ -130,6 +134,7 @@ fn parse_step_line(rest: &str, whole: &str) -> ProgressEvent {
     }
 }
 
+// Parse `@@times <total> <compile> <previous|-1>` into non-negative finite durations.
 fn parse_times(args: &str, whole: &str) -> ProgressEvent {
     let words: Vec<&str> = args.split_whitespace().collect();
     let [total, compile, previous] = words.as_slice() else {
@@ -179,6 +184,7 @@ fn split_word(text: &str) -> (&str, Option<&str>) {
     }
 }
 
+// Wrap an unparsed or non-protocol line as a redacted, length-bounded log event.
 fn log(line: &str) -> ProgressEvent {
     ProgressEvent::Log {
         text: redact_and_bound(line),
@@ -243,6 +249,7 @@ fn bounded_prefix(text: &str) -> (&str, bool) {
 
 const PATH_MARK: &str = "<path>";
 
+// Return true if `word` contains a path separator or Windows drive-letter prefix.
 fn is_path_word(word: &str) -> bool {
     if word.contains('/') || word.contains('\\') {
         return true;
@@ -251,10 +258,12 @@ fn is_path_word(word: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+// Return an owned `String` truncated to at most `max_bytes` on a UTF-8 char boundary.
 fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> String {
     truncate_on_char_boundary_str(text, max_bytes).to_owned()
 }
 
+// Slice `text` to at most `max_bytes` bytes without splitting a multi-byte UTF-8 code point.
 fn truncate_on_char_boundary_str(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text;

@@ -123,6 +123,7 @@ impl ProvisionSpec {
         }
     }
 
+    // Return the caller-supplied `python` path or derive the user Flatpak SDK `python3`.
     fn effective_python(&self) -> PathBuf {
         self.python.clone().unwrap_or_else(|| {
             self.data_home
@@ -155,22 +156,27 @@ pub struct ProvisionStep {
 }
 
 impl ProvisionStep {
+    /// Return which provisioning phase this step performs.
     pub fn kind(&self) -> ProvisionStepKind {
         self.kind
     }
 
+    /// Return the executable path invoked for this step.
     pub fn program(&self) -> &Path {
         &self.program
     }
 
+    /// Return the exact argv list passed to `program`.
     pub fn args(&self) -> &[OsString] {
         &self.args
     }
 
+    /// Return the isolated key=value environment passed to the worker.
     pub fn env(&self) -> &[(OsString, OsString)] {
         &self.env
     }
 
+    /// Return a short human-readable summary of this step without private paths.
     pub fn summary(&self) -> &str {
         &self.summary
     }
@@ -184,18 +190,22 @@ pub struct ProvisionPlan {
 }
 
 impl ProvisionPlan {
+    /// Return the ordered provisioning steps to execute.
     pub fn steps(&self) -> &[ProvisionStep] {
         &self.steps
     }
 
+    /// Return the target directory for the isolated Python virtual environment.
     pub fn venv_dir(&self) -> &Path {
         &self.venv_dir
     }
 
+    /// Return `true` when zero provisioning steps are scheduled (note: non-provisionable probe failures also yield an empty plan).
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
 
+    /// Return the ordered list of [`ProvisionStepKind`] values in this plan.
     pub fn step_kinds(&self) -> Vec<ProvisionStepKind> {
         self.steps.iter().map(|step| step.kind).collect()
     }
@@ -235,6 +245,7 @@ pub enum ProvisionError {
 }
 
 impl fmt::Display for ProvisionError {
+    // Format a path-redacted provisioning error for logs and UI status reporting.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ConsentRequired => {
@@ -292,8 +303,11 @@ pub fn plan_provisioning(
     spec: &ProvisionSpec,
     probe: Option<&Result<ToolchainReport, ToolchainFailure>>,
 ) -> Result<ProvisionPlan, ProvisionError> {
+    // 1. Validate spec paths/tokens/bounds before inspecting probe findings.
     validate_spec(spec)?;
 
+    // Reinstalling/installing the Flatpak SDK invalidates any pre-existing venv,
+    // so `sdk` forces Python venv creation and package installation too.
     let (need_sdk, need_llvm, need_python) = match probe {
         Some(Ok(_)) => (false, false, false),
         Some(Err(failure)) => {
@@ -391,6 +405,7 @@ pub fn run_provisioning<F>(
 where
     F: FnMut() -> bool,
 {
+    // 1. Fail closed unless consent was explicitly granted and the plan matches `spec`.
     if consent != ProvisionConsent::Granted {
         return Err(ProvisionError::ConsentRequired);
     }
@@ -408,6 +423,7 @@ where
         });
     }
 
+    // 2. Refuse symlinks/non-dirs at `wheel_dir`, `log_dir`, and `venv_dir` before spawning.
     if let Some(wheel_dir) = &spec.wheel_dir {
         reject_symlink_or_non_dir(wheel_dir, "wheel_dir")?;
     }
@@ -423,6 +439,7 @@ where
         }
     }
 
+    // 3. Execute each planned step sequentially inside a cleared-env contained worker.
     let mut executed_steps = Vec::with_capacity(plan.steps.len());
     let mut diagnostics = Vec::with_capacity(plan.steps.len());
 
@@ -479,6 +496,8 @@ where
     })
 }
 
+// Re-derive the full plan from `spec` and confirm `plan` contains a strictly
+// ordered, unmodified subset of steps targeting `spec.venv_dir`.
 fn verify_plan_matches_spec(
     spec: &ProvisionSpec,
     plan: &ProvisionPlan,
@@ -543,6 +562,7 @@ fn reject_symlink_or_non_dir(path: &Path, label: &'static str) -> Result<bool, P
     }
 }
 
+// Ensure `path` exists as a real non-symlink directory; when creating a missing directory, also reject a symlinked parent and set mode `0o700`.
 fn ensure_private_dir(path: &Path, label: &'static str) -> Result<(), ProvisionError> {
     if reject_symlink_or_non_dir(path, label)? {
         return Ok(());
@@ -571,6 +591,7 @@ fn ensure_private_dir(path: &Path, label: &'static str) -> Result<(), ProvisionE
     Ok(())
 }
 
+// Build a non-interactive `flatpak install --user` worker step.
 fn flatpak_install_step(
     kind: ProvisionStepKind,
     flatpak: &Path,
@@ -593,6 +614,7 @@ fn flatpak_install_step(
     }
 }
 
+// Construct the minimal isolated environment for `flatpak --user` invocations.
 fn flatpak_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, ProvisionError> {
     let path_list = std::env::join_paths(&spec.tool_path)
         .map_err(|_| ProvisionError::InvalidSpec("tool_path contains an invalid PATH entry"))?;
@@ -614,6 +636,7 @@ fn flatpak_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>,
     Ok(env)
 }
 
+// Construct the minimal isolated environment for venv creation and cacheless `pip`.
 fn python_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, ProvisionError> {
     let path_list = std::env::join_paths(&spec.tool_path)
         .map_err(|_| ProvisionError::InvalidSpec("tool_path contains an invalid PATH entry"))?;
@@ -629,6 +652,7 @@ fn python_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, 
     ])
 }
 
+// Translate a generic worker runner failure into a step-tagged `ProvisionError`.
 fn map_worker_error(step: ProvisionStepKind, error: BuildError) -> ProvisionError {
     match error {
         BuildError::Cancelled => ProvisionError::Cancelled { step: Some(step) },
@@ -649,6 +673,7 @@ fn map_worker_error(step: ProvisionStepKind, error: BuildError) -> ProvisionErro
     }
 }
 
+// Validate all paths, Flatpak refs, package specs, timeouts, and log limits in `spec`.
 fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
     validate_abs_path(&spec.flatpak, "flatpak path must be absolute and plain")?;
     validate_abs_path(&spec.home, "home path must be absolute and plain")?;
@@ -698,6 +723,7 @@ fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
     Ok(())
 }
 
+// Require `path` to be absolute with no NUL, CR/LF, or `..` parent traversal.
 fn validate_abs_path(path: &Path, reason: &'static str) -> Result<(), ProvisionError> {
     if !path.is_absolute() {
         return Err(ProvisionError::InvalidSpec(reason));
@@ -715,6 +741,7 @@ fn validate_abs_path(path: &Path, reason: &'static str) -> Result<(), ProvisionE
     Ok(())
 }
 
+// Validate a plain ASCII identifier token without leading `-` or `.`/`..`.
 fn validate_token(value: &str, reason: &'static str) -> Result<(), ProvisionError> {
     if value.is_empty()
         || value == "."
@@ -729,6 +756,7 @@ fn validate_token(value: &str, reason: &'static str) -> Result<(), ProvisionErro
     Ok(())
 }
 
+// Validate a Flatpak ref (`id//branch` or `id/arch/branch`) without traversal or option flags.
 fn validate_flatpak_ref(value: &str, reason: &'static str) -> Result<(), ProvisionError> {
     if value.is_empty()
         || value.starts_with('-')
@@ -746,6 +774,7 @@ fn validate_flatpak_ref(value: &str, reason: &'static str) -> Result<(), Provisi
     Ok(())
 }
 
+// Validate a Python package/constraint specifier, rejecting leading `-` flags.
 fn validate_python_package(value: &str) -> Result<(), ProvisionError> {
     if value.is_empty()
         || value.starts_with('-')

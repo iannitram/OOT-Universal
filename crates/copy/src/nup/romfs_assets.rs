@@ -71,6 +71,9 @@ struct SelectedAsset {
     record: AssetRecord,
 }
 
+// Validate and normalize caller-requested RomFS paths before reading any NUP data,
+// rejecting empty/oversized lists, non-portable segments, exact duplicates, and
+// case/ancestor path collisions.
 fn prepare_requests(paths: &[&str]) -> Result<Vec<RequestPath>, NupMetadataError> {
     if paths.is_empty() || paths.len() > ROMFS_ASSETS_MAX_COUNT {
         return Err(NupMetadataError::RomFsAssetLimit("1 to 64 requested paths"));
@@ -118,6 +121,8 @@ fn prepare_requests(paths: &[&str]) -> Result<Vec<RequestPath>, NupMetadataError
     Ok(requests)
 }
 
+// Return true if two normalized paths collide case-insensitively on a shared
+// prefix or if one is an ancestor directory of the other.
 fn paths_collide(known: &RequestPath, components: &[String], folded_components: &[String]) -> bool {
     let common = known.folded_components.len().min(folded_components.len());
     let mut shared_prefix = 0;
@@ -132,6 +137,8 @@ fn paths_collide(known: &RequestPath, components: &[String], folded_components: 
     case_collision || ancestor
 }
 
+// Check that a single path segment uses portable ASCII characters and avoids
+// traversal, trailing dots/spaces, and Windows reserved device stems.
 fn portable_component(component: &str) -> bool {
     if component.is_empty()
         || component.len() > 255
@@ -150,6 +157,7 @@ fn portable_component(component: &str) -> bool {
     !super::is_windows_reserved_stem(stem.as_bytes())
 }
 
+// Decode an 80-byte TOC file entry into an `AssetRecord`.
 fn record_from_file(file: &[u8], file_index: u64) -> AssetRecord {
     AssetRecord {
         file_index,
@@ -163,6 +171,7 @@ fn record_from_file(file: &[u8], file_index: u64) -> AssetRecord {
     }
 }
 
+// Slice and bounds-check the UTF-8/raw name bytes of a TOC file record.
 fn name_for_file<'a>(file: &[u8], names: &'a [u8]) -> Result<&'a [u8], NupMetadataError> {
     let offset = u32_at(file, 0);
     let length = u32_at(file, 4);
@@ -171,6 +180,7 @@ fn name_for_file<'a>(file: &[u8], names: &'a [u8]) -> Result<&'a [u8], NupMetada
     Ok(&names[start..start + length as usize])
 }
 
+// Slice and bounds-check the UTF-8/raw name bytes of a TOC directory record.
 fn name_for_directory<'a>(directory: &[u8], names: &'a [u8]) -> Result<&'a [u8], NupMetadataError> {
     let offset = u32_at(directory, 0);
     let length = u32_at(directory, 4);
@@ -179,6 +189,7 @@ fn name_for_directory<'a>(directory: &[u8], names: &'a [u8]) -> Result<&'a [u8],
     Ok(&names[start..start + length as usize])
 }
 
+// Compare two byte slices for ASCII case-insensitive equality.
 fn names_fold_equal(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len()
         && left
@@ -187,6 +198,8 @@ fn names_fold_equal(left: &[u8], right: &[u8]) -> bool {
             .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
+// Walk from `root` along `path.components` inside the validated TOC tree,
+// rejecting case-ambiguous sibling matches and directory/file kind mismatches.
 fn resolve_requested_path(
     toc: &[u8],
     layout: &super::TocLayout,
@@ -256,6 +269,8 @@ fn resolve_requested_path(
     Err(NupMetadataError::RomFsAssetInvalidPath)
 }
 
+// Count how many reachable directories reference `file_index`, so shared or
+// aliased file records are rejected as ambiguous.
 fn selected_file_reference_count(
     toc: &[u8],
     layout: &super::TocLayout,
@@ -291,6 +306,8 @@ fn selected_file_reference_count(
     Ok(references)
 }
 
+// Verify codec, reserved fields, alignment, container bounds, and per-record
+// stored/logical limits for a selected RomFS asset record.
 fn validate_record(
     record: &AssetRecord,
     blob_offset: u64,
@@ -322,6 +339,7 @@ fn validate_record(
     Ok(())
 }
 
+// Stream an uncompressed asset record through SHA-256 and check exact length.
 fn stream_raw<R: Read>(reader: &mut R, record: &AssetRecord) -> Result<[u8; 32], NupMetadataError> {
     let mut source = reader.take(record.stored_size);
     let mut hasher = Sha256::new();
@@ -356,6 +374,7 @@ pub fn verify_nup_romfs_assets<R: Read + Seek>(
     reader: &mut R,
     requested_paths: &[&str],
 ) -> Result<NupRomFsAssetsVerification, NupMetadataError> {
+    // 1. Validate caller paths before touching the reader, then verify TOC once.
     let requests = prepare_requests(requested_paths)?;
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
@@ -366,6 +385,7 @@ pub fn verify_nup_romfs_assets<R: Read + Seek>(
         ));
     }
 
+    // 2. Resolve each path uniquely, validate its record, and enforce aggregate budgets.
     let mut assets = Vec::with_capacity(requests.len());
     let mut stored_bytes = 0u64;
     let mut logical_bytes = 0u64;
@@ -398,6 +418,7 @@ pub fn verify_nup_romfs_assets<R: Read + Seek>(
         assets.push(SelectedAsset { record });
     }
 
+    // 3. Reject overlapping payload extents across selected assets before reading bodies.
     let mut extents: Vec<(u64, u64)> = assets
         .iter()
         .map(|asset| {

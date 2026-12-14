@@ -36,22 +36,26 @@ const PRODUCTION_DOMAIN_TAG: &[u8] = b"oot-build.production-cache-key";
 pub struct CacheKey([u8; 32]);
 
 impl CacheKey {
+    /// Construct a `CacheKey` from raw SHA-256 digest bytes.
     pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// Return the raw 32-byte SHA-256 cache key digest.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
 impl std::fmt::Display for CacheKey {
+    // Format the cache key as 64 lowercase hexadecimal characters.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&crate::encode_hex(&self.0))
     }
 }
 
 impl std::fmt::Debug for CacheKey {
+    // Format a compact debug view displaying the lowercase hex digest.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "CacheKey({self})")
     }
@@ -84,6 +88,7 @@ pub enum CacheKeyError {
 }
 
 impl std::fmt::Display for CacheKeyError {
+    // Format the invalid field name without echoing raw input values or host paths.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty(field) => write!(f, "cache key field {field:?} is empty"),
@@ -179,6 +184,7 @@ impl CompilerIdentity {
         Self::new(output.lines().next().unwrap_or("").trim())
     }
 
+    /// Return the validated compiler identity string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -189,6 +195,7 @@ impl CompilerIdentity {
 pub struct TargetTriple(String);
 
 impl TargetTriple {
+    /// Validate a target triple token, rejecting empty strings and unsafe characters.
     pub fn new(triple: &str) -> Result<Self, CacheKeyError> {
         validate_token(triple, CacheKeyField::Target)?;
         Ok(Self(triple.to_owned()))
@@ -199,6 +206,7 @@ impl TargetTriple {
         Self::new(output.lines().next().unwrap_or("").trim())
     }
 
+    /// Return the validated target triple string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -215,6 +223,7 @@ impl CpuBaseline {
         Ok(Self(baseline.to_owned()))
     }
 
+    /// Return the validated CPU baseline token string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -230,6 +239,7 @@ impl ProductionCacheKey {
         compute_production_cache_key(inputs)
     }
 
+    /// Wrap raw 32-byte SHA-256 digest bytes as a `ProductionCacheKey`.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
@@ -243,22 +253,26 @@ impl ProductionCacheKey {
         Ok(Self(bytes))
     }
 
+    /// Return the raw 32-byte production cache key digest.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
+    /// Encode the production cache key as 64 lowercase hexadecimal characters.
     pub fn to_hex(&self) -> String {
         crate::encode_hex(&self.0)
     }
 }
 
 impl std::fmt::Display for ProductionCacheKey {
+    // Format the production cache key as 64 lowercase hexadecimal characters.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_hex())
     }
 }
 
 impl std::fmt::Debug for ProductionCacheKey {
+    // Format a compact debug view displaying the lowercase hex digest.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ProductionCacheKey({self})")
     }
@@ -292,6 +306,8 @@ pub(crate) fn compute_production_with_schema(
     schema_version: u32,
     inputs: &ProductionCacheKeyInputs<'_>,
 ) -> Result<ProductionCacheKey, CacheKeyError> {
+    // Re-validate every path-neutral input before hashing so host paths can never
+    // leak into the production cache key even via direct struct construction.
     validate_lower_hex(inputs.relink_pin, 40, CacheKeyField::RelinkPin)?;
     validate_lower_hex(
         inputs.patch_series_digest,
@@ -305,6 +321,7 @@ pub(crate) fn compute_production_with_schema(
         validate_option(option)?;
     }
 
+    // Hash domain tag and length-prefixed fields in fixed canonical order.
     let mut hasher = Sha256::new();
     put_field(&mut hasher, PRODUCTION_DOMAIN_TAG);
     put_field(&mut hasher, &schema_version.to_le_bytes());
@@ -376,6 +393,8 @@ pub(crate) fn compute_with_versions(
         validate_option(option)?;
     }
 
+    // Feed length-prefixed fields in canonical schema order so field boundaries
+    // cannot collide across variable-length inputs.
     let mut hasher = Sha256::new();
     put_field(&mut hasher, DOMAIN_TAG);
     put_field(&mut hasher, &schema_version.to_le_bytes());
@@ -396,15 +415,18 @@ pub(crate) fn compute_with_versions(
     Ok(CacheKey(hasher.finalize().into()))
 }
 
+// Write a 64-bit little-endian element or byte count into `hasher`.
 fn put_count(hasher: &mut Sha256, count: usize) {
     hasher.update((count as u64).to_le_bytes());
 }
 
+// Write a length-prefixed byte slice into `hasher`.
 fn put_field(hasher: &mut Sha256, bytes: &[u8]) {
     put_count(hasher, bytes.len());
     hasher.update(bytes);
 }
 
+// Return true if `byte` belongs to the path-free token alphabet `[A-Za-z0-9._-]`.
 fn is_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
 }

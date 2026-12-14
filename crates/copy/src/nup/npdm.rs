@@ -29,6 +29,7 @@ const ACI0_HEADER_BYTES: u64 = 0x40;
 pub fn verify_nup_npdm<R: Read + Seek>(
     reader: &mut R,
 ) -> Result<NupNpdmVerification, NupMetadataError> {
+    // 1. Parse and validate the single TOC snapshot and ensure the selected ExeFS is reachable.
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
     let tree = validate_reachable_tree(&snapshot.toc, &snapshot.layout, update)?;
@@ -49,6 +50,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
         return Err(NupMetadataError::ExeFsModuleLimit);
     }
 
+    // 2. Scan ExeFS entries, enforcing case-insensitive uniqueness and non-overlapping extents.
     let mut names: Vec<Vec<u8>> = Vec::with_capacity(count);
     let mut selected: Option<MainRecord> = None;
     let mut main: Option<MainRecord> = None;
@@ -105,6 +107,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
             return Err(NupMetadataError::DuplicateNpdm);
         }
     }
+    // Reject any overlapping payload extents inside the ExeFS directory.
     extents.sort_unstable_by_key(|extent| extent.0);
     if extents.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(NupMetadataError::ExeFsUnsafeRecord);
@@ -113,6 +116,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     let record = selected.ok_or(NupMetadataError::MissingNpdm)?;
     check_record_limits(&record)?;
 
+    // 3. Read only the NSO header prefix from `main` to confirm build identity.
     validate_main_extent(&main, snapshot.blob_offset, snapshot.physical_size)?;
     let mut nso_header = [0; super::NSO_HEADER_BYTES];
     reader.seek(SeekFrom::Start(main.offset))?;
@@ -128,6 +132,7 @@ pub fn verify_nup_npdm<R: Read + Seek>(
     }
     let identity = verify_nso_identity(update, nso_header)?;
 
+    // 4. Stream and hash the full `main.npdm` record and verify its META/ACI0 headers.
     let (streamed, _) = verify_record(
         reader,
         &record,
@@ -201,6 +206,8 @@ pub(super) fn verify_record<R: Read + Seek>(
     Ok((streamed, blocks))
 }
 
+// Stream an uncompressed `main.npdm` record, enforcing exact stored/logical
+// length bounds while capturing META/ACI0 headers and computing SHA-256.
 fn stream_raw<R: Read>(
     reader: &mut R,
     record: &MainRecord,
@@ -212,6 +219,7 @@ fn stream_raw<R: Read>(
     let mut buffer = [0; super::MAIN_VERIFY_BUFFER_BYTES];
     let mut logical_size = 0u64;
     loop {
+        // Request one byte past the remaining expected size to catch trailing data.
         let remaining = record.logical_size.saturating_sub(logical_size);
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
@@ -252,6 +260,7 @@ struct NpdmCapture {
 }
 
 impl Default for NpdmCapture {
+    // Initialize empty capture buffers for the META and ACI0 fixed headers.
     fn default() -> Self {
         Self {
             meta: [0; NPDM_META_HEADER_BYTES],
@@ -263,6 +272,8 @@ impl Default for NpdmCapture {
 }
 
 impl NpdmCapture {
+    // Capture overlapping slices of the leading META header and the ACI0 header
+    // whose 32-bit offset is read from `meta[0x70..0x74]` once the full META header has been seen.
     fn observe(&mut self, offset: u64, bytes: &[u8]) {
         let Ok(start) = usize::try_from(offset) else {
             return;
@@ -291,6 +302,9 @@ impl NpdmCapture {
     }
 }
 
+// Validate public NPDM `META` and `ACI0` header invariants: magics, non-empty
+// non-overlapping `ACI0`/`ACID` ranges within `logical_size`, matching `program_id`,
+// and in-bounds `ACI0` access-control descriptor sub-ranges.
 fn verify_meta(
     meta: [u8; NPDM_META_HEADER_BYTES],
     aci0: [u8; ACI0_HEADER_BYTES as usize],
@@ -339,6 +353,8 @@ fn verify_meta(
     Ok(())
 }
 
+// Validate that `[start, start + size)` is non-empty, does not overflow, and
+// fits within `file_size`, returning the exclusive end offset.
 fn checked_section(start: u64, size: u64, file_size: u64) -> Result<u64, NupMetadataError> {
     let end = start
         .checked_add(size)

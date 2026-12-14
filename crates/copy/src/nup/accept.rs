@@ -141,10 +141,12 @@ impl AcceptedCopy {
         &self.romfs_records
     }
 
+    /// Verified ExeFS source extents in path-sorted order for extraction.
     pub(crate) fn exefs_sources(&self) -> &[AcceptedSourceRecord] {
         &self.exefs_sources
     }
 
+    /// Verified RomFS source extents in path-sorted order for extraction.
     pub(crate) fn romfs_sources(&self) -> &[AcceptedSourceRecord] {
         &self.romfs_sources
     }
@@ -185,10 +187,13 @@ pub fn accept_nup_with_options<R: Read + Seek>(
     mut progress: impl FnMut(RomFsVerifyProgress),
     cancelled: &AtomicBool,
 ) -> Result<AcceptedCopy, NupMetadataError> {
+    // 1. Validate requested asset paths before opening/parsing NUP metadata.
     let required = resource_table::prepare_required_assets(required_assets)?;
     let mut checked_assets: Vec<String> = required_assets.iter().map(|p| (*p).to_owned()).collect();
     checked_assets.sort();
     checked_assets.dedup();
+    // 2. Read and hash the TOC once, select the supported update, and verify ExeFS,
+    // `main.npdm`, `RESTBL`, and the complete RomFS against that single snapshot.
     let snapshot = read_checked_toc_snapshot(reader)?;
     let update = selected_update(&snapshot.toc, &snapshot.layout)?;
     let (exefs, modules) = verify_exefs_in_snapshot(reader, &snapshot, update)?;
@@ -208,6 +213,7 @@ pub fn accept_nup_with_options<R: Read + Seek>(
         cancelled,
     )?;
 
+    // 3. Collect verified ExeFS/RESTBL/RomFS records and seal them with a canonical digest.
     let mut exefs_sources = Vec::with_capacity(modules.len());
     let mut records: Vec<AcceptedRecord> = modules
         .into_iter()
@@ -336,6 +342,8 @@ pub fn accept_nup_stable_with_options<R: StableSource>(
     progress: impl FnMut(RomFsVerifyProgress),
     cancelled: &AtomicBool,
 ) -> Result<AcceptedCopy, NupMetadataError> {
+    // Capture pre-check fingerprint, run full one-pass verification, then confirm
+    // the fingerprint and re-hashed TOC match after verification completes.
     let before = reader.fingerprint()?;
     let accepted =
         match accept_nup_with_options(reader, required_assets, romfs_budget, progress, cancelled) {
@@ -435,6 +443,7 @@ fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, 
     Ok(FileSource { file })
 }
 
+/// Return the platform `O_NOFOLLOW` bitmask so symlink swaps fail at `open(2)`.
 #[cfg(unix)]
 pub(crate) fn nofollow_flag() -> Option<i32> {
     if cfg!(any(
@@ -521,6 +530,7 @@ pub(crate) fn open_read_only(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Open `path` read-only on non-Unix, non-Windows targets.
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn open_read_only(path: &Path) -> io::Result<File> {
     File::open(path)
@@ -548,18 +558,21 @@ impl FileSource {
 }
 
 impl Read for FileSource {
+    // Delegate reads directly to the guarded open file handle.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.file.read(buffer)
     }
 }
 
 impl Seek for FileSource {
+    // Delegate seeks directly to the guarded open file handle.
     fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
         self.file.seek(position)
     }
 }
 
 impl StableSource for FileSource {
+    // Snapshot length, mtime, and `(dev, ino)` from the already-open file descriptor.
     fn fingerprint(&mut self) -> io::Result<SourceFingerprint> {
         let metadata = self.file.metadata()?;
         Ok(SourceFingerprint {
@@ -570,17 +583,20 @@ impl StableSource for FileSource {
     }
 }
 
+/// Extract `(st_dev, st_ino)` file identity on Unix for post-open swap checks.
 #[cfg(unix)]
 pub(crate) fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.dev(), metadata.ino()))
 }
 
+/// Non-Unix targets do not expose a portable `(dev, ino)` tuple via `std`.
 #[cfg(not(unix))]
 pub(crate) fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
+/// Check the Windows `FILE_ATTRIBUTE_REPARSE_POINT` flag on file metadata.
 #[cfg(windows)]
 pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -588,11 +604,14 @@ pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Non-Windows targets do not expose Windows reparse-point attributes.
 #[cfg(not(windows))]
 pub(crate) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+// Compute the domain-separated canonical SHA-256 digest sealing every accepted
+// field, update metadata, verified records, resource-table census, and RomFS summary.
 #[allow(clippy::too_many_arguments)]
 fn canonical_digest(
     toc_sha256: &[u8; 32],

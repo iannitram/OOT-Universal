@@ -47,6 +47,7 @@ impl UnsupportedIdentity {
 }
 
 impl fmt::Display for UnsupportedIdentity {
+    // Format only the first mismatching field against the supported tuple.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.mismatch {
             IdentityMismatch::ProgramId { found } => write!(
