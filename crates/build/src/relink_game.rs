@@ -434,7 +434,7 @@ fn bad_manifest(reason: &'static str) -> VerifyError {
     VerifyError::InvalidGameManifest(reason)
 }
 
-// Validate `path` has no NUL or `..` and no symlink along any existing prefix component.
+// Validate `path` has no NUL or `..` and that every existing component (including the leaf) exists and is not a symlink.
 fn normalize_verify_path(path: &Path) -> Result<PathBuf, VerifyError> {
     if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.contains('\0')) {
         return Err(VerifyError::UnexpectedGameEntries);

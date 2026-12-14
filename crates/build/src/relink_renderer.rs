@@ -550,7 +550,7 @@ pub fn build_relink_renderer<F>(
 where
     F: FnMut() -> bool,
 {
-    // 1. Validate job count, source script, RX_CPM, sandbox paths, and output root.
+    // 1. Validate job count, source script, RX_CPM, and sandbox paths.
     check_cancelled(&mut cancelled)?;
     if spec.jobs == 0 || spec.jobs > MAX_JOBS {
         return Err(invalid("jobs must be 1 to 64"));
@@ -611,8 +611,8 @@ where
                 stderr: report.diagnostics,
             });
         }
-        // 3. Extract `relink_vk.so` via O_NOFOLLOW, clean scratch, verify ELF/DT_NEEDED,
-        // write `artifact.manifest`, re-verify the stage, and atomically publish.
+        // 3. Verify the built `relink_vk.so` is a regular non-symlink file, move it into staging,
+        // clean scratch, verify ELF/DT_NEEDED, write `artifact.manifest`, re-verify the stage, and atomically publish.
         let work_dir = scratch.join("work");
         let mut cursor = work_dir.clone();
         for component in ["sa", "build"] {

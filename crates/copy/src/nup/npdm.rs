@@ -273,7 +273,7 @@ impl Default for NpdmCapture {
 
 impl NpdmCapture {
     // Capture overlapping slices of the leading META header and the ACI0 header
-    // located at `meta[0x70..0x74]` once the full META header has been seen.
+    // whose 32-bit offset is read from `meta[0x70..0x74]` once the full META header has been seen.
     fn observe(&mut self, offset: u64, bytes: &[u8]) {
         let Ok(start) = usize::try_from(offset) else {
             return;

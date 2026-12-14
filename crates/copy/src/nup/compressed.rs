@@ -146,7 +146,7 @@ pub(crate) enum StreamWriteError {
 }
 
 /// Stream-verify one compressed record while passing decoded `(offset, slice)` chunks
-/// to `observe`, capping blocks at `MAIN_VERIFY_MAX_BLOCKS` and discarding decoded bytes.
+/// to `observe`, capping blocks at `block_limit.min(MAIN_VERIFY_MAX_BLOCKS)` and discarding decoded bytes.
 pub(super) fn verify_main_with_observer<R: Read>(
     reader: &mut R,
     stored_size: u64,
@@ -400,7 +400,7 @@ impl<R: Read> TableFrame<R> {
     /// Initialize a bounded Zstandard reader for one `RESTBL` frame layer.
     ///
     /// Inspects the 6-byte frame prefix to validate standard Zstandard magic,
-    /// clears reserved descriptor bits, checks any declared content size
+    /// checks that the reserved frame-header descriptor bit (`0x08`) is clear, checks any declared content size
     /// against `size_limit` and `expected_size`, and derives a per-block cap.
     pub(super) fn new(
         mut input: R,

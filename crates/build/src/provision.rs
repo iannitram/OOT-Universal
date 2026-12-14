@@ -200,7 +200,7 @@ impl ProvisionPlan {
         &self.venv_dir
     }
 
-    /// Return `true` when the probe showed every prerequisite is already satisfied.
+    /// Return `true` when zero provisioning steps are scheduled (note: non-provisionable probe failures also yield an empty plan).
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -562,8 +562,7 @@ fn reject_symlink_or_non_dir(path: &Path, label: &'static str) -> Result<bool, P
     }
 }
 
-// Ensure `path` exists as a private (`0o700`) real directory, refusing symlinks
-// on both `path` and its parent.
+// Ensure `path` exists as a real non-symlink directory; when creating a missing directory, also reject a symlinked parent and set mode `0o700`.
 fn ensure_private_dir(path: &Path, label: &'static str) -> Result<(), ProvisionError> {
     if reject_symlink_or_non_dir(path, label)? {
         return Ok(());
