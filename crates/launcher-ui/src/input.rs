@@ -5,13 +5,19 @@
 //! on synthetic [`gilrs::EventType`] or [`GamepadInput`] values without
 //! requiring physical controller hardware.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gilrs::{Axis, Button, EventType, Gilrs};
+use oot_contracts::continue_session::State as SessionState;
 use oot_launcher::Nav;
 
 /// Maximum number of raw `gilrs` events drained in a single [`GamepadPoller::poll`] call.
 pub const MAX_EVENTS_PER_POLL: usize = 64;
+
+/// Maximum number of queued `gilrs` events drained and discarded per poll while paused.
+pub const MAX_DRAINED_WHILE_PAUSED: usize = 1024;
 
 /// Maximum number of distinct gamepad IDs tracked concurrently by [`GamepadMapper`].
 const MAX_TRACKED_DEVICES: usize = 16;
@@ -463,25 +469,96 @@ impl GamepadMapper {
 pub struct GamepadPoller {
     gilrs: Option<Gilrs>,
     mapper: GamepadMapper,
+    paused: Arc<AtomicBool>,
+    was_paused: bool,
 }
 
 impl GamepadPoller {
     /// Initializes `gilrs` if possible, falling back to inert polling if unavailable.
     pub fn try_new(config: GamepadConfig) -> Self {
+        Self::with_pause_flag(config, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Initializes `gilrs` with a shared atomic pause flag (e.g. paused while a game session runs).
+    pub fn with_pause_flag(config: GamepadConfig, paused: Arc<AtomicBool>) -> Self {
         Self {
             gilrs: Gilrs::new().ok(),
             mapper: GamepadMapper::new(config),
+            paused,
+            was_paused: false,
         }
+    }
+
+    /// Returns a handle to the shared atomic pause flag.
+    pub fn pause_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.paused)
+    }
+
+    /// Returns true when polling should be paused (external flag or active `SessionState::Running`).
+    pub fn is_paused(&self, session: SessionState) -> bool {
+        self.paused.load(Ordering::Acquire) || matches!(session, SessionState::Running { .. })
     }
 
     /// Polls up to [`MAX_EVENTS_PER_POLL`] pending gamepad events and advances
     /// repeat timers for `now`.
     pub fn poll(&mut self, now: Duration) -> Vec<Nav> {
+        self.poll_for_session(SessionState::Idle, now)
+    }
+
+    /// Polls gamepad events only when not paused and not in [`SessionState::Running`].
+    ///
+    /// While paused, drains queued `gilrs` hardware events so in-game button
+    /// presses never accumulate and replay onto the launcher on exit, and resets
+    /// held/repeat state upon resuming.
+    pub fn poll_for_session(&mut self, session: SessionState, now: Duration) -> Vec<Nav> {
+        if self.is_paused(session) {
+            self.was_paused = true;
+            self.mapper.reset();
+            if let Some(gilrs) = self.gilrs.as_mut() {
+                for _ in 0..MAX_DRAINED_WHILE_PAUSED {
+                    if gilrs.next_event().is_none() {
+                        break;
+                    }
+                }
+            }
+            return Vec::new();
+        }
+        if self.was_paused {
+            self.was_paused = false;
+            self.mapper.reset();
+        }
         let Some(gilrs) = self.gilrs.as_mut() else {
             return Vec::new();
         };
         self.mapper.poll_events(now, || {
             gilrs.next_event().map(|ev| (usize::from(ev.id), ev.event))
         })
+    }
+
+    /// Deterministic variant of [`Self::poll_for_session`] using caller-supplied events.
+    pub fn poll_events_for_session<F>(
+        &mut self,
+        session: SessionState,
+        now: Duration,
+        mut next_event: F,
+    ) -> Vec<Nav>
+    where
+        F: FnMut() -> Option<(usize, EventType)>,
+    {
+        if self.is_paused(session) {
+            self.was_paused = true;
+            self.mapper.reset();
+            for _ in 0..MAX_DRAINED_WHILE_PAUSED {
+                if next_event().is_none() {
+                    break;
+                }
+            }
+            return Vec::new();
+        }
+        if self.was_paused {
+            self.was_paused = false;
+            self.mapper.reset();
+        }
+        self.mapper.poll_events(now, next_event)
     }
 }
