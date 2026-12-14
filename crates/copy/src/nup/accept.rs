@@ -11,7 +11,10 @@ use super::{
     NupMetadataError, NupUpdate, ResourceTableContentsSummary, ROMFS_TABLE_NAME,
 };
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
+use std::path::Path;
+use std::time::SystemTime;
 
 const DIGEST_DOMAIN: &[u8] = b"OOT-Universal accepted copy v1\0";
 
@@ -182,6 +185,128 @@ pub fn accept_nup<R: Read + Seek>(
         accepted_digest,
         _private: (),
     })
+}
+
+/// What a source file looked like at one moment: length, modification time
+/// and, where the platform gives one cheaply, the device and inode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceFingerprint {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    /// Device and inode. `None` where std exposes no stable file identity.
+    pub identity: Option<(u64, u64)>,
+}
+
+/// A readable source that can describe itself, so a change can be noticed.
+pub trait StableSource: Read + Seek {
+    /// Describes the source as it is now.
+    fn fingerprint(&mut self) -> io::Result<SourceFingerprint>;
+}
+
+/// Accepts a NUP and checks that the source did not change meanwhile.
+///
+/// Fingerprints the source, runs [`accept_nup`], then fingerprints it again
+/// and re-reads and re-hashes the TOC. Any difference, or a TOC that no longer
+/// matches its digest, returns [`NupMetadataError::SourceChanged`]. This is
+/// detection, not a lock: a writer can still change payload bytes between the
+/// reads that verified them and the end without changing length or time, and a
+/// writer that restores the same length and time is not seen. Treat the token
+/// as covering the bytes as read, from a file nobody is writing.
+pub fn accept_nup_stable<R: StableSource>(
+    reader: &mut R,
+    required_assets: &[&str],
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let before = reader.fingerprint()?;
+    let accepted = accept_nup(reader, required_assets)?;
+    let after = reader.fingerprint()?;
+    let again = match read_checked_toc_snapshot(reader) {
+        Ok(snapshot) => snapshot,
+        Err(NupMetadataError::Io(error)) => return Err(NupMetadataError::Io(error)),
+        Err(_) => return Err(NupMetadataError::SourceChanged),
+    };
+    let last = reader.fingerprint()?;
+    if before != after
+        || after != last
+        || again.toc_sha256 != accepted.toc_sha256
+        || again.physical_size != accepted.package_size
+    {
+        return Err(NupMetadataError::SourceChanged);
+    }
+    Ok(accepted)
+}
+
+/// Opens `path` once and accepts it with [`accept_nup_stable`].
+///
+/// Refuses symlinks, reparse points and anything that is not a regular file,
+/// including a path swapped for another file between the check and the open.
+pub fn accept_nup_file(
+    path: &Path,
+    required_assets: &[&str],
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let link_metadata = fs::symlink_metadata(path)?;
+    if link_metadata.file_type().is_symlink()
+        || is_reparse_point(&link_metadata)
+        || !link_metadata.is_file()
+    {
+        return Err(NupMetadataError::SourceNotRegular);
+    }
+    let file = File::open(path)?;
+    let mut source = FileSource { file };
+    let opened = source.file.metadata()?;
+    if !opened.is_file() || identity(&opened) != identity(&link_metadata) {
+        return Err(NupMetadataError::SourceNotRegular);
+    }
+    accept_nup_stable(&mut source, required_assets)
+}
+
+struct FileSource {
+    file: File,
+}
+
+impl Read for FileSource {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Seek for FileSource {
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+impl StableSource for FileSource {
+    fn fingerprint(&mut self) -> io::Result<SourceFingerprint> {
+        let metadata = self.file.metadata()?;
+        Ok(SourceFingerprint {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            identity: identity(&metadata),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 fn canonical_digest(
