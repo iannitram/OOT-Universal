@@ -2,6 +2,8 @@
 
 Newest first. One line per change of stage, release or decision that the next session needs.
 
+- 2026-12-12 `verify_nup_exefs` now verifies a present `main.npdm` in the same TOC snapshot and pass (bytes and Zstd blocks counted in the aggregate budgets), so `npdm_validated` can be true. Authored fixtures only.
+
 - 2026-11-26 Audited main at fdd93571; expanded the universal roadmap and code map with work packages, proposed modules/contracts, toolchains, tests and early mobile/ABI/graphics feasibility gates. No new runtime code or base decision.
 
 - 2026-11-26 Owner authorized focused peer-code reuse while the base remains undecided; adapted Relink frame preflight to Rust and added draft roadmap and code map.

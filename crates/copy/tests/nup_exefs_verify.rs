@@ -113,6 +113,28 @@ fn fixture(entries: &[Entry<'_>]) -> (Vec<u8>, Vec<(u64, u64)>) {
     (bytes, payloads)
 }
 
+fn valid_npdm() -> Vec<u8> {
+    let mut bytes = vec![0; 0x200];
+    bytes[..4].copy_from_slice(b"META");
+    put32(&mut bytes, 0x70, 0x80);
+    put32(&mut bytes, 0x74, 0x40);
+    put32(&mut bytes, 0x78, 0xc0);
+    put32(&mut bytes, 0x7c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"ACI0");
+    put64(&mut bytes, 0x90, PROGRAM);
+    bytes
+}
+
+fn entries_with_npdm(npdm: Vec<u8>, codec: u8) -> Vec<Entry<'static>> {
+    let mut entries = standard_entries(&[0, 0]);
+    entries.push(Entry {
+        name: b"main.npdm",
+        logical: npdm,
+        codec,
+    });
+    entries
+}
+
 fn seal(bytes: &mut [u8]) {
     let len = get64(bytes, 16) as usize;
     let digest = Sha256::digest(&bytes[HEADER..HEADER + len]);
@@ -243,31 +265,24 @@ impl Seek for GuardedReader {
 }
 
 #[test]
-fn verifies_raw_and_three_compressed_modules_with_one_toc_and_npdm_unread() {
+fn verifies_raw_and_three_compressed_modules_with_one_toc_and_validates_npdm() {
     for codecs in [&[0, 0, 0][..], &[1, 1, 1][..]] {
         let mut entries = standard_entries(codecs);
         entries.push(Entry {
             name: b"main.npdm",
-            logical: vec![0xA5; 32],
-            codec: 0,
+            logical: valid_npdm(),
+            codec: codecs[0],
         });
-        let (mut package, extents) = fixture(&entries);
-        let npdm = *extents.last().unwrap();
+        let (mut package, _) = fixture(&entries);
         let unrelated_start = package.len() as u64;
         package.extend_from_slice(&[0xCC; 37]);
         let package_size = package.len() as u64;
         put64(&mut package, 0x40, package_size);
-        let mut reader = GuardedReader::new(
-            package,
-            vec![
-                (npdm.0, npdm.0 + npdm.1),
-                (unrelated_start, unrelated_start + 37),
-            ],
-        );
+        let mut reader = GuardedReader::new(package, vec![(unrelated_start, unrelated_start + 37)]);
         let result = verify_nup_exefs(&mut reader).unwrap();
         assert_eq!(result.module_count, 3);
         assert!(result.npdm_present);
-        assert!(!result.npdm_validated);
+        assert!(result.npdm_validated);
         assert_eq!(
             result.compressed_module_count,
             if codecs[0] == 1 { 3 } else { 0 }
@@ -476,5 +491,75 @@ fn rejects_unsafe_entry_name_without_payload_reads() {
         verify_nup_exefs(&mut reader),
         Err(NupMetadataError::ExeFsInvalidName)
     ));
+    assert_eq!(reader.toc_reads, get64(&reader.bytes, 16));
+}
+
+#[test]
+fn an_exefs_without_npdm_is_accepted_but_not_validated() {
+    let (package, _) = fixture(&standard_entries(&[0, 0]));
+    let result = verify_nup_exefs(&mut Cursor::new(package)).unwrap();
+    assert!(!result.npdm_present);
+    assert!(!result.npdm_validated);
+}
+
+#[test]
+fn rejects_npdm_corruption_and_bad_structure_in_the_exefs_pass() {
+    for codec in [0, 1] {
+        let (mut package, extents) = fixture(&entries_with_npdm(valid_npdm(), codec));
+        let npdm = *extents.last().unwrap();
+        // Raw: flip a payload byte. Compressed: flip the frame checksum.
+        package[(npdm.0 + npdm.1 - 1) as usize] ^= 0x40;
+        let result = verify_nup_exefs(&mut Cursor::new(package));
+        assert!(result.is_err(), "codec {codec}: {result:?}");
+        if codec == 0 {
+            assert!(matches!(result, Err(NupMetadataError::NpdmDigestMismatch)));
+        }
+    }
+
+    let mut bad_meta = valid_npdm();
+    bad_meta[..4].copy_from_slice(b"NOPE");
+    let (package, _) = fixture(&entries_with_npdm(bad_meta, 0));
+    assert!(matches!(
+        verify_nup_exefs(&mut Cursor::new(package)),
+        Err(NupMetadataError::NpdmInvalid(_))
+    ));
+
+    let mut wrong_program = valid_npdm();
+    put64(&mut wrong_program, 0x90, PROGRAM + 1);
+    let (package, _) = fixture(&entries_with_npdm(wrong_program, 1));
+    assert!(matches!(
+        verify_nup_exefs(&mut Cursor::new(package)),
+        Err(NupMetadataError::NpdmInvalid(_))
+    ));
+
+    let (package, _) = fixture(&entries_with_npdm(vec![0xA5; 32], 0));
+    assert!(matches!(
+        verify_nup_exefs(&mut Cursor::new(package)),
+        Err(NupMetadataError::NpdmLimit(_))
+    ));
+}
+
+#[test]
+fn npdm_bytes_count_against_the_aggregate_budget_before_any_payload_read() {
+    let (mut p, extents) = fixture(&entries_with_npdm(valid_npdm(), 0));
+    let files = HEADER + TOC_HEADER + TITLE + 3 * DIR;
+    let gib = 1024 * 1024 * 1024u64;
+    let sizes = [gib, gib - 0x100, 0x200];
+    let mut at_offset = extents[0].0;
+    for (i, size) in sizes.iter().enumerate() {
+        let at = files + i * FILE;
+        put64(&mut p, at + 8, *size);
+        put64(&mut p, at + 24, *size);
+        put64(&mut p, at + 16, at_offset);
+        at_offset += size;
+    }
+    put64(&mut p, 0x40, at_offset);
+    seal(&mut p);
+    let mut reader = GuardedReader::new(p, extents).virtual_size(at_offset);
+    let result = verify_nup_exefs(&mut reader);
+    assert!(
+        matches!(result, Err(NupMetadataError::MainVerificationLimit(_))),
+        "{result:?}"
+    );
     assert_eq!(reader.toc_reads, get64(&reader.bytes, 16));
 }
