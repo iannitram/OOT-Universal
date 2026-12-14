@@ -104,7 +104,7 @@ keytool -genkeypair -noprompt -keystore "$work_dir/synthetic.jks" \
 "$apksigner" verify --verbose --print-certs "$work_dir/signed.apk"
 "$zipalign" -c -P 16 -v 4 "$work_dir/signed.apk"
 
-# Verify APK signature, zipalign, badging metadata, manifest XML, and stored .so integrity, then publish.
+# Verify badging metadata, stored .so integrity, and manifest XML, then publish.
 package_info="$("$aapt2" dump badging "$work_dir/signed.apk")"
 grep -Fq "package: name='dev.ootuniversal.abiprobe'" <<<"$package_info"
 grep -Fq "launchable-activity: name='android.app.NativeActivity'" <<<"$package_info"

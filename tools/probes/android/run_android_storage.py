@@ -29,7 +29,7 @@ def _run(
 ) -> str:
     """Execute `command` with `timeout`, raising `ProbeError` on failure unless `allow_no_match`."""
     try:
-        # Capture stdout/stderr without shell expansion so logcat and pm checks stay bounded.
+        # Capture stdout/stderr without shell expansion under a bounded timeout.
         result = runner(list(command), capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError(f"command failed or timed out: {Path(command[0]).name}: {exc}") from exc

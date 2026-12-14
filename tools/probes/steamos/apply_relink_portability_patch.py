@@ -101,7 +101,7 @@ TOUCHED = sorted({path for patch in PATCHES for path in patch["before"]})
 
 
 def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirectory[str], Path]:
-    """Copy touched files to a temp dir, verify patch/before/after hashes, and test-apply via `git apply`."""
+    """Copy touched files to a temp dir, verify patch/before/after hashes, and apply onto isolated staging copies via `git apply`."""
     temporary = tempfile.TemporaryDirectory(prefix="oot-relink-portability-")
     staging = Path(temporary.name)
     try:
@@ -118,7 +118,7 @@ def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirect
             for relative, expected in patch["before"].items():
                 if sha256(staging / relative) != expected:
                     raise ValueError(f"{relative} does not match the expected hash before {name}")
-            # Dry-run apply the verified patch inside the isolated temporary staging directory.
+            # Apply the verified patch onto the isolated temporary staging copies.
             result = subprocess.run(
                 ["git", "apply", "-"],
                 check=False,

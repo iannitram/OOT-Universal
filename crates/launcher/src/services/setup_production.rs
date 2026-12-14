@@ -1600,7 +1600,7 @@ fn cleanup_new_generation(
     }
 }
 
-/// Redacts any status string containing path separators, `~`, control bytes, or drive prefixes.
+/// Redacts any status string containing path separators, `~`, NUL/CR/LF bytes, or drive prefixes.
 fn sanitize_status_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1733,7 +1733,7 @@ fn is_safe_patch_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Returns `true` when `path` is a clean relative POSIX path without `.`, `..`, drives, or control chars.
+/// Returns `true` when `path` is a clean relative POSIX path without `.`, `..`, drives, or NUL/CR/LF bytes.
 fn is_safe_manifest_rel_path(path: &str) -> bool {
     if path.is_empty()
         || path.contains(['\\', ':', '\0', '\n', '\r'])

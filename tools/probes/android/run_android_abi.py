@@ -32,7 +32,7 @@ def _run(
 ) -> str:
     """Execute `command` with `timeout`, raising `ProbeError` on non-zero exit unless `allow_no_match`."""
     try:
-        # Capture stdout/stderr without shell expansion so device diagnostics stay bounded.
+        # Capture stdout/stderr without shell expansion under a bounded timeout.
         completed = runner(
             list(command), capture_output=True, text=True, timeout=timeout, check=False
         )

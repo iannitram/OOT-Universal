@@ -20,7 +20,7 @@ class SimulatorUnavailable(RuntimeError):
 
 
 def run(args: list[str], *, timeout: int = 60) -> str:
-    """Invoke `xcrun simctl` with `args`, streaming output and raising on failure or timeout."""
+    """Invoke `xcrun simctl` with `args`, capturing stdout/stderr and printing it after completion or timeout, raising on failure."""
     command = SIMCTL + args
     print("$ " + " ".join(command), flush=True)
     try:

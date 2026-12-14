@@ -14,7 +14,7 @@ probe_dir=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/oot-relink-gdi-probe.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# Stage only the five donor-verified files from the ReLink checkout and apply the patch.
+# Stage the four donor-verified patch files plus third_party/stb/stb_truetype.h from the ReLink checkout and apply the patch.
 for relative in gpu/vk/vk_draw.cpp gpu/vk/vk_main.cpp host/posix/windows.h host/posix/gdi_posix.c third_party/stb/stb_truetype.h; do
   mkdir -p "$work/source/$(dirname "$relative")"
   cp "$source_root/$relative" "$work/source/$relative"

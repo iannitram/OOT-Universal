@@ -285,7 +285,7 @@ fn next_path_value(
     validate_cli_path(&raw, flag, reject_quotes)
 }
 
-/// Validates that a CLI path argument is non-empty, absolute, free of `..` traversal, and free of control/quote bytes.
+/// Validates that a CLI path argument is non-empty, absolute, free of `..` traversal, and free of NUL/CR/LF bytes (and quotes when `reject_quotes` is true).
 fn validate_cli_path(raw: &str, flag: &str, reject_quotes: bool) -> Result<PathBuf, HeadlessError> {
     if raw.is_empty() {
         return Err(HeadlessError::Usage(format!("{flag} must not be empty")));
