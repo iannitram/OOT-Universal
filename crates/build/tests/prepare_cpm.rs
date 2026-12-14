@@ -195,6 +195,10 @@ fn rejects_bad_pin_tables() {
         "../escape KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b",
         "ok KhronosGroup/Vulkan-Headers ZZZZ",
         "ok KhronosGroup/Vulkan-Headers 74d8a6cb",
+        "ok KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b extra",
+        "ok -bad/repo 74d8a6cb930c68ef617b202c3ff3c59d919e086b",
+        "ok bad/repo/sub 74d8a6cb930c68ef617b202c3ff3c59d919e086b",
+        ". KhronosGroup/Vulkan-Headers 74d8a6cb930c68ef617b202c3ff3c59d919e086b",
     ] {
         let pins = fx.temp.0.join("bad.txt");
         fs::write(&pins, format!("{line}\n")).unwrap();
@@ -206,6 +210,28 @@ fn rejects_bad_pin_tables() {
         assert!(!output.status.success(), "{line}");
         assert!(!dest.exists());
     }
+}
+
+#[test]
+fn rejects_archive_containing_symlink() {
+    let fx = authored();
+    let sym_repo = fx.temp.0.join("remotes/KhronosGroup/Symlink-Test");
+    fs::create_dir_all(&sym_repo).unwrap();
+    git(&sym_repo, &["init", "--quiet"]);
+    std::os::unix::fs::symlink("/etc/passwd", sym_repo.join("leak")).unwrap();
+    git(&sym_repo, &["add", "."]);
+    git(&sym_repo, &["commit", "--quiet", "-m", "symlink"]);
+    let sha = git(&sym_repo, &["rev-parse", "HEAD"]);
+
+    let pins = fx.temp.0.join("sym-pins.txt");
+    fs::write(&pins, format!("sym/v1 KhronosGroup/Symlink-Test {sha}\n")).unwrap();
+    let dest = fx.temp.0.join("cpm-sym");
+    let output = run(
+        &dest,
+        &["--base", &fx.base, "--pins", pins.to_str().unwrap()],
+    );
+    assert!(!output.status.success(), "symlink in archive must fail");
+    assert!(!dest.exists());
 }
 
 #[test]

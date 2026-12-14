@@ -42,6 +42,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+dest=${dest%/}
+if [ -z "$dest" ]; then
+    echo "prepare_cpm: dest must not be /" >&2
+    exit 2
+fi
 case $dest in
 /*) ;;
 *) echo "prepare_cpm: dest must be an absolute path" >&2; exit 2 ;;
@@ -51,14 +56,28 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then
     exit 1
 fi
 
-partial="$dest.partial.$$"
+parent=$(dirname -- "$dest")
+mkdir -p -- "$parent"
+partial=$(mktemp -d "${dest}.partial.XXXXXX")
 cleanup() { rm -rf -- "$partial"; }
 trap cleanup EXIT
-mkdir -p -- "$partial"
 
-while read -r rel repo sha; do
-    [ -n "$rel" ] || continue
-    case $rel in /* | *..*) echo "prepare_cpm: bad relative path" >&2; exit 2 ;; esac
+while read -r rel repo sha extra; do
+    [ -n "${rel:-}" ] || continue
+    if [ -z "${repo:-}" ] || [ -z "${sha:-}" ] || [ -n "${extra:-}" ]; then
+        echo "prepare_cpm: pin line must have exactly 3 fields" >&2
+        exit 2
+    fi
+    case $rel in
+    /* | */ | . | *..* | *[!A-Za-z0-9._/-]*)
+        echo "prepare_cpm: bad relative path" >&2
+        exit 2
+        ;;
+    esac
+    if [[ ! "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || [[ "$repo" == *..* ]] || [[ "$repo" == -* ]]; then
+        echo "prepare_cpm: bad repository slug" >&2
+        exit 2
+    fi
     case $sha in
     *[!0-9a-f]* | '') echo "prepare_cpm: pin is not lowercase hex" >&2; exit 2 ;;
     esac
@@ -74,6 +93,10 @@ while read -r rel repo sha; do
     fi
     mkdir -p -- "$partial/$rel"
     git -C "$work" archive "$sha" | tar -x -C "$partial/$rel"
+    if [ -n "$(find "$partial/$rel" -type l -print -quit)" ]; then
+        echo "prepare_cpm: extracted archive contains a symlink for $rel" >&2
+        exit 1
+    fi
     rm -rf -- "$work"
     echo "prepared $rel at $sha"
 done <<EOF
