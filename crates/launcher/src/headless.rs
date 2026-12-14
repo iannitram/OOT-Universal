@@ -1,9 +1,13 @@
-//! Headless driver for `oot-launcher` (E5).
+//! Headless driver for `oot-launcher` (E5, F12).
 //!
-//! Supports `--continue`, `--print-state`, and scripted [`Nav`] commands on
-//! stdin. On Linux (`#[cfg(target_os = "linux")]`), wires Continue execution to
-//! [`oot_session::run_continue`] and [`oot_saves::LocalOnlyBackend`].
+//! Supports `--continue`, `--print-state`, `--game-mode`, Steam shortcut
+//! management (`--add-to-steam`, `--remove-from-steam`, `--steam-status`), and
+//! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`),
+//! wires Continue execution to [`oot_session::run_continue`] and
+//! [`oot_saves::LocalOnlyBackend`], and Steam integration to
+//! [`crate::services::SteamService`].
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,13 +16,15 @@ use oot_contracts::continue_session::{Effect as SessionEffect, OperationId};
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
 use oot_contracts::{
-    AboutSummary, Architecture, CopyIdentity, LauncherPage, LicenseInfo, SaveSyncStatus,
-    SavesViewModel, Settings, TargetPlatform, TargetProfile, ToolchainConsent,
+    AboutSummary, Architecture, CopyIdentity, LaunchMode, LauncherPage, LicenseInfo,
+    SaveSyncStatus, SavesViewModel, Settings, SteamAction, SteamShortcutState, TargetPlatform,
+    TargetProfile, ToolchainConsent,
 };
 
 use crate::services::{
     SettingsService, SettingsServiceError, SettingsStore, SetupRequest, SetupService,
-    SetupServiceError, SyntheticSetupService,
+    SetupServiceError, SteamActionOutcome, SteamConfig, SteamService, SteamServiceError,
+    SyntheticSetupService,
 };
 use crate::{read_latest_save_mtime_unix_secs, App, AppEffect, AppEvent, Nav, Snapshot};
 
@@ -30,6 +36,14 @@ pub struct HeadlessConfig {
     pub read_stdin: bool,
     pub verified: bool,
     pub auto_setup: bool,
+    pub game_mode: bool,
+    pub steam_action: Option<SteamAction>,
+    pub steam_root: Option<PathBuf>,
+    pub steam_home: Option<PathBuf>,
+    pub steam_proc_root: Option<PathBuf>,
+    pub steam_user: Option<u32>,
+    pub steam_exe: Option<PathBuf>,
+    pub allow_running_steam: bool,
     pub settings_path: Option<PathBuf>,
     pub config_home: Option<PathBuf>,
     pub data_home: Option<PathBuf>,
@@ -47,11 +61,26 @@ pub struct SessionSummary {
     pub error: Option<String>,
 }
 
+/// Summary of a Steam shortcut action, redacted of host paths.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SteamSummary {
+    pub action: &'static str,
+    pub app_name: &'static str,
+    pub app_id: u32,
+    pub game_id: u64,
+    pub steam_running: Option<bool>,
+    pub restart_required: Option<bool>,
+    pub state: SteamShortcutState,
+    pub artwork_complete: bool,
+    pub user_count: usize,
+}
+
 /// Result of running the headless launcher driver.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeadlessOutcome {
     pub snapshot: Snapshot,
     pub session_summary: Option<SessionSummary>,
+    pub steam_summary: Option<SteamSummary>,
 }
 
 /// Errors returned by CLI parsing or headless execution.
@@ -61,6 +90,7 @@ pub enum HeadlessError {
     UnknownNavCommand(String),
     Settings(SettingsServiceError),
     Setup(SetupServiceError),
+    Steam(SteamServiceError),
     MissingRuntimePath,
     ContinueNotLaunched,
     Io(io::Error),
@@ -76,6 +106,7 @@ impl fmt::Display for HeadlessError {
             Self::UnknownNavCommand(cmd) => write!(f, "unknown Nav command: {cmd}"),
             Self::Settings(err) => write!(f, "settings service error: {err}"),
             Self::Setup(err) => write!(f, "setup service error: {err}"),
+            Self::Steam(err) => write!(f, "Steam service error: {err}"),
             Self::MissingRuntimePath => {
                 f.write_str("--runtime <path> is required to launch a Continue session")
             }
@@ -109,6 +140,12 @@ impl From<SettingsServiceError> for HeadlessError {
 impl From<SetupServiceError> for HeadlessError {
     fn from(err: SetupServiceError) -> Self {
         Self::Setup(err)
+    }
+}
+
+impl From<SteamServiceError> for HeadlessError {
+    fn from(err: SteamServiceError) -> Self {
+        Self::Steam(err)
     }
 }
 
@@ -156,6 +193,31 @@ where
             "--stdin" => cfg.read_stdin = true,
             "--verified" => cfg.verified = true,
             "--auto-setup" => cfg.auto_setup = true,
+            "--game-mode" => cfg.game_mode = true,
+            "--add-to-steam" => set_steam_action(&mut cfg.steam_action, SteamAction::AddToSteam)?,
+            "--remove-from-steam" => {
+                set_steam_action(&mut cfg.steam_action, SteamAction::RemoveFromSteam)?
+            }
+            "--steam-status" => {
+                set_steam_action(&mut cfg.steam_action, SteamAction::RefreshStatus)?
+            }
+            "--allow-running-steam" => cfg.allow_running_steam = true,
+            "--steam-root" => {
+                cfg.steam_root = Some(PathBuf::from(next_value(&mut iter, "--steam-root")?));
+            }
+            "--steam-home" => {
+                cfg.steam_home = Some(PathBuf::from(next_value(&mut iter, "--steam-home")?));
+            }
+            "--steam-user" => {
+                let raw = next_value(&mut iter, "--steam-user")?;
+                let id = raw.parse::<u32>().map_err(|_| {
+                    HeadlessError::Usage(format!("invalid --steam-user value: {raw}"))
+                })?;
+                cfg.steam_user = Some(id);
+            }
+            "--steam-exe" => {
+                cfg.steam_exe = Some(PathBuf::from(next_value(&mut iter, "--steam-exe")?));
+            }
             "--settings-path" => {
                 cfg.settings_path = Some(PathBuf::from(next_value(&mut iter, "--settings-path")?));
             }
@@ -200,9 +262,38 @@ fn next_value(
         .ok_or_else(|| HeadlessError::Usage(format!("missing value for {flag}")))
 }
 
+fn set_steam_action(
+    slot: &mut Option<SteamAction>,
+    action: SteamAction,
+) -> Result<(), HeadlessError> {
+    if slot.is_some() {
+        return Err(HeadlessError::Usage(
+            "only one of --add-to-steam, --remove-from-steam, or --steam-status may be specified"
+                .to_owned(),
+        ));
+    }
+    *slot = Some(action);
+    Ok(())
+}
+
+/// Returns true when the `SteamDeck` environment variable indicates Steam Game Mode (`"1"`).
+pub fn is_steam_deck_env(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+/// Resolves Game Mode (`SteamDeck=1`) and CLI Steam-home defaults from the host environment.
+pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
+    if is_steam_deck_env(std::env::var_os("SteamDeck").as_deref()) {
+        config.game_mode = true;
+    }
+    if config.steam_action.is_some() && config.steam_home.is_none() {
+        config.steam_home = std::env::var_os("HOME").map(PathBuf::from);
+    }
+}
+
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -224,12 +315,28 @@ pub fn run_headless(
         .as_ref()
         .map_or_else(Settings::default, SettingsService::current);
 
-    let mut app = App::new(
+    let launch_mode = if config.game_mode {
+        LaunchMode::GameMode
+    } else {
+        LaunchMode::Standard
+    };
+
+    let mut app = App::with_launch_mode(
         initial_settings,
         SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
         default_about_summary(),
         config.verified,
+        launch_mode,
     );
+
+    let mut steam_summary = None;
+    if let Some(action) = config.steam_action {
+        let svc = build_steam_service(config)?;
+        let outcome = svc.execute(action)?;
+        let summary = summarize_steam_outcome(action, &outcome);
+        app.apply(AppEvent::Steam(outcome.to_snapshot()));
+        steam_summary = Some(summary);
+    }
 
     if let Some(saves_dir) = effective_user_dir.as_deref() {
         let mtime = read_latest_save_mtime_unix_secs(saves_dir)?;
@@ -293,7 +400,30 @@ pub fn run_headless(
     Ok(HeadlessOutcome {
         snapshot: app.snapshot(),
         session_summary,
+        steam_summary,
     })
+}
+
+/// Formats a [`SteamSummary`] deterministically without exposing host paths.
+pub fn render_steam_summary(summary: &SteamSummary) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("steam.action={}\n", summary.action));
+    out.push_str(&format!("steam.app_name={}\n", summary.app_name));
+    out.push_str(&format!("steam.app_id={}\n", summary.app_id));
+    out.push_str(&format!("steam.game_id={}\n", summary.game_id));
+    out.push_str(&format!("steam.state={:?}\n", summary.state));
+    out.push_str(&format!(
+        "steam.artwork_complete={}\n",
+        summary.artwork_complete
+    ));
+    out.push_str(&format!("steam.user_count={}\n", summary.user_count));
+    if let Some(running) = summary.steam_running {
+        out.push_str(&format!("steam.steam_running={running}\n"));
+    }
+    if let Some(restart) = summary.restart_required {
+        out.push_str(&format!("steam.restart_required={restart}\n"));
+    }
+    out
 }
 
 /// Formats a [`HeadlessOutcome`] deterministically without exposing host paths.
@@ -301,6 +431,7 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
     let snap = &outcome.snapshot;
     let mut out = String::new();
     out.push_str(&format!("page={:?}\n", snap.page));
+    out.push_str(&format!("launch_mode={:?}\n", snap.launch_mode));
     out.push_str(&format!(
         "generation_verified={}\n",
         snap.generation_verified
@@ -349,6 +480,9 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
         if let Some(err) = &summary.error {
             out.push_str(&format!("session_report.error={err}\n"));
         }
+    }
+    if let Some(steam) = &outcome.steam_summary {
+        out.push_str(&render_steam_summary(steam));
     }
     out
 }
@@ -400,7 +534,89 @@ fn dispatch_effect(
             #[cfg(target_os = "linux")]
             linux_layout,
         ),
+        AppEffect::Steam(action) => {
+            let svc = build_steam_service(config)?;
+            if let Some(event) = svc.handle_effect(AppEffect::Steam(action))? {
+                app.apply(event);
+            }
+            Ok(())
+        }
         AppEffect::Session(_) | AppEffect::Saves(_) => Ok(()),
+    }
+}
+
+fn resolve_steam_launcher_exe(config: &HeadlessConfig) -> Result<PathBuf, HeadlessError> {
+    if let Some(exe) = &config.steam_exe {
+        return Ok(exe.clone());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(data_home) = config.data_home.as_deref() {
+        if let Ok(layout) = oot_platform_support::linux_install::LinuxInstallLayout::resolve(
+            Some(data_home.as_os_str()),
+            None,
+        ) {
+            if std::fs::symlink_metadata(layout.current_link())
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Ok(PathBuf::from(layout.exec_path()));
+            }
+        }
+    }
+    Ok(std::env::current_exe()?)
+}
+
+fn build_steam_service(config: &HeadlessConfig) -> Result<SteamService, HeadlessError> {
+    let launcher_exe = resolve_steam_launcher_exe(config)?;
+    let mut steam_cfg = SteamConfig::new(launcher_exe);
+    steam_cfg.steam_root = config.steam_root.clone();
+    steam_cfg.steam_home = config.steam_home.clone();
+    steam_cfg.proc_root = config.steam_proc_root.clone();
+    steam_cfg.steam_user = config.steam_user;
+    steam_cfg.allow_running_steam = config.allow_running_steam;
+    Ok(SteamService::new(steam_cfg))
+}
+
+fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) -> SteamSummary {
+    let snap = outcome.to_snapshot();
+    let action_name = match action {
+        SteamAction::AddToSteam => "add",
+        SteamAction::RemoveFromSteam => "remove",
+        SteamAction::RefreshStatus => "status",
+    };
+    match outcome {
+        SteamActionOutcome::Added(report) => SteamSummary {
+            action: action_name,
+            app_name: report.app_name,
+            app_id: report.app_id,
+            game_id: report.game_id,
+            steam_running: None,
+            restart_required: Some(report.restart_required),
+            state: snap.state,
+            artwork_complete: snap.artwork_complete,
+            user_count: report.users.len(),
+        },
+        SteamActionOutcome::Removed(report) => SteamSummary {
+            action: action_name,
+            app_name: report.app_name,
+            app_id: report.app_id,
+            game_id: report.game_id,
+            steam_running: None,
+            restart_required: Some(report.restart_required),
+            state: snap.state,
+            artwork_complete: snap.artwork_complete,
+            user_count: report.users.len(),
+        },
+        SteamActionOutcome::Status(report) => SteamSummary {
+            action: action_name,
+            app_name: report.app_name,
+            app_id: report.app_id,
+            game_id: report.game_id,
+            steam_running: Some(report.steam_running),
+            restart_required: None,
+            state: snap.state,
+            artwork_complete: snap.artwork_complete,
+            user_count: report.users.len(),
+        },
     }
 }
 
@@ -409,10 +625,15 @@ fn resolve_linux_layout(
     config: &HeadlessConfig,
 ) -> Result<Option<oot_platform_support::linux_paths::LinuxSaveLayout>, HeadlessError> {
     use oot_platform_support::linux_paths::{
-        resolve_linux_save_layout, resolve_linux_save_layout_from_env,
+        resolve_linux_save_layout, resolve_linux_save_layout_from_env, resolve_linux_save_root,
     };
 
-    let mut layout = if config.data_home.is_some() || config.state_home.is_some() {
+    if let Some(data_home) = config.data_home.as_deref() {
+        resolve_linux_save_root(Some(data_home.as_os_str()), None)
+            .map_err(|e| HeadlessError::Layout(e.to_string()))?;
+    }
+
+    let mut layout = if config.data_home.is_some() && config.state_home.is_some() {
         Some(
             resolve_linux_save_layout(
                 config.data_home.as_deref().map(Path::as_os_str),
@@ -421,6 +642,30 @@ fn resolve_linux_layout(
             )
             .map_err(|e| HeadlessError::Layout(e.to_string()))?,
         )
+    } else if config.data_home.is_some() || config.state_home.is_some() {
+        let env_data = std::env::var_os("XDG_DATA_HOME");
+        let env_state = std::env::var_os("XDG_STATE_HOME");
+        let env_home = std::env::var_os("HOME");
+        let data = config
+            .data_home
+            .as_deref()
+            .map(|p| p.as_os_str().to_owned())
+            .or(env_data);
+        let state = config
+            .state_home
+            .as_deref()
+            .map(|p| p.as_os_str().to_owned())
+            .or(env_state);
+        let home = config
+            .steam_home
+            .as_deref()
+            .map(|p| p.as_os_str().to_owned())
+            .or(env_home);
+        match resolve_linux_save_layout(data.as_deref(), state.as_deref(), home.as_deref()) {
+            Ok(layout) => Some(layout),
+            Err(_) if !config.trigger_continue => None,
+            Err(e) => return Err(HeadlessError::Layout(e.to_string())),
+        }
     } else {
         resolve_linux_save_layout_from_env().ok()
     };
@@ -451,6 +696,14 @@ fn resolve_user_dir(
     #[cfg(target_os = "linux")]
     if let Some(layout) = linux_layout {
         return Some(layout.saves.clone());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(data_home) = config.data_home.as_deref() {
+        return oot_platform_support::linux_paths::resolve_linux_save_root(
+            Some(data_home.as_os_str()),
+            None,
+        )
+        .ok();
     }
     None
 }

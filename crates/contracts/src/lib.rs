@@ -21,11 +21,11 @@ pub use launch_config::{
 };
 pub use launcher_pages::{
     copy_refusal_message, AboutAction, AboutEffect, AboutError, AboutFocus, AboutSummary,
-    AboutViewModel, AttributionEntry, ContinueCardSummary, ContinueViewModel, LauncherPage,
-    LicenseInfo, PageNavAction, PageSwitcher, SaveBackupSummary, SaveSlotSummary, SaveSyncFailure,
-    SaveSyncStatus, SavesAction, SavesEffect, SavesFocus, SavesViewModel, SettingsAction,
-    SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect, SetupFocus,
-    SetupViewModel, ToolchainConsent,
+    AboutViewModel, AttributionEntry, ContinueCardSummary, ContinueViewModel, LaunchMode,
+    LauncherPage, LicenseInfo, PageNavAction, PageSwitcher, SaveBackupSummary, SaveSlotSummary,
+    SaveSyncFailure, SaveSyncStatus, SavesAction, SavesEffect, SavesFocus, SavesViewModel,
+    SettingsAction, SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect,
+    SetupFocus, SetupViewModel, SteamAction, SteamShortcutState, ToolchainConsent,
 };
 pub use settings::{FrameCap, Resolution, Settings, SettingsError, Upscaler};
 pub use target::{Architecture, TargetFamily, TargetPlatform, TargetProfile, TargetProfileError};

@@ -6,14 +6,16 @@ use oot_contracts::continue_session::{
 use oot_contracts::launcher_focus::Effect as FocusEffect;
 use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupProgress, SetupStage, SetupState};
 use oot_contracts::{
-    AboutEffect, AboutSummary, AboutViewModel, ContinueCardSummary, ContinueViewModel,
+    AboutEffect, AboutSummary, AboutViewModel, ContinueCardSummary, ContinueViewModel, LaunchMode,
     LauncherPage, PageNavAction, PageSwitcher, SaveSyncStatus, SavesEffect, SavesViewModel,
-    Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel, ToolchainConsent,
+    Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel, SteamAction,
+    ToolchainConsent,
 };
 
 use crate::input::Nav;
 use crate::view::{
     AboutSnapshot, ContinueSnapshot, SavesSnapshot, SettingsSnapshot, SetupSnapshot, Snapshot,
+    SteamSnapshot,
 };
 
 /// Work for an adapter to perform.
@@ -28,6 +30,8 @@ pub enum AppEffect {
     /// A save backup, restore or sync retry. Leaving the page is handled
     /// inside the app and never appears here.
     Saves(SavesEffect),
+    /// Steam shortcut registration, removal, or status check (provisional R18, SPEC M14).
+    Steam(SteamAction),
 }
 
 /// Completions an adapter feeds back.
@@ -41,12 +45,14 @@ pub enum AppEvent {
     Session(SessionEvent),
     SyncStatus(SaveSyncStatus),
     SaveMtime(Option<u64>),
+    Steam(SteamSnapshot),
 }
 
 /// Composes the page models and routes one [`Nav`] input to the right one.
 #[derive(Debug)]
 pub struct App {
     pages: PageSwitcher,
+    launch_mode: LaunchMode,
     settings_vm: SettingsViewModel,
     continue_vm: ContinueViewModel,
     setup_vm: SetupViewModel,
@@ -56,22 +62,38 @@ pub struct App {
     setup: SetupProgress,
     generation_verified: bool,
     setup_started: bool,
+    steam: SteamSnapshot,
 }
 
 impl App {
-    /// Creates the app. Without a verified generation the first page is Setup
-    /// and Continue is refused until setup reaches `Ready`.
+    /// Creates the app in [`LaunchMode::Standard`]. Without a verified generation
+    /// the first page is Setup and Continue is refused until setup reaches `Ready`.
     pub fn new(
         settings: Settings,
         saves: SavesViewModel,
         about: AboutSummary,
         generation_verified: bool,
     ) -> Self {
-        let initial = if generation_verified {
-            LauncherPage::Continue
-        } else {
-            LauncherPage::Setup
-        };
+        Self::with_launch_mode(
+            settings,
+            saves,
+            about,
+            generation_verified,
+            LaunchMode::Standard,
+        )
+    }
+
+    /// Creates the app with an explicit [`LaunchMode`].
+    ///
+    /// [`LaunchMode::GameMode`] opens directly on `LauncherPage::Continue` with
+    /// `Focus::Continue` per SPEC M14.
+    pub fn with_launch_mode(
+        settings: Settings,
+        saves: SavesViewModel,
+        about: AboutSummary,
+        generation_verified: bool,
+        launch_mode: LaunchMode,
+    ) -> Self {
         let mut setup = SetupProgress::new();
         if generation_verified {
             // No setup runs for an already verified generation: settle the
@@ -89,7 +111,8 @@ impl App {
         );
         let setup_vm = SetupViewModel::new(setup.state(), generation_verified);
         Self {
-            pages: PageSwitcher::new(initial),
+            pages: PageSwitcher::for_launch(generation_verified, launch_mode),
+            launch_mode,
             settings_vm: SettingsViewModel::new(settings),
             continue_vm: ContinueViewModel::new(continue_card, generation_verified),
             setup_vm,
@@ -99,6 +122,7 @@ impl App {
             setup,
             generation_verified,
             setup_started: !generation_verified,
+            steam: SteamSnapshot::default(),
         }
     }
 
@@ -142,6 +166,11 @@ impl App {
         let changed = self.pages.handle(PageNavAction::Select(page)).is_some();
         self.sync_focus();
         changed
+    }
+
+    /// Requests a Steam shortcut action for the adapter to execute.
+    pub const fn trigger_steam(&self, action: SteamAction) -> AppEffect {
+        AppEffect::Steam(action)
     }
 
     /// Replaces the draft settings while the Settings page is open.
@@ -219,6 +248,10 @@ impl App {
                 self.continue_vm.set_file_mtime(mtime);
                 None
             }
+            AppEvent::Steam(steam) => {
+                self.steam = steam;
+                None
+            }
         }
     }
 
@@ -227,6 +260,7 @@ impl App {
         let card = self.continue_vm.card();
         Snapshot {
             page: self.pages.current(),
+            launch_mode: self.launch_mode,
             generation_verified: self.generation_verified,
             continue_focus: self.settings_vm.launcher_focus().focus(),
             settings: self.settings_vm.committed(),
@@ -278,6 +312,7 @@ impl App {
                 copy_tuple: self.about.summary().copy_tuple_display(),
                 platform: self.about.summary().platform_summary(),
             },
+            steam: self.steam,
         }
     }
 

@@ -21,3 +21,4 @@ oot-settings-codec = { path = "../settings-codec" }
 oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
+oot-steam = { path = "../steam" }

@@ -17,5 +17,5 @@ pub use app::{App, AppEffect, AppEvent};
 pub use input::Nav;
 pub use view::{
     read_latest_save_mtime_unix_secs, AboutSnapshot, ContinueSnapshot, SavesSnapshot,
-    SettingsSnapshot, SetupSnapshot, Snapshot,
+    SettingsSnapshot, SetupSnapshot, Snapshot, SteamSnapshot,
 };
