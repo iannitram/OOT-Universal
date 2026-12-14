@@ -27,15 +27,21 @@ pub struct CpuClock {
     pub max_khz: Option<u64>,
 }
 
+/// Validation failure for caller-supplied Android CPU topology readings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuTopologyError {
+    /// Available logical CPU count was zero or exceeded [`MAX_CPU_READINGS`].
     InvalidAvailableCount,
+    /// Supplied readings exceeded `available_cores`.
     TooManyReadings,
+    /// A reading's `cpu_index` was `>= available_cores`.
     CpuIndexOutOfRange,
+    /// Two readings named the same `cpu_index`.
     DuplicateCpuIndex,
 }
 
 impl fmt::Display for CpuTopologyError {
+    /// Formats a path-free CPU-topology validation error message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidAvailableCount => "available CPU count must be between 1 and 256",
