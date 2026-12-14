@@ -229,6 +229,10 @@ fn fake_build_publishes_a_verified_generation_with_the_pinned_command_and_scrubb
     assert_eq!(Path::new(&pairs["RX_CPM"]), fx.cpm);
     assert_eq!(pairs["PATH"], "/usr/lib/sdk/llvm22/bin:/usr/bin");
     assert!(pairs["OOT_WORK"].starts_with(fx.out.to_str().unwrap()));
+    assert!(
+        !pairs.contains_key("RELINK_NGX_SDK"),
+        "RELINK_NGX_SDK must stay unset (NGX off)"
+    );
 }
 
 #[test]

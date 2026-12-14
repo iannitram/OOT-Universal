@@ -74,6 +74,16 @@ The Windows probe reads these files from ProjectReLink `16cba0845075868d211c6367
 
 The probe supplies its own loader for the compiled emitter. For a future source import, retain the donor license, the ProjectReLink and a64-kit notices, the Suyu license texts, and the file notices. Record the selected dependency revisions before shipping a build.
 
+### ProjectReLink Linux build licence and notice census (C12)
+
+For the Linux build (`relink` + `relink_vk.so`) from pinned ProjectReLink `16cba0845075868d211c63674156fa37401d852e` (`v0.7.9.2`) and the scoped Linux portability patch series:
+
+- Complete file-level census: [`licenses/NOTICE-linux.md`](licenses/NOTICE-linux.md); packaging NOTICE bundle: [`licenses/NOTICE.txt`](licenses/NOTICE.txt); boundary ledger: [`docs/validation/projectrelink-production-boundary.md`](docs/validation/projectrelink-production-boundary.md).
+- Covers `host_srcs` (42 C files, 15 headers), `vk_jobs` (214 C/C++ files across `eden`, `sirit`, `gpu/vk`, `suyu/video_core/textures`, `astcenc`, and `host/posix`), `third_party/a64-kit/rt/`, `opus` (137 C files, BSD-3-Clause), `stb_truetype.h` / `stb_dxt.h` (MIT OR Unlicense), `ffx_api` (MIT headers), `assets/fonts` (SIL OFL 1.1), the three `RX_CPM` header packages (`Vulkan-Headers` Apache-2.0, `SPIRV-Headers` MIT-style, `VulkanMemoryAllocator` MIT), and SDK-linked/runtime `SDL2`/`SDL3` (zlib) and `FFmpeg` (LGPL-2.1-or-later or GPL-2.0-or-later/GPL-3.0-or-later per SDK build config).
+- Confirms `RELINK_NGX_SDK` stays unset (NGX/DLSS excluded) in [`crates/build/src/relink_renderer.rs`](crates/build/src/relink_renderer.rs).
+- Resolves prior `NOTICE.TOTKPort.md` discrepancies (`wgpu-native` and `third_party/zstd` absent and excluded on Linux; legacy `a64-kit/...` paths mapped) and flags the `gpu/vk/sirit/` `LICENSE` (AGPL-3.0) / `LICENSE.txt` (GPL-3.0) vs source-header (`BSD-3-Clause`) discrepancy.
+- **Licence sign-off:** provisional, owner to confirm (R30).
+
 ## Earlier notes (kept as written)
 
 The projects doing the same work as this repo: the static recompilations of *The Legend of Zelda: Ocarina of Time* (Switch 2 remake) that run natively on a PC from your own copy. The machine-read list is the `peer:` lines in the `## Peers` section above; this page has the notes. Named by me 2026-11-21 ("link them").
