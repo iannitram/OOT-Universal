@@ -1,9 +1,10 @@
 use oot_steam::{
     artwork_filename, enumerate_userdata, install_artwork, install_artwork_for_kind,
-    locate_steam_root, parse_loginusers, read_loginusers, upsert_shortcut, ArtworkError,
-    ArtworkExtension, ArtworkKind, GameModeLaunchOptions, LocateError, ShortcutError, ShortcutSpec,
-    ShortcutsVdf, SteamLocateInput, UpsertAction, VdfField, VdfValue, MAX_LOGINUSERS_BYTES,
-    MAX_VDF_BYTES,
+    install_artwork_set, install_authored_artwork_set, locate_steam_root, parse_loginusers,
+    read_loginusers, upsert_shortcut, ArtworkError, ArtworkExtension, ArtworkKind, ArtworkSet,
+    GameModeLaunchOptions, LocateError, ShortcutError, ShortcutSpec, ShortcutsVdf,
+    SteamLocateInput, UpsertAction, VdfField, VdfValue, AUTHORED_HICOLOR_ICONS,
+    MAX_LOGINUSERS_BYTES, MAX_VDF_BYTES,
 };
 use std::{
     fs,
@@ -406,4 +407,137 @@ fn read_loginusers_refuses_directory_in_place_of_file() {
     let tmp = TempSteamDir::new();
     fs::create_dir_all(tmp.0.join("config/loginusers.vdf")).unwrap();
     assert!(read_loginusers(&tmp.0).is_err());
+}
+
+/// Reads width and height from the IHDR chunk of a PNG.
+fn png_size(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&bytes[12..16], b"IHDR");
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    (word(16), word(20))
+}
+
+#[test]
+fn authored_set_installs_all_five_slots_at_steam_sizes() {
+    let root = TempSteamDir::new();
+    let grid_dir = root.0.join("userdata/1/config/grid");
+    let app_id = 0x8000_0042;
+
+    let written = install_authored_artwork_set(&grid_dir, app_id).unwrap();
+    assert_eq!(written.len(), 5);
+
+    let expect = [
+        (ArtworkKind::Grid, (920, 430)),
+        (ArtworkKind::Portrait, (600, 900)),
+        (ArtworkKind::Hero, (1920, 620)),
+        (ArtworkKind::Logo, (640, 360)),
+        (ArtworkKind::Icon, (256, 256)),
+    ];
+    for (kind, size) in expect {
+        let name = artwork_filename(app_id, kind, ArtworkExtension::Png).unwrap();
+        let bytes = fs::read(grid_dir.join(&name)).unwrap();
+        assert_eq!(png_size(&bytes), size, "{name}");
+    }
+}
+
+#[test]
+fn authored_hicolor_icons_are_square_pngs_of_the_stated_size() {
+    let sizes: Vec<u32> = AUTHORED_HICOLOR_ICONS.iter().map(|(n, _)| *n).collect();
+    assert_eq!(sizes, [48, 128, 256]);
+    for (size, bytes) in AUTHORED_HICOLOR_ICONS {
+        assert_eq!(png_size(bytes), (size, size));
+    }
+}
+
+#[test]
+fn set_install_rejects_a_bad_signature_before_writing_anything() {
+    let root = TempSteamDir::new();
+    let grid_dir = root.0.join("grid");
+    let app_id = 0x8000_0042;
+    let good = root.0.join("good.png");
+    fs::write(&good, b"\x89PNG\r\n\x1a\nok").unwrap();
+    let fake = root.0.join("fake.png");
+    fs::write(&fake, b"GIF89a not a png at all").unwrap();
+
+    let set = ArtworkSet {
+        grid: good.clone(),
+        portrait: good.clone(),
+        hero: fake,
+        logo: good.clone(),
+        icon: good,
+    };
+    assert!(matches!(
+        install_artwork_set(&grid_dir, app_id, &set),
+        Err(ArtworkError::InvalidImage(_))
+    ));
+    assert!(!grid_dir.exists() || fs::read_dir(&grid_dir).unwrap().next().is_none());
+}
+
+#[test]
+fn single_install_checks_magic_against_the_extension() {
+    let root = TempSteamDir::new();
+    let grid_dir = root.0.join("grid");
+    let app_id = 0x8000_0042;
+    let name = artwork_filename(app_id, ArtworkKind::Grid, ArtworkExtension::Png).unwrap();
+
+    for (label, bytes) in [
+        ("jpeg bytes in .png", &b"\xFF\xD8\xFFjfif"[..]),
+        ("truncated png signature", &b"\x89PNG\r\n"[..]),
+        ("text", &b"hello world, not an image"[..]),
+    ] {
+        let src = root.0.join("src.png");
+        fs::write(&src, bytes).unwrap();
+        assert!(
+            matches!(
+                install_artwork(&grid_dir, app_id, &name, &src),
+                Err(ArtworkError::InvalidImage(_))
+            ),
+            "{label}"
+        );
+        assert!(!grid_dir.join(&name).exists(), "{label}");
+    }
+
+    let jpg_name = artwork_filename(app_id, ArtworkKind::Hero, ArtworkExtension::Jpg).unwrap();
+    let src = root.0.join("src.jpg");
+    fs::write(&src, b"\x89PNG\r\n\x1a\npng in jpg").unwrap();
+    assert!(matches!(
+        install_artwork(&grid_dir, app_id, &jpg_name, &src),
+        Err(ArtworkError::InvalidImage(_))
+    ));
+    fs::write(&src, b"\xFF\xD8\xFFreal-looking").unwrap();
+    install_artwork(&grid_dir, app_id, &jpg_name, &src).unwrap();
+}
+
+#[test]
+fn set_install_from_files_keeps_each_source_extension() {
+    let root = TempSteamDir::new();
+    let grid_dir = root.0.join("grid");
+    let app_id = 0x8000_0042;
+    let png = root.0.join("a.png");
+    fs::write(&png, b"\x89PNG\r\n\x1a\nbody").unwrap();
+    let jpg = root.0.join("b.jpg");
+    fs::write(&jpg, b"\xFF\xD8\xFFbody").unwrap();
+
+    let set = ArtworkSet {
+        grid: png.clone(),
+        portrait: png.clone(),
+        hero: jpg,
+        logo: png.clone(),
+        icon: png,
+    };
+    let written = install_artwork_set(&grid_dir, app_id, &set).unwrap();
+    let names: Vec<String> = written
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "2147483714.png",
+            "2147483714p.png",
+            "2147483714_hero.jpg",
+            "2147483714_logo.png",
+            "2147483714_icon.png"
+        ]
+    );
 }
