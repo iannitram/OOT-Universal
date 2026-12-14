@@ -163,7 +163,7 @@ impl SetupRunner {
                 self.progress.apply(SetupEvent::Failed {
                     attempt,
                     failure: SetupFailure::CopyRejected {
-                        reason: oot_contracts::setup_progress::CopyRefusalReason::Damaged,
+                        reason: error.refusal_reason(),
                     },
                 });
                 observe(self.progress.state());
