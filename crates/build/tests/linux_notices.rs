@@ -1,61 +1,126 @@
 //! Verifies that the Linux build licence census and packaging NOTICE bundle
-//! exist and record every audited component, the NGX-off invariant, and the
-//! provisional R30 sign-off state.
+//! exist, embed required verbatim licence texts, record every audited
+//! component, match the pinned CPM/renderer constants, and note the NGX-off
+//! invariant and provisional R30 sign-off state.
 
-use std::fs;
-use std::path::PathBuf;
-
-fn licenses_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../licenses")
-}
+const NOTICE_TXT: &str = include_str!("../../../licenses/NOTICE.txt");
+const NOTICE_LINUX_MD: &str = include_str!("../../../licenses/NOTICE-linux.md");
+const PREPARE_CPM_SH: &str = include_str!("../../../tools/probes/steamos/prepare_cpm.sh");
 
 #[test]
 fn linux_notice_bundle_and_census_cover_all_required_components() {
-    let dir = licenses_dir();
-    let notice_txt = fs::read_to_string(dir.join("NOTICE.txt"))
-        .expect("licenses/NOTICE.txt must exist for Linux packaging");
-    let census_md = fs::read_to_string(dir.join("NOTICE-linux.md"))
-        .expect("licenses/NOTICE-linux.md must exist for the Linux licence census");
-
     let required_terms = [
         "16cba0845075868d211c63674156fa37401d852e",
         "GPL-3.0-or-later",
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later",
         "host_srcs",
         "vk_jobs",
         "a64-kit",
         "opus",
         "BSD-3-Clause",
+        "Gregory Maxwell",
         "stb_truetype.h",
         "stb_dxt.h",
+        "Unlicense",
         "sirit",
+        "AGPL-3.0",
+        "GPL-3.0",
         "astcenc",
         "Apache-2.0",
         "ffx_api",
+        "MIT",
         "SDL2",
+        "SDL3",
         "zlib",
         "FFmpeg",
         "Vulkan-Headers",
         "SPIRV-Headers",
         "VulkanMemoryAllocator",
+        "Rubik",
+        "SIL Open Font License",
+        "relink.png",
+        "eden",
+        "suyu",
+        "BSL-1.0",
+        "CC0-1.0",
+        "nvn_api.h",
+        "rx_nvn.h",
+        "Copyright (c) 2020 h1k421",
+        "oot_wide.py",
+        "Ivan0xFF",
         "RELINK_NGX_SDK",
         "provisional",
         "R30",
     ];
     for term in required_terms {
         assert!(
-            notice_txt.contains(term),
+            NOTICE_TXT.contains(term),
             "licenses/NOTICE.txt missing required term: {term}"
         );
         assert!(
-            census_md.contains(term),
+            NOTICE_LINUX_MD.contains(term),
             "licenses/NOTICE-linux.md missing required term: {term}"
         );
     }
 
-    for resolved in ["wgpu-native", "third_party/zstd", "a64-kit/hos/"] {
+    // Full verbatim licence texts must be embedded in NOTICE.txt for packaging.
+    for full_text_marker in [
+        "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+        "9. Accepting Warranty or Additional Liability.",
+        "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007",
+        "PERMISSION & CONDITIONS",
+    ] {
         assert!(
-            census_md.contains(resolved),
-            "licenses/NOTICE-linux.md must document resolved discrepancy: {resolved}"
+            NOTICE_TXT.contains(full_text_marker),
+            "licenses/NOTICE.txt missing embedded licence section: {full_text_marker}"
+        );
+    }
+
+    // Discrepancies resolved in the census.
+    for resolved in ["wgpu-native", "third_party/zstd", "a64-kit/hos/", "198"] {
+        assert!(
+            NOTICE_LINUX_MD.contains(resolved),
+            "licenses/NOTICE-linux.md must document resolved item: {resolved}"
+        );
+    }
+
+    // Cross-check the three pinned CPM commit SHAs from prepare_cpm.sh.
+    let cpm_pins = [
+        (
+            "KhronosGroup/Vulkan-Headers",
+            "74d8a6cb930c68ef617b202c3ff3c59d919e086b",
+        ),
+        (
+            "KhronosGroup/SPIRV-Headers",
+            "04f10f650d514df88b76d25e83db360142c7b174",
+        ),
+        (
+            "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+            "1d8f600fd424278486eade7ed3e877c99f0846b1",
+        ),
+    ];
+    for (repo, sha) in cpm_pins {
+        assert!(
+            PREPARE_CPM_SH.contains(repo) && PREPARE_CPM_SH.contains(sha),
+            "prepare_cpm.sh missing expected pin {repo} @ {sha}"
+        );
+        assert!(
+            NOTICE_TXT.contains(sha) && NOTICE_LINUX_MD.contains(sha),
+            "notice files missing pinned CPM SHA {sha} for {repo}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_notice_bundle_matches_renderer_constants() {
+    assert!(NOTICE_TXT.contains(oot_build_probe::RELINK_VERSION));
+    assert!(NOTICE_LINUX_MD.contains(oot_build_probe::RELINK_VERSION));
+    for soname in oot_build_probe::DEFAULT_ALLOWED_NEEDED {
+        assert!(
+            NOTICE_TXT.contains(soname) && NOTICE_LINUX_MD.contains(soname),
+            "notice files missing DEFAULT_ALLOWED_NEEDED soname: {soname}"
         );
     }
 }
