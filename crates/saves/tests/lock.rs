@@ -161,3 +161,31 @@ fn open_locked_rejects_the_lock_file_as_state_file() {
     );
     assert!(matches!(result, Err(SessionStoreError::InvalidPath(_))));
 }
+
+#[test]
+fn different_state_dirs_cannot_both_lock_the_same_save_dir() {
+    let tree = Tree::new();
+    let other_state = tree.0.join("state-b");
+    fs::create_dir(&other_state).unwrap();
+    let first = SaveRootLock::acquire(tree.lock(), tree.saves()).unwrap();
+    assert!(matches!(
+        SaveRootLock::acquire(other_state.join("save.lock"), tree.saves()),
+        Err(LockError::Busy)
+    ));
+    drop(first);
+    SaveRootLock::acquire(other_state.join("save.lock"), tree.saves())
+        .expect("free once the first holder is gone");
+}
+
+#[test]
+fn failed_second_lock_does_not_keep_the_state_lock() {
+    let tree = Tree::new();
+    let other_state = tree.0.join("state-b");
+    fs::create_dir(&other_state).unwrap();
+    let _first = SaveRootLock::acquire(tree.lock(), tree.saves()).unwrap();
+    assert!(SaveRootLock::acquire(other_state.join("save.lock"), tree.saves()).is_err());
+    let other_saves = tree.0.join("saves-b");
+    fs::create_dir(&other_saves).unwrap();
+    SaveRootLock::acquire(other_state.join("save.lock"), &other_saves)
+        .expect("state lock released after the failed attempt");
+}

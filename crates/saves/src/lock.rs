@@ -1,7 +1,9 @@
 //! Cross-process lock for one save directory and its session state.
 //!
 //! The lock is an advisory OS file lock (`File::try_lock`) on a caller-chosen
-//! file outside the save directory, normally the layout's `save.lock`. The
+//! file outside the save directory, normally the layout's `save.lock`, plus a
+//! second lock file named for the save directory and placed beside it, so one
+//! save directory has one guard whatever state directory a caller uses. The
 //! kernel drops it when the holder exits for any reason, including SIGKILL, so
 //! a crashed launcher never leaves a stale lock. The lock file is never
 //! removed: deleting it while held would let a second process lock a new inode.
@@ -55,11 +57,12 @@ impl From<StoreError> for LockError {
 /// files.
 pub const LOCK_FILE_NAME: &str = "save.lock";
 
-/// Guard for the lock on one save directory. Released on drop.
+/// Guard for the locks on one save directory and its state directory. Released on drop.
 #[derive(Debug)]
 pub struct SaveRootLock {
     // Held only to keep the OS lock; closing the handle releases it.
     _file: File,
+    _dir_file: File,
     save_dir: PathBuf,
     lock_path: PathBuf,
 }
@@ -90,27 +93,23 @@ impl SaveRootLock {
                 "lock file must be outside and non-overlapping with the save directory",
             ));
         }
-        match fs::symlink_metadata(&resolved) {
-            Ok(metadata) if !metadata.file_type().is_file() => {
-                return Err(LockError::InvalidPath(
-                    "lock path must be a regular file, not a link or directory",
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        let state_file = lock_regular_file(&resolved)?;
+        // A second lock keyed to the save directory itself, so two state
+        // directories cannot both guard one save tree. It sits beside the save
+        // directory, never inside it.
+        let dir_lock_path = dir_lock_path(&save_dir)?;
+        if dir_lock_path == resolved {
+            return Err(LockError::InvalidPath(
+                "state lock file must not be the save directory's own lock file",
+            ));
         }
-        let file = open_lock_file(&resolved)?;
-        verify_opened(&file, &resolved)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self {
-                _file: file,
-                save_dir,
-                lock_path: resolved,
-            }),
-            Err(TryLockError::WouldBlock) => Err(LockError::Busy),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
+        let dir_file = lock_regular_file(&dir_lock_path)?;
+        Ok(Self {
+            _file: state_file,
+            _dir_file: dir_file,
+            save_dir,
+            lock_path: resolved,
+        })
     }
 
     /// The resolved lock file path.
@@ -121,6 +120,41 @@ impl SaveRootLock {
     /// The normalized save directory this lock was taken for.
     pub fn save_dir(&self) -> &Path {
         &self.save_dir
+    }
+}
+
+/// Sibling lock file for a save directory: `.<name>.lock` in its parent.
+fn dir_lock_path(save_dir: &Path) -> Result<PathBuf, LockError> {
+    let parent = save_dir.parent().ok_or(LockError::InvalidPath(
+        "save directory has no parent for its lock file",
+    ))?;
+    let leaf = save_dir.file_name().ok_or(LockError::InvalidPath(
+        "save directory has no name for its lock file",
+    ))?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(leaf);
+    name.push(".lock");
+    Ok(parent.join(name))
+}
+
+/// Check, open and try-lock one regular lock file.
+fn lock_regular_file(path: &Path) -> Result<File, LockError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(LockError::InvalidPath(
+                "lock path must be a regular file, not a link or directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let file = open_lock_file(path)?;
+    verify_opened(&file, path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(LockError::Busy),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
