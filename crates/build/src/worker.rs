@@ -144,10 +144,13 @@ fn read_back(sink: &Sink) -> Result<String, BuildError> {
     if let Some(error) = log.error.take() {
         return Err(BuildError::SharedLibraryDiagnostics(error));
     }
+    // Read back only what the runner itself wrote: the worker (or a descendant) may have grown
+    // the file by path, and that must never become an unbounded in-memory buffer.
+    let written = log.written;
     let mut bytes = Vec::new();
     log.file
         .seek(SeekFrom::Start(0))
-        .and_then(|_| log.file.read_to_end(&mut bytes))
+        .and_then(|_| (&log.file).take(written).read_to_end(&mut bytes))
         .map_err(BuildError::SharedLibraryDiagnostics)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if log.truncated {
@@ -316,6 +319,27 @@ mod tests {
             .diagnostics
             .contains("diagnostics truncated at 64 KiB"));
         assert!(report.diagnostics.len() < 64 * 1024 + 64);
+    }
+
+    #[test]
+    fn diagnostics_read_back_is_bounded_even_if_the_worker_grows_the_log_file() {
+        let temp = TempDir::new();
+        let log = temp.0.join("worker.log");
+        let mut spec = sh(
+            &temp,
+            &format!(
+                "echo before; head -c 1048576 /dev/zero | tr '\\0' z >> '{}'; echo after >&2",
+                log.display()
+            ),
+        );
+        spec.max_log_bytes = 64 * 1024;
+        let report = run_worker(&spec, &mut || false).unwrap();
+        assert!(report.status.success());
+        assert!(
+            report.diagnostics.len() < 64 * 1024 + 64,
+            "read-back is capped at what the runner wrote, got {} bytes",
+            report.diagnostics.len()
+        );
     }
 
     #[test]
