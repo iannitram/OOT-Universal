@@ -266,15 +266,15 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
                     .map_err(|_| NupMetadataError::RomFsAllUnsafeRecord)?;
                 let child_dir = &snapshot.toc[dir_at..dir_at + DIRECTORY_BYTES as usize];
                 let name = read_name(child_dir, tree.names)?;
-                if !sibling_names.insert(name.to_ascii_lowercase()) {
+                if !sibling_names.insert(name.to_lowercase()) {
                     return Err(NupMetadataError::RomFsAllPathCollision);
                 }
                 let next_depth = dir
                     .depth
                     .checked_add(1)
-                    .filter(|&d| d <= ROMFS_ALL_MAX_DEPTH)
+                    .filter(|&d| d < ROMFS_ALL_MAX_DEPTH)
                     .ok_or(NupMetadataError::RomFsAllLimit(
-                        "256-level RomFS directory depth",
+                        "256-segment RomFS path depth",
                     ))?;
                 let next_prefix = if dir.prefix.is_empty() {
                     name.to_owned()
@@ -293,12 +293,17 @@ pub(super) fn verify_romfs_all_in_snapshot<R: Read + Seek>(
                 if entries.len() >= ROMFS_ALL_MAX_FILES {
                     return Err(NupMetadataError::RomFsAllLimit("200,000 RomFS files"));
                 }
+                if dir.depth >= ROMFS_ALL_MAX_DEPTH {
+                    return Err(NupMetadataError::RomFsAllLimit(
+                        "256-segment RomFS path depth",
+                    ));
+                }
                 let file_index = child - snapshot.layout.directory_count;
                 let file_at = usize::try_from(tree.files_start + file_index * FILE_BYTES)
                     .map_err(|_| NupMetadataError::RomFsAllUnsafeRecord)?;
                 let file = &snapshot.toc[file_at..file_at + FILE_BYTES as usize];
                 let name = read_name(file, tree.names)?;
-                if !sibling_names.insert(name.to_ascii_lowercase()) {
+                if !sibling_names.insert(name.to_lowercase()) {
                     return Err(NupMetadataError::RomFsAllPathCollision);
                 }
                 let rel_path = if dir.prefix.is_empty() {

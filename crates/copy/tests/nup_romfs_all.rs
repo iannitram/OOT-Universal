@@ -708,6 +708,81 @@ fn rejects_unsafe_paths_and_case_collisions() {
     )
     .unwrap_err();
     assert!(matches!(err, NupMetadataError::RomFsAllPathCollision));
+
+    // Non-ASCII Unicode case folding collision ("CAFÉ.bin" vs "café.bin").
+    let non_ascii_colliding = build_nup(
+        &base_dirs(vec![3, 4]),
+        &[
+            raw_file("CAFÉ.bin".as_bytes(), b"1".to_vec()),
+            raw_file("café.bin".as_bytes(), b"2".to_vec()),
+        ],
+        1,
+        2,
+    );
+    let err = verify_nup_romfs_all(
+        &mut Cursor::new(&non_ascii_colliding.bytes),
+        RomFsByteBudget::default(),
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(err, NupMetadataError::RomFsAllPathCollision));
+}
+
+#[test]
+fn depth_limit_accepts_256_segments_and_rejects_257() {
+    let build_chain = |dir_segments: usize| {
+        let mut dirs = vec![
+            DirSpec {
+                name: b"root".to_vec(),
+                children: vec![1, 2],
+            },
+            DirSpec {
+                name: b"exefs".to_vec(),
+                children: vec![],
+            },
+            DirSpec {
+                name: b"romfs".to_vec(),
+                children: vec![3],
+            },
+        ];
+        // dir_segments directories under romfs -> leaf file has dir_segments + 1 segments.
+        let total_dirs = 3 + dir_segments;
+        for d in 0..dir_segments {
+            let child = if d + 1 < dir_segments {
+                (4 + d) as u32
+            } else {
+                total_dirs as u32
+            };
+            dirs.push(DirSpec {
+                name: b"a".to_vec(),
+                children: vec![child],
+            });
+        }
+        build_nup(&dirs, &[raw_file(b"f", b"ok".to_vec())], 1, 2)
+    };
+
+    // 255 directory segments + 1 file segment = 256 segments total -> accepted.
+    let ok_256 = build_chain(255);
+    let verified = verify_nup_romfs_all(
+        &mut Cursor::new(&ok_256.bytes),
+        RomFsByteBudget::default(),
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(verified.file_count, 1);
+
+    // 256 directory segments + 1 file segment = 257 segments total -> rejected.
+    let too_deep_257 = build_chain(256);
+    let err = verify_nup_romfs_all(
+        &mut Cursor::new(&too_deep_257.bytes),
+        RomFsByteBudget::default(),
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(matches!(err, NupMetadataError::RomFsAllLimit(_)));
 }
 
 #[test]

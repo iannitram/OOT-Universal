@@ -17,11 +17,14 @@ use crate::nup::{
     ROMFS_ALL_MAX_PATH_BYTES,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static NEXT_PART_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Filename of the extraction completion manifest written atomically last.
 pub const EXTRACT_MANIFEST_NAME: &str = "extract.manifest";
@@ -263,8 +266,8 @@ impl ExtractManifest {
 
 /// Reads and parses `<dest_root>/extract.manifest` without following symlinks.
 pub fn read_extract_manifest(dest_root: &Path) -> Result<ExtractManifest, ExtractError> {
-    check_dest_root_arg(dest_root)?;
-    check_existing_dir_not_link(dest_root)?;
+    let dest_root = normalize_dest_root(dest_root)?;
+    check_existing_dir_not_link(&dest_root)?;
     let path = dest_root.join(EXTRACT_MANIFEST_NAME);
     let link_meta = fs::symlink_metadata(&path)?;
     if link_meta.file_type().is_symlink() || is_reparse_point(&link_meta) {
@@ -304,6 +307,33 @@ pub fn extract_nup_file(
     extract_nup(accepted, &mut source, dest_root, progress, cancelled)
 }
 
+fn validate_extract_sources(
+    exefs_sources: &[AcceptedSourceRecord],
+    romfs_sources: &[AcceptedSourceRecord],
+) -> Result<(), ExtractError> {
+    let mut seen_exefs = HashSet::with_capacity(exefs_sources.len());
+    for record in exefs_sources {
+        validate_relative_extract_path(&record.path, true)?;
+        if !seen_exefs.insert(record.path.to_lowercase()) {
+            return Err(ExtractError::UnsafePath(format!(
+                "case-colliding ExeFS name: {}",
+                record.path
+            )));
+        }
+    }
+    let mut seen_romfs = HashSet::with_capacity(romfs_sources.len());
+    for record in romfs_sources {
+        validate_relative_extract_path(&record.path, false)?;
+        if !seen_romfs.insert(record.path.to_lowercase()) {
+            return Err(ExtractError::UnsafePath(format!(
+                "case-colliding RomFS path: {}",
+                record.path
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Extracts all accepted ExeFS and RomFS records from `source` into `dest_root`.
 ///
 /// Verifies that `source` matches `accepted` before and after extraction (like
@@ -323,30 +353,35 @@ pub fn extract_nup<R: StableSource>(
     if cancelled.load(Ordering::Relaxed) {
         return Err(ExtractError::Cancelled);
     }
-    check_dest_root_arg(dest_root)?;
+    let dest_root = normalize_dest_root(dest_root)?;
 
     let before = source.fingerprint()?;
     verify_source_matches_accepted(source, accepted, before)?;
 
-    // Validate every path in memory before mutating the destination tree.
-    for record in accepted.exefs_sources() {
-        validate_relative_extract_path(&record.path, true)?;
-    }
-    for record in accepted.romfs_sources() {
-        validate_relative_extract_path(&record.path, false)?;
-    }
+    // Validate every path and case-folded uniqueness in memory before mutating disk.
+    validate_extract_sources(accepted.exefs_sources(), accepted.romfs_sources())?;
 
     // Check/create <root>, <root>/exefs, <root>/romfs without following symlinks.
-    ensure_real_dir(dest_root)?;
+    ensure_real_dir(&dest_root)?;
     let exefs_root = dest_root.join("exefs");
     let romfs_root = dest_root.join("romfs");
     ensure_real_dir(&exefs_root)?;
     ensure_real_dir(&romfs_root)?;
 
     let manifest_path = dest_root.join(EXTRACT_MANIFEST_NAME);
-    let manifest_part = dest_root.join(format!("{EXTRACT_MANIFEST_NAME}.part"));
     check_file_not_symlink_or_dir(&manifest_path)?;
-    check_file_not_symlink_or_dir(&manifest_part)?;
+    // Remove any prior manifest before mutating exefs/ or romfs/ so a failed or
+    // cancelled re-extraction never leaves a stale completion manifest behind.
+    match fs::remove_file(&manifest_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ExtractError::Io(error)),
+    }
+    sweep_stale_parts(&dest_root)?;
+    sweep_stale_parts(&exefs_root)?;
+    let mut swept_dirs = HashSet::new();
+    sweep_stale_parts(&romfs_root)?;
+    swept_dirs.insert(romfs_root.clone());
 
     let exefs_files = accepted.exefs_sources().len();
     let romfs_files = accepted.romfs_sources().len();
@@ -383,16 +418,10 @@ pub fn extract_nup<R: StableSource>(
                 return Err(ExtractError::Cancelled);
             }
             let segments = validate_relative_extract_path(&record.path, single_segment)?;
-            let dst = ensure_parent_dirs(area_root, &segments)?;
+            let dst = ensure_parent_dirs(area_root, &segments, &mut swept_dirs)?;
             let part = part_path_for(&dst)?;
 
-            if verify_existing_and_clear_part(
-                &dst,
-                &part,
-                record.logical_size,
-                &record.sha256,
-                cancelled,
-            )? {
+            if verify_existing(&dst, record.logical_size, &record.sha256, cancelled)? {
                 skipped_existing_files += 1;
                 bytes_verified_existing += record.logical_size;
             } else {
@@ -429,8 +458,9 @@ pub fn extract_nup<R: StableSource>(
         romfs_files,
         total_logical_bytes,
     };
+    let manifest_part = part_path_for(&manifest_path)?;
     write_manifest_atomic(
-        dest_root,
+        &dest_root,
         &manifest_path,
         &manifest_part,
         &manifest,
@@ -572,15 +602,33 @@ fn remove_stale_part(part: &Path) -> Result<(), ExtractError> {
     }
 }
 
-fn verify_existing_and_clear_part(
+fn sweep_stale_parts(dir: &Path) -> Result<(), ExtractError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(ExtractError::Io(error)),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if (name_str.starts_with(".oot-extract-") && name_str.ends_with(".part"))
+            || name_str == "extract.manifest.part"
+        {
+            remove_stale_part(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_existing(
     dst: &Path,
-    part: &Path,
     expected_size: u64,
     expected_sha256: &[u8; 32],
     cancelled: &AtomicBool,
 ) -> Result<bool, ExtractError> {
-    remove_stale_part(part)?;
-
     let link_meta = match fs::symlink_metadata(dst) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -670,7 +718,7 @@ fn write_manifest_atomic(
     Ok(())
 }
 
-fn check_dest_root_arg(dest_root: &Path) -> Result<(), ExtractError> {
+fn normalize_dest_root(dest_root: &Path) -> Result<PathBuf, ExtractError> {
     if dest_root.as_os_str().is_empty() {
         return Err(ExtractError::UnsafePath(
             "empty destination root".to_owned(),
@@ -681,12 +729,28 @@ fn check_dest_root_arg(dest_root: &Path) -> Result<(), ExtractError> {
             "destination root contains NUL".to_owned(),
         ));
     }
-    Ok(())
+    let mut normalized = PathBuf::new();
+    for component in dest_root.components() {
+        match component {
+            Component::ParentDir => {
+                return Err(ExtractError::UnsafePath(format!(
+                    "destination root contains `..`: {}",
+                    dest_root.display()
+                )));
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(ExtractError::UnsafePath(
+            "empty destination root".to_owned(),
+        ));
+    }
+    Ok(normalized)
 }
 
-fn check_existing_dir_not_link(dir: &Path) -> Result<(), ExtractError> {
-    let meta = fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+fn check_dir_meta(dir: &Path, meta: &fs::Metadata) -> Result<(), ExtractError> {
+    if meta.file_type().is_symlink() || is_reparse_point(meta) {
         return Err(ExtractError::SymlinkRefused(dir.to_path_buf()));
     }
     if !meta.is_dir() {
@@ -698,20 +762,14 @@ fn check_existing_dir_not_link(dir: &Path) -> Result<(), ExtractError> {
     Ok(())
 }
 
+fn check_existing_dir_not_link(dir: &Path) -> Result<(), ExtractError> {
+    let meta = fs::symlink_metadata(dir)?;
+    check_dir_meta(dir, &meta)
+}
+
 fn ensure_real_dir(dir: &Path) -> Result<(), ExtractError> {
     match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
-                return Err(ExtractError::SymlinkRefused(dir.to_path_buf()));
-            }
-            if !meta.is_dir() {
-                return Err(ExtractError::UnsafePath(format!(
-                    "{} is not a directory",
-                    dir.display()
-                )));
-            }
-            Ok(())
-        }
+        Ok(meta) => check_dir_meta(dir, &meta),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Err(create_err) = fs::create_dir(dir) {
                 if create_err.kind() != io::ErrorKind::AlreadyExists {
@@ -724,11 +782,18 @@ fn ensure_real_dir(dir: &Path) -> Result<(), ExtractError> {
     }
 }
 
-fn ensure_parent_dirs(base: &Path, segments: &[&str]) -> Result<PathBuf, ExtractError> {
+fn ensure_parent_dirs(
+    base: &Path,
+    segments: &[&str],
+    swept_dirs: &mut HashSet<PathBuf>,
+) -> Result<PathBuf, ExtractError> {
     let mut current = base.to_path_buf();
     for &segment in &segments[..segments.len() - 1] {
         current.push(segment);
         ensure_real_dir(&current)?;
+        if swept_dirs.insert(current.clone()) {
+            sweep_stale_parts(&current)?;
+        }
     }
     current.push(segments[segments.len() - 1]);
     Ok(current)
@@ -754,13 +819,11 @@ fn check_file_not_symlink_or_dir(path: &Path) -> Result<(), ExtractError> {
 }
 
 fn part_path_for(dst: &Path) -> Result<PathBuf, ExtractError> {
-    let file_name = dst
-        .file_name()
-        .and_then(|name| name.to_str())
+    let parent = dst
+        .parent()
         .ok_or_else(|| ExtractError::UnsafePath(dst.display().to_string()))?;
-    let mut part = dst.to_path_buf();
-    part.set_file_name(format!("{file_name}.part"));
-    Ok(part)
+    let id = NEXT_PART_ID.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(".oot-extract-{id}.part")))
 }
 
 #[cfg(unix)]
@@ -922,5 +985,41 @@ mod tests {
         assert!(ExtractManifest::parse(bad_ver.as_bytes()).is_err());
         bad_ver = format!("{encoded}extra=1\n");
         assert!(ExtractManifest::parse(bad_ver.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn normalizes_dest_root_and_rejects_parent_dir_and_nul() {
+        assert_eq!(
+            normalize_dest_root(Path::new("/tmp/link_root/")).unwrap(),
+            PathBuf::from("/tmp/link_root")
+        );
+        assert_eq!(
+            normalize_dest_root(Path::new("/tmp/link_root/.")).unwrap(),
+            PathBuf::from("/tmp/link_root")
+        );
+        assert_eq!(
+            normalize_dest_root(Path::new("/tmp/link_root/./")).unwrap(),
+            PathBuf::from("/tmp/link_root")
+        );
+        assert!(normalize_dest_root(Path::new("")).is_err());
+        assert!(normalize_dest_root(Path::new("/tmp/link_root/../real")).is_err());
+        assert!(normalize_dest_root(Path::new("/tmp/bad\0root")).is_err());
+    }
+
+    #[test]
+    fn validate_extract_sources_rejects_exefs_and_non_ascii_romfs_case_collisions() {
+        let rec = |path: &str| AcceptedSourceRecord {
+            path: path.to_owned(),
+            offset: 0,
+            logical_size: 0,
+            stored_size: 0,
+            codec: 0,
+            sha256: [0; 32],
+        };
+        assert!(validate_extract_sources(&[rec("SDK"), rec("sdk")], &[]).is_err());
+        assert!(
+            validate_extract_sources(&[rec("main")], &[rec("CAFÉ.bin"), rec("café.bin")]).is_err()
+        );
+        assert!(validate_extract_sources(&[rec("main"), rec("sdk")], &[rec("CAFÉ.bin")]).is_ok());
     }
 }
