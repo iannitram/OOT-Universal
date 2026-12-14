@@ -463,6 +463,7 @@ impl ProductionFixture {
         let mkdir_bin = host_tool("mkdir");
         let cp_bin = host_tool("cp");
         let chmod_bin = host_tool("chmod");
+        let ln_bin = host_tool("ln");
         let game_runner_body = if build_should_fail {
             "echo 'synthetic compile error at /home/secret/private.cpp' >&2\nexit 17".to_owned()
         } else {
@@ -558,16 +559,17 @@ impl ProductionFixture {
                  if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"venv\" ]; then\n\
                    printf 'venv\\n' >> '{log_escaped}'\n\
                    venv_target=\"$5\"\n\
-                   mkdir -p \"$venv_target/bin\"\n\
-                   cp '{ready_escaped}' \"$venv_target/bin/python3\"\n\
-                   chmod 0755 \"$venv_target/bin/python3\"\n\
+                   '{}' -p \"$venv_target/bin\"\n\
+                   '{}' -s '{ready_escaped}' \"$venv_target/bin/python3\"\n\
                    exit 0\n\
                  fi\n\
                  if [ \"${{1:-}}\" = \"-I\" ] && [ \"${{2:-}}\" = \"-m\" ] && [ \"${{3:-}}\" = \"pip\" ]; then\n\
                    printf 'pip\\n' >> '{log_escaped}'\n\
                    exit 0\n\
                  fi\n\
-                 exit 2"
+                 exit 2",
+                mkdir_bin.display(),
+                ln_bin.display(),
             );
             write_exec(&base_python, &venv_body);
         }
@@ -855,6 +857,19 @@ fn happy_path_accept_extract_provision_stage_build_prune_shader_hook_and_app_rea
             .contains("venv"),
         "provisioning must have run"
     );
+    let venv_python = report
+        .provision
+        .as_ref()
+        .expect("provision report")
+        .venv_bin
+        .join("python3");
+    assert!(
+        fs::symlink_metadata(&venv_python)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "venv python3 should be a symlink matching real python3 -m venv"
+    );
 
     // Verify the published generation on disk matches the computed cache key.
     let keyed = verify_keyed_relink_game_generation(
@@ -969,13 +984,24 @@ fn missing_toolchain_fails_closed_without_granted_consent() {
         ToolchainConsent::Declined,
         ToolchainConsent::NotRequired,
     ] {
+        let mut updates = Vec::new();
         let err = svc
             .run_setup(
                 &SetupRequest::for_nup(attempt, fx.nup_path.clone(), consent),
-                &mut |_| {},
+                &mut |u| updates.push(u),
             )
             .unwrap_err();
         assert_eq!(err, SetupServiceError::ToolchainConsentRequired);
+        assert!(
+            !fx.extracted_dir.exists(),
+            "extracted_dir must not be created when ToolchainConsentRequired is returned"
+        );
+        assert!(
+            !updates
+                .iter()
+                .any(|u| matches!(u.event, Some(SetupEvent::StageCompleted { .. }))),
+            "no StageCompleted event may be emitted before ToolchainConsentRequired: {updates:?}"
+        );
         assert!(
             !fx.provision.venv_dir.exists(),
             "venv must not be created without Granted consent"
@@ -986,6 +1012,39 @@ fn missing_toolchain_fails_closed_without_granted_consent() {
         );
         assert!(!fx.output_root.exists());
     }
+
+    // When provisioning is NOT configured (`provision: None`), missing toolchain fails
+    // cleanly as ToolchainCheckFailed rather than returning ToolchainConsentRequired.
+    let mut no_prov_svc = ProductionSetupService::new(fx.config(false));
+    let outcome = no_prov_svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::Pending),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!outcome.generation_verified);
+    assert!(!fx.extracted_dir.exists());
+    assert!(matches!(
+        outcome.events.as_slice(),
+        [
+            SetupEvent::StageCompleted {
+                stage: SetupStage::CopyVerification,
+                ..
+            },
+            SetupEvent::Failed {
+                failure: SetupFailure::BuildFailed,
+                ..
+            }
+        ]
+    ));
+    let report = no_prov_svc.last_report().unwrap();
+    assert!(report.production_events.iter().any(|ev| matches!(
+        ev,
+        oot_contracts::setup_progress::ProductionSetupEvent::Failed {
+            failure: oot_contracts::setup_progress::ProductionSetupFailure::ToolchainCheckFailed,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -1052,11 +1111,18 @@ fn build_failure_preserves_prior_generation_and_emits_failed_event() {
     let temp_str = fx.root.0.to_string_lossy().into_owned();
     assert_no_host_paths(&updates, &[&temp_str, "secret"]);
 
-    // Also test ShaderPrepHook failure preserves prior generation and emits Failed.
+    // Also test ShaderPrepHook failure preserves ALL prior generations (never prunes),
+    // clears report.generation, and removes the failed new generation directory.
     let fx_ok_build = ProductionFixture::new("shader-fail", true, false);
-    let prior2 = seed_prior_generation(&fx_ok_build.output_root, &fx_ok_build, "prior-good");
+    let prior_a = seed_prior_generation(&fx_ok_build.output_root, &fx_ok_build, "prior-001");
+    let prior_b = seed_prior_generation(&fx_ok_build.output_root, &fx_ok_build, "prior-002");
+    let mut shader_fail_cfg = fx_ok_build.config(false);
+    shader_fail_cfg.retention_policy = GameRetentionPolicy {
+        keep_rollbacks: 0,
+        max_bytes: 64 * 1024 * 1024,
+    };
     let mut svc2 = ProductionSetupService::with_shader_prep_hook(
-        fx_ok_build.config(false),
+        shader_fail_cfg,
         Box::new(RecordingShaderHook::failing(ShaderPrepError::Failed(
             "shader compiler unavailable".to_owned(),
         ))),
@@ -1079,7 +1145,16 @@ fn build_failure_preserves_prior_generation_and_emits_failed_event() {
             ..
         })
     ));
-    assert!(verify_relink_game_generation(&prior2).is_ok());
+    let report2 = svc2.last_report().unwrap();
+    assert!(report2.generation.is_none());
+    assert!(report2.retention.is_none());
+    assert!(verify_relink_game_generation(&prior_a).is_ok());
+    assert!(verify_relink_game_generation(&prior_b).is_ok());
+    let remaining: Vec<_> = fs::read_dir(&fx_ok_build.output_root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(remaining.len(), 2);
 }
 
 #[test]
@@ -1191,4 +1266,160 @@ fn path_validation_and_cancellation_fail_cleanly_without_host_leaks() {
         })
     ));
     assert!(!fx.output_root.exists());
+
+    // Retrying on the SAME ProductionSetupService after cancellation resets cancel_flag and succeeds.
+    let mut progress = oot_contracts::setup_progress::SetupProgress::new();
+    assert!(progress.apply(SetupEvent::Cancelled {
+        attempt: req.attempt,
+        stage: SetupStage::CopyVerification,
+    }));
+    let retry_attempt = progress.retry().unwrap();
+    let retry_outcome = svc_mid
+        .run_setup(
+            &SetupRequest::for_nup(
+                retry_attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(retry_outcome.generation_verified);
+    assert!(svc_mid.last_report().unwrap().generation.is_some());
+
+    // PatchManifest unsafe paths & symlinked cpuinfo_path are rejected by validate_config.
+    let mut bad_patch_name = fx.config(false);
+    bad_patch_name.patch_manifest.patches[0].name = "../escape.patch".to_owned();
+    let err = ProductionSetupService::new(bad_patch_name)
+        .run_setup(
+            &SetupRequest::for_nup(
+                req.attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+
+    let mut bad_before_rel = fx.config(false);
+    bad_before_rel.patch_manifest.patches[0].before[0].path = "../etc/passwd".to_owned();
+    let err = ProductionSetupService::new(bad_before_rel)
+        .run_setup(
+            &SetupRequest::for_nup(
+                req.attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+
+    let mut bad_after_abs = fx.config(false);
+    bad_after_abs.patch_manifest.patches[0].after[0].path = "/abs/file.py".to_owned();
+    let err = ProductionSetupService::new(bad_after_abs)
+        .run_setup(
+            &SetupRequest::for_nup(
+                req.attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+
+    let link_cpuinfo = fx.root.0.join("cpuinfo-link");
+    symlink(&fx.toolchain.cpuinfo_path, &link_cpuinfo).unwrap();
+    let mut bad_cpuinfo = fx.config(false);
+    bad_cpuinfo.toolchain.cpuinfo_path = link_cpuinfo;
+    let err = ProductionSetupService::new(bad_cpuinfo)
+        .run_setup(
+            &SetupRequest::for_nup(
+                req.attempt,
+                fx.nup_path.clone(),
+                ToolchainConsent::NotRequired,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, SetupServiceError::InvalidConfig(_)));
+}
+
+#[test]
+fn flatpak_sandbox_preserves_in_sandbox_paths_and_mounts_venv_ro() {
+    let fx = ProductionFixture::new("flatpak-sandbox", false, false);
+    let flatpak_args_log = fx.root.0.join("flatpak-game-args.log");
+    let mkdir_bin = host_tool("mkdir");
+    let cp_bin = host_tool("cp");
+    let chmod_bin = host_tool("chmod");
+    let flatpak_game_script = fx.root.0.join("fake-flatpak-game");
+    write_exec(
+        &flatpak_game_script,
+        &format!(
+            "if [ \"${{1:-}}\" = \"install\" ]; then exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
+             out_dir=\"\"\n\
+             while [ $# -gt 0 ]; do\n\
+               case \"$1\" in\n\
+                 --out) out_dir=\"$2\"; shift 2;;\n\
+                 *) shift;;\n\
+               esac\n\
+             done\n\
+             '{}' -p \"$out_dir/romfs/Pack\"\n\
+             '{}' '{}' \"$out_dir/relink\"\n\
+             '{}' 0755 \"$out_dir/relink\"\n\
+             '{}' '{}' \"$out_dir/relink_vk.so\"\n\
+             '{}' '{}' \"$out_dir/image.bin\"\n",
+            flatpak_args_log.display(),
+            mkdir_bin.display(),
+            cp_bin.display(),
+            fx.relink_bin.display(),
+            chmod_bin.display(),
+            cp_bin.display(),
+            fx.relink_vk_so.display(),
+            cp_bin.display(),
+            fx.image_bin.display(),
+        ),
+    );
+
+    let mut cfg = fx.config(true);
+    cfg.toolchain.pkg_config_path = vec![fx.root.0.join("host-pkgconfig")];
+    fs::create_dir_all(&cfg.toolchain.pkg_config_path[0]).unwrap();
+    cfg.sandbox = GameSandbox::Flatpak {
+        flatpak: flatpak_game_script,
+        home: fx.provision.home.clone(),
+        data_home: fx.provision.data_home.clone(),
+        runtime_dir: fx.root.0.join("xdg-runtime"),
+        sdk_ref: oot_build_probe::DEFAULT_SDK_REF.to_owned(),
+    };
+    fs::create_dir_all(fx.root.0.join("xdg-runtime")).unwrap();
+
+    let mut svc = ProductionSetupService::new(cfg);
+    let attempt = unverified_app().snapshot().setup_attempt;
+    let outcome = svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(outcome.generation_verified);
+
+    let args_text = fs::read_to_string(&flatpak_args_log).unwrap();
+    assert!(
+        args_text.contains("--env=PATH=/usr/lib/sdk/llvm22/bin:/usr/bin\n"),
+        "Flatpak PATH must preserve DEFAULT_SDK_PATH, got:\n{args_text}"
+    );
+    assert!(
+        !args_text.contains("host-pkgconfig"),
+        "Flatpak must not receive host pkg_config_path, got:\n{args_text}"
+    );
+    assert!(
+        args_text.contains(&format!(
+            "--filesystem={}:ro\n",
+            fx.provision.venv_dir.display()
+        )),
+        "Flatpak must mount provisioned venv read-only, got:\n{args_text}"
+    );
 }

@@ -1,17 +1,18 @@
 //! Production Linux setup service (E6, Issue #288).
 //!
 //! Orchestrates the full Linux setup pipeline behind [`SetupService`]:
-//! 1. Copy gate: [`accept_nup_stable_with_options`] + [`extract_nup`] (bridging
-//!    [`CopyRefusalReason`] onto [`SetupFailure::CopyRejected`]).
-//! 2. Toolchain preflight and consent-gated provisioning: [`probe_toolchain`];
-//!    when unsatisfied, requires [`ToolchainConsent::Granted`] before running
-//!    [`plan_provisioning`] + [`run_provisioning`] and re-probing.
-//! 3. Pinned source staging, production cache key, game build, and retention:
-//!    [`stage_relink_source`] -> [`compute_production_cache_key`] ->
-//!    [`build_relink_game`] (forwarding C2 `relink_progress` updates) ->
-//!    [`prune_relink_game_generations`].
-//! 4. Post-build [`ShaderPrepHook`] execution before declaring the generation
-//!    ready.
+//! 1. Copy verification & toolchain consent gate: [`accept_nup_stable_with_options`]
+//!    (read-only) and [`probe_toolchain`] preflight; when provisioning is needed,
+//!    fails closed with [`SetupServiceError::ToolchainConsentRequired`] before any
+//!    extraction or `StageCompleted(CopyVerification)` event.
+//! 2. Copy extraction: [`extract_nup`] (bridging [`CopyRefusalReason`] onto
+//!    [`SetupFailure::CopyRejected`]).
+//! 3. Consent-gated provisioning (when unsatisfied): [`plan_provisioning`] +
+//!    [`run_provisioning`] and re-probe.
+//! 4. Pinned source staging, production cache key, game build, shader warmup,
+//!    and retention: [`stage_relink_source`] -> [`compute_production_cache_key`]
+//!    -> [`build_relink_game`] (forwarding C2 `relink_progress` updates live) ->
+//!    [`ShaderPrepHook`] -> [`prune_relink_game_generations`].
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,14 +29,16 @@ use oot_build_probe::provision::{
     ProvisionReport, ProvisionSpec, ProvisionStepKind,
 };
 use oot_build_probe::relink_progress::{ProgressEvent, RelinkStage};
-use oot_build_probe::relink_source::{stage_relink_source, PatchManifest, SourceProvenance};
+use oot_build_probe::relink_source::{
+    stage_relink_source, FileHash, PatchManifest, SourceProvenance,
+};
 use oot_build_probe::toolchain::{
     probe_toolchain, ToolchainFailure, ToolchainReport, ToolchainSpec,
 };
 use oot_build_probe::{
-    build_relink_game, compute_production_cache_key, prune_relink_game_generations,
-    verify_keyed_relink_game_generation, BuildError, CpuBaseline, GameBuildSpec,
-    GameRetentionPolicy, GameRetentionReport, GameRetentionRequest, GameSandbox,
+    build_relink_game, compute_production_cache_key, evict_relink_game_generation,
+    prune_relink_game_generations, verify_keyed_relink_game_generation, BuildError, CpuBaseline,
+    GameBuildSpec, GameRetentionPolicy, GameRetentionReport, GameRetentionRequest, GameSandbox,
     ProductionCacheKey, ProductionCacheKeyInputs, DEFAULT_CPU_BASELINE, RELINK_VERSION,
 };
 use oot_contracts::setup_progress::{
@@ -45,7 +48,7 @@ use oot_contracts::setup_progress::{
 use oot_contracts::{copy_refusal_message, ToolchainConsent};
 use oot_copy::extract::{extract_nup, ExtractError};
 use oot_copy::nup::{
-    accept_nup_stable_with_options, FileSource, NupMetadataError, RomFsByteBudget,
+    accept_nup_stable_with_options, AcceptedCopy, FileSource, NupMetadataError, RomFsByteBudget,
 };
 
 use super::setup::{
@@ -81,7 +84,8 @@ pub struct ProductionSetupConfig {
     /// Output root holding immutable `generation-*` game directories.
     pub output_root: PathBuf,
     /// Optional explicit Python 3 executable path for `build_relink_game`.
-    /// When `None`, resolves `python3` from the probed/provisioned toolchain `search_dirs`.
+    /// When `None`, resolves `python3` from the probed/provisioned toolchain `search_dirs`
+    /// (or uses the Flatpak SDK `python3` path under `GameSandbox::Flatpak`).
     pub game_python: Option<PathBuf>,
     /// Additional read-only directories exposed to the game build sandbox.
     pub read_only_dirs: Vec<PathBuf>,
@@ -188,7 +192,7 @@ impl ProductionSetupReport {
 
 /// Linux production [`SetupService`] orchestrating NUP verification/extraction,
 /// consent-gated toolchain provisioning, pinned source staging, keyed game
-/// build, generation retention pruning, and post-build shader preparation.
+/// build, post-build shader preparation, and generation retention pruning.
 #[derive(Debug)]
 pub struct ProductionSetupService {
     config: ProductionSetupConfig,
@@ -226,9 +230,9 @@ impl ProductionSetupService {
         Arc::clone(&self.cancel_flag)
     }
 
-    /// Signals cancellation for the current/next setup run.
+    /// Signals cancellation for the active setup run.
     pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_flag.store(true, Ordering::SeqCst);
     }
 
     /// Returns the detailed report from the most recent setup attempt.
@@ -255,8 +259,11 @@ impl ProductionSetupService {
         cancelled: &mut dyn FnMut() -> bool,
         on_update: &mut dyn FnMut(SetupUpdate),
     ) -> Result<ProductionSetupReport, SetupServiceError> {
+        // Reset any stale cancellation from a prior attempt before starting.
+        self.cancel_flag.store(false, Ordering::SeqCst);
         let nup_path = self.validate_config(request)?;
         let report = self.execute_pipeline(request, &nup_path, cancelled, on_update)?;
+        self.cancel_flag.store(false, Ordering::SeqCst);
         self.last_report = Some(report.clone());
         Ok(report)
     }
@@ -292,6 +299,7 @@ impl ProductionSetupService {
             true,
             "patch_dir must be an existing absolute non-symlink directory without '..'",
         )?;
+        validate_patch_manifest(&self.config.patch_manifest, &self.config.patch_dir)?;
         validate_non_symlink_dir(
             &self.config.source_staging_root,
             false,
@@ -336,9 +344,9 @@ impl ProductionSetupService {
             false,
             "toolchain.work_dir must be an absolute non-symlink directory without '..'",
         )?;
-        validate_plain_absolute(
+        validate_no_symlink_file(
             &self.config.toolchain.cpuinfo_path,
-            "toolchain.cpuinfo_path must be an absolute path without '..'",
+            "toolchain.cpuinfo_path must be an absolute non-symlink path without '..'",
         )?;
 
         if let Some(provision) = &self.config.provision {
@@ -473,17 +481,36 @@ impl ProductionSetupService {
             return Ok(ctx.report);
         }
 
-        let Some(accepted) = self.run_copy_gate(nup_path, &mut ctx) else {
+        // 1. Read-only NUP acceptance (zero disk mutation).
+        let Some((mut source, accepted)) = self.run_copy_verify(nup_path, &mut ctx) else {
             return Ok(ctx.report);
         };
 
-        let Some((effective_toolchain, toolchain_report, extra_ro_dirs)) =
-            self.run_toolchain_stage(request.toolchain_consent, &mut ctx)?
+        // 2. Toolchain preflight & consent gate BEFORE extracting to disk or
+        // emitting SetupEvent::StageCompleted(CopyVerification).
+        let Some(pre_probe) = self.preflight_toolchain_before_extract(
+            request.toolchain_consent,
+            &accepted,
+            &mut ctx,
+        )?
         else {
             return Ok(ctx.report);
         };
 
-        let Some(generation) = self.run_source_and_build_stage(
+        // 3. Extract verified copy and emit CopyVerification completion.
+        if !self.run_copy_extract(&accepted, &mut source, &mut ctx) {
+            return Ok(ctx.report);
+        }
+
+        // 4. Provision toolchain if preflight failed (with Granted consent) and re-probe.
+        let Some((effective_toolchain, toolchain_report, extra_ro_dirs)) =
+            self.finish_toolchain_stage(pre_probe, &mut ctx)
+        else {
+            return Ok(ctx.report);
+        };
+
+        // 5. Stage source -> compute cache key -> build_relink_game -> verify.
+        let Some((generation, prior_generations)) = self.run_source_and_build_stage(
             &accepted,
             &effective_toolchain,
             &toolchain_report,
@@ -493,15 +520,21 @@ impl ProductionSetupService {
             return Ok(ctx.report);
         };
 
-        self.run_shader_prep_stage(generation, &mut ctx);
+        // 6. Post-build ShaderPrepHook BEFORE pruning prior rollback generations.
+        if !self.run_shader_prep_stage(&generation, &prior_generations, &mut ctx) {
+            return Ok(ctx.report);
+        }
+
+        // 7. Prune older generations and publish final verified Ready state.
+        self.run_retention_and_complete(&generation, &prior_generations, &mut ctx);
         Ok(ctx.report)
     }
 
-    fn run_copy_gate(
+    fn run_copy_verify(
         &self,
         nup_path: &Path,
         ctx: &mut PipelineCtx<'_>,
-    ) -> Option<oot_copy::nup::AcceptedCopy> {
+    ) -> Option<(FileSource, AcceptedCopy)> {
         let attempt = ctx.attempt;
         ctx.emit_progress(10, "Copy verification", "Verifying game copy...");
 
@@ -533,19 +566,27 @@ impl ProductionSetupService {
             .iter()
             .map(String::as_str)
             .collect();
-        let copy_cancel = AtomicBool::new(false);
         let mut last_verify_pm = 10u16;
         let accepted = {
+            let on_update = &mut *ctx.on_update;
+            let cancelled_cb = &mut *ctx.cancelled_cb;
+            let request_cancelled = ctx.request_cancelled;
+            let cancel_flag = Arc::clone(&ctx.cancel_flag);
             let mut on_romfs = |prog: oot_copy::nup::RomFsVerifyProgress| {
-                if ctx.is_cancelled() {
-                    copy_cancel.store(true, Ordering::Relaxed);
+                if request_cancelled || cancel_flag.load(Ordering::Relaxed) || cancelled_cb() {
+                    cancel_flag.store(true, Ordering::SeqCst);
                     return;
                 }
                 let total = prog.total_files.max(1);
                 let pm = 10 + ((prog.files_verified.min(total) * 115) / total) as u16;
                 if pm > last_verify_pm {
                     last_verify_pm = pm;
-                    ctx.emit_progress(pm, "Copy verification", "Verifying game copy contents...");
+                    on_update(SetupUpdate {
+                        event: None,
+                        progress_per_mille: pm,
+                        stage_label: "Copy verification",
+                        status_message: "Verifying game copy contents...".to_owned(),
+                    });
                 }
             };
             accept_nup_stable_with_options(
@@ -553,7 +594,7 @@ impl ProductionSetupService {
                 &req_assets,
                 self.config.romfs_budget,
                 &mut on_romfs,
-                &copy_cancel,
+                &ctx.cancel_flag,
             )
         };
         let accepted = match accepted {
@@ -577,12 +618,67 @@ impl ProductionSetupService {
                 return None;
             }
         };
+
         ctx.report.accepted_digest = Some(accepted.accepted_digest());
         ctx.record_prod(ProductionSetupEvent::StageCompleted {
             attempt,
             stage: ProductionSetupStage::CopyVerify,
         });
+        Some((source, accepted))
+    }
 
+    fn preflight_toolchain_before_extract(
+        &self,
+        consent: ToolchainConsent,
+        _accepted: &AcceptedCopy,
+        ctx: &mut PipelineCtx<'_>,
+    ) -> Result<Option<Result<ToolchainReport, ToolchainFailure>>, SetupServiceError> {
+        if ctx.is_cancelled() {
+            ctx.record_cancelled(
+                ProductionSetupStage::CopyExtract,
+                SetupStage::CopyVerification,
+                125,
+                "Setup cancelled before toolchain preflight.",
+            );
+            return Ok(None);
+        }
+
+        let probe_res = probe_toolchain(&self.config.toolchain);
+        if let Err(ref failure) = probe_res {
+            if self.config.provision.is_none() {
+                // Provisioning is not configured: fail the attempt cleanly as
+                // ToolchainCheckFailed without returning ToolchainConsentRequired.
+                ctx.emit_setup_event(
+                    SetupEvent::StageCompleted {
+                        attempt: ctx.attempt,
+                        stage: SetupStage::CopyVerification,
+                    },
+                    125,
+                    "Toolchain",
+                    "Copy verified; checking build toolchain...",
+                );
+                ctx.record_build_failed(
+                    ProductionSetupFailure::ToolchainCheckFailed,
+                    125,
+                    &redacted_toolchain_failure(failure),
+                );
+                return Ok(None);
+            }
+            if consent != ToolchainConsent::Granted {
+                // Fail closed BEFORE extracting files or emitting StageCompleted(CopyVerification).
+                return Err(SetupServiceError::ToolchainConsentRequired);
+            }
+        }
+        Ok(Some(probe_res))
+    }
+
+    fn run_copy_extract(
+        &self,
+        accepted: &AcceptedCopy,
+        source: &mut FileSource,
+        ctx: &mut PipelineCtx<'_>,
+    ) -> bool {
+        let attempt = ctx.attempt;
         if ctx.is_cancelled() {
             ctx.record_cancelled(
                 ProductionSetupStage::CopyExtract,
@@ -590,7 +686,7 @@ impl ProductionSetupService {
                 125,
                 "Setup cancelled before copy extraction.",
             );
-            return None;
+            return false;
         }
 
         if let Some(parent) = self
@@ -602,33 +698,41 @@ impl ProductionSetupService {
             if let Err(err) = ensure_real_dir_tree(parent) {
                 let reason = map_io_refusal(&err);
                 ctx.record_copy_rejected(ProductionSetupFailure::CopyExtractionFailed, reason, 125);
-                return None;
+                return false;
             }
         }
 
         ctx.emit_progress(125, "Copy extraction", "Extracting verified game copy...");
 
-        let extract_cancel = AtomicBool::new(false);
         let mut last_extract_pm = 125u16;
         let extract_res = {
+            let on_update = &mut *ctx.on_update;
+            let cancelled_cb = &mut *ctx.cancelled_cb;
+            let request_cancelled = ctx.request_cancelled;
+            let cancel_flag = Arc::clone(&ctx.cancel_flag);
             let mut on_extract = |prog: oot_copy::extract::ExtractProgress| {
-                if ctx.is_cancelled() {
-                    extract_cancel.store(true, Ordering::Relaxed);
+                if request_cancelled || cancel_flag.load(Ordering::Relaxed) || cancelled_cb() {
+                    cancel_flag.store(true, Ordering::SeqCst);
                     return;
                 }
                 let total = prog.total_files.max(1);
                 let pm = 125 + ((prog.files_completed.min(total) * 125) / total) as u16;
                 if pm > last_extract_pm {
                     last_extract_pm = pm;
-                    ctx.emit_progress(pm, "Copy extraction", "Extracting verified game files...");
+                    on_update(SetupUpdate {
+                        event: None,
+                        progress_per_mille: pm,
+                        stage_label: "Copy extraction",
+                        status_message: "Extracting verified game files...".to_owned(),
+                    });
                 }
             };
             extract_nup(
-                &accepted,
-                &mut source,
+                accepted,
+                source,
                 &self.config.extracted_dir,
                 &mut on_extract,
-                &extract_cancel,
+                &ctx.cancel_flag,
             )
         };
         if let Err(err) = extract_res {
@@ -647,7 +751,7 @@ impl ProductionSetupService {
                     last_extract_pm,
                 );
             }
-            return None;
+            return false;
         }
 
         ctx.record_prod(ProductionSetupEvent::StageCompleted {
@@ -663,29 +767,29 @@ impl ProductionSetupService {
             "Toolchain",
             "Copy verified and extracted; checking build toolchain...",
         );
-        Some(accepted)
+        true
     }
 
-    fn run_toolchain_stage(
+    fn finish_toolchain_stage(
         &self,
-        consent: ToolchainConsent,
+        pre_probe: Result<ToolchainReport, ToolchainFailure>,
         ctx: &mut PipelineCtx<'_>,
-    ) -> Result<Option<(ToolchainSpec, ToolchainReport, Vec<PathBuf>)>, SetupServiceError> {
+    ) -> Option<(ToolchainSpec, ToolchainReport, Vec<PathBuf>)> {
         let attempt = ctx.attempt;
         if ctx.is_cancelled() {
             ctx.record_cancelled(
                 ProductionSetupStage::ToolchainCheck,
                 SetupStage::SyntheticBuild,
                 250,
-                "Setup cancelled before toolchain check.",
+                "Setup cancelled before toolchain provisioning.",
             );
-            return Ok(None);
+            return None;
         }
 
         let mut effective_toolchain = self.config.toolchain.clone();
         let mut extra_ro_dirs = self.config.read_only_dirs.clone();
 
-        let toolchain_report = match probe_toolchain(&effective_toolchain) {
+        let toolchain_report = match pre_probe {
             Ok(tc_report) => {
                 ctx.record_prod(ProductionSetupEvent::StageCompleted {
                     attempt,
@@ -699,11 +803,6 @@ impl ProductionSetupService {
                 tc_report
             }
             Err(failure) => {
-                // Fail closed when toolchain is missing/unsatisfied without explicit Granted consent.
-                if consent != ToolchainConsent::Granted {
-                    return Err(SetupServiceError::ToolchainConsentRequired);
-                }
-
                 ctx.record_prod(ProductionSetupEvent::StageCompleted {
                     attempt,
                     stage: ProductionSetupStage::ToolchainCheck,
@@ -711,11 +810,11 @@ impl ProductionSetupService {
 
                 let Some(provision_spec) = &self.config.provision else {
                     ctx.record_build_failed(
-                        ProductionSetupFailure::ToolchainProvisionFailed,
+                        ProductionSetupFailure::ToolchainCheckFailed,
                         260,
                         &redacted_toolchain_failure(&failure),
                     );
-                    return Ok(None);
+                    return None;
                 };
 
                 ctx.emit_progress(270, "Provisioning", "Planning toolchain provisioning...");
@@ -729,7 +828,7 @@ impl ProductionSetupService {
                             270,
                             &redacted_provision_error(&err),
                         );
-                        return Ok(None);
+                        return None;
                     }
                 };
 
@@ -739,14 +838,23 @@ impl ProductionSetupService {
                 });
                 let mut seen_steps = BTreeSet::new();
                 let prov_res = {
+                    let on_update = &mut *ctx.on_update;
+                    let cancelled_cb = &mut *ctx.cancelled_cb;
+                    let request_cancelled = ctx.request_cancelled;
+                    let cancel_flag = &ctx.cancel_flag;
                     let mut drain_provision = || {
                         while let Ok(step) = rx.try_recv() {
                             if seen_steps.insert(step) {
                                 let (pm, msg) = provision_step_progress(step);
-                                ctx.emit_progress(pm, "Provisioning", msg);
+                                on_update(SetupUpdate {
+                                    event: None,
+                                    progress_per_mille: pm,
+                                    stage_label: "Provisioning",
+                                    status_message: msg.to_owned(),
+                                });
                             }
                         }
-                        ctx.is_cancelled()
+                        request_cancelled || cancel_flag.load(Ordering::Relaxed) || cancelled_cb()
                     };
                     run_provisioning(
                         provision_spec,
@@ -766,7 +874,7 @@ impl ProductionSetupService {
                             290,
                             "Setup cancelled during toolchain provisioning.",
                         );
-                        return Ok(None);
+                        return None;
                     }
                     Err(err) => {
                         ctx.record_build_failed(
@@ -774,7 +882,7 @@ impl ProductionSetupService {
                             290,
                             &redacted_provision_error(&err),
                         );
-                        return Ok(None);
+                        return None;
                     }
                 };
 
@@ -820,24 +928,59 @@ impl ProductionSetupService {
                             340,
                             &redacted_toolchain_failure(&reprobe_err),
                         );
-                        return Ok(None);
+                        return None;
                     }
                 }
             }
         };
 
         ctx.report.toolchain = Some(toolchain_report.clone());
-        Ok(Some((effective_toolchain, toolchain_report, extra_ro_dirs)))
+        Some((effective_toolchain, toolchain_report, extra_ro_dirs))
+    }
+
+    fn build_game_spec(
+        &self,
+        staged_source_dir: PathBuf,
+        effective_toolchain: &ToolchainSpec,
+        toolchain_report: &ToolchainReport,
+        provenance: &SourceProvenance,
+        extra_ro_dirs: Vec<PathBuf>,
+        python: PathBuf,
+    ) -> GameBuildSpec {
+        let mut game_spec = GameBuildSpec::new(
+            staged_source_dir,
+            self.config.extracted_dir.clone(),
+            effective_toolchain.rx_cpm.clone(),
+            python,
+            self.config.sandbox.clone(),
+            provenance.series_digest.clone(),
+            toolchain_report.compiler.clone(),
+            toolchain_report.target.clone(),
+        );
+        // Only apply host toolchain paths for Direct sandboxes. Under
+        // GameSandbox::Flatpak, preserve GameBuildSpec::new's in-sandbox
+        // DEFAULT_SDK_PATH and empty pkg_config_path.
+        if matches!(self.config.sandbox, GameSandbox::Direct) {
+            game_spec.tool_path = effective_toolchain.search_dirs.clone();
+            game_spec.pkg_config_path = effective_toolchain.pkg_config_path.clone();
+        }
+        game_spec.read_only_dirs = extra_ro_dirs;
+        game_spec.jobs = self.config.jobs;
+        game_spec.deadline = self.config.build_deadline;
+        game_spec.relink_pin = provenance.pin.clone();
+        game_spec.cpu_baseline = self.config.cpu_baseline.clone();
+        game_spec.build_options = self.config.build_options.clone();
+        game_spec
     }
 
     fn run_source_and_build_stage(
         &self,
-        accepted: &oot_copy::nup::AcceptedCopy,
+        accepted: &AcceptedCopy,
         effective_toolchain: &ToolchainSpec,
         toolchain_report: &ToolchainReport,
         extra_ro_dirs: Vec<PathBuf>,
         ctx: &mut PipelineCtx<'_>,
-    ) -> Option<PathBuf> {
+    ) -> Option<(PathBuf, BTreeSet<String>)> {
         let attempt = ctx.attempt;
         if ctx.is_cancelled() {
             ctx.record_cancelled(
@@ -931,38 +1074,34 @@ impl ProductionSetupService {
         };
         ctx.report.cache_key = Some(cache_key);
 
-        let Some(python) = self
-            .config
-            .game_python
-            .clone()
-            .or_else(|| resolve_python_in_search_dirs(&effective_toolchain.search_dirs))
-        else {
-            ctx.record_build_failed(
-                ProductionSetupFailure::GameBuildFailed,
-                400,
-                "Python executable not found in verified toolchain.",
-            );
-            return None;
+        let python = match self.config.game_python.clone() {
+            Some(path) => path,
+            None => match resolve_python_in_search_dirs(&effective_toolchain.search_dirs) {
+                Some(path) => path,
+                None if matches!(self.config.sandbox, GameSandbox::Flatpak { .. }) => {
+                    PathBuf::from("/usr/bin/python3")
+                }
+                None => {
+                    ctx.record_build_failed(
+                        ProductionSetupFailure::GameBuildFailed,
+                        400,
+                        "Python executable not found in verified toolchain.",
+                    );
+                    return None;
+                }
+            },
         };
 
-        let mut game_spec = GameBuildSpec::new(
+        let game_spec = self.build_game_spec(
             staged_source_dir,
-            self.config.extracted_dir.clone(),
-            effective_toolchain.rx_cpm.clone(),
+            effective_toolchain,
+            toolchain_report,
+            &provenance,
+            extra_ro_dirs,
             python,
-            self.config.sandbox.clone(),
-            provenance.series_digest.clone(),
-            toolchain_report.compiler.clone(),
-            toolchain_report.target.clone(),
         );
-        game_spec.tool_path = effective_toolchain.search_dirs.clone();
-        game_spec.pkg_config_path = effective_toolchain.pkg_config_path.clone();
-        game_spec.read_only_dirs = extra_ro_dirs;
-        game_spec.jobs = self.config.jobs;
-        game_spec.deadline = self.config.build_deadline;
-        game_spec.relink_pin = provenance.pin;
-        game_spec.cpu_baseline = self.config.cpu_baseline.clone();
-        game_spec.build_options = self.config.build_options.clone();
+
+        let prior_generations = snapshot_generation_names(&self.config.output_root);
 
         ctx.emit_progress(400, "Build", "Building verified game runtime...");
 
@@ -1016,6 +1155,7 @@ impl ProductionSetupService {
         });
 
         if ctx.is_cancelled() {
+            cleanup_new_generation(&self.config.output_root, &generation, &prior_generations);
             ctx.record_cancelled(
                 ProductionSetupStage::VerifyPublish,
                 SetupStage::SyntheticBuild,
@@ -1028,6 +1168,7 @@ impl ProductionSetupService {
         if verify_keyed_relink_game_generation(&generation, cache_key, accepted.accepted_digest())
             .is_err()
         {
+            cleanup_new_generation(&self.config.output_root, &generation, &prior_generations);
             ctx.record_build_failed(
                 ProductionSetupFailure::VerificationFailed,
                 905,
@@ -1036,84 +1177,121 @@ impl ProductionSetupService {
             return None;
         }
 
-        ctx.emit_progress(910, "Retention", "Pruning older build generations...");
+        Some((generation, prior_generations))
+    }
+
+    fn run_shader_prep_stage(
+        &mut self,
+        generation: &Path,
+        prior_generations: &BTreeSet<String>,
+        ctx: &mut PipelineCtx<'_>,
+    ) -> bool {
+        if ctx.is_cancelled() {
+            cleanup_new_generation(&self.config.output_root, generation, prior_generations);
+            ctx.record_cancelled(
+                ProductionSetupStage::VerifyPublish,
+                SetupStage::SyntheticBuild,
+                905,
+                "Setup cancelled before shader preparation.",
+            );
+            return false;
+        }
+
+        ctx.emit_progress(905, "Shader prep", "Preparing shader cache...");
+
+        let attempt = ctx.attempt;
+        let shader_ctx = ShaderPrepContext {
+            attempt,
+            generation_dir: generation.to_path_buf(),
+        };
+        let hook_res = {
+            let on_update = &mut *ctx.on_update;
+            let cancelled_cb = &mut *ctx.cancelled_cb;
+            let request_cancelled = ctx.request_cancelled;
+            let cancel_flag = &ctx.cancel_flag;
+            let mut on_hook_progress = |hook_pm: u16, msg: &str| {
+                let scaled = 905 + ((hook_pm.min(1000) as u32 * 55) / 1000) as u16;
+                on_update(SetupUpdate {
+                    event: None,
+                    progress_per_mille: scaled.min(960),
+                    stage_label: "Shader prep",
+                    status_message: sanitize_status_message(msg),
+                });
+            };
+            let mut check_cancel =
+                || request_cancelled || cancel_flag.load(Ordering::Relaxed) || cancelled_cb();
+            self.shader_hook
+                .prepare_shaders(&shader_ctx, &mut on_hook_progress, &mut check_cancel)
+        };
+
+        let shader_report = match hook_res {
+            Ok(rep) => rep,
+            Err(ShaderPrepError::Cancelled) => {
+                cleanup_new_generation(&self.config.output_root, generation, prior_generations);
+                ctx.record_cancelled(
+                    ProductionSetupStage::VerifyPublish,
+                    SetupStage::SyntheticBuild,
+                    905,
+                    "Setup cancelled during shader preparation.",
+                );
+                return false;
+            }
+            Err(ShaderPrepError::Failed(_)) => {
+                cleanup_new_generation(&self.config.output_root, generation, prior_generations);
+                ctx.record_build_failed(
+                    ProductionSetupFailure::VerificationFailed,
+                    905,
+                    "Post-build shader preparation failed.",
+                );
+                return false;
+            }
+        };
+
+        ctx.report.shader_prep = Some(shader_report);
+        true
+    }
+
+    fn run_retention_and_complete(
+        &self,
+        generation: &Path,
+        prior_generations: &BTreeSet<String>,
+        ctx: &mut PipelineCtx<'_>,
+    ) {
+        let attempt = ctx.attempt;
+        if ctx.is_cancelled() {
+            cleanup_new_generation(&self.config.output_root, generation, prior_generations);
+            ctx.record_cancelled(
+                ProductionSetupStage::VerifyPublish,
+                SetupStage::SyntheticBuild,
+                965,
+                "Setup cancelled before generation retention.",
+            );
+            return;
+        }
+
+        ctx.emit_progress(965, "Retention", "Pruning older build generations...");
 
         let retention_report = match prune_relink_game_generations(&GameRetentionRequest {
             output_root: &self.config.output_root,
-            active: Some(&generation),
+            active: Some(generation),
             rollback_order: &self.config.rollback_generations,
             in_use: &self.config.in_use_generations,
             policy: &self.config.retention_policy,
         }) {
             Ok(ret) => ret,
             Err(_) => {
+                cleanup_new_generation(&self.config.output_root, generation, prior_generations);
                 ctx.record_build_failed(
                     ProductionSetupFailure::VerificationFailed,
-                    920,
+                    965,
                     "Generation retention pruning failed.",
                 );
-                return None;
+                return;
             }
         };
+
         ctx.report.retention = Some(retention_report);
-        ctx.report.generation = Some(generation.clone());
-        Some(generation)
-    }
-
-    fn run_shader_prep_stage(&mut self, generation: PathBuf, ctx: &mut PipelineCtx<'_>) {
-        if ctx.is_cancelled() {
-            ctx.record_cancelled(
-                ProductionSetupStage::VerifyPublish,
-                SetupStage::SyntheticBuild,
-                950,
-                "Setup cancelled before shader preparation.",
-            );
-            return;
-        }
-
-        ctx.emit_progress(950, "Shader prep", "Preparing shader cache...");
-
-        let attempt = ctx.attempt;
-        let shader_ctx = ShaderPrepContext {
-            attempt,
-            generation_dir: generation,
-        };
-        let mut hook_updates = Vec::new();
-        let hook_res = {
-            let mut on_hook_progress = |hook_pm: u16, msg: &str| {
-                let scaled = 950 + ((hook_pm.min(1000) as u32 * 45) / 1000) as u16;
-                hook_updates.push((scaled.min(995), sanitize_status_message(msg)));
-            };
-            let mut check_cancel = || ctx.is_cancelled();
-            self.shader_hook
-                .prepare_shaders(&shader_ctx, &mut on_hook_progress, &mut check_cancel)
-        };
-        for (pm, msg) in hook_updates {
-            ctx.emit_progress(pm, "Shader prep", &msg);
-        }
-
-        let shader_report = match hook_res {
-            Ok(rep) => rep,
-            Err(ShaderPrepError::Cancelled) => {
-                ctx.record_cancelled(
-                    ProductionSetupStage::VerifyPublish,
-                    SetupStage::SyntheticBuild,
-                    950,
-                    "Setup cancelled during shader preparation.",
-                );
-                return;
-            }
-            Err(ShaderPrepError::Failed(_)) => {
-                ctx.record_build_failed(
-                    ProductionSetupFailure::VerificationFailed,
-                    950,
-                    "Post-build shader preparation failed.",
-                );
-                return;
-            }
-        };
-
-        ctx.report.shader_prep = Some(shader_report);
+        ctx.report.generation = Some(generation.to_path_buf());
         ctx.record_prod(ProductionSetupEvent::StageCompleted {
             attempt,
             stage: ProductionSetupStage::VerifyPublish,
@@ -1373,6 +1551,34 @@ impl BuildProgressTracker {
     }
 }
 
+fn snapshot_generation_names(output_root: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(entries) = fs::read_dir(output_root) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            if name.starts_with("generation-") {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+fn cleanup_new_generation(
+    output_root: &Path,
+    generation: &Path,
+    prior_generations: &BTreeSet<String>,
+) {
+    let Some(name) = generation.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if !prior_generations.contains(name) {
+        let _ = evict_relink_game_generation(output_root, generation, None);
+    }
+}
+
 fn sanitize_status_message(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1468,12 +1674,104 @@ fn resolve_python_in_search_dirs(search_dirs: &[PathBuf]) -> Option<PathBuf> {
         .iter()
         .map(|dir| dir.join("python3"))
         .find(|candidate| {
-            fs::symlink_metadata(candidate).is_ok_and(|meta| {
-                !meta.file_type().is_symlink()
-                    && meta.is_file()
-                    && meta.permissions().mode() & 0o111 != 0
-            })
+            // Symlinked `python3` leaves are standard for `python3 -m venv` and
+            // system/Flatpak installations; follow the leaf via `metadata()` while
+            // rejecting symlinked directory components on `parent()`.
+            let parent_ok = candidate.parent().is_some_and(|dir| {
+                fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+            });
+            parent_ok
+                && fs::metadata(candidate)
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         })
+}
+
+fn is_lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_safe_patch_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0', '\n', '\r'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_safe_manifest_rel_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.contains(['\\', ':', '\0', '\n', '\r'])
+        || Path::new(path).is_absolute()
+    {
+        return false;
+    }
+    path.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        && !Path::new(path)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+}
+
+fn validate_file_hashes(hashes: &[FileHash]) -> Result<(), SetupServiceError> {
+    for fh in hashes {
+        if !is_safe_manifest_rel_path(&fh.path) {
+            return Err(SetupServiceError::InvalidConfig(
+                "patch_manifest contains an unsafe relative file path",
+            ));
+        }
+        if !is_lower_hex(&fh.sha256, 64) {
+            return Err(SetupServiceError::InvalidConfig(
+                "patch_manifest file hash must be 64 lowercase hex digits",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_patch_manifest(
+    manifest: &PatchManifest,
+    patch_dir: &Path,
+) -> Result<(), SetupServiceError> {
+    if !is_lower_hex(&manifest.pin, 40) {
+        return Err(SetupServiceError::InvalidConfig(
+            "patch_manifest.pin must be 40 lowercase hex digits",
+        ));
+    }
+    for patch in &manifest.patches {
+        if !is_safe_patch_filename(&patch.name) {
+            return Err(SetupServiceError::InvalidConfig(
+                "patch_manifest patch name must be a plain relative filename",
+            ));
+        }
+        if !is_lower_hex(&patch.sha256, 64) {
+            return Err(SetupServiceError::InvalidConfig(
+                "patch_manifest patch hash must be 64 lowercase hex digits",
+            ));
+        }
+        let patch_path = patch_dir.join(&patch.name);
+        match fs::symlink_metadata(&patch_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(SetupServiceError::InvalidConfig(
+                        "patch file must be a regular non-symlink file",
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(SetupServiceError::InvalidConfig(
+                    "patch file metadata check failed",
+                ));
+            }
+        }
+        validate_file_hashes(&patch.before)?;
+        validate_file_hashes(&patch.after)?;
+    }
+    Ok(())
 }
 
 fn validate_plain_absolute(path: &Path, reason: &'static str) -> Result<(), SetupServiceError> {
@@ -1516,6 +1814,21 @@ fn validate_no_symlink_ancestors(
     Ok(())
 }
 
+fn validate_no_symlink_file(path: &Path, reason: &'static str) -> Result<(), SetupServiceError> {
+    validate_plain_absolute(path, reason)?;
+    validate_no_symlink_ancestors(path, reason)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(SetupServiceError::InvalidConfig(reason));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(SetupServiceError::InvalidConfig(reason)),
+    }
+}
+
 fn validate_non_symlink_dir(
     path: &Path,
     must_exist: bool,
@@ -1555,4 +1868,89 @@ fn ensure_real_dir_tree(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot_build_probe::{CompilerIdentity, TargetTriple, DEFAULT_SDK_PATH};
+
+    #[test]
+    fn flatpak_sandbox_preserves_in_sandbox_sdk_paths() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("oot-flatpak-spec-unit");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let host_bin = root.join("host-bin");
+        let host_pkg = root.join("host-pkg");
+        let cpm = root.join("cpm");
+        let git_dir = root.join("git");
+        let patch_dir = root.join("patches");
+        fs::create_dir_all(&host_bin).unwrap();
+        fs::create_dir_all(&host_pkg).unwrap();
+        fs::create_dir_all(&cpm).unwrap();
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::create_dir_all(&patch_dir).unwrap();
+
+        let mut tc = ToolchainSpec::new(vec![host_bin], cpm, root.join("work"));
+        tc.pkg_config_path = vec![host_pkg];
+
+        let mut cfg = ProductionSetupConfig::new(
+            root.join("extracted"),
+            tc.clone(),
+            git_dir,
+            PatchManifest {
+                pin: "a".repeat(40),
+                patches: Vec::new(),
+            },
+            patch_dir,
+            root.join("staging"),
+            root.join("out"),
+        );
+        cfg.sandbox = GameSandbox::Flatpak {
+            flatpak: PathBuf::from("/usr/bin/flatpak"),
+            home: root.join("home"),
+            data_home: root.join("data"),
+            runtime_dir: root.join("runtime"),
+            sdk_ref: oot_build_probe::DEFAULT_SDK_REF.to_owned(),
+        };
+
+        let svc = ProductionSetupService::new(cfg);
+        let tc_report = ToolchainReport {
+            compiler: CompilerIdentity::new("clang version 22.1.8").unwrap(),
+            target: TargetTriple::new("x86_64-unknown-linux-gnu").unwrap(),
+            llvm_major: 22,
+            python_version: (3, 14),
+            unicorn_present: false,
+            sdl2_version: "2.32.74".to_owned(),
+            ffmpeg: oot_build_probe::toolchain::FfmpegSource::PkgConfig,
+            free_bytes: 80 * 1024 * 1024 * 1024,
+        };
+        let prov = SourceProvenance {
+            pin: "a".repeat(40),
+            series_digest: "b".repeat(64),
+            file_count: 1,
+            patch_count: 0,
+            patched_files: Vec::new(),
+        };
+        let venv_dir = root.join("venv/env");
+        let spec = svc.build_game_spec(
+            root.join("staged"),
+            &tc,
+            &tc_report,
+            &prov,
+            vec![venv_dir.clone()],
+            venv_dir.join("bin/python3"),
+        );
+
+        let expected_sdk: Vec<PathBuf> = DEFAULT_SDK_PATH.iter().map(PathBuf::from).collect();
+        assert_eq!(spec.tool_path, expected_sdk);
+        assert!(spec.pkg_config_path.is_empty());
+        assert_eq!(spec.read_only_dirs, vec![venv_dir]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
