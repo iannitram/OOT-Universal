@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -13,19 +14,43 @@ import sys
 import tempfile
 from pathlib import Path
 
-PIN = "16cba0845075868d211c63674156fa37401d852e"
-DONOR_SHA256 = {
-    "gpu/vk/vk_draw.cpp": "3e2d06fa69a3e84e3df506dc8f3dc14d251571d4ab5f47fa6f5951a2344e7b60",
-    "gpu/vk/vk_main.cpp": "8e667cda81499caee7c7960c160324f9c05ee625414ab59b8db8dc3ce5645a3d",
-    "host/posix/windows.h": "2338329423e777282e26001795953b8e170a55a7a24b62b4374854571a93a56e",
-    "host/posix/gdi_posix.c": "c569157e80c50ddf82a9020f9fecb061ce6dea94f3037cc38e2fe118aed571d8",
-}
-PATCHED_SHA256 = {
-    "gpu/vk/vk_draw.cpp": "64bdfdd1eb6f85f92913d89a860f5f69d9c958a23bc6e5204ff533a800df5767",
-    "gpu/vk/vk_main.cpp": "12106419abb520526bf3f08cc52afdcc9d68482f7410a17ae062fb59eda9380e",
-    "host/posix/windows.h": "48ba1ce028ef650c0a4321b795696fdd5cda23c4382e48e334ec579cf59fa0cb",
-    "host/posix/gdi_posix.c": "48130e5b0a919c09e3cb1cd3ee2ab97c9724a321fb0d81a9ffcb78cba5a4c578",
-}
+MANIFEST = Path(__file__).with_name("patches.manifest")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def load_manifest(path: Path = MANIFEST) -> tuple[str, list[dict]]:
+    """Read the pin and the ordered patch series (the file crates/build relink_source.rs also reads)."""
+    pin = None
+    patches: list[dict] = []
+    saw_format = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        words = line.split()
+        if not saw_format:
+            if words != ["format", "oot-relink-patches.v1"]:
+                raise ValueError("patch manifest: unknown format")
+            saw_format = True
+        elif words[0] == "pin" and len(words) == 2 and not patches and pin is None:
+            pin = words[1]
+        elif words[0] == "patch" and len(words) == 3 and pin and HEX64.fullmatch(words[2]):
+            patches.append({"name": words[1], "sha256": words[2], "before": {}, "after": {}})
+        elif words[0] in ("before", "after") and len(words) == 3 and patches and HEX64.fullmatch(words[2]):
+            patches[-1][words[0]][words[1]] = words[2]
+        else:
+            raise ValueError(f"patch manifest: cannot read line: {line}")
+    if not pin or not re.fullmatch(r"[0-9a-f]{40}", pin) or not patches:
+        raise ValueError("patch manifest: missing pin or patches")
+    for patch in patches:
+        if "/" in patch["name"] or not patch["before"] or set(patch["before"]) != set(patch["after"]):
+            raise ValueError("patch manifest: inconsistent patch entry")
+    return pin, patches
+
+
+PIN, PATCHES = load_manifest()
+# Donor hashes: what each file must hash to in the unmodified pin (the first patch's "before").
+DONOR_SHA256 = PATCHES[0]["before"]
 
 
 def sha256(path: Path) -> str:
@@ -68,39 +93,49 @@ def verify_donors(source: Path) -> None:
         raise ValueError("pinned donor verification failed: " + "; ".join(mismatches))
 
 
-def stage_patch(source: Path, patch_file: Path) -> tuple[tempfile.TemporaryDirectory[str], Path]:
+TOUCHED = sorted({path for patch in PATCHES for path in patch["before"]})
+
+
+def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirectory[str], Path]:
     temporary = tempfile.TemporaryDirectory(prefix="oot-relink-portability-")
     staging = Path(temporary.name)
-    for relative in DONOR_SHA256:
-        destination = staging / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / relative, destination)
+    try:
+        for relative in TOUCHED:
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, destination)
 
-    with patch_file.open("rb") as stream:
-        result = subprocess.run(
-            ["git", "apply", "-"],
-            check=False,
-            cwd=staging,
-            input=stream.read(),
-            capture_output=True,
-        )
-    if result.returncode:
+        for patch in PATCHES:
+            name = patch["name"]
+            patch_bytes = (patch_dir / name).read_bytes()
+            if hashlib.sha256(patch_bytes).hexdigest() != patch["sha256"]:
+                raise ValueError(f"patch file hash mismatch for {name}")
+            for relative, expected in patch["before"].items():
+                if sha256(staging / relative) != expected:
+                    raise ValueError(f"{relative} does not match the expected hash before {name}")
+            result = subprocess.run(
+                ["git", "apply", "-"],
+                check=False,
+                cwd=staging,
+                input=patch_bytes,
+                capture_output=True,
+            )
+            if result.returncode:
+                detail = (result.stdout + result.stderr).decode("utf-8", "replace").strip()
+                raise ValueError(f"the scoped patch {name} did not apply cleanly: {detail}")
+            for relative, expected in patch["after"].items():
+                if sha256(staging / relative) != expected:
+                    raise ValueError(f"patched file hash mismatch for {relative}")
+    except BaseException:
         temporary.cleanup()
-        detail = (result.stdout + result.stderr).decode("utf-8", "replace").strip()
-        raise ValueError(f"the scoped patch did not apply cleanly: {detail}")
-
-    for relative, expected in PATCHED_SHA256.items():
-        actual = sha256(staging / relative)
-        if actual != expected:
-            temporary.cleanup()
-            raise ValueError(f"patched file hash mismatch for {relative}")
+        raise
     return temporary, staging
 
 
 def apply_staged(source: Path, staging: Path) -> None:
     pending: list[tuple[Path, Path]] = []
     try:
-        for relative in DONOR_SHA256:
+        for relative in TOUCHED:
             destination = source / relative
             mode = stat.S_IMODE(destination.stat().st_mode)
             with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
@@ -124,10 +159,10 @@ def main() -> int:
     args = parser.parse_args()
 
     source = args.source.resolve()
-    patch_file = Path(__file__).with_name("relink-linux-portability.patch")
+    patch_dir = Path(__file__).parent
     try:
         verify_donors(source)
-        temporary, staging = stage_patch(source, patch_file)
+        temporary, staging = stage_patch(source, patch_dir)
         try:
             if args.apply:
                 apply_staged(source, staging)
