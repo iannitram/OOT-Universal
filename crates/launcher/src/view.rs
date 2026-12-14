@@ -1,6 +1,7 @@
 //! Plain-data view of the app for any front end to draw.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -93,9 +94,28 @@ pub struct Snapshot {
 /// Provisional (R15): inspects a save directory's entries via filesystem
 /// metadata `mtime` only, without ever opening or parsing save file contents.
 ///
-/// Reads at most 256 direct directory entries and ignores symlinks.
-pub fn read_latest_save_mtime_unix_secs(save_dir: &Path) -> Option<u64> {
-    let entries = fs::read_dir(save_dir).ok()?;
+/// Reads at most 256 direct directory entries, refuses a symlinked `save_dir`
+/// root or non-directory path, and ignores symlinked entries inside `save_dir`.
+pub fn read_latest_save_mtime_unix_secs(save_dir: &Path) -> io::Result<Option<u64>> {
+    match fs::symlink_metadata(save_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "save directory must not be a symlink",
+            ));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "save path is not a directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    }
+
+    let entries = fs::read_dir(save_dir)?;
     let mut latest: Option<u64> = None;
     for entry in entries.take(256) {
         let Ok(entry) = entry else {
@@ -119,5 +139,76 @@ pub fn read_latest_save_mtime_unix_secs(save_dir: &Path) -> Option<u64> {
         let secs = duration.as_secs();
         latest = Some(latest.map_or(secs, |prev| prev.max(secs)));
     }
-    latest
+    Ok(latest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::SystemTime;
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "oot-view-{prefix}-{}-{}-{seq}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_save_dir_returns_none_and_regular_file_returns_mtime() {
+        let dir = TempDir::new("mtime");
+        assert_eq!(
+            read_latest_save_mtime_unix_secs(&dir.0.join("absent")).unwrap(),
+            None
+        );
+        assert_eq!(read_latest_save_mtime_unix_secs(&dir.0).unwrap(), None);
+        fs::write(dir.0.join("slot.sav"), b"data").unwrap();
+        assert!(read_latest_save_mtime_unix_secs(&dir.0).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_save_dir_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("mtime-symlink");
+        let target = dir.0.join("real");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("slot.sav"), b"data").unwrap();
+        let link = dir.0.join("link");
+        symlink(&target, &link).unwrap();
+
+        let err = read_latest_save_mtime_unix_secs(&link).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        // Symlinked file inside a real save_dir is ignored.
+        let real_with_link = dir.0.join("real-only-link");
+        fs::create_dir_all(&real_with_link).unwrap();
+        symlink(target.join("slot.sav"), real_with_link.join("slot.sav")).unwrap();
+        assert_eq!(
+            read_latest_save_mtime_unix_secs(&real_with_link).unwrap(),
+            None
+        );
+    }
 }

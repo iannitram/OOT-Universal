@@ -81,6 +81,7 @@ pub const fn upscaling_filter_from_settings(settings: Settings) -> u8 {
     match settings.upscaler() {
         Upscaler::Off => 0,
         Upscaler::PlatformDefault => 1,
+        Upscaler::High => 2,
     }
 }
 
@@ -89,7 +90,8 @@ pub const fn upscaler_from_filter(filter: u8) -> Upscaler {
     let clamped = clamp_u8(filter, MIN_UPSCALING_FILTER, MAX_UPSCALING_FILTER);
     match clamped {
         0 => Upscaler::Off,
-        _ => Upscaler::PlatformDefault,
+        1 => Upscaler::PlatformDefault,
+        _ => Upscaler::High,
     }
 }
 

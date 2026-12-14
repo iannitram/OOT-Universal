@@ -81,6 +81,7 @@ enum ResolutionDocument {
 enum UpscalerDocument {
     Off,
     PlatformDefault,
+    High,
 }
 
 /// Encodes every setting explicitly to a bounded JSON byte vector.
@@ -99,6 +100,7 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>, CodecError> {
         upscaler: match settings.upscaler() {
             Upscaler::Off => UpscalerDocument::Off,
             Upscaler::PlatformDefault => UpscalerDocument::PlatformDefault,
+            Upscaler::High => UpscalerDocument::High,
         },
         extras_enabled: settings.extras_enabled(),
     };
@@ -136,6 +138,7 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
     let upscaler = match document.upscaler {
         UpscalerDocument::Off => Upscaler::Off,
         UpscalerDocument::PlatformDefault => Upscaler::PlatformDefault,
+        UpscalerDocument::High => Upscaler::High,
     };
     Settings::new(
         document.schema_version,
@@ -175,7 +178,7 @@ mod tests {
     #[test]
     fn round_trips_explicit_dimensions_both_caps_and_upscaler() {
         for cap in [FrameCap::Fps30, FrameCap::Fps60] {
-            for upscaler in [Upscaler::Off, Upscaler::PlatformDefault] {
+            for upscaler in [Upscaler::Off, Upscaler::PlatformDefault, Upscaler::High] {
                 let value = settings(
                     Resolution::Explicit {
                         width: NonZeroU32::new(u32::MAX).unwrap(),

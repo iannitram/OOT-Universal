@@ -15,6 +15,8 @@ use crate::Nav;
 pub const DEFAULT_MAX_ENTRIES: usize = 256;
 /// Hard ceiling on configured per-directory entry limit.
 pub const MAX_ALLOWED_ENTRIES: usize = 4096;
+/// Hard ceiling on raw `read_dir` entries inspected per directory (including symlinks).
+pub const MAX_RAW_SCAN_ENTRIES: usize = 4096;
 
 /// Bounds for [`FilePicker`] directory reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,6 +100,12 @@ pub enum FilePickerEffect {
     Cancelled,
 }
 
+struct DirListing {
+    entries: Vec<PickerEntry>,
+    truncated: bool,
+    skipped_symlinks: usize,
+}
+
 /// Controller-first bounded directory browser.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilePicker {
@@ -122,17 +130,16 @@ impl FilePicker {
             return Err(FilePickerError::NotDirectory);
         }
         let canonical_root = fs::canonicalize(root)?;
-        let mut picker = Self {
+        let listing = Self::read_dir_entries(&canonical_root, limits)?;
+        Ok(Self {
             canonical_root: canonical_root.clone(),
             current_dir: canonical_root,
-            entries: Vec::new(),
+            entries: listing.entries,
             selected_index: 0,
-            truncated: false,
-            skipped_symlinks: 0,
+            truncated: listing.truncated,
+            skipped_symlinks: listing.skipped_symlinks,
             limits,
-        };
-        picker.load_current_dir()?;
-        Ok(picker)
+        })
     }
 
     pub fn entries(&self) -> &[PickerEntry] {
@@ -192,9 +199,7 @@ impl FilePicker {
                 if !canonical_parent.starts_with(&self.canonical_root) {
                     return Err(FilePickerError::PathEscape);
                 }
-                self.current_dir = canonical_parent;
-                self.load_current_dir()?;
-                Ok(Some(FilePickerEffect::EnteredDirectory))
+                self.switch_to_dir(canonical_parent).map(Some)
             }
             Nav::Menu | Nav::PageNext | Nav::PagePrev => Ok(None),
         }
@@ -207,9 +212,7 @@ impl FilePicker {
         if !meta.is_dir() {
             return Err(FilePickerError::NotDirectory);
         }
-        self.current_dir = canonical;
-        self.load_current_dir()?;
-        Ok(FilePickerEffect::EnteredDirectory)
+        self.switch_to_dir(canonical)
     }
 
     /// Resolves a direct regular file child by name, refusing symlinks and escapes.
@@ -223,7 +226,7 @@ impl FilePicker {
     }
 
     fn resolve_direct_child(&self, name: &str) -> Result<PathBuf, FilePickerError> {
-        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0', ':']) {
             return Err(FilePickerError::PathEscape);
         }
         let candidate = self.current_dir.join(name);
@@ -238,12 +241,30 @@ impl FilePicker {
         Ok(canonical)
     }
 
-    fn load_current_dir(&mut self) -> Result<(), FilePickerError> {
+    fn switch_to_dir(&mut self, target: PathBuf) -> Result<FilePickerEffect, FilePickerError> {
+        let listing = Self::read_dir_entries(&target, self.limits)?;
+        self.current_dir = target;
+        self.entries = listing.entries;
+        self.selected_index = 0;
+        self.truncated = listing.truncated;
+        self.skipped_symlinks = listing.skipped_symlinks;
+        Ok(FilePickerEffect::EnteredDirectory)
+    }
+
+    fn read_dir_entries(dir: &Path, limits: PickerLimits) -> Result<DirListing, FilePickerError> {
         let mut entries = Vec::new();
         let mut truncated = false;
         let mut skipped_symlinks = 0usize;
+        let max_raw_scan = limits
+            .max_entries
+            .saturating_mul(4)
+            .min(MAX_RAW_SCAN_ENTRIES);
 
-        for item in fs::read_dir(&self.current_dir)? {
+        for (raw_scanned, item) in fs::read_dir(dir)?.enumerate() {
+            if raw_scanned >= max_raw_scan {
+                truncated = true;
+                break;
+            }
             let item = item?;
             let file_type = item.file_type()?;
             if file_type.is_symlink() {
@@ -257,7 +278,7 @@ impl FilePicker {
             } else {
                 continue;
             };
-            if entries.len() >= self.limits.max_entries {
+            if entries.len() >= limits.max_entries {
                 truncated = true;
                 break;
             }
@@ -280,11 +301,11 @@ impl FilePicker {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        self.entries = entries;
-        self.selected_index = 0;
-        self.truncated = truncated;
-        self.skipped_symlinks = skipped_symlinks;
-        Ok(())
+        Ok(DirListing {
+            entries,
+            truncated,
+            skipped_symlinks,
+        })
     }
 
     fn move_selection(&mut self, delta: isize) {

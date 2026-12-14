@@ -126,6 +126,11 @@ fn thirty_fps_explicit_size_and_filter_map_to_the_runtime_inputs() {
     assert!(inv
         .env_file_edits
         .contains(&IniEdit::set("RELINK_NO_UPDATE_CHECK", "1")));
+
+    let high = invocation(explicit(1280, 800, FrameCap::Fps60, Upscaler::High, false));
+    assert!(high
+        .options_ini_edits
+        .contains(&IniEdit::set("upscaling", "2")));
 }
 
 #[test]

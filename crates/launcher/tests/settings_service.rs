@@ -221,3 +221,93 @@ fn failed_apply_preserves_in_memory_settings_and_corrupt_load_fails_closed() {
         None
     );
 }
+
+#[test]
+fn upscaling_filter_2_persists_losslessly_and_reloads_to_upscaling_2() {
+    let dir = TempDir::new("upscaling-2");
+    let settings_path = dir.0.join("cfg/settings.json");
+    let (exe, saves) = host_runtime_paths(&dir.0);
+
+    let mut svc = SettingsService::start(
+        SettingsStore::File(settings_path.clone()),
+        exe.clone(),
+        saves.clone(),
+    )
+    .unwrap();
+    let high = Settings::new(
+        1,
+        Resolution::Native,
+        FrameCap::Fps60,
+        Upscaler::High,
+        false,
+    )
+    .unwrap();
+    let inv = svc.apply(high).unwrap();
+    assert!(inv
+        .options_ini_edits
+        .contains(&IniEdit::set("upscaling", "2")));
+
+    let reloaded = SettingsService::start(SettingsStore::File(settings_path), exe, saves).unwrap();
+    assert_eq!(reloaded.current().upscaler(), Upscaler::High);
+    assert!(reloaded
+        .invocation()
+        .options_ini_edits
+        .contains(&IniEdit::set("upscaling", "2")));
+}
+
+#[cfg(unix)]
+#[test]
+fn file_store_refuses_symlinked_and_dangling_symlinked_ancestors() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("symlink-ancestors");
+    let outside = TempDir::new("symlink-outside");
+    let (exe, saves) = host_runtime_paths(&dir.0);
+
+    // 1. Existing symlink parent directory refused on load.
+    let link_parent = dir.0.join("link-parent");
+    symlink(&outside.0, &link_parent).unwrap();
+    let through_link = link_parent.join("nested/settings.json");
+    let load_err = SettingsService::start(
+        SettingsStore::File(through_link),
+        exe.clone(),
+        saves.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(load_err, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
+        "unexpected load error: {load_err:?}"
+    );
+
+    // 2. Dangling symlink parent directory refused on load.
+    let dangling = dir.0.join("dangling-parent");
+    symlink(outside.0.join("does-not-exist"), &dangling).unwrap();
+    let through_dangling = dangling.join("nested/settings.json");
+    let dangling_load = SettingsService::start(
+        SettingsStore::File(through_dangling),
+        exe.clone(),
+        saves.clone(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(dangling_load, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
+        "unexpected dangling load error: {dangling_load:?}"
+    );
+
+    // 3. Apply refuses to create directories through a symlinked ancestor planted after start.
+    let staged_root = dir.0.join("staged");
+    fs::create_dir_all(&staged_root).unwrap();
+    let mut staged_svc = SettingsService::start(
+        SettingsStore::File(staged_root.join("sub/deeper/settings.json")),
+        exe,
+        saves,
+    )
+    .unwrap();
+    symlink(outside.0.join("missing"), staged_root.join("sub")).unwrap();
+    let apply_err = staged_svc.apply(Settings::default()).unwrap_err();
+    assert!(
+        matches!(apply_err, SettingsServiceError::Io(ref e) if e.kind() == ErrorKind::PermissionDenied),
+        "unexpected apply error: {apply_err:?}"
+    );
+}

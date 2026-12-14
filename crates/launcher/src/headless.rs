@@ -5,13 +5,15 @@
 //! [`oot_session::run_continue`] and [`oot_saves::LocalOnlyBackend`].
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use oot_contracts::continue_session::Effect as SessionEffect;
+use oot_contracts::continue_session::{Effect as SessionEffect, OperationId};
+use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
 use oot_contracts::{
-    AboutSummary, Architecture, CopyIdentity, LicenseInfo, SaveSyncStatus, SavesViewModel,
-    Settings, TargetPlatform, TargetProfile, ToolchainConsent,
+    AboutSummary, Architecture, CopyIdentity, LauncherPage, LicenseInfo, SaveSyncStatus,
+    SavesViewModel, Settings, TargetPlatform, TargetProfile, ToolchainConsent,
 };
 
 use crate::services::{
@@ -60,6 +62,8 @@ pub enum HeadlessError {
     Settings(SettingsServiceError),
     Setup(SetupServiceError),
     MissingRuntimePath,
+    ContinueNotLaunched,
+    Io(io::Error),
     #[cfg(target_os = "linux")]
     Layout(String),
     SessionUnsupportedOnHost,
@@ -75,6 +79,10 @@ impl fmt::Display for HeadlessError {
             Self::MissingRuntimePath => {
                 f.write_str("--runtime <path> is required to launch a Continue session")
             }
+            Self::ContinueNotLaunched => {
+                f.write_str("--continue requested but Continue did not start a session")
+            }
+            Self::Io(err) => write!(f, "I/O error: {err}"),
             #[cfg(target_os = "linux")]
             Self::Layout(msg) => write!(f, "save layout error: {msg}"),
             Self::SessionUnsupportedOnHost => {
@@ -85,6 +93,12 @@ impl fmt::Display for HeadlessError {
 }
 
 impl std::error::Error for HeadlessError {}
+
+impl From<io::Error> for HeadlessError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
 
 impl From<SettingsServiceError> for HeadlessError {
     fn from(err: SettingsServiceError) -> Self {
@@ -218,7 +232,8 @@ pub fn run_headless(
     );
 
     if let Some(saves_dir) = effective_user_dir.as_deref() {
-        app.set_save_mtime(read_latest_save_mtime_unix_secs(saves_dir));
+        let mtime = read_latest_save_mtime_unix_secs(saves_dir)?;
+        app.set_save_mtime(mtime);
     }
 
     let mut setup_service = SyntheticSetupService::new();
@@ -255,18 +270,24 @@ pub fn run_headless(
     }
 
     if config.trigger_continue {
-        if let Some(effect) = app.press(Nav::Confirm) {
-            dispatch_effect(
-                &mut app,
-                effect,
-                config,
-                &mut settings_service,
-                &mut setup_service,
-                &mut session_summary,
-                #[cfg(target_os = "linux")]
-                linux_layout.as_ref(),
-            )?;
+        app.select_page(LauncherPage::Continue);
+        if app.snapshot().continue_focus != Focus::Continue {
+            app.press(Nav::Left);
         }
+        let effect = app.press(Nav::Confirm);
+        let Some(effect @ AppEffect::Session(SessionEffect::Pull { .. })) = effect else {
+            return Err(HeadlessError::ContinueNotLaunched);
+        };
+        dispatch_effect(
+            &mut app,
+            effect,
+            config,
+            &mut settings_service,
+            &mut setup_service,
+            &mut session_summary,
+            #[cfg(target_os = "linux")]
+            linux_layout.as_ref(),
+        )?;
     }
 
     Ok(HeadlessOutcome {
@@ -370,8 +391,9 @@ fn dispatch_effect(
             }
             Ok(())
         }
-        AppEffect::Session(SessionEffect::Pull { .. }) => run_session_effect(
+        AppEffect::Session(SessionEffect::Pull { operation }) => run_session_effect(
             app,
+            operation,
             config,
             settings_service.as_ref(),
             session_summary,
@@ -390,16 +412,31 @@ fn resolve_linux_layout(
         resolve_linux_save_layout, resolve_linux_save_layout_from_env,
     };
 
-    if config.data_home.is_some() || config.state_home.is_some() {
-        let layout = resolve_linux_save_layout(
-            config.data_home.as_deref().map(Path::as_os_str),
-            config.state_home.as_deref().map(Path::as_os_str),
-            None,
+    let mut layout = if config.data_home.is_some() || config.state_home.is_some() {
+        Some(
+            resolve_linux_save_layout(
+                config.data_home.as_deref().map(Path::as_os_str),
+                config.state_home.as_deref().map(Path::as_os_str),
+                None,
+            )
+            .map_err(|e| HeadlessError::Layout(e.to_string()))?,
         )
-        .map_err(|e| HeadlessError::Layout(e.to_string()))?;
-        return Ok(Some(layout));
+    } else {
+        resolve_linux_save_layout_from_env().ok()
+    };
+
+    if let Some(user_dir) = &config.user_dir {
+        if !user_dir.is_absolute() {
+            return Err(HeadlessError::Layout(
+                "--user-dir must be an absolute path".to_owned(),
+            ));
+        }
+        if let Some(layout) = layout.as_mut() {
+            layout.saves = user_dir.clone();
+        }
     }
-    Ok(resolve_linux_save_layout_from_env().ok())
+
+    Ok(layout)
 }
 
 fn resolve_user_dir(
@@ -462,6 +499,7 @@ fn fallback_abs_path(leaf: &str) -> PathBuf {
 #[cfg(target_os = "linux")]
 fn run_session_effect(
     app: &mut App,
+    pull_operation: OperationId,
     config: &HeadlessConfig,
     settings_service: Option<&SettingsService>,
     session_summary: &mut Option<SessionSummary>,
@@ -488,7 +526,16 @@ fn run_session_effect(
         .map_err(|e| HeadlessError::Layout(e.to_string()))?;
 
     let invocation = match settings_service {
-        Some(svc) if svc.invocation().executable == runtime => svc.invocation().clone(),
+        Some(svc)
+            if svc.invocation().executable == runtime
+                && svc
+                    .invocation()
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--user" && pair[1] == layout.saves.as_os_str()) =>
+        {
+            svc.invocation().clone()
+        }
         _ => {
             let launch_cfg = RuntimeLaunchConfig::from_settings(&app.snapshot().settings)
                 .map_err(SettingsServiceError::from)?;
@@ -499,7 +546,7 @@ fn run_session_effect(
 
     let cancel = AtomicBool::new(false);
     let mut backend = LocalOnlyBackend::new(BackupLimits::default());
-    let mut flow = ContinueSession::new();
+    let mut flow = ContinueSession::idle_starting_at(pull_operation);
     let report = run_continue(
         &SessionRequest {
             layout,
@@ -530,6 +577,7 @@ fn run_session_effect(
 #[cfg(not(target_os = "linux"))]
 fn run_session_effect(
     _app: &mut App,
+    _pull_operation: OperationId,
     config: &HeadlessConfig,
     _settings_service: Option<&SettingsService>,
     _session_summary: &mut Option<SessionSummary>,

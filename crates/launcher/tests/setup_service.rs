@@ -348,4 +348,53 @@ fn file_picker_refuses_symlink_escapes() {
     );
     let good = picker.select_file("good.nup").unwrap();
     assert_eq!(good.file_name().unwrap(), "good.nup");
+
+    // Drive-relative / stream colons are refused.
+    assert_eq!(
+        picker.select_file("C:secret.nup").unwrap_err(),
+        FilePickerError::PathEscape
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn file_picker_bounds_symlink_flood_and_preserves_state_on_unreadable_dir() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let root = TempDir::new("picker-flood");
+    let target = root.0.join("target.nup");
+    fs::write(&target, b"ok").unwrap();
+    for i in 0..20 {
+        symlink(&target, root.0.join(format!("link-{i:02}.nup"))).unwrap();
+    }
+
+    // max_entries = 3 -> raw scan cap is 12, so a flood of 20 symlinks stops and marks truncated.
+    let picker = FilePicker::open(&root.0, PickerLimits::new(3).unwrap()).unwrap();
+    assert!(picker.truncated());
+    assert!(picker.skipped_symlinks() <= 12);
+
+    // Unreadable child directory leaves picker state intact without current_dir desync.
+    let nav_root = TempDir::new("picker-unreadable");
+    fs::write(nav_root.0.join("keep.nup"), b"keep").unwrap();
+    let locked = nav_root.0.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    struct RestorePerms(PathBuf);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let _restore = RestorePerms(locked.clone());
+
+    let mut nav_picker = FilePicker::open(&nav_root.0, PickerLimits::default()).unwrap();
+    let before = nav_picker.clone();
+    // Only assert PermissionDenied when OS enforces mode 000 (non-root).
+    if fs::read_dir(&locked).is_err() {
+        let err = nav_picker.enter_child("locked").unwrap_err();
+        assert!(matches!(err, FilePickerError::Io(_)));
+        assert_eq!(nav_picker, before);
+        assert!(nav_picker.at_root());
+    }
 }

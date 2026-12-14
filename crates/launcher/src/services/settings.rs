@@ -244,6 +244,7 @@ fn load_from_store(store: &SettingsStore) -> Result<Settings, SettingsServiceErr
 fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), SettingsServiceError> {
     match store {
         SettingsStore::File(path) => {
+            ensure_no_symlink_in_path_or_ancestors(path)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?;
             }
@@ -271,29 +272,54 @@ fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), Setti
 }
 
 fn load_file_or_default(path: &Path) -> Result<Settings, SettingsServiceError> {
-    match file::read(path) {
-        Ok(settings) => Ok(settings),
-        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            for ancestor in path.ancestors().skip(1) {
-                if ancestor.as_os_str().is_empty() {
-                    break;
-                }
-                match fs::symlink_metadata(ancestor) {
-                    Ok(_) => {
-                        if fs::metadata(ancestor)?.is_dir() {
-                            return Ok(Settings::default());
-                        }
-                        return Err(SettingsServiceError::Io(io::Error::new(
-                            io::ErrorKind::NotADirectory,
-                            "settings parent is not a directory",
-                        )));
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(SettingsServiceError::Io(err)),
-                }
-            }
-            Ok(Settings::default())
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(SettingsServiceError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "settings file path must not be a symlink",
+            )));
         }
-        Err(error) => Err(SettingsServiceError::File(error)),
+        Ok(_) => return Ok(file::read(path)?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(SettingsServiceError::Io(err)),
     }
+    ensure_no_symlink_in_path_or_ancestors(path)?;
+    Ok(Settings::default())
+}
+
+fn ensure_no_symlink_in_path_or_ancestors(path: &Path) -> Result<(), SettingsServiceError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(SettingsServiceError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "settings file path must not be a symlink",
+            )));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(SettingsServiceError::Io(err)),
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SettingsServiceError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "settings parent ancestor must not be a symlink",
+                )));
+            }
+            Ok(meta) if meta.is_dir() => return Ok(()),
+            Ok(_) => {
+                return Err(SettingsServiceError::Io(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "settings parent is not a directory",
+                )));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(SettingsServiceError::Io(err)),
+        }
+    }
+    Ok(())
 }

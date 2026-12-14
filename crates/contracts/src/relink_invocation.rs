@@ -144,6 +144,7 @@ impl RuntimeInvocation {
             match config.upscaler() {
                 LaunchUpscaler::Off => "0",
                 LaunchUpscaler::PlatformDefault => "1",
+                LaunchUpscaler::High => "2",
             },
         ));
         if !config.base_extras() {

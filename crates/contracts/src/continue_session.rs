@@ -111,6 +111,16 @@ impl ContinueSession {
         }
     }
 
+    /// Creates an idle session whose next allocated operation has identity
+    /// `next`. Used by session runners executing an effect already issued by
+    /// a [`ContinueSession`] so completion events carry matching identities.
+    pub const fn idle_starting_at(next: OperationId) -> Self {
+        Self {
+            state: State::Idle,
+            next_operation: next.0,
+        }
+    }
+
     pub const fn state(&self) -> State {
         self.state
     }

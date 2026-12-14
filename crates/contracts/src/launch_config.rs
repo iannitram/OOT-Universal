@@ -37,11 +37,12 @@ impl LaunchFrameCap {
     }
 }
 
-/// Launch-time upscaler mode.
+/// Launch-time upscaler mode (0..=2 tiers, provisional R10).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LaunchUpscaler {
     Off,
     PlatformDefault,
+    High,
 }
 
 /// Typed launch parameter emitted by [`RuntimeLaunchConfig`].
@@ -55,6 +56,7 @@ pub enum LaunchFlag {
     FrameCap(LaunchFrameCap),
     UpscalerOff,
     UpscalerPlatformDefault,
+    UpscalerHigh,
     BaseExtrasDisabled,
     BaseExtrasEnabled,
 }
@@ -70,6 +72,7 @@ impl LaunchFlag {
             Self::FrameCap(cap) => format!("--fps-cap={}", cap.fps()),
             Self::UpscalerOff => "--upscaler=off".to_owned(),
             Self::UpscalerPlatformDefault => "--upscaler=platform-default".to_owned(),
+            Self::UpscalerHigh => "--upscaler=high".to_owned(),
             Self::BaseExtrasDisabled => "--base-extras=off".to_owned(),
             Self::BaseExtrasEnabled => "--base-extras=on".to_owned(),
         }
@@ -127,6 +130,7 @@ impl RuntimeLaunchConfig {
         let upscaler = match settings.upscaler() {
             Upscaler::Off => LaunchUpscaler::Off,
             Upscaler::PlatformDefault => LaunchUpscaler::PlatformDefault,
+            Upscaler::High => LaunchUpscaler::High,
         };
 
         Ok(Self {
@@ -165,6 +169,7 @@ impl RuntimeLaunchConfig {
         let upscaler_flag = match self.upscaler {
             LaunchUpscaler::Off => LaunchFlag::UpscalerOff,
             LaunchUpscaler::PlatformDefault => LaunchFlag::UpscalerPlatformDefault,
+            LaunchUpscaler::High => LaunchFlag::UpscalerHigh,
         };
         let extras_flag = if self.base_extras {
             LaunchFlag::BaseExtrasEnabled
