@@ -17,12 +17,10 @@ use oot_contracts::continue_session::{
 };
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
-#[cfg(target_os = "linux")]
-use oot_contracts::SaveSlotSummary;
 use oot_contracts::{
     AboutSummary, Architecture, CopyIdentity, LaunchMode, LauncherPage, LicenseInfo,
-    SaveBackupSummary, SaveSyncStatus, SavesEffect, SavesViewModel, Settings, SteamAction,
-    SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
+    SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect, SavesViewModel, Settings,
+    SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
 };
 
 use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
@@ -889,7 +887,7 @@ fn dispatch_effect(
                 #[cfg(target_os = "linux")]
                 state.linux_layout.as_ref(),
             )?;
-            app.set_saves_backups(result.backups);
+            app.set_saves_slots_and_backups(result.slots, result.backups);
             app.apply(AppEvent::SyncStatus(result.sync_status));
             app.apply(AppEvent::SaveMtime(result.latest_mtime));
             state.saves_action_summary = Some(result.summary);
@@ -1216,8 +1214,43 @@ pub fn resolve_user_dir_for_config(
 pub struct SavesActionResult {
     pub sync_status: SaveSyncStatus,
     pub latest_mtime: Option<u64>,
+    pub slots: Vec<SaveSlotSummary>,
     pub backups: Vec<SaveBackupSummary>,
     pub summary: String,
+}
+
+/// Computes current [`SaveSlotSummary`] and [`SaveBackupSummary`] lists from local save files and backup receipts.
+pub fn read_saves_slots_and_backups(
+    user_dir: Option<&Path>,
+    #[cfg(target_os = "linux")] linux_layout: Option<
+        &oot_platform_support::linux_paths::LinuxSaveLayout,
+    >,
+) -> (Vec<SaveSlotSummary>, Vec<SaveBackupSummary>) {
+    #[cfg(target_os = "linux")]
+    {
+        let backups = linux_layout.map_or_else(Vec::new, read_backup_summaries);
+        let has_backup = !backups.is_empty();
+        let mut slots = Vec::new();
+        let saves_dir = user_dir.or_else(|| linux_layout.map(|l| l.saves.as_path()));
+        if let Some(dir) = saves_dir {
+            if dir_has_regular_file(dir) {
+                slots.push(SaveSlotSummary {
+                    slot_id: "local".to_owned(),
+                    display_name: "Local Save".to_owned(),
+                    progress_summary: String::new(),
+                    last_device: String::new(),
+                    updated_at_utc: String::new(),
+                    has_backup,
+                });
+            }
+        }
+        (slots, backups)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = user_dir;
+        (Vec::new(), Vec::new())
+    }
 }
 
 /// Builds a [`SavesViewModel`] reflecting local save presence, verified backup receipt, and session state.
@@ -1229,24 +1262,7 @@ pub fn build_saves_view_model(
 ) -> SavesViewModel {
     #[cfg(target_os = "linux")]
     {
-        let mut slots = Vec::new();
-        let saves_dir = user_dir.or_else(|| linux_layout.map(|l| l.saves.as_path()));
-        if let Some(dir) = saves_dir {
-            if dir_has_regular_file(dir) {
-                slots.push(SaveSlotSummary {
-                    slot_id: "local".to_owned(),
-                    display_name: "Local Save".to_owned(),
-                    progress_summary: String::new(),
-                    last_device: String::new(),
-                    updated_at_utc: String::new(),
-                    has_backup: linux_layout.is_some_and(|l| {
-                        oot_saves::read_receipt(&l.backups, &oot_saves::BackupLimits::default())
-                            .is_ok()
-                    }),
-                });
-            }
-        }
-        let backups = linux_layout.map_or_else(Vec::new, read_backup_summaries);
+        let (slots, backups) = read_saves_slots_and_backups(user_dir, linux_layout);
         let sync_status = linux_layout
             .and_then(|l| oot_saves::read_session_state(&l.session_state).ok())
             .filter(|s| s.pending_push)
@@ -1260,22 +1276,51 @@ pub fn build_saves_view_model(
     }
 }
 
-/// Checks up to 256 directory entries in `dir` without following symlinks and returns `true` if any regular file exists.
+/// Traverses up to 16 directory levels and 1,024 entries in `dir` without following symlinks
+/// and returns `true` if any regular non-symlink file exists.
 #[cfg(target_os = "linux")]
 fn dir_has_regular_file(dir: &Path) -> bool {
+    const MAX_SCAN_DEPTH: usize = 16;
+    const MAX_SCAN_ENTRIES: usize = 1024;
+
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return false;
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return false;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries
-        .take(256)
-        .flatten()
-        .any(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+    let mut visited = 0usize;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries {
+            if visited >= MAX_SCAN_ENTRIES {
+                return false;
+            }
+            visited += 1;
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_file() {
+                if std::fs::symlink_metadata(entry.path())
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                {
+                    return true;
+                }
+            } else if ft.is_dir() && depth < MAX_SCAN_DEPTH {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    false
 }
 
 /// Reads verified backup receipt metadata from `layout.backups` into [`SaveBackupSummary`] entries.
@@ -1337,8 +1382,72 @@ pub fn execute_saves_effect(
             back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
             RetryOutcome, SaveRootLock,
         };
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use std::os::unix::io::AsRawFd;
         use std::sync::atomic::{AtomicU64, Ordering};
+
+        extern "C" {
+            /// POSIX `geteuid(2)` returning the effective user ID of the calling process.
+            fn geteuid() -> u32;
+            /// POSIX `fchmod(2)` setting mode bits on an open file descriptor without following symlinks.
+            fn fchmod(fd: i32, mode: u32) -> i32;
+        }
+
+        /// Removes a stale staging or rollback entry without following symlinks, propagating non-`NotFound` errors.
+        fn remove_stale_restore_entry(path: &Path) -> Result<(), HeadlessError> {
+            match std::fs::symlink_metadata(path) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(HeadlessError::Io(err)),
+                Ok(meta) if meta.file_type().is_dir() => {
+                    std::fs::remove_dir_all(path).map_err(HeadlessError::Io)
+                }
+                Ok(_) => std::fs::remove_file(path).map_err(HeadlessError::Io),
+            }
+        }
+
+        /// Verifies `path` is a real non-symlink directory owned by the current effective UID,
+        /// matches `expected_id` when provided, and enforces mode `0700` via `fchmod(2)`.
+        fn verify_and_chmod_owned_staging_dir(
+            path: &Path,
+            expected_id: Option<(u64, u64)>,
+        ) -> Result<(u64, u64), HeadlessError> {
+            let euid = unsafe { geteuid() };
+            let meta = std::fs::symlink_metadata(path).map_err(HeadlessError::Io)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(HeadlessError::Layout(
+                    "restore staging path must be a real non-symlink directory".to_owned(),
+                ));
+            }
+            if meta.uid() != euid {
+                return Err(HeadlessError::Layout(
+                    "restore staging directory must be owned by current user".to_owned(),
+                ));
+            }
+            let id = (meta.dev(), meta.ino());
+            if let Some(exp) = expected_id {
+                if id != exp {
+                    return Err(HeadlessError::Layout(
+                        "restore staging directory identity changed unexpectedly".to_owned(),
+                    ));
+                }
+            }
+            let dir_file = std::fs::File::open(path).map_err(HeadlessError::Io)?;
+            let open_meta = dir_file.metadata().map_err(HeadlessError::Io)?;
+            if !open_meta.is_dir()
+                || (open_meta.dev(), open_meta.ino()) != id
+                || open_meta.uid() != euid
+            {
+                return Err(HeadlessError::Layout(
+                    "restore staging descriptor did not match verified directory".to_owned(),
+                ));
+            }
+            if open_meta.mode() & 0o777 != 0o700
+                && unsafe { fchmod(dir_file.as_raw_fd(), 0o700) } != 0
+            {
+                return Err(HeadlessError::Io(io::Error::last_os_error()));
+            }
+            Ok(id)
+        }
 
         static RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1365,10 +1474,13 @@ pub fn execute_saves_effect(
                     .filter(|e| matches!(e.kind, EntryKind::File { .. }))
                     .count();
                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
                 Ok(SavesActionResult {
                     sync_status: current_status,
                     latest_mtime: mtime,
-                    backups: read_backup_summaries(layout),
+                    slots,
+                    backups,
                     summary: format!("backup:{files}"),
                 })
             }
@@ -1401,27 +1513,37 @@ pub fn execute_saves_effect(
                 // Stage directly beside `layout.saves` so `rename` never crosses filesystems (`EXDEV`).
                 let staging = saves_parent.join(format!(".restore-staging-{pid}-{seq}"));
                 let prev = saves_parent.join(format!(".restore-prev-{pid}-{seq}"));
-                let _ = std::fs::remove_dir_all(&staging);
-                let _ = std::fs::remove_dir_all(&prev);
+                remove_stale_restore_entry(&staging)?;
+                remove_stale_restore_entry(&prev)?;
 
+                // Non-recursive `mkdir(2)` fails atomically with `AlreadyExists` if any entry or symlink exists.
                 let mut builder = std::fs::DirBuilder::new();
-                builder.recursive(true).mode(0o700);
+                builder.recursive(false).mode(0o700);
                 builder.create(&staging)?;
-                std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+                let staging_id = match verify_and_chmod_owned_staging_dir(&staging, None) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        let _ = remove_stale_restore_entry(&staging);
+                        return Err(err);
+                    }
+                };
 
                 let receipt = match restore(&layout.backups, &staging, &limits) {
                     Ok(r) => r,
                     Err(err) => {
-                        let _ = std::fs::remove_dir_all(&staging);
+                        let _ = remove_stale_restore_entry(&staging);
                         return Err(HeadlessError::Saves(redact_host_paths(&err.to_string())));
                     }
                 };
-                std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+                if let Err(err) = verify_and_chmod_owned_staging_dir(&staging, Some(staging_id)) {
+                    let _ = remove_stale_restore_entry(&staging);
+                    return Err(err);
+                }
 
                 let had_saves = match std::fs::symlink_metadata(&layout.saves) {
                     Ok(meta) => {
                         if meta.file_type().is_symlink() || !meta.is_dir() {
-                            let _ = std::fs::remove_dir_all(&staging);
+                            let _ = remove_stale_restore_entry(&staging);
                             return Err(HeadlessError::Layout(
                                 "saves target must be a real non-symlink directory".to_owned(),
                             ));
@@ -1430,25 +1552,45 @@ pub fn execute_saves_effect(
                     }
                     Err(err) if err.kind() == io::ErrorKind::NotFound => false,
                     Err(err) => {
-                        let _ = std::fs::remove_dir_all(&staging);
+                        let _ = remove_stale_restore_entry(&staging);
                         return Err(HeadlessError::Io(err));
                     }
                 };
                 if had_saves {
+                    match std::fs::symlink_metadata(&prev) {
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            let _ = remove_stale_restore_entry(&staging);
+                            return Err(HeadlessError::Layout(
+                                "restore backup staging target already exists".to_owned(),
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = remove_stale_restore_entry(&staging);
+                            return Err(HeadlessError::Io(err));
+                        }
+                    }
                     if let Err(err) = std::fs::rename(&layout.saves, &prev) {
-                        let _ = std::fs::remove_dir_all(&staging);
+                        let _ = remove_stale_restore_entry(&staging);
                         return Err(HeadlessError::Io(err));
                     }
+                }
+                if let Err(err) = verify_and_chmod_owned_staging_dir(&staging, Some(staging_id)) {
+                    if had_saves {
+                        let _ = std::fs::rename(&prev, &layout.saves);
+                    }
+                    let _ = remove_stale_restore_entry(&staging);
+                    return Err(err);
                 }
                 if let Err(err) = std::fs::rename(&staging, &layout.saves) {
                     if had_saves {
                         let _ = std::fs::rename(&prev, &layout.saves);
                     }
-                    let _ = std::fs::remove_dir_all(&staging);
+                    let _ = remove_stale_restore_entry(&staging);
                     return Err(HeadlessError::Io(err));
                 }
                 if had_saves {
-                    let _ = std::fs::remove_dir_all(&prev);
+                    let _ = remove_stale_restore_entry(&prev);
                 }
 
                 let files = receipt
@@ -1457,10 +1599,13 @@ pub fn execute_saves_effect(
                     .filter(|e| matches!(e.kind, EntryKind::File { .. }))
                     .count();
                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
                 Ok(SavesActionResult {
                     sync_status: current_status,
                     latest_mtime: mtime,
-                    backups: read_backup_summaries(layout),
+                    slots,
+                    backups,
                     summary: format!("restore:{files}"),
                 })
             }
@@ -1491,19 +1636,27 @@ pub fn execute_saves_effect(
                     RetryOutcome::Conflict { .. } => SaveSyncStatus::Conflict,
                 };
                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
                 Ok(SavesActionResult {
                     sync_status: next_status,
                     latest_mtime: mtime,
-                    backups: read_backup_summaries(layout),
+                    slots,
+                    backups,
                     summary: format!("retry:{next_status:?}"),
                 })
             }
-            SavesEffect::ExitToContinue => Ok(SavesActionResult {
-                sync_status: current_status,
-                latest_mtime: read_latest_save_mtime_unix_secs(&layout.saves)?,
-                backups: read_backup_summaries(layout),
-                summary: "exit".to_owned(),
-            }),
+            SavesEffect::ExitToContinue => {
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: read_latest_save_mtime_unix_secs(&layout.saves)?,
+                    slots,
+                    backups,
+                    summary: "exit".to_owned(),
+                })
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -1956,6 +2109,12 @@ fn run_session_effect(
         app.apply(AppEvent::Session(ev));
     }
     app.apply(AppEvent::SyncStatus(report.sync_status));
+    let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+        .ok()
+        .flatten();
+    app.apply(AppEvent::SaveMtime(mtime));
+    let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+    app.set_saves_slots_and_backups(slots, backups);
 
     *session_summary = Some(SessionSummary {
         exit: report
@@ -2000,6 +2159,8 @@ fn run_session_push_effect(
     app.apply(AppEvent::Session(outcome.event));
     app.apply(AppEvent::SyncStatus(outcome.sync_status));
     app.apply(AppEvent::SaveMtime(outcome.mtime));
+    let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+    app.set_saves_slots_and_backups(slots, backups);
     *session_summary = Some(SessionSummary {
         exit: "RetryPush".to_owned(),
         sync_status: outcome.sync_status,
