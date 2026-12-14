@@ -462,6 +462,8 @@ enum Mutation {
     Time,
     /// Report a different file identity.
     Identity,
+    /// Truncate the bytes below the header, as an in-place rewrite does.
+    Truncate,
     /// Change nothing.
     None,
 }
@@ -484,6 +486,9 @@ impl Read for Mutating {
         self.reads += 1;
         if self.reads > self.after_reads && !self.mutated {
             self.mutated = true;
+            if let Mutation::Truncate = self.mutation {
+                self.cursor.get_mut().truncate(0x10);
+            }
             if let Mutation::TocByte = self.mutation {
                 // Last byte of the names block: inside the TOC, outside any
                 // file payload, so only the TOC digest can notice.
@@ -518,7 +523,7 @@ impl StableSource for Mutating {
                     print.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
                 }
                 Mutation::Identity => print.identity = Some((1, 3)),
-                Mutation::TocByte | Mutation::None => {}
+                Mutation::TocByte | Mutation::Truncate | Mutation::None => {}
             }
         }
         Ok(print)
@@ -560,6 +565,16 @@ fn accept_reads(bytes: &[u8]) -> usize {
     let mut counter = Mutating::new(bytes.to_vec(), usize::MAX, Mutation::None);
     accept_nup(&mut counter, &[REQUIRED]).unwrap();
     counter.reads
+}
+
+#[test]
+fn a_file_truncated_after_the_first_pass_is_source_changed_not_io() {
+    let bytes = build(&valid_spec(false, false)).bytes;
+    let first_pass = accept_reads(&bytes);
+    assert!(matches!(
+        stable(bytes, first_pass, Mutation::Truncate),
+        Err(NupMetadataError::SourceChanged)
+    ));
 }
 
 #[test]
