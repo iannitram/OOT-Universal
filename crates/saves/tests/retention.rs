@@ -340,6 +340,21 @@ fn backups_stamped_in_the_future_by_a_reset_clock_do_not_crowd_out_later_real_on
 }
 
 #[test]
+fn a_small_backward_clock_step_does_not_demote_the_latest_earlier_backup() {
+    let tree = Tree::new();
+    let old: Vec<PathBuf> = (0..5).map(|n| tree.child(1000 + n * 100)).collect();
+    // Stamped by a clock 30 s fast, then the clock stepped back 30 s.
+    let ahead = tree.child(1530);
+    prune_with(&tree, Some(&ahead), &[], 1530).unwrap();
+    let after = tree.child(1520);
+    prune_with(&tree, Some(&after), &[], 1520).unwrap();
+    assert!(after.exists());
+    assert!(ahead.exists(), "a 30 s skew is not a future stamp");
+    assert!(old[4].exists() && old[3].exists() && old[2].exists());
+    assert!(!old[0].exists() && !old[1].exists());
+}
+
+#[test]
 fn protected_paths_must_be_direct_children_of_the_root_as_given() {
     let tree = Tree::new();
     let all: Vec<PathBuf> = (1..=7).map(|n| tree.child(n * 10)).collect();
