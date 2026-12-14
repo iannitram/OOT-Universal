@@ -79,6 +79,7 @@ fn prune(
     prune_backups(
         &tree.lock(),
         &tree.backups(),
+        None,
         protected,
         &RetentionPolicy::default(),
         &BackupLimits::default(),
@@ -224,6 +225,7 @@ fn works_on_children_made_by_the_real_gate() {
     let report = prune_backups(
         &tree.lock(),
         &tree.backups(),
+        None,
         &[],
         &RetentionPolicy::default(),
         &BackupLimits::default(),
@@ -245,7 +247,7 @@ fn rejects_a_zero_bound_and_unsafe_roots() {
         ..RetentionPolicy::default()
     };
     let go = |root: &Path, policy: &RetentionPolicy| {
-        prune_backups(&lock, root, &[], policy, &limits, at(1000))
+        prune_backups(&lock, root, None, &[], policy, &limits, at(1000))
     };
     assert!(matches!(
         go(&tree.backups(), &zero),
@@ -276,4 +278,146 @@ fn symlinked_entries_are_never_followed_or_removed() {
     assert!(outside.join("precious").exists());
     assert!(fs::symlink_metadata(&link).is_ok());
     assert!(fs::symlink_metadata(&stale).is_ok());
+}
+
+fn prune_with(
+    tree: &Tree,
+    just_created: Option<&Path>,
+    protected: &[PathBuf],
+    now: u64,
+) -> Result<oot_saves::RetentionReport, RetentionError> {
+    prune_backups(
+        &tree.lock(),
+        &tree.backups(),
+        just_created,
+        protected,
+        &RetentionPolicy::default(),
+        &BackupLimits::default(),
+        at(now),
+    )
+}
+
+#[test]
+fn a_backup_stamped_before_its_elders_by_a_clock_reset_is_still_kept() {
+    for pass in [true, false] {
+        let tree = Tree::new();
+        let elders: Vec<PathBuf> = (0..5).map(|n| tree.child(1000 + n)).collect();
+        // The clock went backwards: the fresh child carries the oldest stamp.
+        let fresh = tree.child(10);
+        let report = prune_with(&tree, pass.then_some(fresh.as_path()), &[], 2000).unwrap();
+        assert_eq!(
+            fresh.exists(),
+            pass,
+            "without the hint the fresh child sorts oldest and is removed"
+        );
+        if pass {
+            assert_eq!(report.kept.len(), 5);
+            assert_eq!(report.kept[0], fresh);
+            assert!(!elders[0].exists(), "the oldest elder gives up its place");
+            assert!(elders[1..].iter().all(|p| p.exists()));
+        }
+    }
+}
+
+#[test]
+fn protected_paths_must_be_direct_children_of_the_root_as_given() {
+    let tree = Tree::new();
+    let all: Vec<PathBuf> = (1..=7).map(|n| tree.child(n * 10)).collect();
+    let before = names(&tree.backups());
+    let name = all[0].file_name().unwrap();
+    let elsewhere = tree.0.join("elsewhere").join(name);
+    let relative = PathBuf::from(name);
+    for bad in [elsewhere, relative, tree.backups()] {
+        assert!(matches!(
+            prune_with(&tree, None, std::slice::from_ref(&bad), 1000),
+            Err(RetentionError::NotAChild(_))
+        ));
+        assert!(matches!(
+            prune_with(&tree, Some(&bad), &[], 1000),
+            Err(RetentionError::NotAChild(_))
+        ));
+    }
+    assert_eq!(names(&tree.backups()), before, "nothing removed on refusal");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_path_spelled_through_a_symlinked_ancestor_is_refused_not_ignored() {
+    use std::os::unix::fs::symlink;
+    let tree = Tree::new();
+    let all: Vec<PathBuf> = (1..=7).map(|n| tree.child(n * 10)).collect();
+    let link = tree.0.join("link");
+    symlink(&tree.0, &link).unwrap();
+    let via_link = link.join("backups");
+    let result = prune_backups(
+        &tree.lock(),
+        &via_link,
+        None,
+        &[all[0].clone()],
+        &RetentionPolicy::default(),
+        &BackupLimits::default(),
+        at(1000),
+    );
+    assert!(matches!(result, Err(RetentionError::NotAChild(_))));
+    assert!(all.iter().all(|p| p.exists()));
+}
+
+#[test]
+fn children_whose_receipt_cannot_be_checked_are_kept_and_reported() {
+    let tree = Tree::new();
+    let all: Vec<PathBuf> = (1..=7).map(|n| tree.child(n * 10)).collect();
+    let tight = BackupLimits {
+        max_entries: 0,
+        ..BackupLimits::default()
+    };
+    let report = prune_backups(
+        &tree.lock(),
+        &tree.backups(),
+        None,
+        &[],
+        &RetentionPolicy::default(),
+        &tight,
+        at(100 * HOUR),
+    )
+    .unwrap();
+    assert!(all.iter().all(|p| p.exists()), "a real backup was removed");
+    assert_eq!(report.unverifiable.len(), 7);
+    assert!(report.removed_backups.is_empty() && report.removed_orphans.is_empty());
+}
+
+#[test]
+fn an_unreadable_receipt_is_kept_but_a_missing_one_is_an_orphan() {
+    let tree = Tree::new();
+    let damaged = tree.child(10);
+    fs::write(damaged.join("receipt"), b"garbage").unwrap();
+    let empty = tree.backups().join(update_name(20));
+    fs::create_dir(&empty).unwrap();
+    let report = prune(&tree, &[], 100 * HOUR).unwrap();
+    assert!(damaged.exists());
+    assert!(!empty.exists());
+    assert_eq!(report.unverifiable, vec![damaged]);
+}
+
+#[test]
+fn one_pass_examines_a_bounded_number_of_entries() {
+    let tree = Tree::new();
+    let total = oot_saves::MAX_SCAN_ENTRIES + 100;
+    for n in 0..total {
+        fs::create_dir(tree.backups().join(update_name(n as u64 + 1))).unwrap();
+    }
+    let mut passes = 0;
+    let mut removed = 0;
+    loop {
+        let report = prune(&tree, &[], 100 * HOUR).unwrap();
+        assert!(report.removed_orphans.len() <= oot_saves::MAX_SCAN_ENTRIES);
+        removed += report.removed_orphans.len();
+        passes += 1;
+        if !report.truncated {
+            break;
+        }
+        assert!(passes < 10);
+    }
+    assert!(passes >= 2, "the first pass must stop at the bound");
+    assert_eq!(removed, total);
+    assert!(names(&tree.backups()).is_empty());
 }

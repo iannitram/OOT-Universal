@@ -13,7 +13,7 @@ pub use local_backend::{LocalOnlyBackend, LocalOnlyError};
 pub use lock::{LockError, SaveRootLock};
 pub use retention::{
     prune_backups, RetentionError, RetentionPolicy, RetentionReport, DEFAULT_KEEP_NEWEST,
-    DEFAULT_ORPHAN_MAX_AGE,
+    DEFAULT_ORPHAN_MAX_AGE, MAX_SCAN_ENTRIES,
 };
 pub use session::{
     ConflictResolution, ForbiddenCategory, PostExitOutcome, PreLaunchOutcome, RelayBackend,
