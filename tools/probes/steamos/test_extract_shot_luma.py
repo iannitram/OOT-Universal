@@ -203,7 +203,6 @@ class ExtractTests(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
 def renderer_shot_names(presents, shot_every, shot_from, shot_to):
     """File names the pinned renderer writes: its gate is every Nth present or the FROM..TO window."""
     return [f"vk_{present:06d}.png" for present in range(1, presents + 1)
@@ -233,6 +232,21 @@ class RendererLayoutTests(unittest.TestCase):
             with self.subTest(every=every), self.assertRaises(ValueError):
                 extractor.extract(self.root, (4, 4, 0, 0), every, 60.0, FakeRunner({}, default=1.0))
 
+    def test_only_the_ffmpeg_class_is_skipped_without_ffmpeg(self):
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("shot_luma_no_ffmpeg", __file__)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch("shutil.which", return_value=None):
+            spec.loader.exec_module(module)
+        self.assertTrue(getattr(module.FfmpegTests, "__unittest_skip__", False))
+        self.assertTrue(callable(module.renderer_shot_names))
+        self.assertFalse(getattr(module.RendererLayoutTests, "__unittest_skip__", False))
+        for name in ("test_window_with_huge_shot_every_is_one_contiguous_run",
+                     "test_default_shot_every_beside_a_window_is_refused"):
+            self.assertFalse(getattr(getattr(module.RendererLayoutTests, name), "__unittest_skip__", False))
+
     def test_documented_procedure_names_a_shot_every_beyond_the_run(self):
         doc = Path(__file__).resolve().parents[3] / "docs/validation/steamos-strobe-2026-12-09.md"
         text = " ".join(doc.read_text(encoding="utf-8").split())
@@ -243,6 +257,7 @@ class RendererLayoutTests(unittest.TestCase):
         self.assertIn("--shot-every 1", text)
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
 class FfmpegTests(unittest.TestCase):
     def test_real_signalstats_on_authored_pngs(self):
         with tempfile.TemporaryDirectory() as name:
