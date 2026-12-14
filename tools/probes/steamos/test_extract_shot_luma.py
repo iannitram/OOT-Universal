@@ -189,6 +189,20 @@ class FfmpegTests(unittest.TestCase):
             self.assertAlmostEqual(rows[1][2], 100.0, delta=3.0)
             self.assertAlmostEqual(rows[1][3], 100.0, delta=3.0)
 
+    def test_crop_outside_the_shot_is_refused_not_clamped(self):
+        with tempfile.TemporaryDirectory() as name:
+            shot = Path(name) / "s_0.png"
+            write_gray_png(shot, 16, 16, lambda x, y: 40 if x < 8 else 200)
+            self.assertAlmostEqual(extractor.ffmpeg_luma(shot, (8, 16, 0, 0)), 40.0, delta=3.0)
+            self.assertAlmostEqual(extractor.ffmpeg_luma(shot, (8, 16, 8, 0)), 200.0, delta=3.0)
+            for crop in ((8, 16, 100, 0), (8, 16, 9, 0), (8, 16, 0, 1), (32, 32, 0, 0)):
+                with self.assertRaises(ValueError, msg=str(crop)):
+                    extractor.ffmpeg_luma(shot, crop)
+            (Path(name) / "bad.png").write_bytes(b"not a png at all, just text")
+            with self.assertRaises(ValueError):
+                extractor.ffmpeg_luma(Path(name) / "bad.png", (4, 4, 0, 0))
+            self.assertAlmostEqual(extractor.ffmpeg_luma(shot, None), 120.0, delta=3.0)
+
     def test_rgb_and_rgba_shots_use_full_range_luma(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
@@ -217,6 +231,15 @@ class FfmpegTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_png_size_reads_ihdr_and_refuses_other_data(self):
+        with tempfile.TemporaryDirectory() as name:
+            shot = Path(name) / "a.png"
+            write_gray_png(shot, 5, 3, lambda x, y: 1)
+            self.assertEqual(extractor.png_size(shot), (5, 3))
+            shot.write_bytes(b"x" * 40)
+            with self.assertRaises(ValueError):
+                extractor.png_size(shot)
+
     def test_ffmpeg_command_pins_file_protocol_and_image_demuxer(self):
         done = mock.Mock(returncode=0, stdout="lavfi.signalstats.YAVG=1.0\n", stderr="")
         with mock.patch.object(extractor.subprocess, "run", return_value=done) as run:

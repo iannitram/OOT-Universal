@@ -14,6 +14,7 @@ import math
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_LOG_BYTES = 256 * 1024 * 1024
 FFMPEG_TIMEOUT_SECONDS = 60
 FLASH_MARKER = "vk: flash at present"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 YAVG = re.compile(r"lavfi\.signalstats\.YAVG=(\S+)")
 
 
@@ -61,11 +63,28 @@ def count_flashes(lines):
     return sum(1 for line in lines if FLASH_MARKER in line)
 
 
+def png_size(path):
+    """Return (width, height) from the PNG IHDR chunk, or refuse."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(24)
+    except OSError as error:
+        raise ValueError(f"cannot read {path}: {error}") from error
+    if len(head) < 24 or head[:8] != PNG_SIGNATURE or head[12:16] != b"IHDR":
+        raise ValueError(f"{path} is not a PNG with a readable header")
+    return struct.unpack(">II", head[16:24])
+
+
 def ffmpeg_luma(path, crop):
     """Mean luma of one image, optionally cropped, using ffmpeg signalstats."""
     chain = []
     if crop is not None:
         width, height, left, top = crop
+        # ffmpeg silently clamps an off-image offset; refuse so the region is the one asked for.
+        in_w, in_h = png_size(path)
+        if left + width > in_w or top + height > in_h:
+            raise ValueError(f"crop {width}:{height}:{left}:{top} does not fit the "
+                             f"{in_w}x{in_h} shot {Path(path).name}")
         chain.append(f"crop={width}:{height}:{left}:{top}")
     chain.append("format=yuvj444p")
     chain.append("signalstats")
