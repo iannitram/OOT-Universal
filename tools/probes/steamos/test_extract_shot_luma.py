@@ -1,0 +1,134 @@
+import csv
+import io
+import shutil
+import struct
+import tempfile
+import unittest
+import zlib
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import extract_shot_luma as extractor
+
+
+def write_gray_png(path, width, height, pixel):
+    """Write an authored 8-bit grayscale PNG; pixel(x, y) returns 0-255."""
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+    rows = b"".join(b"\x00" + bytes(pixel(x, y) for x in range(width)) for y in range(height))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class FakeRunner:
+    """Returns luma by (file name, cropped) without running ffmpeg."""
+    def __init__(self, table):
+        self.table = table
+
+    def __call__(self, path, crop):
+        return self.table[(Path(path).name, crop is not None)]
+
+
+class ParseTests(unittest.TestCase):
+    def test_parse_crop_accepts_w_h_x_y(self):
+        self.assertEqual(extractor.parse_crop("16:8:4:2"), (16, 8, 4, 2))
+
+    def test_parse_crop_rejects_bad_values(self):
+        for bad in ("", "1:2:3", "0:8:0:0", "a:b:c:d", "8:8:-1:0", "8:8:0:0:0"):
+            with self.assertRaises(ValueError, msg=bad):
+                extractor.parse_crop(bad)
+
+    def test_parse_yavg_reads_ffmpeg_metadata(self):
+        text = "frame:0 pts:0 pts_time:0\nlavfi.signalstats.YAVG=37.25\n"
+        self.assertEqual(extractor.parse_yavg(text), 37.25)
+
+    def test_parse_yavg_refuses_missing_or_nonfinite(self):
+        for text in ("", "lavfi.signalstats.YAVG=nan\n", "lavfi.signalstats.YAVG=-1\n",
+                     "lavfi.signalstats.YAVG=300\n"):
+            with self.assertRaises(ValueError, msg=text):
+                extractor.parse_yavg(text)
+
+    def test_count_flashes_counts_only_present_lines(self):
+        log = "x\nvk: flash at present\nvk: flash at present 3\nvk: flash elsewhere\n"
+        self.assertEqual(extractor.count_flashes(io.StringIO(log)), 2)
+
+
+class ExtractTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_rows_use_natural_order_and_shot_spacing(self):
+        for name in ("shot_2.png", "shot_10.png", "shot_1.png"):
+            (self.root / name).write_bytes(b"x")
+        table = {}
+        for index, name in enumerate(["shot_1.png", "shot_2.png", "shot_10.png"]):
+            table[(name, False)] = 10.0 + index
+            table[(name, True)] = 50.0 + index
+        rows = extractor.extract(self.root, (4, 4, 0, 0), shot_every=6, fps=60.0,
+                                 runner=FakeRunner(table))
+        self.assertEqual([row[0] for row in rows], [0, 1, 2])
+        self.assertEqual([row[1] for row in rows], [0.0, 0.1, 0.2])
+        self.assertEqual([row[2] for row in rows], [10.0, 11.0, 12.0])
+        self.assertEqual([row[3] for row in rows], [50.0, 51.0, 52.0])
+
+    def test_empty_directory_and_non_png_are_refused(self):
+        with self.assertRaises(ValueError):
+            extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}))
+        (self.root / "notes.txt").write_text("x", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}))
+
+    def test_too_many_or_oversized_files_are_refused(self):
+        (self.root / "a.png").write_bytes(b"x" * 16)
+        with self.assertRaises(ValueError):
+            extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}), max_bytes=8)
+        with self.assertRaises(ValueError):
+            extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}), max_files=0)
+
+    def test_write_csv_matches_comparator_header(self):
+        out = self.root / "luma.csv"
+        extractor.write_csv(out, [(0, 0.0, 10.0, 50.0), (1, 1 / 60, 10.5, 53.25)])
+        text = out.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "frame,time_s,full_yavg,region_yavg")
+        self.assertEqual(list(csv.reader(io.StringIO(text)))[2],
+                         ["1", "0.0167", "10.5000", "53.2500"])
+
+    def test_write_csv_refuses_existing_output(self):
+        out = self.root / "luma.csv"
+        out.write_text("keep", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            extractor.write_csv(out, [(0, 0.0, 1.0, 1.0)])
+        self.assertEqual(out.read_text(encoding="utf-8"), "keep")
+
+    def test_cli_refuses_without_writing_on_error(self):
+        out = self.root / "luma.csv"
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            code = extractor.main(["--shots", str(self.root / "missing"), "--crop", "4:4:0:0",
+                                   "--output", str(out)])
+        self.assertEqual(code, 1)
+        self.assertFalse(out.exists())
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+class FfmpegTests(unittest.TestCase):
+    def test_real_signalstats_on_authored_pngs(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            # Left half 40, right half 200; the crop covers only the right half.
+            write_gray_png(root / "s_0.png", 16, 16, lambda x, y: 40 if x < 8 else 200)
+            write_gray_png(root / "s_1.png", 16, 16, lambda x, y: 100)
+            rows = extractor.extract(root, (8, 16, 8, 0), 1, 60.0)
+            self.assertAlmostEqual(rows[0][2], 120.0, delta=3.0)
+            self.assertAlmostEqual(rows[0][3], 200.0, delta=3.0)
+            self.assertAlmostEqual(rows[1][2], 100.0, delta=3.0)
+            self.assertAlmostEqual(rows[1][3], 100.0, delta=3.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
