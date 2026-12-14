@@ -16,19 +16,22 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use oot_build_probe::provision::{
     plan_provisioning, run_provisioning, ProvisionConsent, ProvisionError, ProvisionObserver,
     ProvisionReport, ProvisionSpec, ProvisionStepKind,
 };
-use oot_build_probe::relink_progress::{ProgressEvent, RelinkStage};
+use oot_build_probe::relink_progress::{parse_progress_line, ProgressEvent, RelinkStage};
 use oot_build_probe::relink_source::{
     stage_relink_source, FileHash, PatchManifest, SourceProvenance,
 };
@@ -41,6 +44,7 @@ use oot_build_probe::{
     GameBuildSpec, GameRetentionPolicy, GameRetentionReport, GameRetentionRequest, GameSandbox,
     ProductionCacheKey, ProductionCacheKeyInputs, DEFAULT_CPU_BASELINE, RELINK_VERSION,
 };
+use oot_contracts::relink_invocation::RuntimeInvocation;
 use oot_contracts::setup_progress::{
     AttemptId, CopyRefusalReason, ProductionSetupEvent, ProductionSetupFailure,
     ProductionSetupProgress, ProductionSetupStage, SetupEvent, SetupFailure, SetupStage,
@@ -57,6 +61,349 @@ use super::setup::{
 };
 
 static NEXT_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+const DEFAULT_SHADER_PREP_TIMEOUT: Duration = Duration::from_secs(300);
+const SHADER_PREP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_SHADER_PREP_LINE_BYTES: usize = 8192;
+const MAX_SHADER_PREP_LINES_PER_STREAM: usize = 4096;
+
+/// Linux [`ShaderPrepHook`] that warms the shader cache by running the
+/// verified `relink` binary with `--prepare-shaders`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RuntimeShaderPrepHook {
+    user_dir: Option<PathBuf>,
+    timeout: Duration,
+}
+
+impl RuntimeShaderPrepHook {
+    /// Creates a hook with the default 300-second timeout and `<generation>/cache` user dir.
+    pub const fn new() -> Self {
+        Self {
+            user_dir: None,
+            timeout: DEFAULT_SHADER_PREP_TIMEOUT,
+        }
+    }
+
+    /// Overrides the maximum duration allowed for `--prepare-shaders`.
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Overrides the `--user` directory passed to `--prepare-shaders`.
+    pub fn with_user_dir(mut self, user_dir: PathBuf) -> Self {
+        self.user_dir = Some(user_dir);
+        self
+    }
+}
+
+impl Default for RuntimeShaderPrepHook {
+    /// Returns a [`RuntimeShaderPrepHook`] with default timeout and `<generation>/cache` user dir.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShaderPrepHook for RuntimeShaderPrepHook {
+    /// Warms the shader cache by running the verified `relink` binary with `--prepare-shaders`.
+    fn prepare_shaders(
+        &mut self,
+        context: &ShaderPrepContext,
+        on_progress: &mut dyn FnMut(u16, &str),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ShaderPrepReport, ShaderPrepError> {
+        if cancelled() {
+            return Err(ShaderPrepError::Cancelled);
+        }
+        if self.timeout.is_zero() {
+            return Err(ShaderPrepError::Failed(
+                "shader preparation timeout must be positive".to_owned(),
+            ));
+        }
+
+        validate_non_symlink_dir(
+            &context.generation_dir,
+            true,
+            "generation_dir must be an existing non-symlink directory",
+        )
+        .map_err(|e| ShaderPrepError::Failed(sanitize_status_message(&e.to_string())))?;
+
+        let relink_exe = context.generation_dir.join("relink");
+        validate_executable_file(&relink_exe).map_err(ShaderPrepError::Failed)?;
+
+        let effective_user_dir = match &self.user_dir {
+            Some(dir) => dir.clone(),
+            None => context.generation_dir.join("cache"),
+        };
+        validate_non_symlink_dir(
+            &effective_user_dir,
+            false,
+            "shader prep user_dir must be an absolute non-symlink directory",
+        )
+        .map_err(|e| ShaderPrepError::Failed(sanitize_status_message(&e.to_string())))?;
+        ensure_real_dir_tree(&effective_user_dir).map_err(|_| {
+            ShaderPrepError::Failed("failed to prepare shader cache directory".to_owned())
+        })?;
+
+        let invocation = RuntimeInvocation::prepare_shaders(&relink_exe, &effective_user_dir)
+            .map_err(|e| ShaderPrepError::Failed(sanitize_status_message(&e.to_string())))?;
+
+        run_shader_prep_process(&invocation, self.timeout, on_progress, cancelled)
+    }
+}
+
+/// Verifies that `path` exists as a regular, non-symlink file with at least one execute bit set.
+fn validate_executable_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| "verified relink executable not found".to_owned())?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("verified relink executable must be a regular non-symlink file".to_owned());
+    }
+    if meta.permissions().mode() & 0o111 == 0 {
+        return Err("verified relink executable is not executable".to_owned());
+    }
+    Ok(())
+}
+
+struct ShaderProcessGuard {
+    child: Option<Child>,
+    pgid: i32,
+}
+
+impl ShaderProcessGuard {
+    /// Sends `SIGKILL` to the negative process group ID when `pgid > 0`.
+    fn kill_group(&self) {
+        if self.pgid > 0 {
+            unsafe {
+                kill_pid(-self.pgid, 9);
+            }
+        }
+    }
+
+    /// Terminates the shader warmup process group if still running and reaps the child process.
+    fn terminate_and_wait(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(None)) {
+                self.kill_group();
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for ShaderProcessGuard {
+    /// Ensures the child process group is killed and reaped when the guard drops.
+    fn drop(&mut self) {
+        self.terminate_and_wait();
+    }
+}
+
+extern "C" {
+    /// POSIX `kill(2)` used to signal the isolated shader preparation process group.
+    #[link_name = "kill"]
+    fn kill_pid(pid: i32, sig: i32) -> i32;
+}
+
+/// Spawns a bounded line reader forwarding up to [`MAX_SHADER_PREP_LINES_PER_STREAM`] lines
+/// to `tx` and then draining remaining bytes to `io::sink()` until EOF so chatty children never hit `EPIPE`.
+fn spawn_line_reader<R: Read + Send + 'static>(
+    reader: R,
+    tx: mpsc::Sender<String>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf_reader = BufReader::new(reader);
+        let mut line = Vec::new();
+        for _ in 0..MAX_SHADER_PREP_LINES_PER_STREAM {
+            line.clear();
+            let mut limited = (&mut buf_reader).take((MAX_SHADER_PREP_LINE_BYTES + 1) as u64);
+            match limited.read_until(b'\n', &mut line) {
+                Ok(0) => return,
+                Ok(_) => {
+                    while line.last().is_some_and(|b| matches!(b, b'\n' | b'\r')) {
+                        line.pop();
+                    }
+                    line.truncate(MAX_SHADER_PREP_LINE_BYTES);
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    if tx.send(text).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+        drop(tx);
+        let _ = io::copy(&mut buf_reader, &mut io::sink());
+    })
+}
+
+/// Parses one raw output line from `--prepare-shaders` into `(per_mille, sanitized_status, step_increment)`.
+fn parse_shader_prep_line(raw: &str, current_pm: u16) -> Option<(u16, String, usize)> {
+    match parse_progress_line(raw) {
+        ProgressEvent::Step { fraction, text } => {
+            let pm = ((fraction.clamp(0.0, 1.0) * 1000.0).round() as u16).max(current_pm);
+            let msg = sanitize_status_message(&text);
+            let msg = if msg.is_empty() {
+                "Preparing shader cache...".to_owned()
+            } else {
+                msg
+            };
+            Some((pm.min(999), msg, 1))
+        }
+        ProgressEvent::Progress { fraction } => {
+            let pm = ((fraction.clamp(0.0, 1.0) * 1000.0).round() as u16).max(current_pm);
+            Some((pm.min(999), "Preparing shader cache...".to_owned(), 0))
+        }
+        ProgressEvent::Stage { text, .. } => {
+            let msg = sanitize_status_message(&text);
+            let msg = if msg.is_empty() {
+                "Preparing shader cache...".to_owned()
+            } else {
+                msg
+            };
+            Some((current_pm, msg, 0))
+        }
+        ProgressEvent::Done => Some((999, "Shader preparation finishing...".to_owned(), 0)),
+        ProgressEvent::Error { text } => {
+            let msg = sanitize_status_message(&text);
+            let msg = if msg.is_empty() {
+                "Shader preparation error reported.".to_owned()
+            } else {
+                msg
+            };
+            Some((current_pm, msg, 0))
+        }
+        ProgressEvent::Log { text } => {
+            let msg = sanitize_status_message(&text);
+            if msg.is_empty() {
+                None
+            } else {
+                Some((current_pm, msg, 0))
+            }
+        }
+        ProgressEvent::Times { .. } => None,
+    }
+}
+
+/// Spawns `invocation` in its own process group, streams sanitized progress, and enforces `timeout` and `cancelled`.
+fn run_shader_prep_process(
+    invocation: &RuntimeInvocation,
+    timeout: Duration,
+    on_progress: &mut dyn FnMut(u16, &str),
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<ShaderPrepReport, ShaderPrepError> {
+    let mut cmd = Command::new(&invocation.executable);
+    cmd.args(&invocation.args)
+        .current_dir(&invocation.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    for key in &invocation.env_remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &invocation.env {
+        cmd.env(key, value);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| ShaderPrepError::Failed("failed to launch shader preparation".to_owned()))?;
+    let pgid = child.id() as i32;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let mut guard = ShaderProcessGuard {
+        child: Some(child),
+        pgid,
+    };
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let out_handle = stdout.map(|s| spawn_line_reader(s, tx.clone()));
+    let err_handle = stderr.map(|s| spawn_line_reader(s, tx.clone()));
+    drop(tx);
+
+    let start = Instant::now();
+    let mut last_pm = 0u16;
+    let mut warmed_pipelines = 0usize;
+
+    let mut handle_line = |line: &str| {
+        if let Some((pm, msg, count_inc)) = parse_shader_prep_line(line, last_pm) {
+            last_pm = last_pm.max(pm);
+            warmed_pipelines = warmed_pipelines.saturating_add(count_inc);
+            on_progress(last_pm, &msg);
+        }
+    };
+
+    let mut handles = [out_handle, err_handle];
+    let join_readers = |handles: &mut [Option<thread::JoinHandle<()>>; 2]| {
+        for slot in handles.iter_mut() {
+            if let Some(h) = slot.take() {
+                let _ = h.join();
+            }
+        }
+    };
+
+    let exit_status = loop {
+        while let Ok(line) = rx.try_recv() {
+            handle_line(&line);
+        }
+        if cancelled() {
+            guard.terminate_and_wait();
+            join_readers(&mut handles);
+            return Err(ShaderPrepError::Cancelled);
+        }
+        if start.elapsed() >= timeout {
+            guard.terminate_and_wait();
+            join_readers(&mut handles);
+            return Err(ShaderPrepError::Failed(
+                "shader preparation timed out".to_owned(),
+            ));
+        }
+
+        let try_status = guard
+            .child
+            .as_mut()
+            .expect("child present while polling")
+            .try_wait();
+        match try_status {
+            Ok(Some(status)) => {
+                guard.child = None;
+                break status;
+            }
+            Ok(None) => {
+                if let Ok(line) = rx.recv_timeout(SHADER_PREP_POLL_INTERVAL) {
+                    handle_line(&line);
+                }
+            }
+            Err(_) => {
+                guard.terminate_and_wait();
+                join_readers(&mut handles);
+                return Err(ShaderPrepError::Failed(
+                    "failed waiting for shader preparation process".to_owned(),
+                ));
+            }
+        }
+    };
+
+    join_readers(&mut handles);
+    while let Ok(line) = rx.try_recv() {
+        handle_line(&line);
+    }
+
+    if !exit_status.success() {
+        let detail = match exit_status.code() {
+            Some(code) => format!("shader preparation exited with code {code}"),
+            None => "shader preparation terminated by signal".to_owned(),
+        };
+        return Err(ShaderPrepError::Failed(detail));
+    }
+
+    on_progress(1000, "Shader preparation complete.");
+    Ok(ShaderPrepReport {
+        warmed_pipelines,
+        summary: format!("Shader preparation complete ({warmed_pipelines} step updates)."),
+    })
+}
 
 /// Explicit configuration for [`ProductionSetupService`].
 #[derive(Clone, Debug)]
