@@ -20,7 +20,7 @@ usage:
   oot-install verify --archive FILE
   oot-install install --archive FILE [--xdg-data-home DIR] [--home DIR]
   oot-install rollback [--xdg-data-home DIR] [--home DIR]
-  oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running]
+  oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running] [--purge-builds]
   oot-install status [--xdg-data-home DIR] [--home DIR]";
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -52,6 +52,7 @@ enum Command {
         steam_home: Option<PathBuf>,
         user: Option<u32>,
         allow_running: bool,
+        purge_builds: bool,
     },
     Status {
         xdg_data_home: Option<PathBuf>,
@@ -167,6 +168,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
             let (mut xdg_data_home, mut home) = (None, None);
             let (mut steam_root, mut steam_home, mut user) = (None, None, None);
             let mut allow_running = false;
+            let mut purge_builds = false;
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
                     "--xdg-data-home" => {
@@ -184,6 +186,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                         user = Some(id.parse().map_err(|_| format!("bad --user `{id}`"))?);
                     }
                     "--allow-running" => allow_running = true,
+                    "--purge-builds" => purge_builds = true,
                     other => return Err(format!("unknown option `{other}`")),
                 }
             }
@@ -194,6 +197,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 steam_home,
                 user,
                 allow_running,
+                purge_builds,
             })
         }
         other => Err(format!("unknown subcommand `{other}`")),
@@ -321,8 +325,17 @@ fn run(cmd: Command) -> Result<(), String> {
             steam_home,
             user,
             allow_running,
+            purge_builds,
         } => {
             let layout = resolve_layout(xdg_data_home.as_ref(), home.as_ref())?;
+            // Propagate CLI `--home` and ambient `XDG_CONFIG_HOME` directly into
+            // `UninstallOptions` so overlap checks and reported preserved paths use the exact
+            // same home directory without mismatching `$HOME`.
+            let options = oot_package::uninstall::UninstallOptions {
+                purge_builds,
+                xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+                home: home.clone(),
+            };
             let outcome = if let Some(steam_root) = steam_root {
                 let probe_home = steam_home
                     .or(home)
@@ -336,10 +349,15 @@ fn run(cmd: Command) -> Result<(), String> {
                     user,
                     allow_running,
                 };
-                oot_package::uninstall::uninstall(&layout, Some((&opts, &probe)))
-                    .map_err(|e| e.to_string())?
+                oot_package::uninstall::uninstall_with_options(
+                    &layout,
+                    Some((&opts, &probe)),
+                    &options,
+                )
+                .map_err(|e| e.to_string())?
             } else {
-                oot_package::uninstall::uninstall(&layout, None).map_err(|e| e.to_string())?
+                oot_package::uninstall::uninstall_with_options(&layout, None, &options)
+                    .map_err(|e| e.to_string())?
             };
             println!("removed_versions: {}", outcome.removed_versions.len());
             println!("removed_current_link: {}", outcome.removed_current_link);
@@ -347,7 +365,12 @@ fn run(cmd: Command) -> Result<(), String> {
                 "removed_desktop_files: {}",
                 outcome.removed_desktop_files.len()
             );
+            println!("removed_builds: {}", outcome.removed_builds.len());
             println!("saves_preserved: {}", outcome.saves_dir.display());
+            println!("backups_preserved: {}", outcome.backups_dir.display());
+            if let Some(settings) = outcome.settings_path {
+                println!("settings_preserved: {}", settings.display());
+            }
             Ok(())
         }
         #[cfg(unix)]
@@ -397,7 +420,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("oot-install: {msg}");
-            ExitCode::from(1)
+            ExitCode::FAILURE
         }
     }
 }
