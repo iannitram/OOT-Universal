@@ -102,6 +102,13 @@ name = "oot-frame-check"
 version = "0.1.0"
 
 [[package]]
+name = "oot-launcher"
+version = "0.1.0"
+dependencies = [
+ "oot-contracts",
+]
+
+[[package]]
 name = "oot-platform-support"
 version = "0.1.0"
 
