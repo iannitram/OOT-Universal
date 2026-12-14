@@ -198,6 +198,35 @@ pub fn back_up(
     back_up_with(save_dir, backup_root, limits, &mut RealIo)
 }
 
+/// Hashes the names, kinds, lengths and bytes of everything under `save_dir`
+/// under the same limits and entry rules as [`back_up`], without copying.
+/// Returns lowercase hex SHA-256, or `None` when the directory holds nothing.
+/// The digest does not depend on the directory's own path or on file times.
+pub fn fingerprint(save_dir: &Path, limits: &BackupLimits) -> Result<Option<String>, BackupError> {
+    require_absolute(save_dir)?;
+    require_real_dir(save_dir)?;
+    let plan = scan(save_dir, limits)?;
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"oot-saves-fingerprint v1\n");
+    for item in &plan {
+        if item.is_dir {
+            hasher.update(format!("dir {}\n", item.rel).as_bytes());
+        } else {
+            let (len, digest) = hash_file(&rel_to_path(save_dir, &item.rel), &item.rel, limits)?;
+            if len != item.len {
+                return Err(BackupError::SourceChanged {
+                    path: item.rel.clone(),
+                });
+            }
+            hasher.update(format!("file {len} {} {}\n", hex(&digest), item.rel).as_bytes());
+        }
+    }
+    Ok(Some(hex(&hasher.finish())))
+}
+
 /// Restores the generation named by the receipt into an existing empty directory.
 pub fn restore(
     backup_root: &Path,

@@ -1,5 +1,6 @@
 //! Save handling for OOT Universal. Local backup and synthetic relay decision probes.
 
+pub mod local_backend;
 pub mod lock;
 pub mod relay;
 pub mod relay_decision;
@@ -8,6 +9,7 @@ pub mod session_store;
 pub mod snapshot;
 pub mod update;
 
+pub use local_backend::{LocalOnlyBackend, LocalOnlyError};
 pub use lock::{LockError, SaveRootLock};
 pub use session::{
     ConflictResolution, ForbiddenCategory, HeldBy, PostExitOutcome, PreLaunchOutcome, RelayBackend,
@@ -23,8 +25,8 @@ pub use session_store::{
 };
 
 pub use snapshot::{
-    back_up, read_receipt, restore, BackupError, BackupLimits, EntryKind, Receipt, ReceiptEntry,
-    DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_NAME_BYTES,
-    DEFAULT_MAX_TOTAL_BYTES,
+    back_up, fingerprint, read_receipt, restore, BackupError, BackupLimits, EntryKind, Receipt,
+    ReceiptEntry, DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES,
+    DEFAULT_MAX_NAME_BYTES, DEFAULT_MAX_TOTAL_BYTES,
 };
 pub use update::{run_after_verified_backup, UpdateError, UpdateSuccess};
