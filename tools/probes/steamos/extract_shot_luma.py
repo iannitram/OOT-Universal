@@ -70,7 +70,8 @@ def ffmpeg_luma(path, crop):
     chain.append("format=yuvj444p")
     chain.append("signalstats")
     chain.append("metadata=mode=print:key=lavfi.signalstats.YAVG:file=-")
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-f", "image2", "-pattern_type", "none",
+               "-i", "file:" + os.path.abspath(path),
                "-frames:v", "1", "-vf", ",".join(chain), "-f", "null", "-"]
     try:
         done = subprocess.run(command, capture_output=True, text=True, check=False,
@@ -140,6 +141,9 @@ def write_csv(path, rows):
 def read_flash_count(path):
     path = Path(path)
     try:
+        # Check before opening: open() on a FIFO blocks until a writer appears.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError(f"log {path} is not a regular file")
         with path.open("rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError(f"log {path} is not a regular file")
