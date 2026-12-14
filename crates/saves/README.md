@@ -66,3 +66,11 @@ conservative recovery.
 
 The backend remains caller supplied; this module adds no transport,
 credentials, game metadata, platform save-root discovery or device validation.
+
+## Live relay adapter
+
+`relay::cli::SaveRelayCli` implements `RelayBackend` by spawning the pinned `save-relay` command line (`status|pull|push <game> --manifest <file> --saves-dir <dir> --json`, plus `--resolve` and `--anyway` for an explicit `TransferMode`; a push never carries `--anyway`). It needs absolute paths for the executable, the manifest and the one save folder, and refuses any other save folder. The child gets a cleared environment plus `SaveRelayCli::ENV_ALLOWLIST` (and anything added with `with_env`), null stdin and stderr, stdout bounded to 64 KiB, and a timeout (default 120 s, enforced even while output keeps arriving) after which it is killed. `observe_local` and `observe_remote` share one `status` call for at most `DEFAULT_CACHE_TTL` (2 s); an older answer is never reused.
+
+The CLI's own plan decides what it would do; the adapter turns that into opaque tokens for `decide`: the server revision, and for the local side either the matching server revision (`noop`, `adopt`), a synthetic `local-changed-...` token (local files changed, or `would` is `push`, so `decide` never reports `AlreadyAgreed` while the CLI would push) or the last synced revision. The remote token is the plain server revision, except `conflict-<revision>` when the CLI reports `conflict`, or `held` with local changes and a server revision other than the last synced one, so a conflict reaches the user even when the session baseline already equals the server revision. `decide` is stricter than the CLI when a side of the agreed history is missing; that is the safe direction. Offline, deferred, conflict and held reports from a transfer are typed errors (`RelayCliError`), never a `TransferResult`, so the baseline cannot advance. Exit 4 is `NotSetUp`.
+
+Tests use an authored scripted shell fake (`tests/fixtures/fake-save-relay/save-relay`, Unix only) and a pure table test of every row of the upstream `plan.rs` decision table. A real round trip against the real binary and service is owner-only and not done.
