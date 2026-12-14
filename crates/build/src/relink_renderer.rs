@@ -133,7 +133,7 @@ pub struct RendererRecord {
     pub needed: Vec<String>,
 }
 
-fn invalid(message: &'static str) -> BuildError {
+pub(crate) fn invalid(message: &'static str) -> BuildError {
     io::Error::new(io::ErrorKind::InvalidInput, message).into()
 }
 
@@ -141,7 +141,7 @@ fn bad_manifest(reason: &'static str) -> VerifyError {
     VerifyError::InvalidSharedLibraryManifest(reason)
 }
 
-fn plain_text(path: &Path) -> Result<&str, BuildError> {
+pub(crate) fn plain_text(path: &Path) -> Result<&str, BuildError> {
     path.to_str()
         .filter(|text| {
             !text.is_empty()
@@ -151,7 +151,10 @@ fn plain_text(path: &Path) -> Result<&str, BuildError> {
         .ok_or_else(|| invalid("paths must be plain UTF-8 without ':', '=', ',' or control chars"))
 }
 
-fn plain_absolute<'a>(path: &'a Path, what: &'static str) -> Result<&'a str, BuildError> {
+pub(crate) fn plain_absolute<'a>(
+    path: &'a Path,
+    what: &'static str,
+) -> Result<&'a str, BuildError> {
     if !path.is_absolute() {
         return Err(invalid(what));
     }
@@ -166,13 +169,15 @@ fn join_paths(paths: &[PathBuf]) -> Result<String, BuildError> {
     Ok(parts.join(":"))
 }
 
-/// The scrubbed build environment, seen inside the sandbox. Nothing is inherited.
-fn build_env(
-    spec: &RendererBuildSpec,
+/// Shared scrubbed environment fields for ReLink Python workers. Nothing is inherited.
+pub(crate) fn base_sandbox_env(
+    tool_path: &[PathBuf],
+    pkg_config_path: &[PathBuf],
+    cpm: &Path,
     scratch: &Path,
 ) -> Result<Vec<(String, String)>, BuildError> {
     let mut env = vec![
-        ("PATH".to_owned(), join_paths(&spec.tool_path)?),
+        ("PATH".to_owned(), join_paths(tool_path)?),
         (
             "HOME".to_owned(),
             plain_text(&scratch.join("home"))?.to_owned(),
@@ -183,20 +188,29 @@ fn build_env(
         ),
         ("LANG".to_owned(), "C.UTF-8".to_owned()),
         ("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned()),
-        ("RX_VK_ONLY".to_owned(), "1".to_owned()),
         ("RX_RELEASE".to_owned(), "1".to_owned()),
-        ("RX_CPM".to_owned(), plain_text(&spec.cpm)?.to_owned()),
-        (
-            "OOT_WORK".to_owned(),
-            plain_text(&scratch.join("work"))?.to_owned(),
-        ),
+        ("RX_CPM".to_owned(), plain_text(cpm)?.to_owned()),
         ("RELINK_VERSION".to_owned(), RELINK_VERSION.to_owned()),
     ];
-    if !spec.pkg_config_path.is_empty() {
-        let list = join_paths(&spec.pkg_config_path)?;
+    if !pkg_config_path.is_empty() {
+        let list = join_paths(pkg_config_path)?;
         env.push(("PKG_CONFIG_PATH".to_owned(), list.clone()));
         env.push(("PKG_CONFIG_LIBDIR".to_owned(), list));
     }
+    Ok(env)
+}
+
+/// The scrubbed build environment, seen inside the sandbox. Nothing is inherited.
+fn build_env(
+    spec: &RendererBuildSpec,
+    scratch: &Path,
+) -> Result<Vec<(String, String)>, BuildError> {
+    let mut env = base_sandbox_env(&spec.tool_path, &spec.pkg_config_path, &spec.cpm, scratch)?;
+    env.push(("RX_VK_ONLY".to_owned(), "1".to_owned()));
+    env.push((
+        "OOT_WORK".to_owned(),
+        plain_text(&scratch.join("work"))?.to_owned(),
+    ));
     Ok(env)
 }
 
@@ -223,17 +237,26 @@ fn flatpak_dir(path: &Path, suffix: &str) -> Result<OsString, BuildError> {
     Ok(format!("--filesystem={}{suffix}", plain_text(path)?).into())
 }
 
-/// Lay out the worker start. Crate-visible for tests: the Flatpak argument list is part of the
-/// contract (no network, no host or home filesystem, only the named directories).
-pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch, BuildError> {
-    for dir in &spec.read_only_dirs {
+/// Shared direct/Flatpak sandbox launch builder for ReLink Python workers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_sandbox_launch(
+    sandbox: &RendererSandbox,
+    python: &Path,
+    source: &Path,
+    cpm: &Path,
+    scratch: &Path,
+    extra_read_only_dirs: &[PathBuf],
+    read_only_dirs: &[PathBuf],
+    env: Vec<(String, String)>,
+    script_args: Vec<OsString>,
+) -> Result<Launch, BuildError> {
+    for dir in read_only_dirs {
         plain_absolute(dir, "read_only_dirs entries must be absolute paths")?;
     }
-    let env = build_env(spec, scratch)?;
-    match &spec.sandbox {
+    match sandbox {
         RendererSandbox::Direct => Ok(Launch {
-            program: spec.python.clone(),
-            args: build_args(spec),
+            program: python.to_path_buf(),
+            args: script_args,
             env: env
                 .into_iter()
                 .map(|(key, value)| (key.into(), value.into()))
@@ -263,21 +286,24 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
                 "--unshare=network".into(),
                 "--nofilesystem=host".into(),
                 "--nofilesystem=home".into(),
-                format!("--command={}", plain_text(&spec.python)?).into(),
-                format!("--cwd={}", plain_text(&spec.source)?).into(),
+                format!("--command={}", plain_text(python)?).into(),
+                format!("--cwd={}", plain_text(source)?).into(),
                 flatpak_dir(scratch, "")?,
-                flatpak_dir(&spec.source, ":ro")?,
-                flatpak_dir(&spec.cpm, ":ro")?,
+                flatpak_dir(source, ":ro")?,
+                flatpak_dir(cpm, ":ro")?,
             ];
-            for dir in &spec.read_only_dirs {
-                plain_absolute(dir, "read_only_dirs entries must be absolute paths")?;
+            for dir in extra_read_only_dirs {
+                plain_absolute(dir, "read-only directory must be an absolute path")?;
+                args.push(flatpak_dir(dir, ":ro")?);
+            }
+            for dir in read_only_dirs {
                 args.push(flatpak_dir(dir, ":ro")?);
             }
             for (key, value) in env {
                 args.push(format!("--env={key}={value}").into());
             }
             args.push(sdk_ref.clone().into());
-            args.extend(build_args(spec));
+            args.extend(script_args);
             Ok(Launch {
                 program: flatpak.clone(),
                 args,
@@ -295,7 +321,24 @@ pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch,
     }
 }
 
-fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
+/// Lay out the worker start. Crate-visible for tests: the Flatpak argument list is part of the
+/// contract (no network, no host or home filesystem, only the named directories).
+pub(crate) fn launch(spec: &RendererBuildSpec, scratch: &Path) -> Result<Launch, BuildError> {
+    let env = build_env(spec, scratch)?;
+    build_sandbox_launch(
+        &spec.sandbox,
+        &spec.python,
+        &spec.source,
+        &spec.cpm,
+        scratch,
+        &[],
+        &spec.read_only_dirs,
+        env,
+        build_args(spec),
+    )
+}
+
+pub(crate) fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
     if !path.is_absolute() {
         return Err(invalid(what));
     }

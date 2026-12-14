@@ -70,6 +70,7 @@ pub enum CacheKeyField {
     RelinkPin,
     PatchSeriesDigest,
     CpuBaseline,
+    ProductionKey,
 }
 
 /// Validation failure for cache key inputs. Values are not echoed, so an
@@ -227,6 +228,19 @@ impl ProductionCacheKey {
     /// Compute a production cache key from validated inputs.
     pub fn compute(inputs: &ProductionCacheKeyInputs<'_>) -> Result<Self, CacheKeyError> {
         compute_production_cache_key(inputs)
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Parse a 64-character lowercase hexadecimal production cache key.
+    pub fn from_hex(hex: &str) -> Result<Self, CacheKeyError> {
+        validate_lower_hex(hex, 64, CacheKeyField::ProductionKey)?;
+        let bytes = crate::decode_hex_32(hex).ok_or(CacheKeyError::InvalidCharacter(
+            CacheKeyField::ProductionKey,
+        ))?;
+        Ok(Self(bytes))
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -1258,6 +1272,27 @@ mod tests {
         assert_eq!(
             key.to_string(),
             "3d4fa480c831f426b396b410cd198cb363d3adf8334c25a069c2dbf4dd224cdf"
+        );
+    }
+
+    #[test]
+    fn production_key_hex_round_trips_and_rejects_invalid() {
+        let key = sample_production_key();
+        let hex = key.to_hex();
+        assert_eq!(ProductionCacheKey::from_hex(&hex).unwrap(), key);
+        assert_eq!(
+            ProductionCacheKey::from_hex(&hex.to_uppercase()),
+            Err(CacheKeyError::InvalidCharacter(
+                CacheKeyField::ProductionKey
+            ))
+        );
+        assert_eq!(
+            ProductionCacheKey::from_hex(""),
+            Err(CacheKeyError::Empty(CacheKeyField::ProductionKey))
+        );
+        assert_eq!(
+            ProductionCacheKey::from_hex("/etc/passwd"),
+            Err(CacheKeyError::PathLike(CacheKeyField::ProductionKey))
         );
     }
 }
