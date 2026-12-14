@@ -237,6 +237,80 @@ pub enum NupMetadataError {
     SourceChanged,
 }
 
+impl NupMetadataError {
+    /// Maps any NUP metadata/verification error to a plain user-facing refusal reason.
+    pub fn refusal_reason(&self) -> oot_contracts::setup_progress::CopyRefusalReason {
+        use oot_contracts::setup_progress::CopyRefusalReason;
+        match self {
+            Self::SourceNotRegular | Self::SourceChanged => CopyRefusalReason::FileChanged,
+            Self::Invalid("expected a NUP v1 header") => CopyRefusalReason::WrongGame,
+            Self::MissingUpdate | Self::DuplicateUpdate => CopyRefusalReason::WrongUpdate,
+            Self::UnsupportedResourceTableVersion { .. }
+            | Self::InvalidNsoMagic(_)
+            | Self::InvalidExeFsModuleMagic(_)
+            | Self::UnsupportedBuildId(_) => CopyRefusalReason::WrongBuild,
+            Self::MissingMain
+            | Self::MissingRequiredResourceAsset
+            | Self::MissingResourceTable
+            | Self::RomFsAssetMissing
+            | Self::MissingNpdm => CopyRefusalReason::Incomplete,
+            Self::Io(_)
+            | Self::Invalid(_)
+            | Self::TocTooLarge
+            | Self::DigestMismatch
+            | Self::DuplicateMain
+            | Self::UnsupportedCodec { .. }
+            | Self::UnsupportedResourceTableCodec { .. }
+            | Self::CompressedMain(_)
+            | Self::CompressedPrefix(_)
+            | Self::CompressedPrefixLimit(_)
+            | Self::MainVerificationLimit(_)
+            | Self::ShortCompressedPrefix
+            | Self::ShortCompressedMainHeader
+            | Self::MainDigestMismatch
+            | Self::MainTrailingData
+            | Self::MainLogicalSizeMismatch
+            | Self::ZstdChecksumMismatch
+            | Self::ResourceTableLimit(_)
+            | Self::ResourceTableSizeMismatch
+            | Self::ResourceTableDigestMismatch
+            | Self::ResourceTableOuterTrailingData
+            | Self::ResourceTableInnerTrailingData
+            | Self::ResourceTableFrame(_)
+            | Self::ResourceTableInvalidHeader(_)
+            | Self::ResourceTableContentLimit(_)
+            | Self::ResourceTableInvalidEntry(_)
+            | Self::ResourceTableInvalidPath
+            | Self::ResourceTableDuplicateEntry
+            | Self::DuplicateResourceTable
+            | Self::ExeFsModuleLimit
+            | Self::ExeFsInvalidName
+            | Self::ExeFsDuplicateName
+            | Self::ExeFsUnsafeRecord
+            | Self::ExeFsPrefixLimit
+            | Self::RomFsAssetLimit(_)
+            | Self::RomFsAssetInvalidPath
+            | Self::RomFsAssetDuplicateRequest
+            | Self::RomFsAssetPathCollision
+            | Self::RomFsAssetAmbiguous
+            | Self::RomFsAssetUnsafeRecord
+            | Self::RomFsAssetSizeMismatch
+            | Self::RomFsAssetDigestMismatch
+            | Self::RomFsAssetFrame(_)
+            | Self::DuplicateNpdm
+            | Self::NpdmLimit(_)
+            | Self::NpdmDigestMismatch
+            | Self::NpdmInvalid(_) => CopyRefusalReason::Damaged,
+        }
+    }
+}
+
+impl From<&NupMetadataError> for oot_contracts::setup_progress::CopyRefusalReason {
+    fn from(error: &NupMetadataError) -> Self {
+        error.refusal_reason()
+    }
+}
+
 impl fmt::Display for NupMetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

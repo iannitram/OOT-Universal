@@ -76,7 +76,9 @@ fn invalid_copy_is_rejected_before_any_build_output_and_can_retry() {
         runner.state(),
         SetupState::Failed {
             stage: SetupStage::CopyVerification,
-            failure: SetupFailure::CopyRejected,
+            failure: SetupFailure::CopyRejected {
+                reason: oot_contracts::setup_progress::CopyRefusalReason::Incomplete,
+            },
             ..
         }
     ));
