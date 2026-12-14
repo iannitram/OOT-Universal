@@ -1,4 +1,8 @@
 //! Register, unregister and status over authored fake Steam trees only.
+//!
+//! Unix only: the shortcut writer accepts only `/`-rooted paths (Steam shortcuts
+//! are a Linux feature), so these trees cannot be built with Windows paths.
+#![cfg(unix)]
 
 use oot_steam::{
     compute_shortcut_game_id, register, status, unregister, RegisterError, Registration,
