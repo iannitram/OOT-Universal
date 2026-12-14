@@ -3014,6 +3014,7 @@ version = "0.1.0"
 name = "oot-launcher"
 version = "0.1.0"
 dependencies = [
+ "oot-build-probe",
  "oot-contracts",
  "oot-copy",
  "oot-platform-support",
@@ -3021,6 +3022,7 @@ dependencies = [
  "oot-session",
  "oot-settings-codec",
  "oot-steam",
+ "sha2",
 ]
 
 [[package]]

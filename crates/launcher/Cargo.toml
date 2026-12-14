@@ -18,7 +18,11 @@ oot-copy = { path = "../copy" }
 oot-settings-codec = { path = "../settings-codec" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 oot-steam = { path = "../steam" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+sha2 = "=0.10.9"
