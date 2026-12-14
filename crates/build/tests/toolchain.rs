@@ -497,3 +497,35 @@ fn display_never_echoes_host_paths() {
     let text = format!("{}", probe_toolchain(&fx.spec).unwrap_err());
     assert!(!text.contains(fx.root.to_str().unwrap()));
 }
+
+#[test]
+fn unjoinable_pkg_config_path_is_a_typed_problem() {
+    let mut fx = fixture();
+    // A directory name holding the list separator cannot be put into PKG_CONFIG_PATH.
+    fx.spec.pkg_config_path = vec![fx.root.join("sdk:lib/pkgconfig")];
+    assert_eq!(problems(&fx), vec![ToolchainProblem::SearchPathInvalid]);
+}
+
+#[test]
+fn unjoinable_search_dir_is_a_typed_problem() {
+    let mut fx = fixture();
+    fx.spec.search_dirs.push(fx.root.join("odd:bin"));
+    assert_eq!(problems(&fx), vec![ToolchainProblem::SearchPathInvalid]);
+}
+
+#[test]
+fn pkg_config_sees_only_the_named_directories() {
+    let mut fx = fixture();
+    let pc = fx.root.join("pc");
+    fs::create_dir(&pc).unwrap();
+    fx.spec.pkg_config_path = vec![pc.clone()];
+    // The fake pkg-config only answers when its built-in directories are replaced by the
+    // named ones, as a real pkg-config does with PKG_CONFIG_LIBDIR.
+    let guard = format!(
+        "[ \"$PKG_CONFIG_LIBDIR\" = \"{p}\" ] && [ \"$PKG_CONFIG_PATH\" = \"{p}\" ] || exit 4\n{}",
+        pkg_body(&[]),
+        p = pc.display()
+    );
+    write_tool(&fx.bin(), "pkg-config", &guard);
+    assert!(probe_toolchain(&fx.spec).is_ok());
+}

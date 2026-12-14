@@ -28,10 +28,11 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_REQUIRED_FREE_BYTES: u64 = 60 * 1024 * 1024 * 1024;
 /// The LLVM major version the owner ruled for the user Flatpak extension.
 pub const DEFAULT_MIN_LLVM_MAJOR: u32 = 22;
-/// Python modules the pinned build needs. A real SteamOS build ran with only these.
+/// Python modules the pinned build needs.
 pub const REQUIRED_PYTHON_MODULES: [&str; 4] = ["capstone", "lz4", "numpy", "zstandard"];
-/// Named by the pinned README but not needed by a build that succeeded without it, so it is
-/// reported and never a problem.
+/// Named by the pinned README, but at the pinned commit only the `nx2/test_insn.py`,
+/// `nx2/test_leaf.py` and `nx2/test_dll.py` test scripts import it; `make_game.py`, `build.py`,
+/// `lift.py` and `kit.py` never do. So it is reported and never a problem.
 pub const OPTIONAL_PYTHON_MODULES: [&str; 1] = ["unicorn"];
 /// pkg-config packages that make up FFmpeg for the pinned build.
 pub const FFMPEG_PACKAGES: [&str; 4] = ["libavcodec", "libavutil", "libswresample", "libswscale"];
@@ -122,6 +123,8 @@ pub enum ToolchainProblem {
         found: u32,
         clang: u32,
     },
+    /// A search or pkg-config directory cannot be put into a path list.
+    SearchPathInvalid,
     CompilerIdentityRejected(CacheKeyError),
     TargetRejected(CacheKeyError),
     PythonNotVersion3(u32),
@@ -158,6 +161,12 @@ impl fmt::Display for ToolchainProblem {
                 "{} is LLVM {found} but clang is LLVM {clang}",
                 tool.file_name()
             ),
+            Self::SearchPathInvalid => {
+                write!(
+                    f,
+                    "a tool or pkg-config directory cannot be used in a path list"
+                )
+            }
             Self::CompilerIdentityRejected(error) => {
                 write!(f, "compiler identity rejected: {error}")
             }
@@ -234,7 +243,8 @@ pub struct ToolchainReport {
 pub struct ToolchainSpec {
     /// Directories searched for every tool, in order. No other `PATH` is used.
     pub search_dirs: Vec<PathBuf>,
-    /// Passed to pkg-config as `PKG_CONFIG_PATH`.
+    /// Passed to pkg-config as `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR`, so when set only
+    /// these directories answer.
     pub pkg_config_path: Vec<PathBuf>,
     /// An explicit FFmpeg prefix; when set pkg-config is not asked about FFmpeg.
     pub ffmpeg_prefix: Option<PathBuf>,
@@ -288,8 +298,12 @@ impl ToolchainSpec {
 
 /// Run every check. Returns the report, or all problems found.
 pub fn probe_toolchain(spec: &ToolchainSpec) -> Result<ToolchainReport, ToolchainFailure> {
+    let Some(env) = tool_env(spec) else {
+        return Err(ToolchainFailure {
+            problems: vec![ToolchainProblem::SearchPathInvalid],
+        });
+    };
     let mut problems = Vec::new();
-    let env = tool_env(spec);
 
     let compiler = check_llvm(spec, &env, &mut problems);
     let python = check_python(spec, &env, &mut problems);
@@ -320,19 +334,22 @@ pub fn probe_toolchain(spec: &ToolchainSpec) -> Result<ToolchainReport, Toolchai
 
 type Env = Vec<(OsString, OsString)>;
 
-fn tool_env(spec: &ToolchainSpec) -> Env {
-    let join = |dirs: &[PathBuf]| std::env::join_paths(dirs).unwrap_or_default();
+/// The cleared environment every tool runs in. `None` when a directory cannot be put into a
+/// path list (a name holding the list separator): dropping it, or the whole variable, would
+/// let a tool answer from somewhere the caller did not name.
+fn tool_env(spec: &ToolchainSpec) -> Option<Env> {
+    let search = std::env::join_paths(&spec.search_dirs).ok()?;
     let mut env = vec![
-        (OsString::from("PATH"), join(&spec.search_dirs)),
+        (OsString::from("PATH"), search),
         (OsString::from("LC_ALL"), OsString::from("C")),
     ];
     if !spec.pkg_config_path.is_empty() {
-        env.push((
-            OsString::from("PKG_CONFIG_PATH"),
-            join(&spec.pkg_config_path),
-        ));
+        let dirs = std::env::join_paths(&spec.pkg_config_path).ok()?;
+        // LIBDIR replaces pkg-config's built-in directories, so only the named ones answer.
+        env.push((OsString::from("PKG_CONFIG_LIBDIR"), dirs.clone()));
+        env.push((OsString::from("PKG_CONFIG_PATH"), dirs));
     }
-    env
+    Some(env)
 }
 
 fn find_tool(spec: &ToolchainSpec, tool: Tool) -> Option<PathBuf> {
