@@ -32,6 +32,7 @@ export component MainWindow inherits Window {
     in property <string> setup-refusal-message: "";
     in property <string> setup-toolchain-consent: "NotRequired";
     in property <bool> setup-show-consent: false;
+    in property <bool> setup-is-ready: false;
     in property <int> setup-focus: 2;
 
     // Settings page state
@@ -46,6 +47,7 @@ export component MainWindow inherits Window {
     in property <string> saves-sync-status: "Synced";
     in property <bool> saves-is-conflict: false;
     in property <bool> saves-is-held: false;
+    in property <bool> saves-can-retry: false;
     in property <int> saves-slot-count: 0;
     in property <int> saves-backup-count: 0;
     in property <int> saves-selected-slot: -1;
@@ -65,6 +67,7 @@ export component MainWindow inherits Window {
     // Nav codes: 0=Up, 1=Down, 2=Left, 3=Right, 4=Confirm, 5=Back, 6=Menu, 7=PageNext, 8=PagePrev
     callback nav(int);
     callback select-page(int);
+    callback activate-target(int, int);
 
     forward-focus: key_scope;
 
@@ -151,7 +154,7 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.active-page == 0 : ContinuePage {
+            if root.active-page == 0 : continue_page := ContinuePage {
                 generation-verified: root.generation-verified;
                 continue-focus: root.continue-focus;
                 has-save: root.continue-has-save;
@@ -165,9 +168,10 @@ export component MainWindow inherits Window {
                 primary-label: root.continue-primary-label;
                 session-status: root.session-status;
                 nav(code) => { root.nav(code); }
+                activate-target(page, target) => { root.activate-target(page, target); }
             }
 
-            if root.active-page == 1 : SetupPage {
+            if root.active-page == 1 : setup_page := SetupPage {
                 stage-label: root.setup-stage-label;
                 progress-per-mille: root.setup-progress-per-mille;
                 status-message: root.setup-status-message;
@@ -177,33 +181,35 @@ export component MainWindow inherits Window {
                 show-consent: root.setup-show-consent;
                 setup-focus: root.setup-focus;
                 generation-verified: root.generation-verified;
-                nav(code) => { root.nav(code); }
+                is-ready: root.setup-is-ready;
+                activate-target(page, target) => { root.activate-target(page, target); }
             }
 
-            if root.active-page == 2 : SettingsPage {
+            if root.active-page == 2 : settings_page := SettingsPage {
                 settings-focus: root.settings-focus;
                 resolution-scale: root.settings-resolution-scale;
                 upscaling-filter: root.settings-upscaling-filter;
                 hos-fps-cap: root.settings-hos-fps-cap;
                 extras-enabled: root.settings-extras-enabled;
                 dirty: root.settings-dirty;
-                nav(code) => { root.nav(code); }
+                activate-target(page, target) => { root.activate-target(page, target); }
             }
 
-            if root.active-page == 3 : SavesPage {
+            if root.active-page == 3 : saves_page := SavesPage {
                 sync-status: root.saves-sync-status;
                 is-conflict: root.saves-is-conflict;
                 is-held: root.saves-is-held;
+                can-retry-sync: root.saves-can-retry;
                 slot-count: root.saves-slot-count;
                 backup-count: root.saves-backup-count;
                 selected-slot: root.saves-selected-slot;
                 selected-backup: root.saves-selected-backup;
                 pending-restore: root.saves-pending-restore;
                 saves-focus: root.saves-focus;
-                nav(code) => { root.nav(code); }
+                activate-target(page, target) => { root.activate-target(page, target); }
             }
 
-            if root.active-page == 4 : AboutPage {
+            if root.active-page == 4 : about_page := AboutPage {
                 app-version: root.about-app-version;
                 copy-tuple: root.about-copy-tuple;
                 platform: root.about-platform;
@@ -211,7 +217,7 @@ export component MainWindow inherits Window {
                 license-summary: root.about-license-summary;
                 license-expanded: root.about-license-expanded;
                 about-focus: root.about-focus;
-                nav(code) => { root.nav(code); }
+                activate-target(page, target) => { root.activate-target(page, target); }
             }
         }
     }

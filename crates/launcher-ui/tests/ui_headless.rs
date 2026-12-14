@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use i_slint_backend_testing::ElementHandle;
 use oot_contracts::continue_session::{Effect as SessionEffect, Event as SessionEvent, PullResult};
 use oot_contracts::setup_progress::{CopyRefusalReason, SetupEvent, SetupFailure, SetupStage};
 use oot_contracts::{
@@ -16,9 +17,9 @@ use oot_contracts::{
     SaveSlotSummary, SaveSyncStatus, SavesViewModel, Settings, TargetPlatform, TargetProfile,
     ToolchainConsent,
 };
-use oot_launcher::{App, AppEffect, AppEvent};
+use oot_launcher::{App, AppEffect, AppEvent, Nav};
 use oot_launcher_ui::{nav_from_code, LauncherUiController, MainWindow};
-use slint::platform::{Key, WindowEvent};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::ComponentHandle;
 
 thread_local! {
@@ -280,4 +281,181 @@ fn saves_conflict_and_about_pages_render_and_forward_keyboard_events() {
         .dispatch_event(WindowEvent::KeyReleased { text: ret });
     assert!(win.get_about_license_expanded());
     assert_eq!(controller.snapshot().page, LauncherPage::About);
+}
+
+#[test]
+fn synchronous_reentrant_apply_event_inside_on_effect_does_not_panic() {
+    init_headless_slint();
+    let window = MainWindow::new().expect("MainWindow initializes with testing backend");
+    let app = App::new(
+        Settings::default(),
+        sample_saves(SaveSyncStatus::Synced),
+        sample_about(),
+        false,
+    );
+    let slot: Rc<RefCell<Option<Rc<LauncherUiController>>>> = Rc::new(RefCell::new(None));
+    let slot_for_cb = Rc::clone(&slot);
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let observed_for_cb = Rc::clone(&observed);
+
+    let controller = Rc::new(LauncherUiController::bind(window, app, move |effect| {
+        observed_for_cb.borrow_mut().push(effect);
+        if let AppEffect::StartSetup { attempt } = effect {
+            if let Some(ctrl) = slot_for_cb.borrow().as_ref() {
+                ctrl.apply_event(AppEvent::Setup(SetupEvent::StageCompleted {
+                    attempt,
+                    stage: SetupStage::CopyVerification,
+                }));
+                ctrl.apply_event(AppEvent::Setup(SetupEvent::StageCompleted {
+                    attempt,
+                    stage: SetupStage::SyntheticBuild,
+                }));
+            }
+        }
+    }));
+    *slot.borrow_mut() = Some(Rc::clone(&controller));
+
+    // Trigger failure then Confirm retry -> synchronously fires on_effect -> re-entrantly completes setup.
+    let first_attempt = controller.snapshot().setup_attempt;
+    controller.apply_event(AppEvent::Setup(SetupEvent::Failed {
+        attempt: first_attempt,
+        failure: SetupFailure::CopyRejected {
+            reason: CopyRefusalReason::WrongUpdate,
+        },
+    }));
+    controller.dispatch_nav(Nav::Confirm);
+
+    let win = controller.window();
+    assert!(win.get_generation_verified());
+    assert!(win.get_setup_is_ready());
+    assert_eq!(win.get_active_page(), 0);
+    assert_eq!(observed.borrow().len(), 1);
+}
+
+#[test]
+fn pointer_clicks_align_focus_across_pages_and_render_empty_states() {
+    // 1. Setup page: mismatched focus vs click on ToolchainConsent.
+    let (setup_ctrl, _) = make_controller(false, SaveSyncStatus::Synced);
+    let setup_win = setup_ctrl.window();
+    setup_ctrl.with_app(|a| a.set_toolchain_consent(ToolchainConsent::Pending));
+    assert_eq!(setup_win.get_setup_focus(), 2); // PrimaryAction
+    let consent_btn = ElementHandle::find_by_element_id(setup_win, "SetupPage::consent_btn")
+        .next()
+        .expect("consent_btn exists when Pending");
+    consent_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(setup_win.get_setup_toolchain_consent().as_str(), "Granted");
+
+    // 2. Settings page: focus starts at Apply (4); clicking frame_cap_row toggles FPS,
+    //    then while focus is on FrameCap (2), clicking apply_btn commits!
+    let (ctrl, effects) = make_controller(true, SaveSyncStatus::Synced);
+    let win = ctrl.window();
+    win.invoke_nav(6); // Open Settings (focus = Apply = 4)
+    assert_eq!(win.get_settings_focus(), 4);
+    let fps_row = ElementHandle::find_by_element_id(win, "SettingsPage::frame_cap_row")
+        .next()
+        .expect("frame_cap_row exists");
+    fps_row.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_settings_focus(), 2);
+    assert_eq!(win.get_settings_hos_fps_cap(), 30);
+
+    let apply_btn = ElementHandle::find_by_element_id(win, "SettingsPage::apply_btn")
+        .next()
+        .expect("apply_btn exists");
+    apply_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_active_page(), 0);
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(AppEffect::ApplySettings(_))
+    ));
+
+    // When verified, Setup page hides action buttons (`setup-is-ready`).
+    win.invoke_select_page(1);
+    assert!(win.get_setup_is_ready());
+    assert!(
+        ElementHandle::find_by_element_id(win, "SetupPage::start_setup_btn")
+            .next()
+            .is_none()
+    );
+
+    // 3. Saves page: mismatched focus clicks on Backup, Restore (two-step), and Retry Sync.
+    win.invoke_select_page(3);
+    assert!(!win.get_saves_can_retry());
+    ctrl.apply_event(AppEvent::SyncStatus(SaveSyncStatus::Conflict));
+    assert!(win.get_saves_can_retry());
+    assert_eq!(win.get_saves_focus(), 0); // Slot
+
+    let backup_btn = ElementHandle::find_by_element_id(win, "SavesPage::backup_btn")
+        .next()
+        .expect("backup_btn exists");
+    backup_btn.mock_single_click(PointerEventButton::Left);
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(AppEffect::Saves(oot_contracts::SavesEffect::BackupSlot {
+            slot_index: 0
+        }))
+    ));
+
+    let restore_btn = ElementHandle::find_by_element_id(win, "SavesPage::restore_btn")
+        .next()
+        .expect("restore_btn exists");
+    restore_btn.mock_single_click(PointerEventButton::Left);
+    assert!(win.get_saves_pending_restore());
+    restore_btn.mock_single_click(PointerEventButton::Left);
+    assert!(!win.get_saves_pending_restore());
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(AppEffect::Saves(
+            oot_contracts::SavesEffect::RestoreBackup { backup_index: 0 }
+        ))
+    ));
+
+    let retry_btn = ElementHandle::find_by_element_id(win, "SavesPage::retry_btn")
+        .next()
+        .expect("retry_btn exists");
+    retry_btn.mock_single_click(PointerEventButton::Left);
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(AppEffect::Saves(oot_contracts::SavesEffect::RetrySync))
+    ));
+
+    // 4. About page: focus starts at LicenseDetails (0); clicking about_back_btn exits to Continue!
+    win.invoke_select_page(4);
+    assert_eq!(win.get_about_focus(), 0);
+    let about_back_btn = ElementHandle::find_by_element_id(win, "AboutPage::about_back_btn")
+        .next()
+        .expect("about_back_btn exists");
+    about_back_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_active_page(), 0);
+
+    // 5. Empty Saves selection (-1 -> "None") and Continue with mtime-only (empty save_name).
+    init_headless_slint();
+    let empty_win = MainWindow::new().unwrap();
+    let empty_app = App::new(
+        Settings::default(),
+        SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced),
+        sample_about(),
+        true,
+    );
+    let empty_ctrl = LauncherUiController::bind(empty_win, empty_app, |_| {});
+    empty_ctrl.apply_event(AppEvent::SaveMtime(Some(1_700_000_000)));
+    let ew = empty_ctrl.window();
+    assert!(ew.get_continue_has_save());
+    assert_eq!(ew.get_continue_save_name().as_str(), "");
+    assert!(
+        ElementHandle::find_by_accessible_label(ew, "Local save detected")
+            .next()
+            .is_some(),
+        "empty save_name with mtime should render 'Local save detected'"
+    );
+
+    ew.invoke_select_page(3);
+    assert_eq!(ew.get_saves_selected_slot(), -1);
+    assert_eq!(ew.get_saves_selected_backup(), -1);
+    let selection_el = ElementHandle::find_by_element_id(ew, "SavesPage::saves_selection_text")
+        .next()
+        .expect("saves_selection_text exists");
+    assert_eq!(
+        selection_el.accessible_label().as_deref(),
+        Some("Selected Slot: None | Selected Backup: None")
+    );
 }

@@ -4,7 +4,7 @@ export component ContinuePage inherits VerticalLayout {
     in property <bool> generation-verified: false;
     in property <int> continue-focus: 0;
     in property <bool> has-save: false;
-    in property <string> save-name: "No save detected";
+    in property <string> save-name: "";
     in property <string> progress-summary: "";
     in property <string> last-device: "";
     in property <string> updated-at: "";
@@ -14,6 +14,7 @@ export component ContinuePage inherits VerticalLayout {
     in property <string> primary-label: "Setup Required";
     in property <string> session-status: "Idle";
     callback nav(int);
+    callback activate-target(int, int);
 
     spacing: 14px;
 
@@ -38,7 +39,9 @@ export component ContinuePage inherits VerticalLayout {
             }
 
             Text {
-                text: root.has-save ? "Save: " + root.save-name : "No save metadata found yet";
+                text: root.has-save
+                    ? (root.save-name != "" ? "Save: " + root.save-name : "Local save detected")
+                    : "No save metadata found yet";
                 color: Palette.text-primary;
                 font-size: 15px;
                 font-weight: 600;
@@ -76,19 +79,12 @@ export component ContinuePage inherits VerticalLayout {
             label: root.primary-label;
             focused: root.continue-focus == 0;
             primary: root.can-continue;
-            activated => {
-                if root.continue-focus != 0 {
-                    root.nav(2);
-                }
-                root.nav(4);
-            }
+            activated => { root.activate-target(0, 0); }
         }
         settings_btn := NavButton {
             label: "Settings";
             focused: root.continue-focus == 1;
-            activated => {
-                root.nav(6);
-            }
+            activated => { root.nav(6); }
         }
     }
 }
@@ -103,7 +99,8 @@ export component SetupPage inherits VerticalLayout {
     in property <bool> show-consent: false;
     in property <int> setup-focus: 2;
     in property <bool> generation-verified: false;
-    callback nav(int);
+    in property <bool> is-ready: false;
+    callback activate-target(int, int);
 
     spacing: 14px;
 
@@ -167,26 +164,26 @@ export component SetupPage inherits VerticalLayout {
 
     VerticalLayout {
         spacing: 8px;
-        NavButton {
+        if !root.is-ready : select_copy_btn := NavButton {
             label: "Select Game Copy";
             focused: root.setup-focus == 0;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(1, 0); }
         }
-        if root.show-consent : NavButton {
+        if !root.is-ready && root.show-consent : consent_btn := NavButton {
             label: "Toolchain Consent: " + root.toolchain-consent;
             focused: root.setup-focus == 1;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(1, 1); }
         }
-        NavButton {
-            label: root.generation-verified ? "Setup Verified" : "Start / Retry Setup";
+        if !root.is-ready : start_setup_btn := NavButton {
+            label: "Start / Retry Setup";
             focused: root.setup-focus == 2;
-            primary: !root.generation-verified;
-            activated => { root.nav(4); }
+            primary: true;
+            activated => { root.activate-target(1, 2); }
         }
-        if root.generation-verified : NavButton {
+        if root.generation-verified : setup_back_btn := NavButton {
             label: "Back to Continue";
             focused: root.setup-focus == 3;
-            activated => { root.nav(5); }
+            activated => { root.activate-target(1, 3); }
         }
     }
 }
@@ -198,7 +195,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> hos-fps-cap: 0;
     in property <bool> extras-enabled: false;
     in property <bool> dirty: false;
-    callback nav(int);
+    callback activate-target(int, int);
 
     spacing: 12px;
 
@@ -220,7 +217,7 @@ export component SettingsPage inherits VerticalLayout {
                 }
             }
 
-            Rectangle {
+            resolution_row := Rectangle {
                 height: 36px;
                 border-radius: 6px;
                 background: Palette.surface-alt;
@@ -242,9 +239,12 @@ export component SettingsPage inherits VerticalLayout {
                         vertical-alignment: center;
                     }
                 }
+                TouchArea {
+                    clicked => { root.activate-target(2, 0); }
+                }
             }
 
-            Rectangle {
+            upscaling_row := Rectangle {
                 height: 36px;
                 border-radius: 6px;
                 background: Palette.surface-alt;
@@ -266,9 +266,12 @@ export component SettingsPage inherits VerticalLayout {
                         vertical-alignment: center;
                     }
                 }
+                TouchArea {
+                    clicked => { root.activate-target(2, 1); }
+                }
             }
 
-            Rectangle {
+            frame_cap_row := Rectangle {
                 height: 36px;
                 border-radius: 6px;
                 background: Palette.surface-alt;
@@ -290,9 +293,12 @@ export component SettingsPage inherits VerticalLayout {
                         vertical-alignment: center;
                     }
                 }
+                TouchArea {
+                    clicked => { root.activate-target(2, 2); }
+                }
             }
 
-            Rectangle {
+            extras_row := Rectangle {
                 height: 36px;
                 border-radius: 6px;
                 background: Palette.surface-alt;
@@ -314,6 +320,9 @@ export component SettingsPage inherits VerticalLayout {
                         vertical-alignment: center;
                     }
                 }
+                TouchArea {
+                    clicked => { root.activate-target(2, 3); }
+                }
             }
         }
     }
@@ -324,12 +333,12 @@ export component SettingsPage inherits VerticalLayout {
             label: "Apply";
             focused: root.settings-focus == 4;
             primary: true;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(2, 4); }
         }
         back_btn := NavButton {
             label: "Back (Discard)";
             focused: root.settings-focus == 5;
-            activated => { root.nav(5); }
+            activated => { root.activate-target(2, 5); }
         }
     }
 }
@@ -338,13 +347,14 @@ export component SavesPage inherits VerticalLayout {
     in property <string> sync-status: "Synced";
     in property <bool> is-conflict: false;
     in property <bool> is-held: false;
+    in property <bool> can-retry-sync: false;
     in property <int> slot-count: 0;
     in property <int> backup-count: 0;
     in property <int> selected-slot: -1;
     in property <int> selected-backup: -1;
     in property <bool> pending-restore: false;
     in property <int> saves-focus: 4;
-    callback nav(int);
+    callback activate-target(int, int);
 
     spacing: 12px;
 
@@ -401,8 +411,11 @@ export component SavesPage inherits VerticalLayout {
                 color: Palette.text-primary;
                 font-size: 14px;
             }
-            Text {
-                text: "Selected Slot: " + (root.selected-slot >= 0 ? root.selected-slot : 0) + " | Selected Backup: " + (root.selected-backup >= 0 ? root.selected-backup : 0);
+            saves_selection_text := Text {
+                text: "Selected Slot: "
+                    + (root.selected-slot >= 0 ? "" + root.selected-slot : "None")
+                    + " | Selected Backup: "
+                    + (root.selected-backup >= 0 ? "" + root.selected-backup : "None");
                 color: Palette.text-muted;
                 font-size: 12px;
             }
@@ -417,33 +430,34 @@ export component SavesPage inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 10px;
-        NavButton {
+        slot_btn := NavButton {
             label: "Slot";
             focused: root.saves-focus == 0;
             enabled: root.slot-count > 0;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(3, 0); }
         }
-        NavButton {
+        backup_btn := NavButton {
             label: "Backup";
             focused: root.saves-focus == 1;
             enabled: root.slot-count > 0;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(3, 1); }
         }
-        NavButton {
+        restore_btn := NavButton {
             label: root.pending-restore ? "Confirm Restore" : "Restore";
             focused: root.saves-focus == 2;
             enabled: root.backup-count > 0;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(3, 2); }
         }
-        NavButton {
+        retry_btn := NavButton {
             label: "Retry Sync";
             focused: root.saves-focus == 3;
-            activated => { root.nav(4); }
+            enabled: root.can-retry-sync;
+            activated => { root.activate-target(3, 3); }
         }
-        NavButton {
+        saves_back_btn := NavButton {
             label: "Back";
             focused: root.saves-focus == 4;
-            activated => { root.nav(5); }
+            activated => { root.activate-target(3, 4); }
         }
     }
 }
@@ -456,7 +470,7 @@ export component AboutPage inherits VerticalLayout {
     in property <string> license-summary: "Licensed under the GNU General Public License v3.0 only.";
     in property <bool> license-expanded: false;
     in property <int> about-focus: 0;
-    callback nav(int);
+    callback activate-target(int, int);
 
     spacing: 12px;
 
@@ -520,15 +534,15 @@ export component AboutPage inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 12px;
-        NavButton {
+        license_btn := NavButton {
             label: root.license-expanded ? "Hide License Details" : "License Details";
             focused: root.about-focus == 0;
-            activated => { root.nav(4); }
+            activated => { root.activate-target(4, 0); }
         }
-        NavButton {
+        about_back_btn := NavButton {
             label: "Back";
             focused: root.about-focus == 1;
-            activated => { root.nav(5); }
+            activated => { root.activate-target(4, 1); }
         }
     }
 }

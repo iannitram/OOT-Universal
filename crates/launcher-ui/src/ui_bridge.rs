@@ -1,11 +1,13 @@
 //! Bridge projecting [`oot_launcher::Snapshot`] into Slint's [`MainWindow`]
 //! and forwarding [`Nav`] events back to [`oot_launcher::App`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
+use oot_contracts::setup_progress::SetupState;
 use oot_contracts::{
     AboutFocus, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus, SettingsFocus, SetupFocus,
     ToolchainConsent,
@@ -114,6 +116,17 @@ const fn index_from_about_focus(focus: AboutFocus) -> i32 {
     }
 }
 
+const fn current_focus_index(snapshot: &Snapshot, page_index: i32) -> i32 {
+    match page_index {
+        0 => index_from_continue_focus(snapshot.continue_focus),
+        1 => index_from_setup_focus(snapshot.setup_view.focus),
+        2 => index_from_settings_focus(snapshot.settings_view.focus),
+        3 => index_from_saves_focus(snapshot.saves.focus),
+        4 => index_from_about_focus(snapshot.about.focus),
+        _ => -1,
+    }
+}
+
 fn format_sync_status(status: SaveSyncStatus) -> &'static str {
     match status {
         SaveSyncStatus::Synced => "Synced",
@@ -177,6 +190,7 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_setup_refusal_message(setup.refusal_message.unwrap_or("").into());
     window.set_setup_toolchain_consent(format_consent(setup.toolchain_consent).into());
     window.set_setup_show_consent(setup.toolchain_consent != ToolchainConsent::NotRequired);
+    window.set_setup_is_ready(matches!(snapshot.setup, SetupState::Ready { .. }));
     window.set_setup_focus(index_from_setup_focus(setup.focus));
 
     // Settings page
@@ -193,6 +207,7 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_saves_sync_status(format_sync_status(saves.sync_status).into());
     window.set_saves_is_conflict(saves.sync_status == SaveSyncStatus::Conflict);
     window.set_saves_is_held(saves.sync_status == SaveSyncStatus::HeldElsewhere);
+    window.set_saves_can_retry(saves.sync_status.is_retryable());
     window.set_saves_slot_count(saves.slot_count as i32);
     window.set_saves_backup_count(saves.backup_count as i32);
     window.set_saves_selected_slot(saves.selected_slot.map_or(-1, |i| i as i32));
@@ -212,65 +227,157 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_about_focus(index_from_about_focus(about.focus));
 }
 
-type EffectCallback = Rc<RefCell<Box<dyn FnMut(AppEffect)>>>;
+fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> Option<AppEffect> {
+    let snap = app.snapshot();
+    if index_from_page(snap.page) != page_index {
+        return None;
+    }
+    let max_steps = match page_index {
+        0 => 2,
+        1 => 4,
+        2 => 6,
+        3 => snap.saves.slot_count.saturating_add(5).min(64),
+        4 => 2,
+        _ => return None,
+    };
+    for _ in 0..max_steps {
+        if current_focus_index(&app.snapshot(), page_index) == target_focus {
+            return app.press(Nav::Confirm);
+        }
+        let _ = app.press(Nav::Down);
+    }
+    if current_focus_index(&app.snapshot(), page_index) == target_focus {
+        app.press(Nav::Confirm)
+    } else {
+        None
+    }
+}
+
+type EffectHandler = Box<dyn FnMut(AppEffect)>;
+
+struct ControllerCore {
+    app: RefCell<App>,
+    pending_effects: RefCell<VecDeque<AppEffect>>,
+    draining: Cell<bool>,
+    on_effect: RefCell<Option<EffectHandler>>,
+}
+
+struct DrainGuard<'a> {
+    core: &'a ControllerCore,
+    handler: Option<EffectHandler>,
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        *self.core.on_effect.borrow_mut() = self.handler.take();
+        self.core.draining.set(false);
+    }
+}
+
+impl ControllerCore {
+    fn enqueue_and_flush(&self, effect: Option<AppEffect>) {
+        if let Some(effect) = effect {
+            self.pending_effects.borrow_mut().push_back(effect);
+        }
+        if self.draining.get() {
+            return;
+        }
+        self.draining.set(true);
+        let handler = self.on_effect.borrow_mut().take();
+        let mut guard = DrainGuard {
+            core: self,
+            handler,
+        };
+        if let Some(cb) = guard.handler.as_mut() {
+            loop {
+                let next = self.pending_effects.borrow_mut().pop_front();
+                let Some(effect) = next else {
+                    break;
+                };
+                cb(effect);
+            }
+        }
+    }
+}
 
 /// Owns a bound [`MainWindow`] and [`App`], synchronizing every [`Nav`] and
 /// [`AppEvent`] state transition back into Slint properties.
 pub struct LauncherUiController {
     window: MainWindow,
-    app: Rc<RefCell<App>>,
-    on_effect: EffectCallback,
+    core: Rc<ControllerCore>,
 }
 
 impl LauncherUiController {
-    /// Binds `window` callbacks (`nav`, `select-page`) to `app` and syncs the initial [`Snapshot`].
+    /// Binds `window` callbacks (`nav`, `select-page`, `activate-target`) to
+    /// `app` and syncs the initial [`Snapshot`].
     pub fn bind<F>(window: MainWindow, app: App, on_effect: F) -> Self
     where
         F: FnMut(AppEffect) + 'static,
     {
-        let app = Rc::new(RefCell::new(app));
-        let on_effect: EffectCallback = Rc::new(RefCell::new(Box::new(on_effect)));
+        let core = Rc::new(ControllerCore {
+            app: RefCell::new(app),
+            pending_effects: RefCell::new(VecDeque::new()),
+            draining: Cell::new(false),
+            on_effect: RefCell::new(Some(Box::new(on_effect))),
+        });
 
-        sync_snapshot_to_window(&window, &app.borrow().snapshot());
+        sync_snapshot_to_window(&window, &core.app.borrow().snapshot());
 
         {
             let weak = window.as_weak();
-            let app = Rc::clone(&app);
-            let on_effect = Rc::clone(&on_effect);
+            let core = Rc::clone(&core);
             window.on_nav(move |code| {
                 let Some(nav) = nav_from_code(code) else {
                     return;
                 };
-                let effect = app.borrow_mut().press(nav);
+                let (effect, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let effect = app.press(nav);
+                    (effect, app.snapshot())
+                };
                 if let Some(win) = weak.upgrade() {
-                    sync_snapshot_to_window(&win, &app.borrow().snapshot());
+                    sync_snapshot_to_window(&win, &snapshot);
                 }
-                if let Some(effect) = effect {
-                    (on_effect.borrow_mut())(effect);
-                }
+                core.enqueue_and_flush(effect);
             });
         }
 
         {
             let weak = window.as_weak();
-            let app = Rc::clone(&app);
+            let core = Rc::clone(&core);
             window.on_select_page(move |index| {
                 let Some(page) = page_from_index(index) else {
                     return;
                 };
-                if app.borrow_mut().select_page(page) {
+                let snapshot = {
+                    let mut app = core.app.borrow_mut();
+                    app.select_page(page).then(|| app.snapshot())
+                };
+                if let Some(snapshot) = snapshot {
                     if let Some(win) = weak.upgrade() {
-                        sync_snapshot_to_window(&win, &app.borrow().snapshot());
+                        sync_snapshot_to_window(&win, &snapshot);
                     }
                 }
             });
         }
 
-        Self {
-            window,
-            app,
-            on_effect,
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_activate_target(move |page_index, target_focus| {
+                let (effect, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let effect = activate_target_on_app(&mut app, page_index, target_focus);
+                    (effect, app.snapshot())
+                };
+                if let Some(win) = weak.upgrade() {
+                    sync_snapshot_to_window(&win, &snapshot);
+                }
+                core.enqueue_and_flush(effect);
+            });
         }
+
+        Self { window, core }
     }
 
     /// Returns a reference to the bound Slint [`MainWindow`].
@@ -280,41 +387,47 @@ impl LauncherUiController {
 
     /// Dispatches one [`Nav`] event into [`App`], re-syncs [`MainWindow`], and forwards any effect.
     pub fn dispatch_nav(&self, nav: Nav) -> Option<AppEffect> {
-        let effect = self.app.borrow_mut().press(nav);
-        sync_snapshot_to_window(&self.window, &self.app.borrow().snapshot());
-        if let Some(effect) = effect {
-            (self.on_effect.borrow_mut())(effect);
-        }
+        let (effect, snapshot) = {
+            let mut app = self.core.app.borrow_mut();
+            let effect = app.press(nav);
+            (effect, app.snapshot())
+        };
+        sync_snapshot_to_window(&self.window, &snapshot);
+        self.core.enqueue_and_flush(effect);
         effect
     }
 
     /// Applies one [`AppEvent`] completion, re-syncs [`MainWindow`], and forwards any follow-up effect.
     pub fn apply_event(&self, event: AppEvent) -> Option<AppEffect> {
-        let effect = self.app.borrow_mut().apply(event);
-        sync_snapshot_to_window(&self.window, &self.app.borrow().snapshot());
-        if let Some(effect) = effect {
-            (self.on_effect.borrow_mut())(effect);
-        }
+        let (effect, snapshot) = {
+            let mut app = self.core.app.borrow_mut();
+            let effect = app.apply(event);
+            (effect, app.snapshot())
+        };
+        sync_snapshot_to_window(&self.window, &snapshot);
+        self.core.enqueue_and_flush(effect);
         effect
     }
 
     /// Runs a closure with mutable access to [`App`] and re-syncs [`MainWindow`].
     pub fn with_app<R>(&self, f: impl FnOnce(&mut App) -> R) -> R {
-        let out = {
-            let mut app = self.app.borrow_mut();
-            f(&mut app)
+        let (out, snapshot) = {
+            let mut app = self.core.app.borrow_mut();
+            let out = f(&mut app);
+            (out, app.snapshot())
         };
-        sync_snapshot_to_window(&self.window, &self.app.borrow().snapshot());
+        sync_snapshot_to_window(&self.window, &snapshot);
         out
     }
 
     /// Returns a fresh [`Snapshot`] of the underlying [`App`].
     pub fn snapshot(&self) -> Snapshot {
-        self.app.borrow().snapshot()
+        self.core.app.borrow().snapshot()
     }
 
     /// Forces a projection of the current [`Snapshot`] onto [`MainWindow`].
     pub fn sync(&self) {
-        sync_snapshot_to_window(&self.window, &self.app.borrow().snapshot());
+        let snapshot = self.core.app.borrow().snapshot();
+        sync_snapshot_to_window(&self.window, &snapshot);
     }
 }

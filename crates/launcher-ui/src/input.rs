@@ -10,6 +10,12 @@ use std::time::Duration;
 use gilrs::{Axis, Button, EventType, Gilrs};
 use oot_launcher::Nav;
 
+/// Maximum number of raw `gilrs` events drained in a single [`GamepadPoller::poll`] call.
+pub const MAX_EVENTS_PER_POLL: usize = 64;
+
+/// Maximum number of distinct gamepad IDs tracked concurrently by [`GamepadMapper`].
+const MAX_TRACKED_DEVICES: usize = 16;
+
 /// Maps a standard gamepad button to [`Nav`].
 pub const fn map_button_to_nav(button: Button) -> Option<Nav> {
     match button {
@@ -102,10 +108,6 @@ impl Default for AxisPairState {
 }
 
 impl AxisPairState {
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     fn update(&mut self, is_x: bool, value: f32, cfg: GamepadConfig) -> Option<Nav> {
         if !value.is_finite() {
             return None;
@@ -162,10 +164,8 @@ struct HeldRepeat {
     next_at: Duration,
 }
 
-/// Pure, deterministic gamepad state machine mapping controller inputs to [`Nav`].
-#[derive(Debug)]
-pub struct GamepadMapper {
-    config: GamepadConfig,
+#[derive(Debug, Default)]
+struct DeviceState {
     pressed_buttons: Vec<Button>,
     last_released: Vec<(Button, Duration)>,
     last_emitted: Vec<(Nav, Duration)>,
@@ -175,77 +175,29 @@ pub struct GamepadMapper {
     held_stick: Option<HeldRepeat>,
 }
 
-impl GamepadMapper {
-    /// Creates a new mapper with `config`.
-    pub fn new(config: GamepadConfig) -> Self {
-        Self {
-            config,
-            pressed_buttons: Vec::new(),
-            last_released: Vec::new(),
-            last_emitted: Vec::new(),
-            left_stick: AxisPairState::default(),
-            axis_dpad: AxisPairState::default(),
-            held_dpad: None,
-            held_stick: None,
-        }
+impl DeviceState {
+    fn is_idle(&self) -> bool {
+        self.pressed_buttons.is_empty()
+            && self.left_stick.active.is_none()
+            && self.axis_dpad.active.is_none()
+            && self.held_dpad.is_none()
+            && self.held_stick.is_none()
     }
 
-    /// Processes a raw [`gilrs::EventType`] at timestamp `now`.
-    pub fn handle_event(&mut self, event: &EventType, now: Duration) -> Option<Nav> {
-        let input = GamepadInput::from_event(event)?;
-        self.handle_input(input, now)
+    fn fallback_dpad_direction(&self) -> Option<Nav> {
+        self.pressed_buttons
+            .iter()
+            .rev()
+            .find_map(|&b| map_button_to_nav(b).filter(|&n| is_directional(n)))
+            .or(self.axis_dpad.active)
     }
 
-    /// Processes a normalized [`GamepadInput`] at timestamp `now`.
-    pub fn handle_input(&mut self, input: GamepadInput, now: Duration) -> Option<Nav> {
-        match input {
-            GamepadInput::ButtonDown(button) => self.on_button_down(button, now),
-            GamepadInput::ButtonUp(button) => {
-                self.on_button_up(button, now);
-                None
-            }
-            GamepadInput::Axis(axis, value) => self.on_axis(axis, value, now),
-            GamepadInput::Disconnected => {
-                self.reset();
-                None
-            }
-        }
-    }
-
-    /// Advances repeat timers to `now`, returning a repeated directional [`Nav`] if due.
-    pub fn tick(&mut self, now: Duration) -> Option<Nav> {
-        if let Some(repeat) = &mut self.held_dpad {
-            if now >= repeat.next_at {
-                repeat.next_at = now.saturating_add(self.config.repeat_interval);
-                return Some(repeat.nav);
-            }
-            return None;
-        }
-        if let Some(repeat) = &mut self.held_stick {
-            if now >= repeat.next_at {
-                repeat.next_at = now.saturating_add(self.config.repeat_interval);
-                return Some(repeat.nav);
-            }
-        }
-        None
-    }
-
-    /// Clears all held buttons, axis states, and repeat timers.
-    pub fn reset(&mut self) {
-        self.pressed_buttons.clear();
-        self.last_released.clear();
-        self.left_stick.reset();
-        self.axis_dpad.reset();
-        self.held_dpad = None;
-        self.held_stick = None;
-    }
-
-    fn on_button_down(&mut self, button: Button, now: Duration) -> Option<Nav> {
+    fn on_button_down(&mut self, button: Button, now: Duration, cfg: GamepadConfig) -> Option<Nav> {
         if self.pressed_buttons.contains(&button) {
             return None;
         }
         if let Some((_, released_at)) = self.last_released.iter().find(|(b, _)| *b == button) {
-            if now.saturating_sub(*released_at) < self.config.debounce {
+            if now.saturating_sub(*released_at) < cfg.debounce {
                 return None;
             }
         }
@@ -255,13 +207,13 @@ impl GamepadMapper {
         if is_directional(nav) {
             self.held_dpad = Some(HeldRepeat {
                 nav,
-                next_at: now.saturating_add(self.config.repeat_delay),
+                next_at: now.saturating_add(cfg.repeat_delay),
             });
         }
-        self.emit_debounced(nav, now)
+        self.emit_debounced(nav, now, cfg.debounce)
     }
 
-    fn on_button_up(&mut self, button: Button, now: Duration) {
+    fn on_button_up(&mut self, button: Button, now: Duration, cfg: GamepadConfig) {
         let was_pressed = self.pressed_buttons.contains(&button);
         self.pressed_buttons.retain(|&b| b != button);
         if was_pressed {
@@ -272,13 +224,22 @@ impl GamepadMapper {
             }
         }
         if let Some(nav) = map_button_to_nav(button) {
-            if self.held_dpad.is_some_and(|held| held.nav == nav) {
-                self.held_dpad = None;
+            if is_directional(nav) && self.held_dpad.is_some_and(|held| held.nav == nav) {
+                self.held_dpad = self.fallback_dpad_direction().map(|dir| HeldRepeat {
+                    nav: dir,
+                    next_at: now.saturating_add(cfg.repeat_delay),
+                });
             }
         }
     }
 
-    fn on_axis(&mut self, axis: Axis, value: f32, now: Duration) -> Option<Nav> {
+    fn on_axis(
+        &mut self,
+        axis: Axis,
+        value: f32,
+        now: Duration,
+        cfg: GamepadConfig,
+    ) -> Option<Nav> {
         let (is_stick, is_x) = match axis {
             Axis::LeftStickX => (true, true),
             Axis::LeftStickY => (true, false),
@@ -288,27 +249,59 @@ impl GamepadMapper {
         };
 
         let activated = if is_stick {
-            let nav = self.left_stick.update(is_x, value, self.config);
-            self.held_stick = self.left_stick.active.map(|dir| HeldRepeat {
-                nav: dir,
-                next_at: now.saturating_add(self.config.repeat_delay),
-            });
+            let prev = self.left_stick.active;
+            let nav = self.left_stick.update(is_x, value, cfg);
+            let next = self.left_stick.active;
+            if next != prev {
+                self.held_stick = next.map(|dir| HeldRepeat {
+                    nav: dir,
+                    next_at: now.saturating_add(cfg.repeat_delay),
+                });
+            }
             nav
         } else {
-            let nav = self.axis_dpad.update(is_x, value, self.config);
-            self.held_dpad = self.axis_dpad.active.map(|dir| HeldRepeat {
-                nav: dir,
-                next_at: now.saturating_add(self.config.repeat_delay),
-            });
+            let prev = self.axis_dpad.active;
+            let nav = self.axis_dpad.update(is_x, value, cfg);
+            let next = self.axis_dpad.active;
+            if next != prev {
+                if let Some(dir) = next {
+                    self.held_dpad = Some(HeldRepeat {
+                        nav: dir,
+                        next_at: now.saturating_add(cfg.repeat_delay),
+                    });
+                } else if self.held_dpad.is_some_and(|held| Some(held.nav) == prev) {
+                    self.held_dpad = self.fallback_dpad_direction().map(|dir| HeldRepeat {
+                        nav: dir,
+                        next_at: now.saturating_add(cfg.repeat_delay),
+                    });
+                }
+            }
             nav
         }?;
 
-        self.emit_debounced(activated, now)
+        self.emit_debounced(activated, now, cfg.debounce)
     }
 
-    fn emit_debounced(&mut self, nav: Nav, now: Duration) -> Option<Nav> {
+    fn tick(&mut self, now: Duration, cfg: GamepadConfig) -> Option<Nav> {
+        if let Some(repeat) = &mut self.held_dpad {
+            if now >= repeat.next_at {
+                repeat.next_at = now.saturating_add(cfg.repeat_interval);
+                return Some(repeat.nav);
+            }
+            return None;
+        }
+        if let Some(repeat) = &mut self.held_stick {
+            if now >= repeat.next_at {
+                repeat.next_at = now.saturating_add(cfg.repeat_interval);
+                return Some(repeat.nav);
+            }
+        }
+        None
+    }
+
+    fn emit_debounced(&mut self, nav: Nav, now: Duration, debounce: Duration) -> Option<Nav> {
         if let Some((_, prev)) = self.last_emitted.iter_mut().find(|(n, _)| *n == nav) {
-            if now.saturating_sub(*prev) < self.config.debounce {
+            if now.saturating_sub(*prev) < debounce {
                 return None;
             }
             *prev = now;
@@ -316,6 +309,128 @@ impl GamepadMapper {
         }
         self.last_emitted.push((nav, now));
         Some(nav)
+    }
+}
+
+/// Pure, deterministic gamepad state machine mapping controller inputs to [`Nav`],
+/// keyed per gamepad device ID so disconnected or idle controllers never
+/// clobber active inputs on another controller.
+#[derive(Debug)]
+pub struct GamepadMapper {
+    config: GamepadConfig,
+    devices: Vec<(usize, DeviceState)>,
+}
+
+impl GamepadMapper {
+    /// Creates a new mapper with `config`.
+    pub fn new(config: GamepadConfig) -> Self {
+        Self {
+            config,
+            devices: Vec::new(),
+        }
+    }
+
+    /// Processes a raw [`gilrs::EventType`] for default device `0` at timestamp `now`.
+    pub fn handle_event(&mut self, event: &EventType, now: Duration) -> Option<Nav> {
+        self.handle_event_for_device(0, event, now)
+    }
+
+    /// Processes a raw [`gilrs::EventType`] for `device_id` at timestamp `now`.
+    pub fn handle_event_for_device(
+        &mut self,
+        device_id: usize,
+        event: &EventType,
+        now: Duration,
+    ) -> Option<Nav> {
+        let input = GamepadInput::from_event(event)?;
+        self.handle_input_for_device(device_id, input, now)
+    }
+
+    /// Processes a normalized [`GamepadInput`] for default device `0` at timestamp `now`.
+    pub fn handle_input(&mut self, input: GamepadInput, now: Duration) -> Option<Nav> {
+        self.handle_input_for_device(0, input, now)
+    }
+
+    /// Processes a normalized [`GamepadInput`] for `device_id` at timestamp `now`.
+    pub fn handle_input_for_device(
+        &mut self,
+        device_id: usize,
+        input: GamepadInput,
+        now: Duration,
+    ) -> Option<Nav> {
+        if matches!(input, GamepadInput::Disconnected) {
+            self.devices.retain(|(id, _)| *id != device_id);
+            return None;
+        }
+        let cfg = self.config;
+        let state = self.device_state_mut(device_id)?;
+        match input {
+            GamepadInput::ButtonDown(button) => state.on_button_down(button, now, cfg),
+            GamepadInput::ButtonUp(button) => {
+                state.on_button_up(button, now, cfg);
+                None
+            }
+            GamepadInput::Axis(axis, value) => state.on_axis(axis, value, now, cfg),
+            GamepadInput::Disconnected => None,
+        }
+    }
+
+    /// Advances repeat timers to `now`, returning the next due directional [`Nav`] if any.
+    pub fn tick(&mut self, now: Duration) -> Option<Nav> {
+        let cfg = self.config;
+        for (_, state) in &mut self.devices {
+            if let Some(nav) = state.tick(now, cfg) {
+                return Some(nav);
+            }
+        }
+        None
+    }
+
+    /// Advances repeat timers for all tracked devices once at `now`, pushing due
+    /// repeats into `out`.
+    pub fn tick_all(&mut self, now: Duration, out: &mut Vec<Nav>) {
+        let cfg = self.config;
+        for (_, state) in &mut self.devices {
+            if let Some(nav) = state.tick(now, cfg) {
+                out.push(nav);
+            }
+        }
+    }
+
+    /// Drains up to [`MAX_EVENTS_PER_POLL`] events from `next_event` and advances
+    /// repeat timers once for `now`.
+    pub fn poll_events<F>(&mut self, now: Duration, mut next_event: F) -> Vec<Nav>
+    where
+        F: FnMut() -> Option<(usize, EventType)>,
+    {
+        let mut out = Vec::new();
+        for _ in 0..MAX_EVENTS_PER_POLL {
+            let Some((device_id, event)) = next_event() else {
+                break;
+            };
+            if let Some(nav) = self.handle_event_for_device(device_id, &event, now) {
+                out.push(nav);
+            }
+        }
+        self.tick_all(now, &mut out);
+        out
+    }
+
+    /// Clears all tracked devices, held buttons, axis states, and repeat timers.
+    pub fn reset(&mut self) {
+        self.devices.clear();
+    }
+
+    fn device_state_mut(&mut self, device_id: usize) -> Option<&mut DeviceState> {
+        if let Some(idx) = self.devices.iter().position(|(id, _)| *id == device_id) {
+            return Some(&mut self.devices[idx].1);
+        }
+        if self.devices.len() >= MAX_TRACKED_DEVICES {
+            let idle_idx = self.devices.iter().position(|(_, s)| s.is_idle())?;
+            self.devices.remove(idle_idx);
+        }
+        self.devices.push((device_id, DeviceState::default()));
+        self.devices.last_mut().map(|(_, s)| s)
     }
 }
 
@@ -336,19 +451,14 @@ impl GamepadPoller {
         }
     }
 
-    /// Polls pending gamepad events and advances repeat timers for `now`.
+    /// Polls up to [`MAX_EVENTS_PER_POLL`] pending gamepad events and advances
+    /// repeat timers for `now`.
     pub fn poll(&mut self, now: Duration) -> Vec<Nav> {
-        let mut out = Vec::new();
-        if let Some(gilrs) = self.gilrs.as_mut() {
-            while let Some(ev) = gilrs.next_event() {
-                if let Some(nav) = self.mapper.handle_event(&ev.event, now) {
-                    out.push(nav);
-                }
-            }
-            if let Some(nav) = self.mapper.tick(now) {
-                out.push(nav);
-            }
-        }
-        out
+        let Some(gilrs) = self.gilrs.as_mut() else {
+            return Vec::new();
+        };
+        self.mapper.poll_events(now, || {
+            gilrs.next_event().map(|ev| (usize::from(ev.id), ev.event))
+        })
     }
 }

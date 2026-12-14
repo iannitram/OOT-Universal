@@ -23,9 +23,10 @@ fn main() -> ExitCode {
 mod desktop {
     use std::cell::RefCell;
     use std::path::PathBuf;
-    use std::rc::Rc;
+    use std::rc::{Rc, Weak};
     use std::time::{Duration, Instant};
 
+    use oot_contracts::setup_progress::{AttemptId, SetupEvent};
     use oot_contracts::{
         AboutSummary, Architecture, CopyIdentity, LicenseInfo, SaveSyncStatus, SavesViewModel,
         Settings, TargetPlatform, TargetProfile, ToolchainConsent,
@@ -47,6 +48,29 @@ mod desktop {
         #[cfg(not(windows))]
         {
             PathBuf::from(format!("/oot-universal/{leaf}"))
+        }
+    }
+
+    fn execute_synthetic_setup(
+        setup_service: &mut SyntheticSetupService,
+        attempt: AttemptId,
+        controller: &LauncherUiController,
+    ) {
+        let Ok(outcome) = setup_service.run_setup(
+            &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
+            &mut |update| {
+                if let Some(SetupEvent::StageCompleted { .. }) = update.event {
+                    controller.apply_event(AppEvent::SetupProgress {
+                        attempt,
+                        progress_per_mille: update.progress_per_mille,
+                    });
+                }
+            },
+        ) else {
+            return;
+        };
+        for ev in outcome.events {
+            controller.apply_event(AppEvent::Setup(ev));
         }
     }
 
@@ -84,10 +108,13 @@ mod desktop {
         let window = MainWindow::new().map_err(|e| e.to_string())?;
         let settings_cell = Rc::new(RefCell::new(settings_service));
         let setup_cell = Rc::new(RefCell::new(SyntheticSetupService::new()));
+        let controller_slot: Rc<RefCell<Weak<LauncherUiController>>> =
+            Rc::new(RefCell::new(Weak::new()));
         let auto_setup = config.auto_setup;
 
         let settings_for_fx = Rc::clone(&settings_cell);
         let setup_for_fx = Rc::clone(&setup_cell);
+        let controller_for_fx = Rc::clone(&controller_slot);
 
         let controller = Rc::new(LauncherUiController::bind(
             window,
@@ -99,25 +126,18 @@ mod desktop {
                     }
                 }
                 AppEffect::StartSetup { attempt } if auto_setup => {
-                    let _ = setup_for_fx.borrow_mut().run_setup(
-                        &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
-                        &mut |_| {},
-                    );
+                    if let Some(ctrl) = controller_for_fx.borrow().upgrade() {
+                        execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
+                    }
                 }
                 AppEffect::StartSetup { .. } | AppEffect::Session(_) | AppEffect::Saves(_) => {}
             },
         ));
+        *controller_slot.borrow_mut() = Rc::downgrade(&controller);
 
         if config.auto_setup {
             if let Some(AppEffect::StartSetup { attempt }) = controller.with_app(|a| a.start()) {
-                if let Ok(outcome) = setup_cell.borrow_mut().run_setup(
-                    &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
-                    &mut |_| {},
-                ) {
-                    for ev in outcome.events {
-                        controller.apply_event(AppEvent::Setup(ev));
-                    }
-                }
+                execute_synthetic_setup(&mut setup_cell.borrow_mut(), attempt, &controller);
             }
         }
 

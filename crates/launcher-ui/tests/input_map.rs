@@ -11,6 +11,7 @@ use gilrs::{Axis, Button, EventType};
 use oot_launcher::Nav;
 use oot_launcher_ui::input::{
     map_button_to_nav, GamepadConfig, GamepadInput, GamepadMapper, GamepadPoller,
+    MAX_EVENTS_PER_POLL,
 };
 
 fn code(button: Button) -> gilrs::ev::Code {
@@ -267,4 +268,144 @@ fn axis_dpad_maps_to_directions_cleanly() {
 fn poller_initializes_gracefully_without_physical_hardware() {
     let mut poller = GamepadPoller::try_new(GamepadConfig::default());
     let _ = poller.poll(ms(16));
+}
+
+#[test]
+fn poll_events_caps_drain_at_max_events_per_poll() {
+    let cfg = GamepadConfig {
+        debounce: Duration::ZERO,
+        ..GamepadConfig::default()
+    };
+    let mut mapper = GamepadMapper::new(cfg);
+    let south_code = code(Button::South);
+    let mut remaining = 500usize;
+    let emitted = mapper.poll_events(ms(10), || {
+        if remaining == 0 {
+            return None;
+        }
+        let step = 500 - remaining;
+        remaining -= 1;
+        let ev = if step.is_multiple_of(2) {
+            EventType::ButtonPressed(Button::South, south_code)
+        } else {
+            EventType::ButtonReleased(Button::South, south_code)
+        };
+        Some((0, ev))
+    });
+
+    assert_eq!(500 - remaining, MAX_EVENTS_PER_POLL);
+    assert_eq!(emitted.len(), MAX_EVENTS_PER_POLL / 2);
+}
+
+#[test]
+fn stick_jitter_preserves_repeat_timer_and_neutral_dpad_axis_preserves_button_hold() {
+    let cfg = GamepadConfig {
+        debounce: ms(20),
+        repeat_delay: ms(380),
+        repeat_interval: ms(100),
+        ..GamepadConfig::default()
+    };
+    let mut mapper = GamepadMapper::new(cfg);
+
+    // Tilt LeftStickX right at t=0 -> repeat scheduled for 380ms.
+    assert_eq!(
+        mapper.handle_input(GamepadInput::Axis(Axis::LeftStickX, 0.85), ms(0)),
+        Some(Nav::Right)
+    );
+    // Jitter within active direction (0.72) and orthogonal sub-threshold Y (0.25) must NOT reset timer.
+    assert_eq!(
+        mapper.handle_input(GamepadInput::Axis(Axis::LeftStickX, 0.72), ms(200)),
+        None
+    );
+    assert_eq!(
+        mapper.handle_input(GamepadInput::Axis(Axis::LeftStickY, 0.25), ms(300)),
+        None
+    );
+    assert_eq!(mapper.tick(ms(379)), None);
+    assert_eq!(mapper.tick(ms(380)), Some(Nav::Right));
+
+    // Release stick, then hold digital DPadDown and send neutral DPadX=0.0 axis jitter.
+    mapper.handle_input(GamepadInput::Axis(Axis::LeftStickX, 0.0), ms(400));
+    assert_eq!(
+        mapper.handle_input(GamepadInput::ButtonDown(Button::DPadDown), ms(500)),
+        Some(Nav::Down)
+    );
+    assert_eq!(
+        mapper.handle_input(GamepadInput::Axis(Axis::DPadX, 0.0), ms(550)),
+        None
+    );
+    assert_eq!(mapper.tick(ms(880)), Some(Nav::Down));
+}
+
+#[test]
+fn releasing_newer_dpad_button_falls_back_to_still_held_dpad_button() {
+    let cfg = GamepadConfig {
+        debounce: ms(20),
+        repeat_delay: ms(300),
+        repeat_interval: ms(100),
+        ..GamepadConfig::default()
+    };
+    let mut mapper = GamepadMapper::new(cfg);
+
+    assert_eq!(
+        mapper.handle_input(GamepadInput::ButtonDown(Button::DPadDown), ms(0)),
+        Some(Nav::Down)
+    );
+    assert_eq!(
+        mapper.handle_input(GamepadInput::ButtonDown(Button::DPadRight), ms(50)),
+        Some(Nav::Right)
+    );
+    // Releasing DPadRight while DPadDown is still held restores Nav::Down repeat.
+    assert_eq!(
+        mapper.handle_input(GamepadInput::ButtonUp(Button::DPadRight), ms(100)),
+        None
+    );
+    assert_eq!(mapper.tick(ms(399)), None);
+    assert_eq!(mapper.tick(ms(400)), Some(Nav::Down));
+}
+
+#[test]
+fn two_gamepads_are_isolated_from_each_other() {
+    let cfg = GamepadConfig {
+        debounce: ms(20),
+        repeat_delay: ms(300),
+        repeat_interval: ms(100),
+        ..GamepadConfig::default()
+    };
+    let mut mapper = GamepadMapper::new(cfg);
+    let dummy_code = code(Button::DPadRight);
+
+    // Device 0 holds LeftStickX right.
+    assert_eq!(
+        mapper.handle_event_for_device(
+            0,
+            &EventType::AxisChanged(Axis::LeftStickX, 0.9, dummy_code),
+            ms(0)
+        ),
+        Some(Nav::Right)
+    );
+    // Device 1 sends neutral axis jitter, ButtonUp, and Disconnected.
+    assert_eq!(
+        mapper.handle_event_for_device(
+            1,
+            &EventType::AxisChanged(Axis::LeftStickX, 0.0, dummy_code),
+            ms(50)
+        ),
+        None
+    );
+    assert_eq!(
+        mapper.handle_event_for_device(
+            1,
+            &EventType::ButtonReleased(Button::DPadRight, dummy_code),
+            ms(60)
+        ),
+        None
+    );
+    assert_eq!(
+        mapper.handle_event_for_device(1, &EventType::Disconnected, ms(70)),
+        None
+    );
+
+    // Device 0 repeat is completely intact.
+    assert_eq!(mapper.tick(ms(300)), Some(Nav::Right));
 }
