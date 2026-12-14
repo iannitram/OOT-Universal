@@ -207,6 +207,35 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
             NupMetadataError::RomFsAssetFrame(io_err()),
             CopyRefusalReason::Damaged,
         ),
+        (
+            NupMetadataError::RomFsAllLimit("limit"),
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllInvalidPath,
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllPathCollision,
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllUnsafeRecord,
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllSizeMismatch,
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllDigestMismatch,
+            CopyRefusalReason::Damaged,
+        ),
+        (
+            NupMetadataError::RomFsAllFrame(io_err()),
+            CopyRefusalReason::Damaged,
+        ),
+        (NupMetadataError::Cancelled, CopyRefusalReason::Incomplete),
         (NupMetadataError::MissingNpdm, CopyRefusalReason::Incomplete),
         (NupMetadataError::DuplicateNpdm, CopyRefusalReason::Damaged),
         (
@@ -231,7 +260,7 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
         ),
     ];
 
-    assert_eq!(cases.len(), 61);
+    assert_eq!(cases.len(), 69);
     for (err, expected) in cases {
         assert_eq!(err.refusal_reason(), expected, "{err:?}");
         assert_eq!(CopyRefusalReason::from(&err), expected, "{err:?}");

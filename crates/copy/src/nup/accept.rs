@@ -5,15 +5,17 @@
 //! the selected `RESTBL` on that one snapshot. A second, different TOC can
 //! therefore never influence the result.
 
-use super::{compressed, read_checked_toc_snapshot, selected_update};
 use super::{
-    resource_table, verify_exefs_in_snapshot, verify_resource_table_in_snapshot, NupMainIdentity,
-    NupMetadataError, NupUpdate, ResourceTableContentsSummary, ROMFS_TABLE_NAME,
+    compressed, read_checked_toc_snapshot, resource_table, romfs_all, selected_update,
+    verify_exefs_in_snapshot, verify_resource_table_in_snapshot, NupMainIdentity, NupMetadataError,
+    NupRomFsAllVerification, NupUpdate, ResourceTableContentsSummary, RomFsByteBudget,
+    RomFsVerifyProgress, ROMFS_TABLE_NAME,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 const DIGEST_DOMAIN: &[u8] = b"OOT-Universal accepted copy v1\0";
@@ -35,14 +37,25 @@ pub struct AcceptedRecord {
     pub sha256: [u8; 32],
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AcceptedSourceRecord {
+    pub path: String,
+    pub offset: u64,
+    pub logical_size: u64,
+    pub stored_size: u64,
+    pub codec: u8,
+    pub sha256: [u8; 32],
+}
+
 /// Proof that one NUP was accepted in a single pass.
 ///
 /// The private field and the lack of any public constructor mean the only way
-/// to obtain one is [`accept_nup`]. It records the checked TOC digest and
-/// package size, the selected update, the verified main identity, every
-/// verified ExeFS and `RESTBL` record, and a canonical digest over all of
-/// them, plus the sorted, de-duplicated required asset paths that the `RESTBL`
-/// was checked against. It does not cover other RomFS assets.
+/// to obtain one is [`accept_nup`] (or its `_with_options` / `_stable` / `_file`
+/// variants). It records the checked TOC digest and package size, the selected
+/// update, the verified main identity, every verified ExeFS and `RESTBL`
+/// record, the whole-RomFS verification summary and records, and a canonical
+/// digest over all of them, plus the sorted, de-duplicated required asset
+/// paths that the `RESTBL` was checked against.
 ///
 /// The doctests below each fail for exactly one reason: the private field.
 /// The control compiles, so the failing ones cannot be failing for a typo.
@@ -73,6 +86,10 @@ pub struct AcceptedCopy {
     records: Vec<AcceptedRecord>,
     resource_table: ResourceTableContentsSummary,
     required_assets: Vec<String>,
+    romfs: NupRomFsAllVerification,
+    romfs_records: Vec<AcceptedRecord>,
+    exefs_sources: Vec<AcceptedSourceRecord>,
+    romfs_sources: Vec<AcceptedSourceRecord>,
     accepted_digest: [u8; 32],
     _private: (),
 }
@@ -98,7 +115,7 @@ impl AcceptedCopy {
         self.identity
     }
 
-    /// Verified records, sorted by area then name.
+    /// Verified ExeFS and `RESTBL` records, sorted by area then name.
     pub fn records(&self) -> &[AcceptedRecord] {
         &self.records
     }
@@ -114,6 +131,24 @@ impl AcceptedCopy {
         &self.required_assets
     }
 
+    /// Whole-RomFS verification summary and canonical manifest digest.
+    pub fn romfs(&self) -> NupRomFsAllVerification {
+        self.romfs
+    }
+
+    /// All verified RomFS records in sorted relative-path order.
+    pub fn romfs_records(&self) -> &[AcceptedRecord] {
+        &self.romfs_records
+    }
+
+    pub(crate) fn exefs_sources(&self) -> &[AcceptedSourceRecord] {
+        &self.exefs_sources
+    }
+
+    pub(crate) fn romfs_sources(&self) -> &[AcceptedSourceRecord] {
+        &self.romfs_sources
+    }
+
     /// Canonical SHA-256 over every other field of this token.
     pub fn accepted_digest(&self) -> [u8; 32] {
         self.accepted_digest
@@ -123,12 +158,32 @@ impl AcceptedCopy {
 /// Accepts a NUP in one pass over one checked TOC snapshot.
 ///
 /// Selects the exact supported update, verifies every selected ExeFS module
-/// (including the main build ID) and the mandatory `main.npdm`, then verifies
-/// the selected `RESTBL` and that it lists `required_assets`. Any failure
-/// returns the underlying error and no token. Other RomFS assets are not read.
+/// (including the main build ID) and the mandatory `main.npdm`, verifies the
+/// selected `RESTBL` and that it lists `required_assets`, and stream-verifies
+/// every file in the selected RomFS under default budgets. Any failure returns
+/// the underlying error and no token.
 pub fn accept_nup<R: Read + Seek>(
     reader: &mut R,
     required_assets: &[&str],
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let never = AtomicBool::new(false);
+    accept_nup_with_options(
+        reader,
+        required_assets,
+        RomFsByteBudget::default(),
+        |_| {},
+        &never,
+    )
+}
+
+/// Accepts a NUP in one pass with caller-supplied RomFS byte budget, progress
+/// callback, and cancellation flag.
+pub fn accept_nup_with_options<R: Read + Seek>(
+    reader: &mut R,
+    required_assets: &[&str],
+    romfs_budget: RomFsByteBudget,
+    mut progress: impl FnMut(RomFsVerifyProgress),
+    cancelled: &AtomicBool,
 ) -> Result<AcceptedCopy, NupMetadataError> {
     let required = resource_table::prepare_required_assets(required_assets)?;
     let mut checked_assets: Vec<String> = required_assets.iter().map(|p| (*p).to_owned()).collect();
@@ -144,18 +199,39 @@ pub fn accept_nup<R: Read + Seek>(
         verify_resource_table_in_snapshot(reader, &snapshot, update, |source| {
             compressed::verify_resource_table_inner_contents(source, required)
         })?;
+    let (romfs, romfs_entries) = romfs_all::verify_romfs_all_in_snapshot(
+        reader,
+        &snapshot,
+        update,
+        romfs_budget,
+        &mut progress,
+        cancelled,
+    )?;
 
+    let mut exefs_sources = Vec::with_capacity(modules.len());
     let mut records: Vec<AcceptedRecord> = modules
         .into_iter()
-        .map(|(name, record)| AcceptedRecord {
-            area: AcceptedArea::ExeFs,
+        .map(|(name, record)| {
             // Names were validated as ASCII by the ExeFS check.
-            name: String::from_utf8_lossy(&name).into_owned(),
-            logical_size: record.logical_size,
-            stored_size: record.stored_size,
-            sha256: record.sha256,
+            let name = String::from_utf8_lossy(&name).into_owned();
+            exefs_sources.push(AcceptedSourceRecord {
+                path: name.clone(),
+                offset: record.offset,
+                logical_size: record.logical_size,
+                stored_size: record.stored_size,
+                codec: record.codec,
+                sha256: record.sha256,
+            });
+            AcceptedRecord {
+                area: AcceptedArea::ExeFs,
+                name,
+                logical_size: record.logical_size,
+                stored_size: record.stored_size,
+                sha256: record.sha256,
+            }
         })
         .collect();
+    exefs_sources.sort_by(|a, b| a.path.cmp(&b.path));
     records.push(AcceptedRecord {
         area: AcceptedArea::RomFs,
         name: String::from_utf8_lossy(ROMFS_TABLE_NAME).into_owned(),
@@ -165,6 +241,26 @@ pub fn accept_nup<R: Read + Seek>(
     });
     records.sort_by(|a, b| (a.area, &a.name).cmp(&(b.area, &b.name)));
 
+    let mut romfs_records = Vec::with_capacity(romfs_entries.len());
+    let mut romfs_sources = Vec::with_capacity(romfs_entries.len());
+    for entry in romfs_entries {
+        romfs_records.push(AcceptedRecord {
+            area: AcceptedArea::RomFs,
+            name: entry.path.clone(),
+            logical_size: entry.logical_size,
+            stored_size: entry.stored_size,
+            sha256: entry.sha256,
+        });
+        romfs_sources.push(AcceptedSourceRecord {
+            path: entry.path,
+            offset: entry.offset,
+            logical_size: entry.logical_size,
+            stored_size: entry.stored_size,
+            codec: entry.codec,
+            sha256: entry.sha256,
+        });
+    }
+
     let accepted_digest = canonical_digest(
         &snapshot.toc_sha256,
         snapshot.physical_size,
@@ -173,6 +269,7 @@ pub fn accept_nup<R: Read + Seek>(
         &records,
         &contents,
         &checked_assets,
+        &romfs,
     );
     Ok(AcceptedCopy {
         toc_sha256: snapshot.toc_sha256,
@@ -182,6 +279,10 @@ pub fn accept_nup<R: Read + Seek>(
         records,
         resource_table: contents,
         required_assets: checked_assets,
+        romfs,
+        romfs_records,
+        exefs_sources,
+        romfs_sources,
         accepted_digest,
         _private: (),
     })
@@ -216,11 +317,31 @@ pub fn accept_nup_stable<R: StableSource>(
     reader: &mut R,
     required_assets: &[&str],
 ) -> Result<AcceptedCopy, NupMetadataError> {
+    let never = AtomicBool::new(false);
+    accept_nup_stable_with_options(
+        reader,
+        required_assets,
+        RomFsByteBudget::default(),
+        |_| {},
+        &never,
+    )
+}
+
+/// Accepts a NUP over a [`StableSource`] with caller-supplied RomFS byte
+/// budget, progress callback, and cancellation flag.
+pub fn accept_nup_stable_with_options<R: StableSource>(
+    reader: &mut R,
+    required_assets: &[&str],
+    romfs_budget: RomFsByteBudget,
+    progress: impl FnMut(RomFsVerifyProgress),
+    cancelled: &AtomicBool,
+) -> Result<AcceptedCopy, NupMetadataError> {
     let before = reader.fingerprint()?;
-    let accepted = match accept_nup(reader, required_assets) {
-        Ok(accepted) => accepted,
-        Err(error) => return Err(blame_change(reader, before, error)),
-    };
+    let accepted =
+        match accept_nup_with_options(reader, required_assets, romfs_budget, progress, cancelled) {
+            Ok(accepted) => accepted,
+            Err(error) => return Err(blame_change(reader, before, error)),
+        };
     let after = reader.fingerprint()?;
     if before != after {
         return Err(NupMetadataError::SourceChanged);
@@ -244,11 +365,14 @@ pub fn accept_nup_stable<R: StableSource>(
 
 /// Any error while the source also changed is reported as the change: a file
 /// rewritten mid-read fails on content (digest, size, parse) as often as on I/O.
-fn blame_change<R: StableSource>(
+pub(crate) fn blame_change<R: StableSource>(
     reader: &mut R,
     expected: SourceFingerprint,
     error: NupMetadataError,
 ) -> NupMetadataError {
+    if matches!(error, NupMetadataError::Cancelled) {
+        return error;
+    }
     match reader.fingerprint() {
         Ok(now) if now != expected => NupMetadataError::SourceChanged,
         _ => error,
@@ -268,15 +392,33 @@ pub fn accept_nup_file(
     path: &Path,
     required_assets: &[&str],
 ) -> Result<AcceptedCopy, NupMetadataError> {
-    let link_metadata = fs::symlink_metadata(path)?;
-    if link_metadata.file_type().is_symlink()
-        || is_reparse_point(&link_metadata)
-        || !link_metadata.is_file()
-    {
-        return Err(NupMetadataError::SourceNotRegular);
-    }
-    let mut source = open_source(path, &link_metadata)?;
-    accept_nup_stable(&mut source, required_assets)
+    let never = AtomicBool::new(false);
+    accept_nup_file_with_options(
+        path,
+        required_assets,
+        RomFsByteBudget::default(),
+        |_| {},
+        &never,
+    )
+}
+
+/// Opens `path` once with the stable-source guard and accepts it with
+/// [`accept_nup_stable_with_options`].
+pub fn accept_nup_file_with_options(
+    path: &Path,
+    required_assets: &[&str],
+    romfs_budget: RomFsByteBudget,
+    progress: impl FnMut(RomFsVerifyProgress),
+    cancelled: &AtomicBool,
+) -> Result<AcceptedCopy, NupMetadataError> {
+    let mut source = FileSource::open(path)?;
+    accept_nup_stable_with_options(
+        &mut source,
+        required_assets,
+        romfs_budget,
+        progress,
+        cancelled,
+    )
 }
 
 /// Opens `path` without waiting on it and checks the open handle against what
@@ -293,12 +435,8 @@ fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, 
     Ok(FileSource { file })
 }
 
-/// `O_NONBLOCK | O_NOFOLLOW` for the target, or `None` where the values are
-/// not known. `O_NONBLOCK` makes a path swapped for a FIFO a refusal, not a
-/// wait. `O_NOFOLLOW` makes a symlink swapped in after the check fail at the
-/// open, so its target (a device, say) is never opened.
 #[cfg(unix)]
-fn open_flags() -> Option<i32> {
+pub(crate) fn nofollow_flag() -> Option<i32> {
     if cfg!(any(
         target_os = "macos",
         target_os = "ios",
@@ -307,7 +445,7 @@ fn open_flags() -> Option<i32> {
         target_os = "openbsd",
         target_os = "dragonfly"
     )) {
-        return Some(0x4 | 0x100);
+        return Some(0x100);
     }
     if !cfg!(any(target_os = "linux", target_os = "android")) {
         return None;
@@ -319,22 +457,45 @@ fn open_flags() -> Option<i32> {
         target_arch = "s390x",
         target_arch = "loongarch64"
     )) {
-        Some(0o4000 | 0o400000)
+        Some(0o400000)
     } else if cfg!(any(
         target_arch = "arm",
         target_arch = "aarch64",
         target_arch = "powerpc64"
     )) {
-        Some(0o4000 | 0o100000)
+        Some(0o100000)
     } else {
         None
     }
 }
 
+/// `O_NONBLOCK | O_NOFOLLOW` for the target, or `None` where the values are
+/// not known. `O_NONBLOCK` makes a path swapped for a FIFO a refusal, not a
+/// wait. `O_NOFOLLOW` makes a symlink swapped in after the check fail at the
+/// open, so its target (a device, say) is never opened.
+#[cfg(unix)]
+fn open_flags() -> Option<i32> {
+    let nonblock = if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )) {
+        0x4
+    } else if cfg!(any(target_os = "linux", target_os = "android")) {
+        0o4000
+    } else {
+        return None;
+    };
+    nofollow_flag().map(|nofollow| nonblock | nofollow)
+}
+
 /// Where the flags are not known the file is not opened at all: a guard that
 /// might wait on a FIFO or follow a swapped link is worse than a refusal.
 #[cfg(unix)]
-fn open_read_only(path: &Path) -> io::Result<File> {
+pub(crate) fn open_read_only(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let flags = open_flags().ok_or_else(|| {
         io::Error::new(
@@ -351,7 +512,7 @@ fn open_read_only(path: &Path) -> io::Result<File> {
 /// Opens the link itself, not its target, so a reparse point swapped in after
 /// the check is seen on the handle.
 #[cfg(windows)]
-fn open_read_only(path: &Path) -> io::Result<File> {
+pub(crate) fn open_read_only(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     fs::OpenOptions::new()
@@ -361,12 +522,29 @@ fn open_read_only(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_read_only(path: &Path) -> io::Result<File> {
+pub(crate) fn open_read_only(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-struct FileSource {
+/// An open regular file guarded against symlinks, reparse points, and FIFOs,
+/// reusable across [`accept_nup_stable`] and extraction.
+pub struct FileSource {
     file: File,
+}
+
+impl FileSource {
+    /// Opens `path` read-only with the B4 regular-file / non-symlink /
+    /// non-FIFO guard.
+    pub fn open(path: &Path) -> Result<Self, NupMetadataError> {
+        let link_metadata = fs::symlink_metadata(path)?;
+        if link_metadata.file_type().is_symlink()
+            || is_reparse_point(&link_metadata)
+            || !link_metadata.is_file()
+        {
+            return Err(NupMetadataError::SourceNotRegular);
+        }
+        open_source(path, &link_metadata)
+    }
 }
 
 impl Read for FileSource {
@@ -393,28 +571,29 @@ impl StableSource for FileSource {
 }
 
 #[cfg(unix)]
-fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+pub(crate) fn identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((metadata.dev(), metadata.ino()))
 }
 
 #[cfg(not(unix))]
-fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
+pub(crate) fn identity(_metadata: &fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
 #[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn canonical_digest(
     toc_sha256: &[u8; 32],
     package_size: u64,
@@ -423,6 +602,7 @@ fn canonical_digest(
     records: &[AcceptedRecord],
     table: &ResourceTableContentsSummary,
     required_assets: &[String],
+    romfs: &NupRomFsAllVerification,
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(DIGEST_DOMAIN);
@@ -462,6 +642,12 @@ fn canonical_digest(
         hash.update(record.stored_size.to_le_bytes());
         hash.update(record.sha256);
     }
+    hash.update(romfs.file_count.to_le_bytes());
+    hash.update(romfs.unique_extent_count.to_le_bytes());
+    hash.update(romfs.compressed_file_count.to_le_bytes());
+    hash.update(romfs.stored_bytes.to_le_bytes());
+    hash.update(romfs.logical_bytes.to_le_bytes());
+    hash.update(romfs.manifest_sha256);
     hash.finalize().into()
 }
 

@@ -5,7 +5,8 @@ use super::{
 };
 use ruzstd::decoding::{errors::FrameDecoderError, BlockDecodingStrategy, FrameDecoder};
 use sha2::{Digest, Sha256};
-use std::io::{self, Chain, Cursor, Read};
+use std::io::{self, Chain, Cursor, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const MAX_PREFIX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PREFIX_WINDOW: u64 = 64 * 1024 * 1024;
@@ -125,26 +126,73 @@ pub(super) fn verify_main_with_block_limit<R: Read>(
     )
 }
 
+pub(crate) enum StreamWriteError {
+    Metadata(NupMetadataError),
+    Write(io::Error),
+    Cancelled,
+}
+
 pub(super) fn verify_main_with_observer<R: Read>(
     reader: &mut R,
     stored_size: u64,
     logical_size: u64,
     block_limit: usize,
     block_limit_description: &'static str,
-    mut observe: impl FnMut(u64, &[u8]),
+    observe: impl FnMut(u64, &[u8]),
 ) -> Result<StreamedMain, NupMetadataError> {
+    let never = AtomicBool::new(false);
+    match stream_zstd_to_writer(
+        reader,
+        &mut io::sink(),
+        stored_size,
+        logical_size,
+        block_limit.min(MAIN_VERIFY_MAX_BLOCKS),
+        block_limit_description,
+        &never,
+        observe,
+    ) {
+        Ok(streamed) => Ok(streamed),
+        Err(StreamWriteError::Metadata(error)) => Err(error),
+        Err(StreamWriteError::Write(error)) => Err(NupMetadataError::Io(error)),
+        Err(StreamWriteError::Cancelled) => Err(NupMetadataError::Cancelled),
+    }
+}
+
+/// Bounded streaming Zstandard decode-to-writer using vendored `ruzstd`.
+///
+/// Enforces exact stored extent consumption, a 64 MiB maximum window, caller
+/// block limit, exact decoded logical size, and optional RFC 8878 checksum,
+/// while computing SHA-256 and checking `cancelled` between 64 KiB chunks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stream_zstd_to_writer<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    stored_size: u64,
+    logical_size: u64,
+    block_limit: usize,
+    block_limit_description: &'static str,
+    cancelled: &AtomicBool,
+    mut observe: impl FnMut(u64, &[u8]),
+) -> Result<StreamedMain, StreamWriteError> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(StreamWriteError::Cancelled);
+    }
     if block_limit == 0 {
-        return Err(NupMetadataError::MainVerificationLimit(
-            "aggregate Zstandard block budget",
+        return Err(StreamWriteError::Metadata(
+            NupMetadataError::MainVerificationLimit("aggregate Zstandard block budget"),
         ));
     }
     let mut source = reader.take(stored_size);
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAIN_VERIFY_MAX_WINDOW_BYTES);
-    decoder.init(&mut source).map_err(decoder_error)?;
+    decoder
+        .init(&mut source)
+        .map_err(|error| StreamWriteError::Metadata(decoder_error(error)))?;
     let declared_size = decoder.content_size();
     if declared_size != 0 && declared_size != logical_size {
-        return Err(NupMetadataError::MainLogicalSizeMismatch);
+        return Err(StreamWriteError::Metadata(
+            NupMetadataError::MainLogicalSizeMismatch,
+        ));
     }
 
     let mut hasher = Sha256::new();
@@ -152,6 +200,9 @@ pub(super) fn verify_main_with_observer<R: Read>(
     let mut buffer = [0; MAIN_VERIFY_BUFFER_BYTES];
     let mut decoded_size = 0u64;
     loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(StreamWriteError::Cancelled);
+        }
         let remaining = logical_size.saturating_sub(decoded_size);
         let request = usize::try_from(remaining.saturating_add(1))
             .unwrap_or(usize::MAX)
@@ -161,30 +212,42 @@ pub(super) fn verify_main_with_observer<R: Read>(
             &mut source,
             &mut buffer[..request],
             None,
-            block_limit.min(MAIN_VERIFY_MAX_BLOCKS),
+            block_limit,
             block_limit_description,
         )
-        .map_err(FrameReadError::for_main)?;
+        .map_err(|error| StreamWriteError::Metadata(error.for_main()))?;
         if count == 0 {
             break;
         }
         let new_size = decoded_size + count as u64;
         if new_size > logical_size {
-            return Err(NupMetadataError::MainLogicalSizeMismatch);
+            return Err(StreamWriteError::Metadata(
+                NupMetadataError::MainLogicalSizeMismatch,
+            ));
         }
         copy_prefix(&mut header, decoded_size, &buffer[..count]);
         observe(decoded_size, &buffer[..count]);
         hasher.update(&buffer[..count]);
+        writer
+            .write_all(&buffer[..count])
+            .map_err(StreamWriteError::Write)?;
         decoded_size = new_size;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(StreamWriteError::Cancelled);
+        }
     }
 
     if source.limit() != 0 {
-        return Err(NupMetadataError::MainTrailingData);
+        return Err(StreamWriteError::Metadata(
+            NupMetadataError::MainTrailingData,
+        ));
     }
     if decoded_size != logical_size {
-        return Err(NupMetadataError::MainLogicalSizeMismatch);
+        return Err(StreamWriteError::Metadata(
+            NupMetadataError::MainLogicalSizeMismatch,
+        ));
     }
-    check_checksum(&decoder).map_err(FrameReadError::for_main)?;
+    check_checksum(&decoder).map_err(|error| StreamWriteError::Metadata(error.for_main()))?;
     Ok(StreamedMain {
         header,
         logical_size: decoded_size,
@@ -461,4 +524,119 @@ pub(super) fn verify_resource_table_inner_contents(
             NupMetadataError::ResourceTableFrame,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+
+    #[test]
+    fn stream_zstd_to_writer_decodes_hashes_and_cancels_mid_stream() {
+        let mut payload = Vec::with_capacity(220 * 1024);
+        for index in 0..payload.capacity() {
+            payload.push(((index.wrapping_mul(31) ^ (index >> 4)) & 0xff) as u8);
+        }
+        let frame = compress_to_vec(payload.as_slice(), CompressionLevel::Fastest);
+        let mut out = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let streamed = stream_zstd_to_writer(
+            &mut Cursor::new(&frame),
+            &mut out,
+            frame.len() as u64,
+            payload.len() as u64,
+            1024,
+            "test block limit",
+            &cancel,
+            |_, _| {},
+        );
+        let streamed = match streamed {
+            Ok(result) => result,
+            Err(_) => panic!("expected successful decode"),
+        };
+        assert_eq!(out, payload);
+        assert_eq!(streamed.logical_size, payload.len() as u64);
+        assert_eq!(streamed.sha256[..], Sha256::digest(&payload)[..]);
+
+        struct CancelOnSecondChunk<'a> {
+            inner: Vec<u8>,
+            writes: usize,
+            cancel: &'a AtomicBool,
+        }
+        impl Write for CancelOnSecondChunk<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.inner.extend_from_slice(buf);
+                if self.writes >= 2 {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let cancel = AtomicBool::new(false);
+        let mut sink = CancelOnSecondChunk {
+            inner: Vec::new(),
+            writes: 0,
+            cancel: &cancel,
+        };
+        let result = stream_zstd_to_writer(
+            &mut Cursor::new(&frame),
+            &mut sink,
+            frame.len() as u64,
+            payload.len() as u64,
+            1024,
+            "test block limit",
+            &cancel,
+            |_, _| {},
+        );
+        assert!(matches!(result, Err(StreamWriteError::Cancelled)));
+        assert!(sink.inner.len() < payload.len());
+    }
+
+    #[test]
+    fn stream_zstd_to_writer_rejects_trailing_data_and_bad_size() {
+        let payload = b"hello zstd writer".repeat(16);
+        let mut frame = compress_to_vec(payload.as_slice(), CompressionLevel::Fastest);
+        frame.extend_from_slice(&[0u8; 4]);
+        let cancel = AtomicBool::new(false);
+        let mut out = Vec::new();
+        let err = stream_zstd_to_writer(
+            &mut Cursor::new(&frame),
+            &mut out,
+            frame.len() as u64,
+            payload.len() as u64,
+            1024,
+            "test block limit",
+            &cancel,
+            |_, _| {},
+        );
+        assert!(matches!(
+            err,
+            Err(StreamWriteError::Metadata(
+                NupMetadataError::MainTrailingData
+            ))
+        ));
+
+        let valid = compress_to_vec(payload.as_slice(), CompressionLevel::Fastest);
+        let err = stream_zstd_to_writer(
+            &mut Cursor::new(&valid),
+            &mut Vec::new(),
+            valid.len() as u64,
+            payload.len() as u64 + 1,
+            1024,
+            "test block limit",
+            &cancel,
+            |_, _| {},
+        );
+        assert!(matches!(
+            err,
+            Err(StreamWriteError::Metadata(
+                NupMetadataError::MainLogicalSizeMismatch
+            ))
+        ));
+    }
 }
