@@ -5,7 +5,8 @@
 
 use oot_build_probe::provision::{
     plan_provisioning, run_provisioning, ProvisionConsent, ProvisionError, ProvisionSpec,
-    ProvisionStepKind,
+    ProvisionStepKind, MAX_PROVISION_LOG_BYTES, MAX_PYTHON_PACKAGES, MAX_STEP_DEADLINE,
+    MAX_TOOL_PATH_ENTRIES,
 };
 use oot_build_probe::toolchain::{
     probe_toolchain, FfmpegSource, ToolchainFailure, ToolchainReport, ToolchainSpec,
@@ -13,7 +14,7 @@ use oot_build_probe::toolchain::{
 };
 use oot_build_probe::{CompilerIdentity, TargetTriple};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,7 +57,7 @@ fn base_spec(root: &Path) -> ProvisionSpec {
         flatpak,
         root.join("home"),
         root.join("data_home"),
-        root.join("venv"),
+        root.join("venv/env"),
         root.join("logs"),
     );
     spec.python = Some(python);
@@ -66,6 +67,43 @@ fn base_spec(root: &Path) -> ProvisionSpec {
         PathBuf::from("/bin"),
     ];
     spec
+}
+
+fn write_passing_probe_base(
+    root: &Path,
+    bin: &Path,
+    with_all_python_modules: bool,
+) -> ToolchainSpec {
+    fs::create_dir_all(bin).unwrap();
+    let py_body = if with_all_python_modules {
+        "echo 'python 3 14'\nshift 3\nfor m in \"$@\"; do echo \"ok $m\"; done"
+    } else {
+        "echo 'python 3 14'\nshift 3\nfor m in \"$@\"; do echo \"missing $m\"; done"
+    };
+    write_script(&bin.join("python3"), py_body);
+    write_script(
+        &bin.join("pkg-config"),
+        "case \"$2\" in sdl2) echo 2.32.74;; *) echo 60.26.103;; esac",
+    );
+    write_script(
+        &bin.join("df"),
+        "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho 'fake 999999 1 80000000 1% /fake'",
+    );
+    let cpm = root.join("cpm");
+    for rel in [
+        "vk/include/vulkan/vulkan.h",
+        "sp/include/spirv/unified1/spirv.h",
+        "vma/include/vk_mem_alloc.h",
+    ] {
+        let p = cpm.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "").unwrap();
+    }
+    let cpuinfo = root.join("cpuinfo");
+    fs::write(&cpuinfo, "flags : avx2\n").unwrap();
+    let mut probe_spec = ToolchainSpec::new(vec![bin.to_path_buf()], cpm, root.to_path_buf());
+    probe_spec.cpuinfo_path = cpuinfo;
+    probe_spec
 }
 
 #[test]
@@ -126,37 +164,12 @@ fn planner_skips_satisfied_steps_and_orders_missing_ones() {
 
     // Probe a fake root missing only Python modules.
     let fake_bin = temp.0.join("probe-bin");
-    fs::create_dir_all(&fake_bin).unwrap();
+    let probe_spec = write_passing_probe_base(&temp.0, &fake_bin, false);
     let clang_script = "case \"$1\" in --version) echo 'clang version 22.1.8';; -dumpmachine) echo x86_64-unknown-linux-gnu;; esac";
     write_script(&fake_bin.join("clang"), clang_script);
     write_script(&fake_bin.join("clang++"), clang_script);
     write_script(&fake_bin.join("ld.lld"), "echo 'LLD 22.1.8'");
-    write_script(
-        &fake_bin.join("python3"),
-        "echo 'python 3 14'\nshift 3\nfor m in \"$@\"; do echo \"missing $m\"; done",
-    );
-    write_script(
-        &fake_bin.join("pkg-config"),
-        "case \"$2\" in sdl2) echo 2.32.74;; *) echo 60.26.103;; esac",
-    );
-    write_script(
-        &fake_bin.join("df"),
-        "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho 'fake 999999 1 80000000 1% /fake'",
-    );
-    let cpm = temp.0.join("cpm");
-    for rel in [
-        "vk/include/vulkan/vulkan.h",
-        "sp/include/spirv/unified1/spirv.h",
-        "vma/include/vk_mem_alloc.h",
-    ] {
-        let p = cpm.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, "").unwrap();
-    }
-    let cpuinfo = temp.0.join("cpuinfo");
-    fs::write(&cpuinfo, "flags : avx2\n").unwrap();
-    let mut probe_spec = ToolchainSpec::new(vec![fake_bin], cpm, temp.0.clone());
-    probe_spec.cpuinfo_path = cpuinfo;
+
     let probe_err: Result<ToolchainReport, ToolchainFailure> = probe_toolchain(&probe_spec);
     let failure = probe_err.as_ref().unwrap_err();
     assert!(!failure.needs_flatpak_sdk());
@@ -170,6 +183,45 @@ fn planner_skips_satisfied_steps_and_orders_missing_ones() {
             ProvisionStepKind::CreatePythonVenv,
             ProvisionStepKind::InstallPythonPackages,
         ]
+    );
+}
+
+#[test]
+fn planner_schedules_only_llvm_extension_when_only_llvm_is_missing_or_old() {
+    let temp = TempDir::new();
+    let spec = base_spec(&temp.0);
+
+    // Case 1: SDK tools pass (python3 + modules, pkg-config, sdl2, ffmpeg, df),
+    // but clang, clang++, ld.lld are absent.
+    let bin_missing = temp.0.join("bin-missing-llvm");
+    let probe_missing = write_passing_probe_base(&temp.0, &bin_missing, true);
+    let res_missing = probe_toolchain(&probe_missing);
+    let failure_missing = res_missing.as_ref().unwrap_err();
+    assert!(!failure_missing.needs_flatpak_sdk());
+    assert!(failure_missing.needs_llvm_extension());
+    assert!(!failure_missing.needs_python_venv());
+    let plan_missing = plan_provisioning(&spec, Some(&res_missing)).unwrap();
+    assert_eq!(
+        plan_missing.step_kinds(),
+        vec![ProvisionStepKind::InstallFlatpakLlvmExtension]
+    );
+
+    // Case 2: clang/clang++/ld.lld exist but report LLVM 20 (below 22).
+    let bin_old = temp.0.join("bin-old-llvm");
+    let probe_old = write_passing_probe_base(&temp.0, &bin_old, true);
+    let old_clang = "case \"$1\" in --version) echo 'clang version 20.1.0';; -dumpmachine) echo x86_64-unknown-linux-gnu;; esac";
+    write_script(&bin_old.join("clang"), old_clang);
+    write_script(&bin_old.join("clang++"), old_clang);
+    write_script(&bin_old.join("ld.lld"), "echo 'LLD 20.1.0'");
+    let res_old = probe_toolchain(&probe_old);
+    let failure_old = res_old.as_ref().unwrap_err();
+    assert!(!failure_old.needs_flatpak_sdk());
+    assert!(failure_old.needs_llvm_extension());
+    assert!(!failure_old.needs_python_venv());
+    let plan_old = plan_provisioning(&spec, Some(&res_old)).unwrap();
+    assert_eq!(
+        plan_old.step_kinds(),
+        vec![ProvisionStepKind::InstallFlatpakLlvmExtension]
     );
 }
 
@@ -193,22 +245,22 @@ fn runner_executes_user_flatpak_and_isolated_venv_with_wheelhouse() {
     let venv_python = spec.venv_dir.join("bin/python3");
     let python_script = format!(
         "echo \"python args=$* LEAK=${{OOT_PROVISION_AMBIENT_SECRET-unset}}\" >> '{}'\n\
-         if [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-m\" ] && [ \"$3\" = \"venv\" ]; then\n\
-           mkdir -p \"$4/bin\"\n\
-           cat > \"$4/bin/python3\" <<'INNER'\n\
+         if [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-m\" ] && [ \"$3\" = \"venv\" ] && [ \"$4\" = \"--clear\" ]; then\n\
+           rm -rf \"$5\"\n\
+           mkdir -p \"$5/bin\"\n\
+           cat > \"$5/bin/python3\" <<'INNER'\n\
 #!/bin/sh\n\
 set -eu\n\
 echo \"venv-python args=$* PIP_NO_CACHE_DIR=${{PIP_NO_CACHE_DIR-unset}}\" >> '{}'\n\
 echo \"pip-ok\"\n\
 INNER\n\
-           chmod 0755 \"$4/bin/python3\"\n\
+           chmod 0755 \"$5/bin/python3\"\n\
          fi\n",
         record_file.display(),
         record_file.display(),
     );
     write_script(&python_path, &python_script);
 
-    // Ensure ambient environment variables do not leak into the bounded worker.
     let plan = plan_provisioning(&spec, None).unwrap();
     let observed: Arc<Mutex<Vec<(ProvisionStepKind, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let observed_sink = observed.clone();
@@ -238,6 +290,20 @@ INNER\n\
     assert_eq!(report.venv_bin, spec.venv_dir.join("bin"));
     assert!(venv_python.is_file());
 
+    // Newly created log_dir and venv_dir parent are 0o700.
+    assert_eq!(
+        fs::metadata(&spec.log_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(spec.venv_dir.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
     let recorded = fs::read_to_string(&record_file).unwrap();
     let lines: Vec<&str> = recorded.lines().collect();
     assert_eq!(lines.len(), 4);
@@ -251,7 +317,7 @@ INNER\n\
         "flatpak args=install --user --noninteractive flathub {FLATPAK_LLVM_EXTENSION_REF}"
     )));
     assert!(lines[2].contains(&format!(
-        "python args=-I -m venv {}",
+        "python args=-I -m venv --clear {}",
         spec.venv_dir.display()
     )));
     let expected_pkgs = REQUIRED_PYTHON_MODULES.join(" ");
@@ -276,7 +342,8 @@ INNER\n\
         &spec.data_home,
         "x86_64",
         "26.08",
-    );
+    )
+    .unwrap();
     assert_eq!(dirs[0], report.venv_bin);
     assert!(dirs[1].ends_with(
         "flatpak/runtime/org.freedesktop.Sdk.Extension.llvm22/x86_64/26.08/active/files/bin"
@@ -284,13 +351,137 @@ INNER\n\
 }
 
 #[test]
-fn runner_rejects_flag_injection_and_relative_paths() {
+fn venv_clear_recovers_from_dangling_symlink_and_partial_files() {
+    let temp = TempDir::new();
+    let spec = base_spec(&temp.0);
+
+    // Pre-populate venv_dir as a real directory containing a dangling bin/python3
+    // symlink and a stale file from an interrupted attempt.
+    fs::create_dir_all(spec.venv_dir.join("bin")).unwrap();
+    symlink(
+        temp.0.join("missing-target"),
+        spec.venv_dir.join("bin/python3"),
+    )
+    .unwrap();
+    fs::write(spec.venv_dir.join("stale.txt"), b"partial").unwrap();
+
+    write_script(&spec.flatpak, "exit 0");
+    write_script(
+        spec.python.as_ref().unwrap(),
+        "if [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-m\" ] && [ \"$3\" = \"venv\" ] && [ \"$4\" = \"--clear\" ]; then\n\
+           rm -rf \"$5\"\n\
+           mkdir -p \"$5/bin\"\n\
+           printf '#!/bin/sh\\nexit 0\\n' > \"$5/bin/python3\"\n\
+           chmod 0755 \"$5/bin/python3\"\n\
+         else\n\
+           exit 99\n\
+         fi",
+    );
+
+    let plan = plan_provisioning(&spec, None).unwrap();
+    let report = run_provisioning(&spec, &plan, ProvisionConsent::Granted, None, || false).unwrap();
+    assert_eq!(report.executed_steps.len(), 4);
+    assert!(!spec.venv_dir.join("stale.txt").exists());
+    assert!(spec.venv_dir.join("bin/python3").is_file());
+}
+
+#[test]
+fn runner_rejects_flag_injection_traversal_bounds_and_symlinks() {
     let temp = TempDir::new();
 
     let mut bad_remote = base_spec(&temp.0);
     bad_remote.flatpak_remote = "--evil".to_owned();
     assert!(matches!(
         plan_provisioning(&bad_remote, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    // '.' and '..' tokens are rejected.
+    for bad_token in [".", "..", "-x"] {
+        let mut s = base_spec(&temp.0);
+        s.flatpak_remote = bad_token.to_owned();
+        assert!(matches!(
+            plan_provisioning(&s, None),
+            Err(ProvisionError::InvalidSpec(_))
+        ));
+
+        let mut s = base_spec(&temp.0);
+        s.arch = bad_token.to_owned();
+        assert!(matches!(
+            plan_provisioning(&s, None),
+            Err(ProvisionError::InvalidSpec(_))
+        ));
+
+        let mut s = base_spec(&temp.0);
+        s.branch = bad_token.to_owned();
+        assert!(matches!(
+            plan_provisioning(&s, None),
+            Err(ProvisionError::InvalidSpec(_))
+        ));
+
+        let mut s = base_spec(&temp.0);
+        s.sdk_ref = format!("org.freedesktop.Sdk/{bad_token}/26.08");
+        assert!(matches!(
+            plan_provisioning(&s, None),
+            Err(ProvisionError::InvalidSpec(_))
+        ));
+    }
+
+    // ToolchainSpec flatpak_user_dirs validation rejects '.', '..', '/', '\', '\0'.
+    for bad in [".", "..", "x86_64/../../etc", "a\\b", "26.08\0x", "-flag"] {
+        assert!(ToolchainSpec::try_flatpak_user_dirs(&temp.0, bad, "26.08").is_none());
+        assert!(ToolchainSpec::try_flatpak_user_dirs(&temp.0, "x86_64", bad).is_none());
+        assert!(ToolchainSpec::flatpak_user_dirs(&temp.0, bad, "26.08").is_empty());
+        assert!(ToolchainSpec::flatpak_user_dirs_with_venv(
+            &temp.0.join("venv/bin"),
+            &temp.0,
+            bad,
+            "26.08"
+        )
+        .is_none());
+    }
+    assert!(ToolchainSpec::flatpak_user_dirs_with_venv(
+        Path::new("/tmp/a/../b"),
+        &temp.0,
+        "x86_64",
+        "26.08"
+    )
+    .is_none());
+
+    // ParentDir ('..') rejected in absolute paths.
+    let mut parent_dir_path = base_spec(&temp.0);
+    parent_dir_path.venv_dir = temp.0.join("a/../venv");
+    assert!(matches!(
+        plan_provisioning(&parent_dir_path, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    // Upper bounds enforced.
+    let mut big_log = base_spec(&temp.0);
+    big_log.max_log_bytes = MAX_PROVISION_LOG_BYTES + 1;
+    assert!(matches!(
+        plan_provisioning(&big_log, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    let mut big_deadline = base_spec(&temp.0);
+    big_deadline.step_deadline = MAX_STEP_DEADLINE + Duration::from_secs(1);
+    assert!(matches!(
+        plan_provisioning(&big_deadline, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    let mut too_many_pkgs = base_spec(&temp.0);
+    too_many_pkgs.python_packages = vec!["numpy".to_owned(); MAX_PYTHON_PACKAGES + 1];
+    assert!(matches!(
+        plan_provisioning(&too_many_pkgs, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    let mut too_many_paths = base_spec(&temp.0);
+    too_many_paths.tool_path = vec![PathBuf::from("/usr/bin"); MAX_TOOL_PATH_ENTRIES + 1];
+    assert!(matches!(
+        plan_provisioning(&too_many_paths, None),
         Err(ProvisionError::InvalidSpec(_))
     ));
 
@@ -308,11 +499,78 @@ fn runner_rejects_flag_injection_and_relative_paths() {
         Err(ProvisionError::InvalidSpec(_))
     ));
 
-    let mut empty_pkgs = base_spec(&temp.0);
-    empty_pkgs.python_packages.clear();
+    // Mismatched plan vs spec is rejected.
+    let spec_a = base_spec(&temp.0.join("a"));
+    let spec_b = base_spec(&temp.0.join("b"));
+    let plan_a = plan_provisioning(&spec_a, None).unwrap();
     assert!(matches!(
-        plan_provisioning(&empty_pkgs, None),
+        run_provisioning(&spec_b, &plan_a, ProvisionConsent::Granted, None, || false),
         Err(ProvisionError::InvalidSpec(_))
+    ));
+
+    // Symlink directories are refused for log_dir, venv_dir, venv_dir parent, and wheel_dir.
+    let target_dir = temp.0.join("real-target");
+    fs::create_dir_all(&target_dir).unwrap();
+
+    let sym_log_spec = base_spec(&temp.0.join("sym-log"));
+    fs::create_dir_all(sym_log_spec.log_dir.parent().unwrap()).unwrap();
+    symlink(&target_dir, &sym_log_spec.log_dir).unwrap();
+    let sym_log_plan = plan_provisioning(&sym_log_spec, None).unwrap();
+    assert!(matches!(
+        run_provisioning(
+            &sym_log_spec,
+            &sym_log_plan,
+            ProvisionConsent::Granted,
+            None,
+            || false
+        ),
+        Err(ProvisionError::UnsafePath(_))
+    ));
+
+    let sym_venv_spec = base_spec(&temp.0.join("sym-venv"));
+    fs::create_dir_all(sym_venv_spec.venv_dir.parent().unwrap()).unwrap();
+    symlink(&target_dir, &sym_venv_spec.venv_dir).unwrap();
+    let sym_venv_plan = plan_provisioning(&sym_venv_spec, None).unwrap();
+    assert!(matches!(
+        run_provisioning(
+            &sym_venv_spec,
+            &sym_venv_plan,
+            ProvisionConsent::Granted,
+            None,
+            || false
+        ),
+        Err(ProvisionError::UnsafePath(_))
+    ));
+
+    let sym_parent_spec = base_spec(&temp.0.join("sym-parent"));
+    fs::create_dir_all(sym_parent_spec.venv_dir.parent().unwrap().parent().unwrap()).unwrap();
+    symlink(&target_dir, sym_parent_spec.venv_dir.parent().unwrap()).unwrap();
+    let sym_parent_plan = plan_provisioning(&sym_parent_spec, None).unwrap();
+    assert!(matches!(
+        run_provisioning(
+            &sym_parent_spec,
+            &sym_parent_plan,
+            ProvisionConsent::Granted,
+            None,
+            || false
+        ),
+        Err(ProvisionError::UnsafePath(_))
+    ));
+
+    let mut sym_wheel_spec = base_spec(&temp.0.join("sym-wheel"));
+    let sym_wheel = temp.0.join("wheel-link");
+    symlink(&target_dir, &sym_wheel).unwrap();
+    sym_wheel_spec.wheel_dir = Some(sym_wheel);
+    let sym_wheel_plan = plan_provisioning(&sym_wheel_spec, None).unwrap();
+    assert!(matches!(
+        run_provisioning(
+            &sym_wheel_spec,
+            &sym_wheel_plan,
+            ProvisionConsent::Granted,
+            None,
+            || false
+        ),
+        Err(ProvisionError::UnsafePath(_))
     ));
 }
 
@@ -413,15 +671,18 @@ fn planner_defaults_python_to_user_flatpak_sdk_and_handles_online_pip_mode() {
     spec.wheel_dir = None;
 
     let plan = plan_provisioning(&spec, None).unwrap();
-    assert_eq!(plan.steps[2].kind, ProvisionStepKind::CreatePythonVenv);
+    assert_eq!(plan.steps()[2].kind(), ProvisionStepKind::CreatePythonVenv);
     assert_eq!(
-        plan.steps[2].program,
+        plan.steps()[2].program(),
         spec.data_home
             .join("flatpak/runtime/org.freedesktop.Sdk/x86_64/26.08/active/files/bin/python3")
     );
-    assert_eq!(plan.steps[3].kind, ProvisionStepKind::InstallPythonPackages);
-    assert!(!plan.steps[3]
-        .args
+    assert_eq!(
+        plan.steps()[3].kind(),
+        ProvisionStepKind::InstallPythonPackages
+    );
+    assert!(!plan.steps()[3]
+        .args()
         .iter()
         .any(|arg| arg == "--no-index" || arg == "--find-links"));
 }

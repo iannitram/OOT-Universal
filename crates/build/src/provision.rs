@@ -14,8 +14,10 @@ use crate::worker::{run_worker, LineObserver, WorkerSpec};
 use crate::BuildError;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +26,15 @@ static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(0);
 
 const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024;
 const DEFAULT_STEP_DEADLINE: Duration = Duration::from_secs(1800);
+
+/// Upper bound on per-step retained stdout/stderr log bytes (16 MiB).
+pub const MAX_PROVISION_LOG_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on per-step worker timeout (4 hours).
+pub const MAX_STEP_DEADLINE: Duration = Duration::from_secs(4 * 3600);
+/// Upper bound on Python package entries in one provisioning spec.
+pub const MAX_PYTHON_PACKAGES: usize = 64;
+/// Upper bound on `PATH` entries in one provisioning spec.
+pub const MAX_TOOL_PATH_ENTRIES: usize = 32;
 
 /// Explicit user consent required before mutating the device or invoking
 /// provisioning commands.
@@ -124,7 +135,7 @@ impl ProvisionSpec {
 }
 
 /// Ordered provisioning step kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProvisionStepKind {
     InstallFlatpakSdk,
     InstallFlatpakLlvmExtension,
@@ -132,24 +143,55 @@ pub enum ProvisionStepKind {
     InstallPythonPackages,
 }
 
-/// One planned, bounded worker invocation.
+/// One planned, bounded worker invocation. Fields are read-only so callers
+/// cannot mutate a plan after [`plan_provisioning`] validates it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionStep {
-    pub kind: ProvisionStepKind,
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    pub env: Vec<(OsString, OsString)>,
-    pub summary: String,
+    kind: ProvisionStepKind,
+    program: PathBuf,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    summary: String,
+}
+
+impl ProvisionStep {
+    pub fn kind(&self) -> ProvisionStepKind {
+        self.kind
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn args(&self) -> &[OsString] {
+        &self.args
+    }
+
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
 }
 
 /// Ordered provisioning plan produced by [`plan_provisioning`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvisionPlan {
-    pub steps: Vec<ProvisionStep>,
-    pub venv_dir: PathBuf,
+    steps: Vec<ProvisionStep>,
+    venv_dir: PathBuf,
 }
 
 impl ProvisionPlan {
+    pub fn steps(&self) -> &[ProvisionStep] {
+        &self.steps
+    }
+
+    pub fn venv_dir(&self) -> &Path {
+        &self.venv_dir
+    }
+
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -165,6 +207,7 @@ impl ProvisionPlan {
 pub enum ProvisionError {
     ConsentRequired,
     InvalidSpec(&'static str),
+    UnsafePath(&'static str),
     Cancelled {
         step: Option<ProvisionStepKind>,
     },
@@ -198,6 +241,7 @@ impl fmt::Display for ProvisionError {
                 f.write_str("explicit ProvisionConsent::Granted is required before provisioning")
             }
             Self::InvalidSpec(reason) => write!(f, "invalid provisioning spec: {reason}"),
+            Self::UnsafePath(reason) => write!(f, "unsafe provisioning path: {reason}"),
             Self::Cancelled { step: Some(step) } => {
                 write!(f, "provisioning cancelled during {step:?}")
             }
@@ -291,6 +335,7 @@ pub fn plan_provisioning(
                 OsString::from("-I"),
                 OsString::from("-m"),
                 OsString::from("venv"),
+                OsString::from("--clear"),
                 spec.venv_dir.clone().into_os_string(),
             ],
             env: py_env.clone(),
@@ -334,7 +379,8 @@ pub fn plan_provisioning(
 ///
 /// Fails closed with [`ProvisionError::ConsentRequired`] unless `consent` is
 /// [`ProvisionConsent::Granted`] before any directory is created or worker
-/// process is spawned.
+/// process is spawned. Also binds `plan` to `spec` and refuses symlinks at
+/// target directories.
 pub fn run_provisioning<F>(
     spec: &ProvisionSpec,
     plan: &ProvisionPlan,
@@ -349,6 +395,7 @@ where
         return Err(ProvisionError::ConsentRequired);
     }
     validate_spec(spec)?;
+    verify_plan_matches_spec(spec, plan)?;
     if cancelled() {
         return Err(ProvisionError::Cancelled { step: None });
     }
@@ -361,16 +408,18 @@ where
         });
     }
 
-    fs::create_dir_all(&spec.log_dir)
-        .map_err(|e| ProvisionError::Io(format!("creating log_dir: {e}")))?;
+    if let Some(wheel_dir) = &spec.wheel_dir {
+        reject_symlink_or_non_dir(wheel_dir, "wheel_dir")?;
+    }
+    ensure_private_dir(&spec.log_dir, "log_dir")?;
+    reject_symlink_or_non_dir(&spec.venv_dir, "venv_dir")?;
     if plan
         .steps
         .iter()
         .any(|s| s.kind == ProvisionStepKind::CreatePythonVenv)
     {
-        if let Some(parent) = spec.venv_dir.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| ProvisionError::Io(format!("creating venv parent: {e}")))?;
+        if let Some(parent) = spec.venv_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            ensure_private_dir(parent, "venv_dir parent")?;
         }
     }
 
@@ -428,6 +477,98 @@ where
         venv_bin: plan.venv_dir.join("bin"),
         diagnostics,
     })
+}
+
+fn verify_plan_matches_spec(
+    spec: &ProvisionSpec,
+    plan: &ProvisionPlan,
+) -> Result<(), ProvisionError> {
+    if plan.venv_dir != spec.venv_dir {
+        return Err(ProvisionError::InvalidSpec(
+            "provisioning plan venv_dir does not match spec",
+        ));
+    }
+    let expected = plan_provisioning(spec, None)?;
+    let mut prev_kind: Option<ProvisionStepKind> = None;
+    for step in &plan.steps {
+        if let Some(prev) = prev_kind {
+            if step.kind <= prev {
+                return Err(ProvisionError::InvalidSpec(
+                    "provisioning plan steps are out of order or duplicated",
+                ));
+            }
+        }
+        prev_kind = Some(step.kind);
+        let Some(expected_step) = expected.steps.iter().find(|s| s.kind == step.kind) else {
+            return Err(ProvisionError::InvalidSpec(
+                "provisioning plan contains an unexpected step",
+            ));
+        };
+        if step != expected_step {
+            return Err(ProvisionError::InvalidSpec(
+                "provisioning plan step does not match spec",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Check `path` via `lstat`: returns `Ok(true)` if an existing real directory,
+/// `Ok(false)` if absent, or `Err(UnsafePath)` if symlink or non-directory.
+fn reject_symlink_or_non_dir(path: &Path, label: &'static str) -> Result<bool, ProvisionError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(ProvisionError::UnsafePath(match label {
+                    "log_dir" => "log_dir must not be a symlink",
+                    "venv_dir" => "venv_dir must not be a symlink",
+                    "venv_dir parent" => "venv_dir parent must not be a symlink",
+                    "wheel_dir" => "wheel_dir must not be a symlink",
+                    _ => "provisioning directory must not be a symlink",
+                }));
+            }
+            if !meta.file_type().is_dir() {
+                return Err(ProvisionError::UnsafePath(match label {
+                    "log_dir" => "log_dir exists as a non-directory",
+                    "venv_dir" => "venv_dir exists as a non-directory",
+                    "venv_dir parent" => "venv_dir parent exists as a non-directory",
+                    "wheel_dir" => "wheel_dir exists as a non-directory",
+                    _ => "provisioning path exists as a non-directory",
+                }));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(ProvisionError::Io(format!("inspecting {label}: {err}"))),
+    }
+}
+
+fn ensure_private_dir(path: &Path, label: &'static str) -> Result<(), ProvisionError> {
+    if reject_symlink_or_non_dir(path, label)? {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(meta) = fs::symlink_metadata(parent) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(ProvisionError::UnsafePath(
+                    "parent directory must be a real directory, not a symlink",
+                ));
+            }
+        }
+    }
+    let mut builder = DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder
+        .create(path)
+        .map_err(|err| ProvisionError::Io(format!("creating {label}: {err}")))?;
+    if !reject_symlink_or_non_dir(path, label)? {
+        return Err(ProvisionError::Io(format!(
+            "{label} missing after creation"
+        )));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|err| ProvisionError::Io(format!("setting {label} permissions: {err}")))?;
+    Ok(())
 }
 
 fn flatpak_install_step(
@@ -523,8 +664,10 @@ fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
     if let Some(wheel_dir) = &spec.wheel_dir {
         validate_abs_path(wheel_dir, "wheel_dir path must be absolute and plain")?;
     }
-    if spec.tool_path.is_empty() {
-        return Err(ProvisionError::InvalidSpec("tool_path must not be empty"));
+    if spec.tool_path.is_empty() || spec.tool_path.len() > MAX_TOOL_PATH_ENTRIES {
+        return Err(ProvisionError::InvalidSpec(
+            "tool_path length is out of bounds",
+        ));
     }
     for dir in &spec.tool_path {
         validate_abs_path(dir, "tool_path entries must be absolute and plain")?;
@@ -534,22 +677,22 @@ fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
     validate_token(&spec.branch, "invalid branch")?;
     validate_flatpak_ref(&spec.sdk_ref, "invalid sdk_ref")?;
     validate_flatpak_ref(&spec.llvm_extension_ref, "invalid llvm_extension_ref")?;
-    if spec.python_packages.is_empty() {
+    if spec.python_packages.is_empty() || spec.python_packages.len() > MAX_PYTHON_PACKAGES {
         return Err(ProvisionError::InvalidSpec(
-            "python_packages must not be empty",
+            "python_packages length is out of bounds",
         ));
     }
     for pkg in &spec.python_packages {
         validate_python_package(pkg)?;
     }
-    if spec.step_deadline.is_zero() {
+    if spec.step_deadline.is_zero() || spec.step_deadline > MAX_STEP_DEADLINE {
         return Err(ProvisionError::InvalidSpec(
-            "step_deadline must be positive",
+            "step_deadline is out of bounds",
         ));
     }
-    if spec.max_log_bytes == 0 {
+    if spec.max_log_bytes == 0 || spec.max_log_bytes > MAX_PROVISION_LOG_BYTES {
         return Err(ProvisionError::InvalidSpec(
-            "max_log_bytes must be positive",
+            "max_log_bytes is out of bounds",
         ));
     }
     Ok(())
@@ -563,11 +706,19 @@ fn validate_abs_path(path: &Path, reason: &'static str) -> Result<(), ProvisionE
     if bytes.contains(&0) || bytes.contains(&b'\n') || bytes.contains(&b'\r') {
         return Err(ProvisionError::InvalidSpec(reason));
     }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
     Ok(())
 }
 
 fn validate_token(value: &str, reason: &'static str) -> Result<(), ProvisionError> {
     if value.is_empty()
+        || value == "."
+        || value == ".."
         || value.starts_with('-')
         || !value
             .bytes()
@@ -582,7 +733,10 @@ fn validate_flatpak_ref(value: &str, reason: &'static str) -> Result<(), Provisi
     if value.is_empty()
         || value.starts_with('-')
         || value.starts_with('/')
-        || value.contains("..")
+        || value.ends_with('/')
+        || value
+            .split('/')
+            .any(|seg| seg == "." || seg == ".." || seg.starts_with('-'))
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
