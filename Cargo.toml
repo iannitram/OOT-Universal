@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/contracts", "crates/copy", "crates/build", "crates/platform-support", "crates/settings-codec", "crates/saves", "crates/steam"]
+members = [".", "crates/contracts", "crates/copy", "crates/build", "crates/platform-support", "crates/settings-codec", "crates/saves", "crates/steam", "crates/session"]
 resolver = "2"
 
 [package]

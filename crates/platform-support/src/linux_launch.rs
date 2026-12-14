@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ pub struct LaunchSpec {
     arguments: Vec<OsString>,
     directory: PathBuf,
     environment: Vec<(OsString, OsString)>,
+    environment_removed: Vec<OsString>,
+    inherited_fds: Vec<RawFd>,
 }
 
 impl LaunchSpec {
@@ -52,6 +54,8 @@ impl LaunchSpec {
             arguments: collect_limited(arguments)?,
             directory: directory.into(),
             environment: Vec::new(),
+            environment_removed: Vec::new(),
+            inherited_fds: Vec::new(),
         };
         spec.validate()?;
         Ok(spec)
@@ -66,13 +70,40 @@ impl LaunchSpec {
         Ok(self)
     }
 
+    /// Variables to clear from the inherited environment, in both direct and
+    /// scoped launches. Applied before `with_environment` overrides.
+    pub fn with_removed_environment(
+        mut self,
+        names: impl IntoIterator<Item = OsString>,
+    ) -> Result<Self, LaunchError> {
+        self.environment_removed = collect_limited(names)?;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Descriptors the target keeps open across exec (above stderr). The
+    /// caller keeps them open until the spawn returns. This is how a file lock
+    /// follows the target: the lock belongs to the open file description, so
+    /// it lasts until the target and every copy of the descriptor are gone.
+    pub fn with_inherited_fds(
+        mut self,
+        fds: impl IntoIterator<Item = RawFd>,
+    ) -> Result<Self, LaunchError> {
+        self.inherited_fds = collect_limited(fds)?;
+        self.validate()?;
+        Ok(self)
+    }
+
     fn validate(&self) -> Result<(), LaunchError> {
         if !self.executable.is_absolute() || !self.directory.is_absolute() {
             return Err(LaunchError::InvalidRequest(
                 "absolute executable and cwd required",
             ));
         }
-        if self.arguments.len() > MAX_ARGUMENTS || self.environment.len() > MAX_ARGUMENTS {
+        if self.arguments.len() > MAX_ARGUMENTS
+            || self.environment.len() > MAX_ARGUMENTS
+            || self.environment_removed.len() > MAX_ARGUMENTS
+        {
             return Err(LaunchError::InvalidRequest(
                 "too many arguments or environment overrides",
             ));
@@ -86,6 +117,7 @@ impl LaunchSpec {
                     .iter()
                     .flat_map(|(key, value)| [key.as_os_str(), value.as_os_str()]),
             )
+            .chain(self.environment_removed.iter().map(OsString::as_os_str))
         {
             if value.as_encoded_bytes().contains(&0) {
                 return Err(LaunchError::InvalidRequest("NUL in launch request"));
@@ -102,19 +134,55 @@ impl LaunchSpec {
         {
             return Err(LaunchError::InvalidRequest("invalid environment key"));
         }
+        if self
+            .environment_removed
+            .iter()
+            .any(|key| key.is_empty() || key.as_encoded_bytes().contains(&b'='))
+        {
+            return Err(LaunchError::InvalidRequest(
+                "invalid removed environment key",
+            ));
+        }
+        if self.inherited_fds.iter().any(|fd| *fd <= 2) {
+            return Err(LaunchError::InvalidRequest(
+                "inherited descriptors must be above stderr",
+            ));
+        }
         Ok(())
     }
 
     fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
+        for key in &self.environment_removed {
+            command.env_remove(key);
+        }
         command
             .current_dir(&self.directory)
             .envs(self.environment.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        for fd in self.inherited_fds.iter().copied() {
+            // SAFETY: runs between fork and exec and only calls fcntl, which is
+            // async-signal-safe. Clearing close-on-exec affects the child only.
+            unsafe {
+                command.pre_exec(move || clear_close_on_exec(fd));
+            }
+        }
         command
     }
+}
+
+fn clear_close_on_exec(fd: RawFd) -> io::Result<()> {
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const F_SETFD: i32 = 2;
+    // SAFETY: plain syscall on an integer descriptor; a bad one reports EBADF.
+    if unsafe { fcntl(fd, F_SETFD, 0) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn collect_limited<T>(items: impl IntoIterator<Item = T>) -> Result<Vec<T>, LaunchError> {

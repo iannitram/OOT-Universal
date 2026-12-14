@@ -114,6 +114,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oot-session"
+version = "0.1.0"
+dependencies = [
+ "oot-contracts",
+ "oot-platform-support",
+ "oot-saves",
+]
+
+[[package]]
 name = "oot-settings-codec"
 version = "0.1.0"
 dependencies = [
