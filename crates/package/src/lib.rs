@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Deterministic Linux application package builder, strict verifier, and
+//! per-user install/update/rollback/uninstall engine.
+//!
+//! Provisional ruling R28: `relink_vk.so` is compiled on the owner's device
+//! and is never shipped prebuilt inside an application package.
+
+pub mod archive;
+mod fs_util;
+#[cfg(unix)]
+pub mod install;
+pub mod manifest;
+#[cfg(unix)]
+pub mod uninstall;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use oot_platform_support::linux_install::LinuxInstallError;
+
+/// Embedded Linux third-party notice bundle (`licenses/NOTICE.txt`).
+pub const EMBEDDED_NOTICE: &str = include_str!("../../../licenses/NOTICE.txt");
+
+/// Provisional R28 note embedded in every package manifest.
+pub const R28_RENDERER_NOTE: &str =
+    "relink_vk.so compiled on device; not shipped prebuilt (provisional R28)";
+
+/// Current package manifest format version.
+pub const PACKAGE_FORMAT_VERSION: u32 = 1;
+/// Canonical package identifier.
+pub const PACKAGE_ARTIFACT_ID: &str = "oot-universal.linux-app.v1";
+
+pub const MANIFEST_MEMBER: &str = "package.manifest";
+pub const NOTICE_MEMBER: &str = "licenses/NOTICE.txt";
+pub const LAUNCHER_MEMBER: &str = "bin/oot-universal";
+pub const STEAM_BIN_MEMBER: &str = "bin/oot-steam";
+pub const INSTALL_BIN_MEMBER: &str = "bin/oot-install";
+
+/// Maximum total archive size (256 MiB).
+pub const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum manifest size (16 KiB).
+pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
+/// Maximum notice file size (256 KiB).
+pub const MAX_NOTICE_BYTES: usize = 256 * 1024;
+/// Maximum launcher binary size (128 MiB).
+pub const MAX_LAUNCHER_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum helper binary size (64 MiB).
+pub const MAX_HELPER_BIN_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum icon PNG size (4 MiB).
+pub const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
+
+/// Errors returned while building or verifying a Linux application package.
+#[derive(Debug)]
+pub enum PackageError {
+    Io(std::io::Error),
+    InvalidVersion(LinuxInstallError),
+    EmptyPayload(&'static str),
+    OversizedEntry {
+        name: String,
+        limit: usize,
+    },
+    ArchiveTooLarge {
+        limit: usize,
+    },
+    InvalidIcon(u32),
+    DuplicateIcon(u32),
+    InvalidTar(&'static str),
+    ForbiddenLinkOrSpecial(&'static str),
+    PathTraversal(String),
+    ForbiddenPrebuiltRenderer(String),
+    UnexpectedMember(String),
+    DuplicateMember(String),
+    MissingRequiredMember(&'static str),
+    UnexpectedMode {
+        name: String,
+        expected: u32,
+        actual: u32,
+    },
+    InvalidManifest(&'static str),
+    DigestMismatch {
+        name: String,
+    },
+    SizeMismatch {
+        name: String,
+        expected: u64,
+        actual: usize,
+    },
+    NoticeMismatch,
+}
+
+impl fmt::Display for PackageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "package I/O error: {e}"),
+            Self::InvalidVersion(e) => write!(f, "invalid package version: {e}"),
+            Self::EmptyPayload(name) => write!(f, "package payload `{name}` must not be empty"),
+            Self::OversizedEntry { name, limit } => {
+                write!(f, "package entry `{name}` exceeds limit of {limit} bytes")
+            }
+            Self::ArchiveTooLarge { limit } => {
+                write!(f, "package archive exceeds limit of {limit} bytes")
+            }
+            Self::InvalidIcon(size) => write!(f, "icon is not a valid {size}x{size} PNG"),
+            Self::DuplicateIcon(size) => write!(f, "duplicate icon size {size}"),
+            Self::InvalidTar(reason) => write!(f, "invalid USTAR archive: {reason}"),
+            Self::ForbiddenLinkOrSpecial(reason) => {
+                write!(f, "forbidden non-regular archive entry: {reason}")
+            }
+            Self::PathTraversal(name) => write!(f, "path traversal rejected in `{name}`"),
+            Self::ForbiddenPrebuiltRenderer(name) => write!(
+                f,
+                "forbidden prebuilt renderer `{name}` ({R28_RENDERER_NOTE})"
+            ),
+            Self::UnexpectedMember(name) => write!(f, "unlisted package member `{name}`"),
+            Self::DuplicateMember(name) => write!(f, "duplicate package member `{name}`"),
+            Self::MissingRequiredMember(name) => {
+                write!(f, "missing required package member `{name}`")
+            }
+            Self::UnexpectedMode {
+                name,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "unexpected file mode for `{name}`: expected {expected:04o}, got {actual:04o}"
+            ),
+            Self::InvalidManifest(reason) => write!(f, "invalid package manifest: {reason}"),
+            Self::DigestMismatch { name } => write!(f, "SHA-256 mismatch for `{name}`"),
+            Self::SizeMismatch {
+                name,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "size mismatch for `{name}`: manifest says {expected} bytes, archive holds {actual}"
+            ),
+            Self::NoticeMismatch => {
+                f.write_str("package licenses/NOTICE.txt does not match embedded NOTICE bundle")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PackageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::InvalidVersion(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for PackageError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<LinuxInstallError> for PackageError {
+    fn from(error: LinuxInstallError) -> Self {
+        Self::InvalidVersion(error)
+    }
+}
+
+/// Inputs required to build a deterministic Linux application package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageInput {
+    pub version: String,
+    pub launcher: Vec<u8>,
+    pub steam_bin: Option<Vec<u8>>,
+    pub install_bin: Option<Vec<u8>>,
+    pub icons: Vec<(u32, Vec<u8>)>,
+}
+
+impl PackageInput {
+    /// Creates package inputs with the authored hicolor PNG icons from `oot-steam`.
+    pub fn new(version: impl Into<String>, launcher: Vec<u8>) -> Self {
+        let icons = oot_steam::AUTHORED_HICOLOR_ICONS
+            .iter()
+            .map(|(size, bytes)| (*size, bytes.to_vec()))
+            .collect();
+        Self {
+            version: version.into(),
+            launcher,
+            steam_bin: None,
+            install_bin: None,
+            icons,
+        }
+    }
+}
+
+/// One verified payload member extracted from a package archive in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedMember {
+    pub path: String,
+    pub mode: u32,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Verified, non-executed contents of a Linux application package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPackage {
+    pub format_version: u32,
+    pub package_id: String,
+    pub app_version: String,
+    pub r28_note: String,
+    pub manifest_sha256: String,
+    pub manifest_bytes: Vec<u8>,
+    pub members: BTreeMap<String, VerifiedMember>,
+}
+
+impl VerifiedPackage {
+    /// Returns the verified member at `path`, if present.
+    pub fn member(&self, path: &str) -> Option<&VerifiedMember> {
+        self.members.get(path)
+    }
+
+    /// Returns verified hicolor icons `(size, bytes)` in ascending size order.
+    pub fn icons(&self) -> Vec<(u32, &[u8])> {
+        let mut out = Vec::new();
+        for size in oot_platform_support::linux_install::ICON_SIZES {
+            let path = icon_member_path(size);
+            if let Some(member) = self.members.get(&path) {
+                out.push((size, member.bytes.as_slice()));
+            }
+        }
+        out
+    }
+}
+
+/// Archive path for a hicolor icon of `size`.
+pub fn icon_member_path(size: u32) -> String {
+    format!("icons/hicolor/{size}x{size}/apps/oot-universal.png")
+}
+
+/// Checks that `bytes` begin with a PNG signature and IHDR of `size` x `size`.
+pub(crate) fn is_square_png(bytes: &[u8], size: u32) -> bool {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let size = size.to_be_bytes();
+    bytes.len() >= 24
+        && bytes[..8] == SIGNATURE
+        && bytes[12..16] == *b"IHDR"
+        && bytes[16..20] == size
+        && bytes[20..24] == size
+}
+
+/// Lowercase hex encoding of a 32-byte digest.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Builds a deterministic USTAR package byte stream from `input`.
+pub fn build_package_bytes(input: &PackageInput) -> Result<Vec<u8>, PackageError> {
+    archive::build_package_bytes(input)
+}
+
+/// Builds and atomically writes a deterministic package archive to `output`,
+/// returning its verified representation.
+pub fn write_package_file(
+    input: &PackageInput,
+    output: &Path,
+) -> Result<VerifiedPackage, PackageError> {
+    archive::write_package_file(input, output)
+}
+
+/// Strictly verifies an in-memory USTAR package archive without executing it.
+pub fn verify_package_bytes(data: &[u8]) -> Result<VerifiedPackage, PackageError> {
+    archive::verify_package_bytes(data)
+}
+
+/// Strictly verifies an on-disk USTAR package archive without executing it.
+pub fn verify_package_file(path: &Path) -> Result<VerifiedPackage, PackageError> {
+    archive::verify_package_file(path)
+}

@@ -109,6 +109,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oot-package"
+version = "0.1.0"
+dependencies = [
+ "oot-platform-support",
+ "oot-steam",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "oot-platform-support"
 version = "0.1.0"
 

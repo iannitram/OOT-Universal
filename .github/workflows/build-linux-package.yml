@@ -1,0 +1,160 @@
+name: Linux application package CI
+on:
+  pull_request:
+    paths:
+      - 'crates/package/**'
+      - 'crates/platform-support/**'
+      - 'crates/steam/**'
+      - 'crates/launcher/**'
+      - 'licenses/NOTICE.txt'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/build-linux-package.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/package/**'
+      - 'crates/platform-support/**'
+      - 'crates/steam/**'
+      - 'crates/launcher/**'
+      - 'licenses/NOTICE.txt'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/build-linux-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-package-smoke:
+    name: Linux package build, install, update, rollback and uninstall
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Run oot-package test suite and build workspace binaries
+        run: |
+          cargo test --locked -p oot-package
+          cargo build --locked --workspace --bins
+          test -x target/debug/oot-steam
+          test -x target/debug/oot-install
+
+      - name: Verify deterministic package, install, Steam registration, update, rollback and uninstall
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          LAUNCHER_BIN="target/debug/oot-install"
+          if [ -x target/debug/oot-launcher ]; then
+            LAUNCHER_BIN="target/debug/oot-launcher"
+          fi
+
+          # Build v0.1.0 twice and assert byte-for-byte determinism.
+          ./target/debug/oot-install package \
+            --version 0.1.0 \
+            --launcher "$LAUNCHER_BIN" \
+            --steam-bin target/debug/oot-steam \
+            --install-bin target/debug/oot-install \
+            --output "$WORK/pkg-v1a.tar"
+          ./target/debug/oot-install package \
+            --version 0.1.0 \
+            --launcher "$LAUNCHER_BIN" \
+            --steam-bin target/debug/oot-steam \
+            --install-bin target/debug/oot-install \
+            --output "$WORK/pkg-v1b.tar"
+          cmp -s "$WORK/pkg-v1a.tar" "$WORK/pkg-v1b.tar"
+          ./target/debug/oot-install verify --archive "$WORK/pkg-v1a.tar"
+
+          XDG_DATA_HOME="$WORK/xdg-data"
+          FAKE_HOME="$WORK/home"
+          STEAM_ROOT="$WORK/steam"
+          mkdir -p "$XDG_DATA_HOME/oot-universal/saves" "$FAKE_HOME" "$STEAM_ROOT/userdata/1001/config"
+
+          printf 'synthetic-save-data\n' > "$XDG_DATA_HOME/oot-universal/saves/slot0.sav"
+          SAVE_SHA="$(sha256sum "$XDG_DATA_HOME/oot-universal/saves/slot0.sav" | awk '{print $1}')"
+
+          # Install v0.1.0 into temp XDG root.
+          ./target/debug/oot-install install \
+            --archive "$WORK/pkg-v1a.tar" \
+            --xdg-data-home "$XDG_DATA_HOME" \
+            --home "$FAKE_HOME"
+          test "$(readlink "$XDG_DATA_HOME/oot-universal/app/current")" = "versions/0.1.0"
+          test -f "$XDG_DATA_HOME/applications/oot-universal.desktop"
+
+          EXEC_PATH="$XDG_DATA_HOME/oot-universal/app/current/bin/oot-universal"
+          test -x "$EXEC_PATH"
+
+          # Register against fake Steam tree.
+          ./target/debug/oot-steam register \
+            --steam-root "$STEAM_ROOT" \
+            --exe "$EXEC_PATH" \
+            --home "$FAKE_HOME"
+          ./target/debug/oot-steam status \
+            --steam-root "$STEAM_ROOT" \
+            --exe "$EXEC_PATH" \
+            --home "$FAKE_HOME" | grep -q "registered"
+
+          # Build v0.2.0 and update; Steam registration must remain valid via current symlink.
+          ./target/debug/oot-install package \
+            --version 0.2.0 \
+            --launcher "$LAUNCHER_BIN" \
+            --steam-bin target/debug/oot-steam \
+            --install-bin target/debug/oot-install \
+            --output "$WORK/pkg-v2.tar"
+          ./target/debug/oot-install verify --archive "$WORK/pkg-v2.tar"
+          ./target/debug/oot-install install \
+            --archive "$WORK/pkg-v2.tar" \
+            --xdg-data-home "$XDG_DATA_HOME" \
+            --home "$FAKE_HOME"
+          test "$(readlink "$XDG_DATA_HOME/oot-universal/app/current")" = "versions/0.2.0"
+          ./target/debug/oot-steam status \
+            --steam-root "$STEAM_ROOT" \
+            --exe "$EXEC_PATH" \
+            --home "$FAKE_HOME" | grep -q "registered"
+
+          # Roll back to v0.1.0.
+          ./target/debug/oot-install rollback \
+            --xdg-data-home "$XDG_DATA_HOME" \
+            --home "$FAKE_HOME"
+          test "$(readlink "$XDG_DATA_HOME/oot-universal/app/current")" = "versions/0.1.0"
+          ./target/debug/oot-steam status \
+            --steam-root "$STEAM_ROOT" \
+            --exe "$EXEC_PATH" \
+            --home "$FAKE_HOME" | grep -q "registered"
+
+          # Uninstall and verify saves remain intact.
+          ./target/debug/oot-install uninstall \
+            --xdg-data-home "$XDG_DATA_HOME" \
+            --home "$FAKE_HOME" \
+            --steam-root "$STEAM_ROOT" \
+            --steam-home "$FAKE_HOME"
+          test ! -e "$XDG_DATA_HOME/oot-universal/app"
+          test ! -e "$XDG_DATA_HOME/applications/oot-universal.desktop"
+          ./target/debug/oot-steam status \
+            --steam-root "$STEAM_ROOT" \
+            --exe "$EXEC_PATH" \
+            --home "$FAKE_HOME" | grep -q "absent"
+
+          test -f "$XDG_DATA_HOME/oot-universal/saves/slot0.sav"
+          AFTER_SHA="$(sha256sum "$XDG_DATA_HOME/oot-universal/saves/slot0.sav" | awk '{print $1}')"
+          test "$SAVE_SHA" = "$AFTER_SHA"
+
+          cp "$WORK/pkg-v1a.tar" "${{ runner.temp }}/oot-universal-linux-package.tar"
+
+      - name: Upload verified Linux application package
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-application-package
+          path: ${{ runner.temp }}/oot-universal-linux-package.tar
+          if-no-files-found: error
+          retention-days: 7
