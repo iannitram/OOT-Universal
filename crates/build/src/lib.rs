@@ -182,6 +182,8 @@ pub mod relink_progress;
 mod relink_so;
 pub mod setup;
 #[cfg(target_os = "linux")]
+pub mod toolchain;
+#[cfg(target_os = "linux")]
 mod worker;
 pub use cache_key::{
     compute_cache_key, staged_fixture, CacheKey, CacheKeyError, CacheKeyField, CacheKeyInputs,
