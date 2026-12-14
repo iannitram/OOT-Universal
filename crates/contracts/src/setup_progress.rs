@@ -24,17 +24,34 @@ pub enum SetupStage {
     SyntheticBuild,
 }
 
+/// Plain refusal category for a rejected game copy.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CopyRefusalReason {
+    /// Not the expected base game / program ID or invalid container.
+    WrongGame,
+    /// Expected update version or update record is missing or duplicated.
+    WrongUpdate,
+    /// Build ID, NSO/ExeFS format, or resource-table version is unsupported.
+    WrongBuild,
+    /// Hash, size, framing, decompression, or structural integrity check failed.
+    Damaged,
+    /// Required files (main, NPDM, resource table, or required RomFS assets) are missing.
+    Incomplete,
+    /// Source file was not a regular file or changed while being verified.
+    FileChanged,
+}
+
 /// A typed reason a setup attempt failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupFailure {
-    CopyRejected,
+    CopyRejected { reason: CopyRefusalReason },
     BuildFailed,
 }
 
 impl SetupFailure {
     const fn stage(self) -> SetupStage {
         match self {
-            Self::CopyRejected => SetupStage::CopyVerification,
+            Self::CopyRejected { .. } => SetupStage::CopyVerification,
             Self::BuildFailed => SetupStage::SyntheticBuild,
         }
     }

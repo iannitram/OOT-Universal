@@ -1,5 +1,5 @@
 use oot_contracts::setup_progress::{
-    RetryError, SetupEvent, SetupFailure, SetupProgress, SetupStage, SetupState,
+    CopyRefusalReason, RetryError, SetupEvent, SetupFailure, SetupProgress, SetupStage, SetupState,
 };
 
 #[test]
@@ -51,14 +51,18 @@ fn failure_requires_explicit_retry_and_old_attempt_is_stale() {
     let first = progress.attempt();
     assert!(progress.apply(SetupEvent::Failed {
         attempt: first,
-        failure: SetupFailure::CopyRejected,
+        failure: SetupFailure::CopyRejected {
+            reason: CopyRefusalReason::Damaged,
+        },
     }));
     assert_eq!(
         progress.state(),
         SetupState::Failed {
             attempt: first,
             stage: SetupStage::CopyVerification,
-            failure: SetupFailure::CopyRejected,
+            failure: SetupFailure::CopyRejected {
+                reason: CopyRefusalReason::Damaged,
+            },
         }
     );
     let second = progress.retry().unwrap();
