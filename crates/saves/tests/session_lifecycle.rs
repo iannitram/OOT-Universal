@@ -551,6 +551,36 @@ fn rejects_caches_keys_game_libraries_and_reserved_relay_files() {
 }
 
 #[test]
+fn rejects_mixed_case_forbidden_names() {
+    let tree = Tree::new();
+    let backup_root = tree.dir("backups");
+    let cases = [
+        "Cache",
+        "Shader_Cache",
+        "Prod.Keys",
+        "save.KEY",
+        "ROMS",
+        "Library",
+    ];
+    for (index, entry_name) in cases.into_iter().enumerate() {
+        let save_dir = tree.dir(&format!("mixed-{index}"));
+        fs::write(save_dir.join("slot1.sav"), b"ok").unwrap();
+        fs::write(save_dir.join(entry_name), b"forbidden").unwrap();
+        let mut backend = FakeBackend::new(true);
+        backend.local_rev = Some("l1".into());
+        let mut session =
+            SaveRelaySession::new(save_dir, backup_root.clone(), BackupLimits::default()).unwrap();
+        let err = session.pre_launch(&mut backend).unwrap_err();
+        assert!(
+            matches!(err, SessionError::ForbiddenScopeEntry { .. }),
+            "{entry_name}: {err:?}"
+        );
+        assert_eq!(backend.pull_calls, 0);
+        assert_eq!(backend.push_calls, 0);
+    }
+}
+
+#[test]
 fn retry_pending_push_is_gated_while_dirty_session_is_true() {
     let tree = Tree::new();
     let save_dir = tree.dir("saves");
