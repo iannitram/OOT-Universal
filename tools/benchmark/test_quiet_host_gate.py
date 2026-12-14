@@ -330,6 +330,42 @@ class CliTests(unittest.TestCase):
             self.assertFalse(meta.exists())
             self.assertFalse(json.loads(side.read_text(encoding="utf-8"))["gate_held"])
 
+    def test_failed_command_writes_no_metadata(self):
+        with tempfile.TemporaryDirectory() as root:
+            meta = Path(root) / "meta.json"
+            code = gate.main(
+                ["--sidecar", str(Path(root) / "side.json"), "--metadata-out", str(meta),
+                 "--metadata-format", "parse", "--interval", "0.05", "--",
+                 sys.executable, "-c", "import sys; sys.exit(7)"],
+                read_load=lambda: 0.1, read_profile=lambda: "performance")
+            self.assertEqual(code, gate.EXIT_COMMAND_FAILED)
+            self.assertFalse(meta.exists())
+
+    def test_bad_merge_file_still_removes_stale_metadata(self):
+        for content in ("[]", "not json"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as root:
+                meta = Path(root) / "meta.json"
+                meta.write_text(json.dumps({"loadavg_1m": 0.2, "platform_profile": "performance"}),
+                                encoding="utf-8")
+                bad = Path(root) / "bad.json"
+                bad.write_text(content, encoding="utf-8")
+                with self.assertRaises((ValueError, TypeError)):
+                    gate.main(
+                        ["--sidecar", str(Path(root) / "side.json"), "--metadata-out", str(meta),
+                         "--metadata-format", "parse", "--merge", str(bad), "--", "x"],
+                        read_load=lambda: 0.1, read_profile=lambda: "performance")
+                self.assertFalse(meta.exists())
+
+    def test_merge_read_is_bounded(self):
+        with tempfile.TemporaryDirectory() as root:
+            big = Path(root) / "big.json"
+            big.write_bytes(b" " * (gate.MAX_BASE_BYTES + 1))
+            with self.assertRaises(ValueError):
+                gate._read_base(big)
+        if os.path.exists("/dev/zero"):
+            with self.assertRaises(ValueError):
+                gate._read_base("/dev/zero")
+
     def test_main_requires_a_command(self):
         with tempfile.TemporaryDirectory() as root, self.assertRaises(SystemExit):
             gate.main(["--sidecar", str(Path(root) / "s.json")])

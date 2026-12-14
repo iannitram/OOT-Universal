@@ -232,7 +232,8 @@ def _write_json(path, value):
 
 
 def _read_base(path):
-    raw = Path(path).read_bytes()
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_BASE_BYTES + 1)
     if len(raw) > MAX_BASE_BYTES:
         raise ValueError("merge metadata exceeds the 64 KiB limit")
     data = json.loads(raw.decode("utf-8"))
@@ -244,7 +245,7 @@ def _read_base(path):
 def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_profile):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sidecar", type=Path, required=True, help="start/stop and samples JSON, always written")
-    parser.add_argument("--metadata-out", type=Path, help="measured metadata JSON, written only if the gate held")
+    parser.add_argument("--metadata-out", type=Path, help="measured metadata JSON, written only if the gate held and the command succeeded")
     parser.add_argument("--metadata-format", choices=sorted(METADATA_FORMATS),
                         help="which tool the metadata is for: parse (parse_gpu_pass_timing.py --metadata) "
                              "or compare (compare_wait_gpu_samples.py)")
@@ -261,10 +262,10 @@ def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_pro
         parser.error("--metadata-out needs --metadata-format")
     if args.merge and not args.metadata_out:
         parser.error("--merge needs --metadata-out")
-    base = _read_base(args.merge) if args.merge else {}
     if args.metadata_out:
         # Never leave metadata from an earlier run where a failed or interrupted run could be mistaken for it.
         Path(args.metadata_out).unlink(missing_ok=True)
+    base = _read_base(args.merge) if args.merge else {}
 
     previous = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -274,7 +275,7 @@ def main(argv=None, *, read_load=read_loadavg_1m, read_profile=read_platform_pro
     finally:
         signal.signal(signal.SIGTERM, previous)
     _write_json(args.sidecar, result)
-    if args.metadata_out:
+    if args.metadata_out and result["exit_code"] == EXIT_OK:
         fragment = metadata_fragment(result, args.metadata_format)
         if fragment is not None:
             _write_json(args.metadata_out, merge_metadata(base, fragment))
