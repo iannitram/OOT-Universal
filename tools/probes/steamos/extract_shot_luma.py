@@ -1,7 +1,9 @@
 """Turn renderer screenshots (RX_VK_SHOTS) into a luma CSV for the comparator.
 
 Each PNG in the shots directory yields one row: the full-frame and fixed-crop
-mean luma (ffmpeg signalstats YAVG, 0-255). The CSV header matches what
+mean luma (ffmpeg signalstats YAVG, 0-255
+full range: shots are converted to full-range yuvj444p first, because ffmpeg's
+default RGB-to-YUV path is limited range and would squeeze values into 16-235). The CSV header matches what
 compare_wait_gpu_samples.py reads. A shot run is evidence about image content
 only; it must never be used for FPS or performance claims.
 """
@@ -9,9 +11,12 @@ only; it must never be used for FPS or performance claims.
 import argparse
 import csv
 import math
+import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HEADER = ("frame", "time_s", "full_yavg", "region_yavg")
@@ -62,6 +67,7 @@ def ffmpeg_luma(path, crop):
     if crop is not None:
         width, height, left, top = crop
         chain.append(f"crop={width}:{height}:{left}:{top}")
+    chain.append("format=yuvj444p")
     chain.append("signalstats")
     chain.append("metadata=mode=print:key=lavfi.signalstats.YAVG:file=-")
     command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
@@ -105,29 +111,44 @@ def extract(shots, crop, shot_every, fps, runner=ffmpeg_luma,
 
 
 def write_csv(path, rows):
-    """Write the comparator CSV; refuse to overwrite an existing file."""
+    """Write the comparator CSV atomically; refuse to overwrite an existing file."""
     path = Path(path)
+    temp = None
     try:
-        with path.open("x", encoding="utf-8", newline="") as handle:
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(str(path))
+        descriptor, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.",
+                                                 suffix=".tmp")
+        temp = Path(temp_name)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle, lineterminator="\n")
             writer.writerow(HEADER)
             for frame, time_s, full, region in rows:
                 writer.writerow((frame, f"{time_s:.4f}", f"{full:.4f}", f"{region:.4f}"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temp, path)  # fails if path appeared meanwhile; never overwrites
     except FileExistsError:
         raise ValueError(f"refusing to overwrite {path}") from None
     except OSError as error:
         raise ValueError(f"cannot write {path}: {error}") from error
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def read_flash_count(path):
     path = Path(path)
     try:
-        if path.stat().st_size > MAX_LOG_BYTES:
-            raise ValueError(f"log {path} exceeds {MAX_LOG_BYTES} bytes")
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            return count_flashes(handle)
+        with path.open("rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError(f"log {path} is not a regular file")
+            data = handle.read(MAX_LOG_BYTES + 1)
     except OSError as error:
         raise ValueError(f"cannot read log {path}: {error}") from error
+    if len(data) > MAX_LOG_BYTES:
+        raise ValueError(f"log {path} exceeds {MAX_LOG_BYTES} bytes")
+    return count_flashes(data.decode("utf-8", errors="replace").splitlines())
 
 
 def main(argv=None):

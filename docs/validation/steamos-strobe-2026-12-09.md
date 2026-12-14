@@ -108,7 +108,7 @@ Procedure, to be run only on the owner's install:
 3. Extract each run:
    `python3 tools/probes/steamos/extract_shot_luma.py --shots <dir> --crop w:h:x:y --output <run>.csv --shot-every <N> --log <renderer log>`.
    The CSV has the `frame,time_s,full_yavg,region_yavg` header above and
-   `ffmpeg` (signalstats YAVG) must be on the path. The output file is never
+   `ffmpeg` (signalstats YAVG, full range 0-255) must be on the path. The output file is never
    overwritten. `time_s` is labelled from `--shot-every` and the nominal
    `--fps`, so it is a label, not a measurement.
 4. The tool prints the number of `vk: flash at present` lines; record it
