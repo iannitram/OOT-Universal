@@ -1637,3 +1637,63 @@ exit 0
         .expect("chatty --prepare-shaders child must drain cleanly to EOF without EPIPE");
     assert_eq!(report.warmed_pipelines, 4096);
 }
+
+#[test]
+fn runtime_shader_prep_hook_kills_forked_descendants_holding_pipes_on_leader_exit() {
+    let dir = TempDir::new("shader-hook-descendant");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+    let relink = gen_dir.join("relink");
+    let pid_file = dir.0.join("descendant.pid");
+    let sleep_bin = host_tool("sleep");
+
+    // Fork a background child inheriting stdout/stderr and exit the leader immediately.
+    let script = format!(
+        "'{}' 30 &\nprintf '%s\\n' \"$!\" > '{}'\nprintf 'progress 0.50 Warming\\n'\nexit 0\n",
+        sleep_bin.display(),
+        pid_file.display()
+    );
+    write_exec(&relink, &script);
+
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(10));
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir,
+    };
+    let start = std::time::Instant::now();
+    let report = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .expect("leader exit must kill forked group members and unblock pipe readers");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "join_readers blocked on descendant pipe: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(report.warmed_pipelines, 1);
+
+    let desc_pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Poll briefly for kernel reaping/removal from `/proc/<pid>`.
+    let mut gone = false;
+    for _ in 0..40 {
+        let status_path = PathBuf::from(format!("/proc/{desc_pid}/status"));
+        match fs::read_to_string(&status_path) {
+            Err(_) => {
+                gone = true;
+                break;
+            }
+            Ok(txt) if txt.contains("State:\tZ") => {
+                gone = true;
+                break;
+            }
+            Ok(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    assert!(
+        gone,
+        "forked descendant PID {desc_pid} survived shader prep teardown"
+    );
+}
