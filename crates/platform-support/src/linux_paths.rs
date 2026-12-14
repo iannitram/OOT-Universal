@@ -112,6 +112,11 @@ const IMPORT_STAGING_DIR: &str = ".saves-import-staging";
 const IMPORT_MAX_DEPTH: usize = 16;
 /// Most directory entries the legacy import will visit.
 const IMPORT_MAX_ENTRIES: usize = 20_000;
+/// Most file bytes the legacy import will copy (each file is copied twice).
+const IMPORT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// State file that marks an import attempt in progress; see
+/// [`LinuxSaveLayout::import_legacy_saves`].
+const IMPORT_PENDING_FILE: &str = "legacy-relink-import.pending";
 
 /// Every path the launcher owns for Linux/SteamOS save handling.
 ///
@@ -165,7 +170,7 @@ pub enum LinuxLayoutError {
     BackupExists,
     /// The base default folder is deeper or larger than the import allows.
     TooLarge,
-    /// The copied tree did not match the backup.
+    /// The staged copy did not match the backup copy.
     VerifyFailed,
 }
 
@@ -283,11 +288,25 @@ impl LinuxSaveLayout {
     /// Symlinks, special files and cache or key names are left out, as the
     /// save relay would refuse them. The launcher saves folder must be empty;
     /// nothing is overwritten. The base folder is first copied under
-    /// `<backups>/legacy-relink-import`, the copy is staged and verified, and
-    /// only then published; any failure removes what this call created.
+    /// `<backups>/legacy-relink-import` and again into a staging folder; both
+    /// copies are checked file by file against each other before the staging
+    /// folder is renamed onto the saves folder. The one-time marker is
+    /// published last, by renaming a pre-written state file.
+    ///
+    /// A failure removes what this call created. A crash or kill leaves a
+    /// pending state file; the next call either finishes the publish (the
+    /// saves folder was already renamed into place) or discards the partial
+    /// backup and staging folder and starts again. A backup folder without a
+    /// pending state file is not ours and is never removed.
     pub fn import_legacy_saves(&self) -> Result<LegacyImportReport, LinuxLayoutError> {
         self.ensure_layout()?;
         if std::fs::symlink_metadata(&self.legacy_import_marker).is_ok() {
+            return Err(LinuxLayoutError::AlreadyImported);
+        }
+        let backup = self.backups.join(LEGACY_BACKUP_DIR);
+        let staging = self.data_dir.join(IMPORT_STAGING_DIR);
+        let pending = self.state_dir.join(IMPORT_PENDING_FILE);
+        if self.recover_interrupted_import(&pending, &backup, &staging)? {
             return Err(LinuxLayoutError::AlreadyImported);
         }
         match std::fs::symlink_metadata(&self.legacy_runtime_dir) {
@@ -305,58 +324,104 @@ impl LinuxSaveLayout {
             }
             Err(err) => return Err(io_error(&self.legacy_runtime_dir, &err)),
         }
-        let mut saves = std::fs::read_dir(&self.saves).map_err(|e| io_error(&self.saves, &e))?;
-        if saves.next().is_some() {
+        if dir_has_entries(&self.saves)? {
             return Err(LinuxLayoutError::DestinationNotEmpty);
         }
-        let backup = self.backups.join(LEGACY_BACKUP_DIR);
         if std::fs::symlink_metadata(&backup).is_ok() {
             return Err(LinuxLayoutError::BackupExists);
         }
-        let staging = self.data_dir.join(IMPORT_STAGING_DIR);
-        match std::fs::symlink_metadata(&staging) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(LinuxLayoutError::Symlink(staging))
-            }
-            Ok(_) => std::fs::remove_dir_all(&staging).map_err(|e| io_error(&staging, &e))?,
-            Err(_) => {}
-        }
+        remove_tree_if_present(&staging)?;
 
         let mut plan = ImportPlan::default();
         plan.walk(&self.legacy_runtime_dir, Path::new(""), 0)?;
 
-        let result = self.publish_import(&plan, &backup, &staging);
-        if result.is_err() {
+        let discard = || {
             let _ = std::fs::remove_dir_all(&staging);
             let _ = std::fs::remove_dir_all(&backup);
-            let _ = std::fs::remove_file(&self.legacy_import_marker);
+            let _ = std::fs::remove_file(&pending);
+        };
+        std::fs::write(&pending, b"").map_err(|e| io_error(&pending, &e))?;
+        let report = match self.stage_import(&plan, &backup, &staging, &pending) {
+            Ok(report) => report,
+            Err(err) => {
+                discard();
+                return Err(err);
+            }
+        };
+        if let Err(err) = std::fs::rename(&staging, &self.saves) {
+            discard();
+            return Err(io_error(&self.saves, &err));
         }
-        result
+        // The saves folder is in place; from here the backup must stay.
+        std::fs::rename(&pending, &self.legacy_import_marker)
+            .map_err(|e| io_error(&self.legacy_import_marker, &e))?;
+        Ok(report)
     }
 
-    fn publish_import(
+    /// Copy twice, verify, and record the marker text in the pending file.
+    fn stage_import(
         &self,
         plan: &ImportPlan,
         backup: &Path,
         staging: &Path,
+        pending: &Path,
     ) -> Result<LegacyImportReport, LinuxLayoutError> {
         plan.copy_to(&self.legacy_runtime_dir, backup)?;
         plan.copy_to(&self.legacy_runtime_dir, staging)?;
         plan.verify(backup)?;
         plan.verify(staging)?;
+        plan.verify_same(backup, staging)?;
         let report = LegacyImportReport {
             files: plan.files.len(),
-            bytes: plan.files.iter().map(|(_, size)| size).sum(),
+            bytes: plan.bytes,
             skipped: plan.skipped,
         };
         let marker = format!(
             "{{\"files\":{},\"bytes\":{},\"skipped\":{}}}\n",
             report.files, report.bytes, report.skipped
         );
-        std::fs::write(&self.legacy_import_marker, marker)
-            .map_err(|e| io_error(&self.legacy_import_marker, &e))?;
-        std::fs::rename(staging, &self.saves).map_err(|e| io_error(&self.saves, &e))?;
+        write_atomic(pending, marker.as_bytes())?;
         Ok(report)
+    }
+
+    /// Deal with a pending state file left by an interrupted import. Returns
+    /// true when the interrupted import had already put the saves folder in
+    /// place and only the marker was missing (now published).
+    fn recover_interrupted_import(
+        &self,
+        pending: &Path,
+        backup: &Path,
+        staging: &Path,
+    ) -> Result<bool, LinuxLayoutError> {
+        let meta = match std::fs::symlink_metadata(pending) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(io_error(pending, &err)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(LinuxLayoutError::Symlink(pending.to_path_buf()));
+        }
+        if !meta.is_file() {
+            return Err(LinuxLayoutError::Io {
+                path: pending.to_path_buf(),
+                kind: std::io::ErrorKind::InvalidInput,
+            });
+        }
+        // A non-empty pending file means the copies were verified; with the
+        // staging folder gone and saves populated, the rename had happened.
+        let published = meta.len() > 0
+            && std::fs::symlink_metadata(staging).is_err()
+            && std::fs::symlink_metadata(backup).is_ok()
+            && dir_has_entries(&self.saves)?;
+        if published {
+            std::fs::rename(pending, &self.legacy_import_marker)
+                .map_err(|e| io_error(&self.legacy_import_marker, &e))?;
+            return Ok(true);
+        }
+        remove_tree_if_present(staging)?;
+        remove_tree_if_present(backup)?;
+        std::fs::remove_file(pending).map_err(|e| io_error(pending, &e))?;
+        Ok(false)
     }
 }
 
@@ -367,6 +432,7 @@ struct ImportPlan {
     files: Vec<(PathBuf, u64)>,
     skipped: usize,
     visited: usize,
+    bytes: u64,
 }
 
 impl ImportPlan {
@@ -396,6 +462,10 @@ impl ImportPlan {
                     .metadata()
                     .map_err(|e| io_error(&entry.path(), &e))?
                     .len();
+                self.bytes = self.bytes.saturating_add(len);
+                if self.bytes > IMPORT_MAX_BYTES {
+                    return Err(LinuxLayoutError::TooLarge);
+                }
                 self.files.push((child, len));
             }
         }
@@ -410,6 +480,9 @@ impl ImportPlan {
         for (file, _) in &self.files {
             let dest = to.join(file);
             std::fs::copy(from.join(file), &dest).map_err(|e| io_error(&dest, &e))?;
+            std::fs::File::open(&dest)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| io_error(&dest, &e))?;
         }
         Ok(())
     }
@@ -422,6 +495,75 @@ impl ImportPlan {
             }
         }
         Ok(())
+    }
+}
+
+impl ImportPlan {
+    /// Every planned file holds the same bytes in both trees.
+    fn verify_same(&self, a: &Path, b: &Path) -> Result<(), LinuxLayoutError> {
+        for (file, _) in &self.files {
+            if !files_equal(&a.join(file), &b.join(file))? {
+                return Err(LinuxLayoutError::VerifyFailed);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_full(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match std::io::Read::read(file, &mut buf[filled..])? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+fn files_equal(a: &Path, b: &Path) -> Result<bool, LinuxLayoutError> {
+    let mut fa = std::fs::File::open(a).map_err(|e| io_error(a, &e))?;
+    let mut fb = std::fs::File::open(b).map_err(|e| io_error(b, &e))?;
+    let mut ba = vec![0u8; 64 * 1024];
+    let mut bb = vec![0u8; 64 * 1024];
+    loop {
+        let na = read_full(&mut fa, &mut ba).map_err(|e| io_error(a, &e))?;
+        let nb = read_full(&mut fb, &mut bb).map_err(|e| io_error(b, &e))?;
+        if na != nb || ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Write `content` to a sibling temp file, sync it, then rename over `path`.
+fn write_atomic(path: &Path, content: &[u8]) -> Result<(), LinuxLayoutError> {
+    let tmp = path.with_extension("tmp");
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, content)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| io_error(path, &e))
+}
+
+fn dir_has_entries(dir: &Path) -> Result<bool, LinuxLayoutError> {
+    let mut entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
+    Ok(entries.next().is_some())
+}
+
+/// Remove a directory tree we created; a symlink there is refused.
+fn remove_tree_if_present(path: &Path) -> Result<(), LinuxLayoutError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(LinuxLayoutError::Symlink(path.to_path_buf()))
+        }
+        Ok(_) => std::fs::remove_dir_all(path).map_err(|e| io_error(path, &e)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_error(path, &err)),
     }
 }
 
@@ -989,5 +1131,132 @@ mod layout_tests {
         );
         assert!(!layout.legacy_import_marker.exists());
         assert!(fs::read_dir(&layout.saves).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn import_rolls_back_everything_when_a_copy_fails() {
+        let fake = Fake::new();
+        let layout = fake.layout();
+        fake.seed_legacy(&layout);
+        let locked = layout.legacy_runtime_dir.join("sub/more.bin");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            // Running with privileges that ignore file modes; cannot fail a copy.
+            return;
+        }
+        assert!(matches!(
+            layout.import_legacy_saves(),
+            Err(LinuxLayoutError::Io { .. })
+        ));
+        assert!(!layout.backups.join(LEGACY_BACKUP_DIR).exists());
+        assert!(!layout.data_dir.join(IMPORT_STAGING_DIR).exists());
+        assert!(!layout.state_dir.join(IMPORT_PENDING_FILE).exists());
+        assert!(!layout.legacy_import_marker.exists());
+        assert!(fs::read_dir(&layout.saves).unwrap().next().is_none());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        layout.import_legacy_saves().unwrap();
+    }
+
+    #[test]
+    fn import_restarts_after_a_crash_during_the_copy() {
+        let fake = Fake::new();
+        let layout = fake.layout();
+        fake.seed_legacy(&layout);
+        layout.ensure_layout().unwrap();
+        let backup = layout.backups.join(LEGACY_BACKUP_DIR);
+        let staging = layout.data_dir.join(IMPORT_STAGING_DIR);
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("save.bin"), b"part").unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(layout.state_dir.join(IMPORT_PENDING_FILE), b"").unwrap();
+        let report = layout.import_legacy_saves().unwrap();
+        assert_eq!(report.files, 2);
+        assert_eq!(
+            fs::read(layout.saves.join("save.bin")).unwrap(),
+            b"authored-save"
+        );
+        assert_eq!(fs::read(backup.join("save.bin")).unwrap(), b"authored-save");
+        assert!(layout.legacy_import_marker.exists());
+        assert!(!layout.state_dir.join(IMPORT_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn import_restarts_after_a_crash_before_the_publish_rename() {
+        let fake = Fake::new();
+        let layout = fake.layout();
+        fake.seed_legacy(&layout);
+        layout.ensure_layout().unwrap();
+        let backup = layout.backups.join(LEGACY_BACKUP_DIR);
+        let staging = layout.data_dir.join(IMPORT_STAGING_DIR);
+        fs::create_dir_all(&backup).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(layout.state_dir.join(IMPORT_PENDING_FILE), b"{}\n").unwrap();
+        layout.import_legacy_saves().unwrap();
+        assert_eq!(fs::read(layout.saves.join("sub/more.bin")).unwrap(), b"xy");
+        assert!(!staging.exists());
+        assert!(layout.legacy_import_marker.exists());
+    }
+
+    #[test]
+    fn import_finishes_the_marker_after_a_crash_following_the_publish_rename() {
+        let fake = Fake::new();
+        let layout = fake.layout();
+        fake.seed_legacy(&layout);
+        layout.ensure_layout().unwrap();
+        fs::create_dir_all(layout.backups.join(LEGACY_BACKUP_DIR)).unwrap();
+        fs::write(layout.saves.join("save.bin"), b"authored-save").unwrap();
+        fs::write(layout.state_dir.join(IMPORT_PENDING_FILE), b"{}\n").unwrap();
+        assert_eq!(
+            layout.import_legacy_saves(),
+            Err(LinuxLayoutError::AlreadyImported)
+        );
+        assert!(layout.legacy_import_marker.exists());
+        assert!(!layout.state_dir.join(IMPORT_PENDING_FILE).exists());
+        assert!(layout.backups.join(LEGACY_BACKUP_DIR).exists());
+        assert_eq!(
+            fs::read(layout.saves.join("save.bin")).unwrap(),
+            b"authored-save"
+        );
+        assert_eq!(
+            layout.import_legacy_saves(),
+            Err(LinuxLayoutError::AlreadyImported)
+        );
+    }
+
+    #[test]
+    fn import_refuses_a_tree_over_the_byte_budget() {
+        let fake = Fake::new();
+        let layout = fake.layout();
+        fs::create_dir_all(&layout.legacy_runtime_dir).unwrap();
+        let big = fs::File::create(layout.legacy_runtime_dir.join("big.bin")).unwrap();
+        big.set_len(IMPORT_MAX_BYTES + 1).unwrap();
+        assert_eq!(
+            layout.import_legacy_saves(),
+            Err(LinuxLayoutError::TooLarge)
+        );
+        assert!(!layout.backups.join(LEGACY_BACKUP_DIR).exists());
+        assert!(!layout.state_dir.join(IMPORT_PENDING_FILE).exists());
+        assert!(fs::read_dir(&layout.saves).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn verify_same_detects_a_same_size_difference() {
+        let fake = Fake::new();
+        let a = fake.root.join("a");
+        let b = fake.root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("f"), b"abcd").unwrap();
+        fs::write(b.join("f"), b"abcd").unwrap();
+        let plan = ImportPlan {
+            files: vec![(PathBuf::from("f"), 4)],
+            ..ImportPlan::default()
+        };
+        plan.verify_same(&a, &b).unwrap();
+        fs::write(b.join("f"), b"abce").unwrap();
+        assert_eq!(
+            plan.verify_same(&a, &b),
+            Err(LinuxLayoutError::VerifyFailed)
+        );
     }
 }
