@@ -516,6 +516,14 @@ impl PersistedSaveRelaySession {
         self.finish_transition(outcome)
     }
 
+    /// Ends a session whose game never started: clears the dirty flag without
+    /// observing or pushing anything.
+    pub fn abandon_launch<E>(&mut self) -> Result<(), PersistedSessionError<E>> {
+        self.ensure_healthy()?;
+        let outcome = self.inner.abandon_launch();
+        self.finish_transition(outcome)
+    }
+
     pub fn retry_pending_push<B: RelayBackend>(
         &mut self,
         backend: &mut B,
