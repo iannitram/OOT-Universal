@@ -334,6 +334,51 @@ fn a_symlink_in_the_pinned_tree_is_refused() {
     assert!(!f.staging.exists());
 }
 
+#[test]
+fn staging_inside_an_enclosing_repository_still_applies_the_series() {
+    let f = fixture();
+    let outer = f.root.join("outer");
+    fs::create_dir_all(&outer).unwrap();
+    git(&outer, &["init", "-q"]);
+    let staging = outer.join("target").join("staging");
+    fs::create_dir_all(staging.parent().unwrap()).unwrap();
+    stage_relink_source(&f.git_dir, &series(&f.pin), &f.patches, &staging).unwrap();
+    assert_eq!(
+        fs::read_to_string(staging.join("src/one.txt")).unwrap(),
+        AFTER_2_ONE
+    );
+    assert_eq!(
+        fs::read_to_string(staging.join("lib/two.txt")).unwrap(),
+        AFTER_2_TWO
+    );
+}
+
+#[test]
+fn an_oversize_blob_is_refused_instead_of_hanging() {
+    let f = fixture();
+    let repo = f.root.join("repo");
+    let big = fs::File::create(repo.join("big.bin")).unwrap();
+    big.set_len(257 * 1024 * 1024).unwrap();
+    drop(big);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "big"]);
+    let pin = git(&repo, &["rev-parse", "HEAD"]);
+    let mut m = series(&pin);
+    m.patches.clear();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let git_dir = f.git_dir.clone();
+    let patches = f.patches.clone();
+    let staging = f.staging.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(stage_relink_source(&git_dir, &m, &patches, &staging));
+    });
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("staging must fail closed, not hang");
+    assert!(matches!(result, Err(SourceError::UnsupportedEntry(ref p)) if p == "big.bin"));
+    assert!(!f.staging.exists());
+}
+
 #[cfg(unix)]
 mod unix_modes {
     use super::*;
