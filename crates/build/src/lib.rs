@@ -181,6 +181,8 @@ mod cache_key;
 mod relink_game;
 pub mod relink_progress;
 #[cfg(target_os = "linux")]
+mod relink_renderer;
+#[cfg(target_os = "linux")]
 mod relink_so;
 pub mod relink_source;
 pub mod setup;
@@ -197,6 +199,12 @@ pub use cache_key::{
 pub use relink_game::{
     publish_relink_game_generation, verify_relink_game_generation, GameArtifactRecord,
     GameFileRecord, RELINK_GAME_ARTIFACT_ID,
+};
+#[cfg(target_os = "linux")]
+pub use relink_renderer::{
+    build_relink_renderer, verify_relink_renderer_generation, RendererBuildSpec, RendererRecord,
+    RendererSandbox, DEFAULT_ALLOWED_NEEDED, DEFAULT_SDK_PATH, DEFAULT_SDK_REF,
+    RELINK_RENDERER_ARTIFACT_ID, RELINK_VERSION,
 };
 #[cfg(target_os = "linux")]
 pub use relink_so::{build_relink_so, verify_relink_so_generation};
