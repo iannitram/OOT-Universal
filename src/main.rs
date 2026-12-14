@@ -5,6 +5,10 @@ use std::{
     process::ExitCode,
 };
 
+/// CLI entry point for `oot-frame-check`.
+///
+/// Validates Zstandard framing for each file path argument; exits with code `2`
+/// when no arguments are supplied and `ExitCode::FAILURE` if any file fails.
 fn main() -> ExitCode {
     let paths: Vec<_> = env::args_os().skip(1).collect();
     if paths.is_empty() {
@@ -13,6 +17,7 @@ fn main() -> ExitCode {
     }
     let mut failed = false;
     for path in paths {
+        // Guard against FIFOs/devices before opening so reading cannot block or hang.
         let result = fs::metadata(&path).and_then(|metadata| {
             if !metadata.is_file() {
                 return Err(io::Error::new(

@@ -4,14 +4,23 @@
 // 54af18cda249233a9a9aafcddf5dc317cb3fad42 (GPL-3.0).
 use std::io::{self, Read, Seek, SeekFrom};
 
+/// Summary metadata parsed from a single standard Zstandard frame header and
+/// block sequence.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FrameInfo {
+    /// Uncompressed content size declared in the frame header, if present.
     pub content_size: Option<u64>,
+    /// Numeric dictionary identifier declared in the frame header, if present.
     pub dictionary_id: Option<u32>,
+    /// Whether the frame header enables a 4-byte trailing content checksum.
     pub has_checksum: bool,
+    /// Number of compressed/raw/RLE blocks traversed in the frame.
     pub blocks: u64,
 }
 
+/// Reads `n` little-endian bytes (`n <= 8`) from `reader` into the low bytes of a `u64`.
+///
+/// Maps `UnexpectedEof` to a truncated-frame error; other I/O errors are returned as-is.
 fn bytes<R: Read>(reader: &mut R, n: usize) -> io::Result<u64> {
     let mut buf = [0u8; 8];
     reader.read_exact(&mut buf[..n]).map_err(|error| {
@@ -24,20 +33,26 @@ fn bytes<R: Read>(reader: &mut R, n: usize) -> io::Result<u64> {
     Ok(u64::from_le_bytes(buf))
 }
 
+/// Constructs an `InvalidData` I/O error with a framing diagnostic message.
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 /// Check framing from the start of a seekable input containing one standard frame.
+///
 /// The content size and dictionary ID are declared values, and the checksum flag
-/// records presence only. The payload is skipped.
+/// records presence only. The payload is skipped. Returns `InvalidData` on
+/// malformed headers or blocks and `UnexpectedEof` on truncated frames.
 pub fn check_frame<R: Read + Seek>(reader: &mut R) -> io::Result<FrameInfo> {
+    // Measure total input length first so block bounds and trailing bytes can be checked.
     let len = reader.seek(SeekFrom::End(0))?;
     reader.seek(SeekFrom::Start(0))?;
+    // Standard Zstandard frame magic number (0xFD2FB528 little-endian).
     if bytes(reader, 4)? != 0xfd2f_b528 {
         return Err(invalid("not a standard Zstandard frame"));
     }
     let descriptor = bytes(reader, 1)? as u8;
+    // RFC 8878 bit 3 is reserved and must be zero.
     if descriptor & 0x08 != 0 {
         return Err(invalid("reserved frame header bit is set"));
     }
@@ -45,6 +60,7 @@ pub fn check_frame<R: Read + Seek>(reader: &mut R) -> io::Result<FrameInfo> {
     let window_size = if single {
         None
     } else {
+        // Window_Descriptor encodes exponent (upper 5 bits) and mantissa (lower 3 bits).
         let descriptor = bytes(reader, 1)?;
         let base = 1_u64 << (10 + (descriptor >> 3));
         Some(base + (base / 8) * (descriptor & 7))
@@ -65,6 +81,7 @@ pub fn check_frame<R: Read + Seek>(reader: &mut R) -> io::Result<FrameInfo> {
     let content_size = if size_len == 0 {
         None
     } else {
+        // Two-byte Frame_Content_Size encodes values starting at 256 per RFC 8878.
         Some(bytes(reader, size_len)? + if size_len == 2 { 256 } else { 0 })
     };
     // RFC 8878 defines a single-segment frame's window as its content size.
@@ -83,12 +100,14 @@ pub fn check_frame<R: Read + Seek>(reader: &mut R) -> io::Result<FrameInfo> {
         let last = header & 1 != 0;
         let kind = (header >> 1) & 3;
         let size = header >> 3;
+        // Block type 3 is reserved in RFC 8878 and must be rejected.
         if kind == 3 {
             return Err(invalid("reserved block type"));
         }
         if size > block_limit {
             return Err(invalid("block size exceeds the frame limit"));
         }
+        // RLE blocks (kind == 1) carry a single repeated byte regardless of regenerated size.
         let payload = if kind == 1 { 1 } else { size };
         let pos = reader.stream_position()?;
         let end = pos
@@ -107,6 +126,7 @@ pub fn check_frame<R: Read + Seek>(reader: &mut R) -> io::Result<FrameInfo> {
         }
     }
     if info.has_checksum {
+        // Consume the 32-bit XXH64 checksum suffix without decompressing or verifying it.
         bytes(reader, 4)?;
     }
     if reader.stream_position()? != len {

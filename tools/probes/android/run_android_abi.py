@@ -30,7 +30,9 @@ def _run(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     allow_no_match: bool = False,
 ) -> str:
+    """Execute `command` with `timeout`, raising `ProbeError` on non-zero exit unless `allow_no_match`."""
     try:
+        # Capture stdout/stderr without shell expansion under a bounded timeout.
         completed = runner(
             list(command), capture_output=True, text=True, timeout=timeout, check=False
         )
@@ -46,10 +48,12 @@ def _run(
 
 
 def _adb(adb: str, serial: str, *args: str) -> list[str]:
+    """Build an `adb -s <serial>` argument list targeting one explicit device."""
     return [adb, "-s", serial, *args]
 
 
 def _require_arm64(abilist: str, machine: str) -> None:
+    """Verify the connected Android target supports `arm64-v8a` and runs `aarch64`."""
     architectures = {item.strip() for item in abilist.split(",") if item.strip()}
     if "arm64-v8a" not in architectures:
         raise ProbeError(f"device ABI list does not include arm64-v8a: {abilist.strip()!r}")
@@ -58,6 +62,7 @@ def _require_arm64(abilist: str, machine: str) -> None:
 
 
 def _result_for_pid(logcat: str, pid: int, run_id: str) -> str | None:
+    """Extract `PASS` or `FAIL` for the matching `pid` and `run_id` from `logcat` output."""
     # brief format is `I/Tag( 1234): message`; require the full result line and
     # the PID of this freshly installed app process.
     pattern = re.compile(
@@ -80,6 +85,7 @@ def run_probe(
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    """Verify the APK badging, install onto `serial`, launch `NativeActivity`, and await the PID result."""
     if not serial.strip():
         raise ProbeError("an explicit non-empty ADB serial is required")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -88,6 +94,7 @@ def run_probe(
     if not apk.is_file():
         raise ProbeError(f"APK does not exist: {apk}")
 
+    # Inspect APK metadata offline with aapt2 before touching the target device.
     badging = _run([aapt2, "dump", "badging", str(apk)], 10, runner=runner)
     package_match = re.search(r"^package: name='([^']+)'", badging, re.MULTILINE)
     if package_match is None or package_match.group(1) != PACKAGE:
@@ -97,6 +104,7 @@ def run_probe(
     deadline = monotonic() + timeout_seconds
 
     def call(*args: str, timeout: float = 10, allow_no_match: bool = False) -> str:
+        """Invoke `adb -s <serial>` capped by the remaining overall run deadline."""
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
@@ -106,6 +114,7 @@ def run_probe(
         )
 
     def pidof() -> int | None:
+        """Return the single running PID for `PACKAGE`, or `None` if not running."""
         output = call("shell", "pidof", PACKAGE, allow_no_match=True).strip()
         if not output:
             return None
@@ -184,6 +193,7 @@ def run_probe(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint parsing `--apk`/`--serial` flags and returning `0` on pass or `1` on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", required=True, type=Path, help="signed synthetic ABI APK")
     parser.add_argument("--serial", required=True, help="explicit adb device serial")

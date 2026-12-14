@@ -1,0 +1,1002 @@
+//! End-to-end and headless driver tests for `oot-launcher` (E5).
+
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use oot_contracts::continue_session::State as SessionState;
+use oot_contracts::LauncherPage;
+use oot_launcher::headless::{parse_nav_script, render_state, HeadlessConfig, HeadlessError};
+use oot_launcher::Nav;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!(
+            "oot-headless-{prefix}-{}-{}-{seq}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn nav_script_parser_handles_comments_blanks_and_rejects_unknown_tokens() {
+    let parsed = parse_nav_script(
+        "# controller script\n\nUp\nDOWN\nleft\nright\nConfirm\nBack\nMenu\nPageNext\nPagePrev\n",
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        vec![
+            Nav::Up,
+            Nav::Down,
+            Nav::Left,
+            Nav::Right,
+            Nav::Confirm,
+            Nav::Back,
+            Nav::Menu,
+            Nav::PageNext,
+            Nav::PagePrev,
+        ]
+    );
+    assert!(parse_nav_script("Jump\n").is_err());
+}
+
+#[test]
+fn headless_unverified_refuses_continue_and_auto_setup_unlocks_it() {
+    let dir = TempDir::new("unverified");
+    let settings_path = dir.0.join("settings.json");
+    let exe = dir.0.join("game/relink");
+    let user_dir = dir.0.join("saves");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::create_dir_all(&user_dir).unwrap();
+
+    let unverified_err = oot_launcher::headless::run_headless(
+        &HeadlessConfig {
+            trigger_continue: true,
+            print_state: true,
+            verified: false,
+            auto_setup: false,
+            settings_path: Some(settings_path.clone()),
+            runtime: Some(exe.clone()),
+            user_dir: Some(user_dir.clone()),
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(unverified_err, HeadlessError::ContinueNotLaunched));
+
+    // Scripted navigation from Setup -> Continue -> Confirm also refuses Continue and returns to Setup.
+    let unverified = oot_launcher::headless::run_headless(
+        &HeadlessConfig {
+            trigger_continue: false,
+            print_state: true,
+            verified: false,
+            auto_setup: false,
+            settings_path: Some(settings_path.clone()),
+            runtime: Some(exe.clone()),
+            user_dir: Some(user_dir.clone()),
+            cli_navs: vec![Nav::PagePrev, Nav::Confirm],
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(unverified.snapshot.page, LauncherPage::Setup);
+    assert_eq!(unverified.snapshot.session, SessionState::Idle);
+    assert!(!unverified.snapshot.generation_verified);
+    let printed = render_state(&unverified);
+    assert!(printed.contains("page=Setup"));
+    assert!(printed.contains("generation_verified=false"));
+
+    // With auto_setup, Setup runs to Ready and unlocks Continue without launching if no launch is needed or in dry setup.
+    let setup_only = oot_launcher::headless::run_headless(
+        &HeadlessConfig {
+            trigger_continue: false,
+            print_state: true,
+            verified: false,
+            auto_setup: true,
+            settings_path: Some(settings_path),
+            runtime: Some(exe),
+            user_dir: Some(user_dir),
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert!(setup_only.snapshot.generation_verified);
+    assert_eq!(setup_only.snapshot.page, LauncherPage::Continue);
+}
+
+#[test]
+fn binary_prints_state_and_runs_scripted_stdin_settings_edit() {
+    let dir = TempDir::new("bin-stdin");
+    let settings_path = dir.0.join("cfg/settings.json");
+    let game_dir = dir.0.join("game");
+    let saves_dir = dir.0.join("saves");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::create_dir_all(&saves_dir).unwrap();
+    let fake_exe = game_dir.join("relink");
+
+    // Open Settings -> Down -> Down (ResolutionScale) -> Right (scale 2)
+    // -> Down (UpscalingFilter) -> Right (filter 1)
+    // -> Down (FrameCap) -> Confirm (30 FPS / HOS_FPS_CAP=30)
+    // -> Down (Extras) -> Down (Apply) -> Confirm (persist!)
+    let script = "\
+Menu
+Down
+Down
+Right
+Down
+Right
+Down
+Confirm
+Down
+Down
+Confirm
+";
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .arg("--verified")
+        .arg("--stdin")
+        .arg("--print-state")
+        .arg("--settings-path")
+        .arg(&settings_path)
+        .arg("--runtime")
+        .arg(&fake_exe)
+        .arg("--user-dir")
+        .arg(&saves_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("page=Continue"), "{stdout}");
+    assert!(stdout.contains("settings.hos_fps_cap=30"), "{stdout}");
+    assert!(stdout.contains("settings.upscaling_filter=1"), "{stdout}");
+    assert!(stdout.contains("settings.resolution_scale=2"), "{stdout}");
+    assert!(settings_path.is_file(), "settings.json must be persisted");
+}
+
+#[cfg(target_os = "linux")]
+mod linux_e2e {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_fake_runtime(path: &std::path::Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn linux_continue_launches_fake_runtime_via_oot_session_and_local_backend() {
+        let dir = TempDir::new("linux-continue");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(
+            &runtime,
+            "printf '%s\\n' \"$@\" > args.txt\nprintf '%s' \"${RELINK_NO_UPDATE_CHECK-unset}\" > no_update.txt\nexit 0",
+        );
+
+        let output = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("page=Continue"), "{stdout}");
+        assert!(stdout.contains("session=Idle"), "{stdout}");
+        assert!(
+            stdout.contains("continue_card.sync_status=OfflineDeferred"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
+
+        // Verify the authored fake runtime ran with pinned args and env.
+        let args = fs::read_to_string(game.join("args.txt")).unwrap();
+        let lines: Vec<_> = args.lines().collect();
+        assert_eq!(lines[0], "image.bin");
+        assert_eq!(lines[1], "--romfs");
+        assert_eq!(lines[3], "--user");
+        assert!(lines[4].ends_with("oot-universal/saves"));
+        assert_eq!(fs::read_to_string(game.join("no_update.txt")).unwrap(), "1");
+        assert!(game.join("relink_options.ini").is_file());
+        let env_txt = fs::read_to_string(game.join("relink_env.txt")).unwrap();
+        assert!(env_txt.contains("RELINK_NO_UPDATE_CHECK=1"));
+    }
+
+    #[test]
+    fn linux_scripted_settings_plus_continue_delivers_updated_settings_to_runtime() {
+        let dir = TempDir::new("linux-scripted");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(
+            &runtime,
+            "printf '%s:%s' \"${HOS_FPS_CAP-unset}\" \"${RELINK_NO_UPDATE_CHECK-unset}\" > env_seen.txt\nexit 0",
+        );
+
+        // Edit FrameCap -> 30 FPS, Upscaling -> 1, Apply, then Confirm Continue!
+        let script = "\
+Menu
+Down
+Down
+Down
+Right
+Down
+Confirm
+Down
+Down
+Confirm
+Left
+Confirm
+";
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--stdin")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("settings.hos_fps_cap=30"), "{stdout}");
+        assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
+        assert_eq!(
+            fs::read_to_string(game.join("env_seen.txt")).unwrap(),
+            "30:1"
+        );
+        let ini = fs::read_to_string(game.join("relink_options.ini")).unwrap();
+        assert!(ini.contains("upscaling=1"), "{ini}");
+        assert!(config.join("oot-universal/settings.json").is_file());
+    }
+
+    #[test]
+    fn linux_crashing_runtime_records_crash_and_preserves_backup() {
+        let dir = TempDir::new("linux-crash");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let saves = data.join("oot-universal/saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot1.sav"), b"hero-data").unwrap();
+
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(&runtime, "exit 3");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+
+        // Runtime crashed, so process exits non-zero or reports crash state cleanly.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("session=Failed { error: Crashed }"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("continue_card.sync_status=PendingPush"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("session_report.exit=Code(3)"), "{stdout}");
+        // Save backup directory must have been created.
+        let backups_dir = data.join("oot-universal/save-backups");
+        assert!(fs::read_dir(&backups_dir).unwrap().count() > 0);
+    }
+
+    #[test]
+    fn linux_two_continue_attempts_in_one_run_keep_operation_ids_in_sync() {
+        let dir = TempDir::new("linux-two-continues");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+
+        let count_file = game.join("count.txt");
+        let runtime = game.join("fake-runtime");
+        // First run crashes (exit 3), second run exits cleanly (exit 0).
+        write_fake_runtime(
+            &runtime,
+            "printf x >> count.txt\nif [ \"$(wc -c < count.txt)\" -eq 1 ]; then exit 3; fi\nexit 0",
+        );
+
+        // First Continue via cli_navs (crashes), second Continue via trigger_continue (retries and succeeds).
+        let outcome = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                trigger_continue: true,
+                print_state: true,
+                verified: true,
+                config_home: Some(config),
+                data_home: Some(data),
+                state_home: Some(state),
+                runtime: Some(runtime),
+                cli_navs: vec![Nav::Confirm],
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(fs::read_to_string(count_file).unwrap(), "xx");
+        assert_eq!(outcome.snapshot.session, SessionState::Idle);
+        let summary = outcome.session_summary.unwrap();
+        assert_eq!(summary.exit, "Clean");
+        assert!(summary.error.is_none());
+    }
+
+    #[test]
+    fn linux_stdin_settings_apply_followed_by_continue_flag_launches_session() {
+        let dir = TempDir::new("linux-stdin-then-continue");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(
+            &runtime,
+            "printf '%s' \"${HOS_FPS_CAP-unset}\" > fps.txt\nexit 0",
+        );
+
+        // Edit FrameCap -> 30 FPS and Apply; leaves continue_focus on Focus::Settings!
+        // `--continue` must navigate to Focus::Continue and launch anyway.
+        let script = "\
+Menu
+Down
+Down
+Down
+Down
+Confirm
+Down
+Down
+Confirm
+";
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--stdin")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
+        assert_eq!(fs::read_to_string(game.join("fps.txt")).unwrap(), "30");
+    }
+
+    #[test]
+    fn linux_user_dir_is_unified_between_invocation_and_session_layout() {
+        let dir = TempDir::new("linux-user-dir");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let custom_user = dir.0.join("custom-saves");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&custom_user).unwrap();
+        fs::write(custom_user.join("slot1.sav"), b"custom-save-bytes").unwrap();
+
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(&runtime, "printf '%s\\n' \"$@\" > args.txt\nexit 3");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--verified")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--user-dir")
+            .arg(&custom_user)
+            .arg("--runtime")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("session=Failed { error: Crashed }"),
+            "{stdout}"
+        );
+
+        // Runtime saw `--user <custom_user>`.
+        let args = fs::read_to_string(game.join("args.txt")).unwrap();
+        let lines: Vec<_> = args.lines().collect();
+        assert_eq!(lines[3], "--user");
+        assert_eq!(std::path::Path::new(lines[4]), custom_user);
+
+        // Session backed up slot1.sav from <custom_user> into <data>/oot-universal/save-backups!
+        let backups_dir = data.join("oot-universal/save-backups");
+        let backup_count = fs::read_dir(&backups_dir).unwrap().count();
+        assert!(backup_count > 0, "expected crash backup of custom-saves");
+        let default_saves = data.join("oot-universal/saves");
+        assert!(!default_saves.exists() || fs::read_dir(&default_saves).unwrap().count() == 0);
+    }
+
+    #[test]
+    fn linux_cli_add_status_remove_steam_round_trip_and_game_mode_continue() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("linux-steam-cli");
+        let steam_root = dir.0.join("steam");
+        let steam_home = dir.0.join("home");
+        let config_dir = steam_root.join("userdata/1001/config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(&steam_home).unwrap();
+
+        let data = dir.0.join("data");
+        let app_current_bin = data.join("oot-universal/app/versions/1.0.0/bin");
+        fs::create_dir_all(&app_current_bin).unwrap();
+        let installed_bin = app_current_bin.join("oot-universal");
+        write_fake_runtime(&installed_bin, "exit 0");
+        symlink(
+            PathBuf::from("versions/1.0.0"),
+            data.join("oot-universal/app/current"),
+        )
+        .unwrap();
+
+        // Seed an unrelated shortcut to confirm preservation.
+        let mut vdf = oot_steam::ShortcutsVdf::empty();
+        let unrelated =
+            oot_steam::ShortcutSpec::for_executable("Unrelated Game", dir.0.join("other/game-bin"));
+        vdf.upsert(&unrelated).unwrap();
+        fs::write(config_dir.join("shortcuts.vdf"), vdf.to_bytes().unwrap()).unwrap();
+
+        // --add-to-steam resolves `current/bin/oot-universal` via `--data-home`.
+        let add_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--add-to-steam")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .arg("--steam-home")
+            .arg(&steam_home)
+            .arg("--data-home")
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(
+            add_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&add_out.stderr)
+        );
+        let add_stdout = String::from_utf8_lossy(&add_out.stdout);
+        assert!(add_stdout.contains("steam.action=add"), "{add_stdout}");
+        assert!(
+            add_stdout.contains("steam.state=Registered"),
+            "{add_stdout}"
+        );
+        assert!(
+            add_stdout.contains("steam.artwork_complete=true"),
+            "{add_stdout}"
+        );
+        assert!(
+            add_stdout.contains("steam.restart_required=false"),
+            "{add_stdout}"
+        );
+
+        let expected_exe = data.join("oot-universal/app/current/bin/oot-universal");
+        let expected_app_id = oot_steam::compute_shortcut_appid(
+            &format!("\"{}\"", expected_exe.display()),
+            oot_steam::APP_NAME,
+        );
+        let parsed_vdf =
+            oot_steam::ShortcutsVdf::read_file(config_dir.join("shortcuts.vdf")).unwrap();
+        assert_eq!(parsed_vdf.entries.len(), 2);
+        assert!(config_dir
+            .join("grid")
+            .join(format!("{expected_app_id}_icon.png"))
+            .is_file());
+
+        // --steam-status --print-state reports Registered and artwork complete.
+        let status_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--steam-status")
+            .arg("--print-state")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .arg("--steam-home")
+            .arg(&steam_home)
+            .arg("--data-home")
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(
+            status_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&status_out.stderr)
+        );
+        let status_stdout = String::from_utf8_lossy(&status_out.stdout);
+        assert!(
+            status_stdout.contains("steam.action=status"),
+            "{status_stdout}"
+        );
+        assert!(
+            status_stdout.contains("steam.state=Registered"),
+            "{status_stdout}"
+        );
+
+        // --remove-from-steam removes shortcut and artwork, preserving unrelated entry.
+        let rm_out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .arg("--remove-from-steam")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .arg("--steam-home")
+            .arg(&steam_home)
+            .arg("--steam-exe")
+            .arg(&expected_exe)
+            .output()
+            .unwrap();
+        assert!(
+            rm_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&rm_out.stderr)
+        );
+        let rm_stdout = String::from_utf8_lossy(&rm_out.stdout);
+        assert!(rm_stdout.contains("steam.action=remove"), "{rm_stdout}");
+        assert!(rm_stdout.contains("steam.state=Absent"), "{rm_stdout}");
+        let vdf_after =
+            oot_steam::ShortcutsVdf::read_file(config_dir.join("shortcuts.vdf")).unwrap();
+        assert_eq!(vdf_after.entries.len(), 1);
+        assert_eq!(fs::read_dir(config_dir.join("grid")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn linux_headless_refuses_running_steam_unless_overridden() {
+        use oot_contracts::{SteamAction, SteamShortcutState};
+
+        let dir = TempDir::new("linux-steam-running");
+        let steam_root = dir.0.join("steam");
+        let steam_home = dir.0.join("home");
+        let proc_root = dir.0.join("proc");
+        let config_dir = steam_root.join("userdata/1001/config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(steam_home.join(".steam")).unwrap();
+        fs::create_dir_all(proc_root.join("8888")).unwrap();
+        fs::write(steam_home.join(".steam/steam.pid"), "8888\n").unwrap();
+        fs::write(proc_root.join("8888/comm"), "steam\n").unwrap();
+
+        let exe = dir.0.join("install/current/bin/oot-universal");
+        let base_cfg = HeadlessConfig {
+            steam_action: Some(SteamAction::AddToSteam),
+            steam_root: Some(steam_root),
+            steam_home: Some(steam_home),
+            steam_proc_root: Some(proc_root),
+            steam_exe: Some(exe),
+            ..HeadlessConfig::default()
+        };
+
+        let refused = oot_launcher::headless::run_headless(&base_cfg, &[]).unwrap_err();
+        assert!(matches!(
+            refused,
+            HeadlessError::Steam(ref err) if err.is_steam_running()
+        ));
+        assert!(!config_dir.join("shortcuts.vdf").exists());
+
+        let allowed_cfg = HeadlessConfig {
+            allow_running_steam: true,
+            ..base_cfg
+        };
+        let outcome = oot_launcher::headless::run_headless(&allowed_cfg, &[]).unwrap();
+        let summary = outcome.steam_summary.unwrap();
+        assert_eq!(summary.restart_required, Some(true));
+        assert_eq!(summary.state, SteamShortcutState::RestartRequired);
+        assert_eq!(
+            outcome.snapshot.steam.state,
+            SteamShortcutState::RestartRequired
+        );
+        assert!(config_dir.join("shortcuts.vdf").is_file());
+    }
+
+    #[test]
+    fn linux_steam_deck_env_opens_game_mode_and_continues_cleanly() {
+        let dir = TempDir::new("linux-steamdeck-continue");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        let config = dir.0.join("config");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let runtime = game.join("fake-runtime");
+        write_fake_runtime(&runtime, "exit 0");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("SteamDeck", "1")
+            .arg("--verified")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&config)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("launch_mode=GameMode"), "{stdout}");
+        assert!(stdout.contains("page=Continue"), "{stdout}");
+        assert!(stdout.contains("continue_focus=Continue"), "{stdout}");
+        assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
+    }
+
+    #[test]
+    fn linux_empty_home_returns_missing_steam_home_and_invalid_state_home_fails_closed() {
+        let dir = TempDir::new("linux-safety");
+        let steam_root = dir.0.join("steam");
+        fs::create_dir_all(steam_root.join("userdata/1001/config")).unwrap();
+
+        // HOME="" without --steam-home fails with MissingSteamHome (never uses empty/relative path).
+        let empty_home = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("HOME", "")
+            .arg("--steam-status")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .output()
+            .unwrap();
+        assert!(!empty_home.status.success());
+        let stderr = String::from_utf8_lossy(&empty_home.stderr);
+        assert!(stderr.contains("--steam-home is required"), "{stderr}");
+
+        // Invalid --state-home is rejected even without --continue (and even with --add-to-steam).
+        let bad_state = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::RefreshStatus),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(dir.0.join("home")),
+                state_home: Some(PathBuf::from("relative/state")),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(bad_state, HeadlessError::Layout(_)));
+
+        // Partial --data-home without --state-home fails closed when --continue is requested.
+        let partial_continue = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                trigger_continue: true,
+                verified: true,
+                data_home: Some(dir.0.join("data")),
+                runtime: Some(dir.0.join("runtime")),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(partial_continue, HeadlessError::Layout(_)));
+    }
+
+    #[test]
+    fn linux_current_symlink_escape_is_refused_and_xdg_data_home_fallback_resolves_current() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("linux-current-containment");
+        let steam_root = dir.0.join("steam");
+        let steam_home = dir.0.join("home");
+        let config_dir = steam_root.join("userdata/1001/config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(&steam_home).unwrap();
+
+        // 1. Escaping `current` symlink (`../../outside`) must fail closed.
+        let bad_data = dir.0.join("bad-data");
+        let bad_app = bad_data.join("oot-universal/app");
+        let outside = dir.0.join("outside");
+        fs::create_dir_all(bad_app.join("versions")).unwrap();
+        fs::create_dir_all(outside.join("bin")).unwrap();
+        symlink(PathBuf::from("../../outside"), bad_app.join("current")).unwrap();
+
+        let escape_err = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::AddToSteam),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(steam_home.clone()),
+                data_home: Some(bad_data),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(escape_err, HeadlessError::Layout(_)));
+        assert!(!config_dir.join("shortcuts.vdf").exists());
+
+        // 2. Absolute escaping `current` symlink must also fail closed.
+        let bad_data_abs = dir.0.join("bad-data-abs");
+        let bad_app_abs = bad_data_abs.join("oot-universal/app");
+        fs::create_dir_all(bad_app_abs.join("versions")).unwrap();
+        symlink(&outside, bad_app_abs.join("current")).unwrap();
+
+        let abs_escape_err = oot_launcher::headless::run_headless(
+            &HeadlessConfig {
+                steam_action: Some(oot_contracts::SteamAction::AddToSteam),
+                steam_root: Some(steam_root.clone()),
+                steam_home: Some(steam_home.clone()),
+                data_home: Some(bad_data_abs),
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(abs_escape_err, HeadlessError::Layout(_)));
+
+        // 3. When --data-home and --steam-exe are omitted, XDG_DATA_HOME resolves app/current/bin/oot-universal.
+        let env_data = dir.0.join("env-data");
+        let version_bin = env_data.join("oot-universal/app/versions/2.0.0/bin");
+        fs::create_dir_all(&version_bin).unwrap();
+        write_fake_runtime(&version_bin.join("oot-universal"), "exit 0");
+        symlink(
+            PathBuf::from("versions/2.0.0"),
+            env_data.join("oot-universal/app/current"),
+        )
+        .unwrap();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("XDG_DATA_HOME", &env_data)
+            .arg("--add-to-steam")
+            .arg("--steam-root")
+            .arg(&steam_root)
+            .arg("--steam-home")
+            .arg(&steam_home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected_exe = env_data.join("oot-universal/app/current/bin/oot-universal");
+        let expected_app_id = oot_steam::compute_shortcut_appid(
+            &format!("\"{}\"", expected_exe.display()),
+            oot_steam::APP_NAME,
+        );
+        let vdf = oot_steam::ShortcutsVdf::read_file(config_dir.join("shortcuts.vdf")).unwrap();
+        assert!(vdf.entries.iter().any(|e| {
+            e.fields.iter().any(|f| {
+                f.key == "appid"
+                    && matches!(f.value, oot_steam::VdfValue::Int32(id) if id == expected_app_id)
+            })
+        }));
+    }
+}
+
+#[test]
+fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
+    use oot_contracts::SteamAction;
+    use oot_launcher::headless::{is_steam_deck_env, parse_args};
+    use std::ffi::OsStr;
+
+    assert!(is_steam_deck_env(Some(OsStr::new("1"))));
+    assert!(!is_steam_deck_env(Some(OsStr::new("0"))));
+    assert!(!is_steam_deck_env(Some(OsStr::new(""))));
+    assert!(!is_steam_deck_env(None));
+
+    let dir = TempDir::new("cli-parse");
+    let fake_steam = dir.0.join("fake-steam");
+    let fake_home = dir.0.join("fake-home");
+    let fake_exe = dir.0.join("fake-exe");
+
+    let parsed = parse_args(
+        [
+            "--game-mode",
+            "--add-to-steam",
+            "--steam-root",
+            fake_steam.to_str().unwrap(),
+            "--steam-home",
+            fake_home.to_str().unwrap(),
+            "--steam-user",
+            "1001",
+            "--steam-exe",
+            fake_exe.to_str().unwrap(),
+            "--allow-running-steam",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(parsed.game_mode);
+    assert_eq!(parsed.steam_action, Some(SteamAction::AddToSteam));
+    assert_eq!(parsed.steam_user, Some(1001));
+    assert!(parsed.allow_running_steam);
+
+    // `-`-prefixed flag swallowing, relative paths, `..`, and quote/control rejection.
+    let parent_traversal = format!("{}{}..", dir.0.display(), std::path::MAIN_SEPARATOR);
+    let quoted_exe = dir.0.join("\"quoted\"").to_string_lossy().into_owned();
+    for bad_args in [
+        vec!["--steam-root", "--add-to-steam"],
+        vec!["--steam-home", "--game-mode"],
+        vec!["--steam-exe", "--print-state"],
+        vec!["--data-home", "--continue"],
+        vec!["--steam-root", "relative/steam"],
+        vec!["--steam-home", "relative/home"],
+        vec!["--steam-exe", "relative/exe"],
+        vec!["--steam-root", parent_traversal.as_str()],
+        vec!["--steam-exe", quoted_exe.as_str()],
+        vec!["--add-to-steam", "--remove-from-steam"],
+        vec!["--steam-user", "not-a-number"],
+    ] {
+        assert!(
+            matches!(
+                parse_args(bad_args.iter().copied().map(str::to_owned)),
+                Err(HeadlessError::Usage(_))
+            ),
+            "expected Usage error for {bad_args:?}"
+        );
+    }
+
+    // `--game-mode` opens on Continue / Focus::Continue even before setup is verified.
+    let via_flag = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env_remove("SteamDeck")
+        .arg("--game-mode")
+        .arg("--print-state")
+        .output()
+        .unwrap();
+    assert!(via_flag.status.success());
+    let flag_out = String::from_utf8_lossy(&via_flag.stdout);
+    assert!(flag_out.contains("launch_mode=GameMode"), "{flag_out}");
+    assert!(flag_out.contains("page=Continue"), "{flag_out}");
+    assert!(flag_out.contains("continue_focus=Continue"), "{flag_out}");
+
+    // `SteamDeck=1` env var opens on Continue / Focus::Continue without `--game-mode`.
+    let via_env = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env("SteamDeck", "1")
+        .arg("--print-state")
+        .output()
+        .unwrap();
+    assert!(via_env.status.success());
+    let env_out = String::from_utf8_lossy(&via_env.stdout);
+    assert!(env_out.contains("launch_mode=GameMode"), "{env_out}");
+    assert!(env_out.contains("page=Continue"), "{env_out}");
+    assert!(env_out.contains("continue_focus=Continue"), "{env_out}");
+
+    // `SteamDeck=0` stays in Standard mode (Setup when unverified).
+    let non_deck = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env("SteamDeck", "0")
+        .arg("--print-state")
+        .output()
+        .unwrap();
+    assert!(non_deck.status.success());
+    let non_deck_out = String::from_utf8_lossy(&non_deck.stdout);
+    assert!(
+        non_deck_out.contains("launch_mode=Standard"),
+        "{non_deck_out}"
+    );
+    assert!(non_deck_out.contains("page=Setup"), "{non_deck_out}");
+}

@@ -28,6 +28,7 @@ pub enum CodecError {
 }
 
 impl fmt::Display for CodecError {
+    // Formats a plain-language settings codec or schema error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { actual, maximum } => {
@@ -44,6 +45,7 @@ impl fmt::Display for CodecError {
 }
 
 impl std::error::Error for CodecError {
+    // Returns the underlying serde_json or settings validation error when present.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Json(error) => Some(error),
@@ -54,6 +56,7 @@ impl std::error::Error for CodecError {
 }
 
 impl From<serde_json::Error> for CodecError {
+    // Wraps a JSON parse or serialization failure as `CodecError::Json`.
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
     }
@@ -81,6 +84,7 @@ enum ResolutionDocument {
 enum UpscalerDocument {
     Off,
     PlatformDefault,
+    High,
 }
 
 /// Encodes every setting explicitly to a bounded JSON byte vector.
@@ -99,10 +103,12 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>, CodecError> {
         upscaler: match settings.upscaler() {
             Upscaler::Off => UpscalerDocument::Off,
             Upscaler::PlatformDefault => UpscalerDocument::PlatformDefault,
+            Upscaler::High => UpscalerDocument::High,
         },
         extras_enabled: settings.extras_enabled(),
     };
     let bytes = serde_json::to_vec(&document)?;
+    // Enforce the encoded size ceiling so persisted files remain bounded.
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(CodecError::TooLarge {
             actual: bytes.len(),
@@ -114,6 +120,7 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>, CodecError> {
 
 /// Decodes bounded JSON into the dependency-free in-memory settings contract.
 pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
+    // Reject oversized buffers before invoking the JSON parser.
     if bytes.len() > MAX_SETTINGS_BYTES {
         return Err(CodecError::TooLarge {
             actual: bytes.len(),
@@ -136,6 +143,7 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
     let upscaler = match document.upscaler {
         UpscalerDocument::Off => Upscaler::Off,
         UpscalerDocument::PlatformDefault => Upscaler::PlatformDefault,
+        UpscalerDocument::High => Upscaler::High,
     };
     Settings::new(
         document.schema_version,
@@ -175,7 +183,7 @@ mod tests {
     #[test]
     fn round_trips_explicit_dimensions_both_caps_and_upscaler() {
         for cap in [FrameCap::Fps30, FrameCap::Fps60] {
-            for upscaler in [Upscaler::Off, Upscaler::PlatformDefault] {
+            for upscaler in [Upscaler::Off, Upscaler::PlatformDefault, Upscaler::High] {
                 let value = settings(
                     Resolution::Explicit {
                         width: NonZeroU32::new(u32::MAX).unwrap(),

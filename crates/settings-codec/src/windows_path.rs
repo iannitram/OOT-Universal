@@ -23,6 +23,7 @@ pub enum SettingsPathError {
 }
 
 impl fmt::Display for SettingsPathError {
+    // Formats a plain-language diagnostic for an unusable `LOCALAPPDATA` value.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingLocalAppData => f.write_str("LOCALAPPDATA is not set"),
@@ -56,12 +57,14 @@ pub fn resolve_local_app_data(
     if value.is_empty() {
         return Err(SettingsPathError::EmptyLocalAppData);
     }
+    // Check UTF-16 code units for embedded NULs before parsing Windows path components.
     if value.encode_wide().any(|unit| unit == 0) {
         return Err(SettingsPathError::InvalidLocalAppData);
     }
 
     let base = PathBuf::from(value);
     let mut components = base.components();
+    // Accept only drive-letter or non-empty UNC shares, rejecting verbatim/device prefixes.
     let accepted_prefix = match components.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
             Prefix::Disk(_) => true,
@@ -85,6 +88,8 @@ pub fn resolve_local_app_data(
     Ok(base.join(APPLICATION_DIRECTORY).join(SETTINGS_FILE))
 }
 
+/// Validates a single Windows path component against illegal characters,
+/// trailing dots/spaces, and reserved DOS device names.
 fn valid_directory_name(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     if name.ends_with(['.', ' '])

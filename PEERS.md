@@ -54,6 +54,7 @@ The review queue covers standalone platform infrastructure suitable for syntheti
 | `vendor/ruzstd/` | [KillingSpark/zstd-rs `ruzstd` 0.9.1](https://github.com/KillingSpark/zstd-rs/tree/aa145e8757c6982aab6a8336d3bba43d1a4c6fae/ruzstd) | MIT | Vendored with its license and README; local compatibility patch checks decoded block output limits, zero reserved sequence-mode bits, and ordinary history repeat offsets within the frame window while preserving the dictionary exception |
 | `crates/copy/src/nup.rs` metadata preflight | [pixl27/ProjectReLink `nx2/nup.py`](https://github.com/pixl27/ProjectReLink/blob/16cba0845075868d211c63674156fa37401d852e/nx2/nup.py) | GPL-3.0-or-later | ProjectReLink contributors. Rust adaptation of NUP metadata bounds, exact title/update selection, logical record verification, and the NSO header and versioned RomFS table checks from [`nx2/make_game.py`](https://github.com/pixl27/ProjectReLink/blob/16cba0845075868d211c63674156fa37401d852e/nx2/make_game.py). |
 | `desktop_exec::desktop_exec` | [RedTunic `builder/linux/hookshot_builder.py`](https://github.com/spacefarergames/RedTunic/blob/bc199725b73f5c2a1d5c2723978379a511a78e66/builder/linux/hookshot_builder.py) | GPL-3.0-or-later | RedTunic, Longshot and Hookshot contributors. Rust port of XDG Exec quoting with executable-path validation. |
+| `linux_launch` (`read_cgroup`, `own_scope`, `wait_scope`, `start_scoped`) | [RedTunic `builder/linux/hookshot_builder.py`](https://github.com/spacefarergames/RedTunic/blob/46978c757c500b62a690ab05d2485915472bc27a/builder/linux/hookshot_builder.py) | GPL-3.0-or-later | RedTunic, Longshot and Hookshot contributors. Rust adaptation of the systemd scope handoff with acknowledged start, process-group stop and caller-selected `systemd-run`. NOTICE and GPL-3.0 text retained in `crates/platform-support/licenses`. This import is read at a later RedTunic commit than the survey pin above. |
 | `apple_cpu::audit_m1_macros` | [nxnative `dm/ios/tests/test_cpu_target.py`](https://github.com/seedds/nxnative/blob/b2743d11be3bf81f0bb5e0c37ef2b95742151c78/dm/ios/tests/test_cpu_target.py) | MIT | seedds. Rust adaptation of the M1 macro policy with Apple/AArch64 target checks. |
 | `android_pack::decide_pack_step` | [BananaNative `PackPolicy.java`](https://git.eden-emu.dev/moceure/BananaNative/src/commit/ba6094da4407247cba31e546ea7d51a747a11a0a/android/app/src/ondevice/java/dev/nxnative/android/PackPolicy.java) | MIT | BananaNative contributors. Rust power and thermal decision with explicit unknown handling. |
 | `android_pack::decide_with_lifecycle` | [BananaNative `PackPolicy.java`](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/64159838d676097e3f5b982d75edf06f3013ce79/android/app/src/ondevice/java/dev/nxnative/android/PackPolicy.java) changes `100f810d712b6d45ca1aa7a13cc2fcb4fbef950a` and `c3170e450464f62c8452e27fd6c21915000fef9c` | MIT | BananaNative contributors. Additive opt-in lifecycle result and decision method; old decision API remains unchanged. MIT notice retained in `crates/platform-support/licenses`. Does not include Android service, job persistence, callbacks or scheduling. |
@@ -73,6 +74,16 @@ The Windows probe reads these files from ProjectReLink `16cba0845075868d211c6367
 | `a64_lift.py` | Python lifter used by the G2 synthetic function checks | Same a64-kit provenance and donor notice |
 
 The probe supplies its own loader for the compiled emitter. For a future source import, retain the donor license, the ProjectReLink and a64-kit notices, the Suyu license texts, and the file notices. Record the selected dependency revisions before shipping a build.
+
+### ProjectReLink Linux build licence and notice census (C12)
+
+For the Linux build (`relink` + `relink_vk.so`) from pinned ProjectReLink `16cba0845075868d211c63674156fa37401d852e` (`v0.7.9.2`) and the scoped Linux portability patch series:
+
+- Complete file-level census: [`licenses/NOTICE-linux.md`](licenses/NOTICE-linux.md); packaging NOTICE bundle: [`licenses/NOTICE.txt`](licenses/NOTICE.txt); boundary ledger: [`docs/validation/projectrelink-production-boundary.md`](docs/validation/projectrelink-production-boundary.md).
+- Covers `host_srcs` (42 C files, 15 headers), `vk_jobs` (214 C/C++ files across `eden`, `sirit`, `gpu/vk`, `suyu/video_core/textures`, `astcenc`, and `host/posix`), `third_party/a64-kit/rt/`, `opus` (137 C files, BSD-3-Clause), `stb_truetype.h` / `stb_dxt.h` (MIT OR Unlicense), `ffx_api` (MIT headers), `assets/fonts` (SIL OFL 1.1), the three `RX_CPM` header packages (`Vulkan-Headers` Apache-2.0, `SPIRV-Headers` MIT-style, `VulkanMemoryAllocator` MIT), and SDK-linked/runtime `SDL2`/`SDL3` (zlib) and `FFmpeg` (LGPL-2.1-or-later or GPL-2.0-or-later/GPL-3.0-or-later per SDK build config).
+- Confirms `RELINK_NGX_SDK` stays unset (NGX/DLSS excluded) in [`crates/build/src/relink_renderer.rs`](crates/build/src/relink_renderer.rs).
+- Resolves prior `NOTICE.TOTKPort.md` discrepancies (`wgpu-native` and `third_party/zstd` absent and excluded on Linux; legacy `a64-kit/...` paths mapped) and flags the `gpu/vk/sirit/` `LICENSE` (AGPL-3.0) / `LICENSE.txt` (GPL-3.0) vs source-header (`BSD-3-Clause`) discrepancy.
+- **Licence sign-off:** provisional, owner to confirm (R30).
 
 ## Earlier notes (kept as written)
 
@@ -160,3 +171,14 @@ Independent Sol review corrections and exact scope are in each PR and audit note
 Integration does not establish peer runtime behavior on our devices.
 The [final audit handoff](docs/validation/project-audit-2026-12-08.md#hosted-check-snapshot--december-9)
 records the December 9 check snapshot; cancelled Apple checks are not passes.
+
+## December 10 critical-path reconciliation
+
+Selected base remains ProjectReLink v0.7.9.2 at
+`16cba0845075868d211c63674156fa37401d852e`; Longshot remains a reference.
+Merged evidence-only #180/#182 satisfy the audit alternatives of #177/#178;
+those audit issues are closed without importing code or establishing runtime
+acceptance. #159 is reopened: its recorded closure supplied no linked renderer
+fix and the last note explicitly left captures and visual/fix recheck owed.
+Longshot measurements require the exact nightly-837-7015105c artifact and its
+signed checksum verification, separate from the imported GitHub history.

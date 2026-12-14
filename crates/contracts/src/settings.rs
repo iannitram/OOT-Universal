@@ -23,6 +23,7 @@ pub enum FrameCap {
 }
 
 impl FrameCap {
+    /// Returns the numeric frame-rate limit in frames per second (`30` or `60`).
     pub const fn fps(self) -> u32 {
         match self {
             Self::Fps30 => 30,
@@ -31,11 +32,13 @@ impl FrameCap {
     }
 }
 
-/// Portable upscaler setting. Platform-specific implementations remain open.
+/// Portable upscaler setting (0..=2 tiers, provisional R10).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Upscaler {
     Off,
     PlatformDefault,
+    /// Provisional (R10): higher upscaling filter tier (`upscaling=2`).
+    High,
 }
 
 /// In-memory settings values for the current schema.
@@ -54,6 +57,7 @@ pub enum SettingsError {
 }
 
 impl fmt::Display for SettingsError {
+    // Formats the unsupported schema version error message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion(version) => {
@@ -86,28 +90,34 @@ impl Settings {
         })
     }
 
+    /// Returns the settings schema version (`SETTINGS_SCHEMA_VERSION`).
     pub const fn schema_version(self) -> u32 {
         self.schema_version
     }
 
+    /// Returns the requested render/window resolution.
     pub const fn resolution(self) -> Resolution {
         self.resolution
     }
 
+    /// Returns the requested frame rate cap.
     pub const fn frame_cap(self) -> FrameCap {
         self.frame_cap
     }
 
+    /// Returns the requested upscaler tier.
     pub const fn upscaler(self) -> Upscaler {
         self.upscaler
     }
 
+    /// Returns whether optional base runtime extras are enabled.
     pub const fn extras_enabled(self) -> bool {
         self.extras_enabled
     }
 }
 
 impl Default for Settings {
+    // Defaults to native resolution, 60 FPS cap, upscaler off, and extras disabled.
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,

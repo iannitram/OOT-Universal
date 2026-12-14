@@ -1,4 +1,7 @@
 #!/bin/bash
+# Cross-compile and link the synthetic C/Rust ABI probe (and optional G2 emitters)
+# for iOS device and iOS Simulator arm64 Mach-O targets, verifying architecture and
+# LC_BUILD_VERSION platform metadata.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -10,6 +13,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$mode" != "--g2" ) ]]; then
   exit 2
 fi
 
+# Check that the pinned Rust toolchain version is active before cross-compiling.
 rustc_version="$(rustc --version | awk '{print $2}')"
 if [[ "$rustc_version" != "1.100.0" ]]; then
   echo "expected Rust 1.100.0, found ${rustc_version}" >&2
@@ -19,11 +23,13 @@ fi
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/oot-ios-abi.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
+# Optionally generate G2 emitter C headers for both candidates inside the scratch dir.
 if [[ "$mode" == "--g2" ]]; then
   mkdir "$work_dir/g2-generated"
   python3 tools/probes/g2/probe.py --emit-dir "$work_dir/g2-generated"
 fi
 
+# Verify a linked Mach-O executable is single-arch arm64 for the expected Apple platform.
 verify_macho() {
   local executable="$1"
   local expected_platform="$2"
@@ -40,6 +46,7 @@ verify_macho() {
   fi
 }
 
+# Build the Rust ABI staticlib, link the C driver (and optional G2 fixtures), and verify Mach-O headers.
 verify_and_link() {
   local rust_target="$1"
   local sdk="$2"
@@ -85,5 +92,6 @@ verify_and_link() {
   done
 }
 
+# Exercise both iPhoneOS device and iOS Simulator arm64 targets.
 verify_and_link aarch64-apple-ios iphoneos arm64-apple-ios13.0 IOS
 verify_and_link aarch64-apple-ios-sim iphonesimulator arm64-apple-ios14.0-simulator IOSSIMULATOR

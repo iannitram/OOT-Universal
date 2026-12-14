@@ -22,29 +22,40 @@ pub const ARTIFACT_RECORD_FORMAT_VERSION: u32 = 1;
 /// before the source name, so the key and the real invocation share one list.
 pub const COMPILER_OPTIONS: &[&str] = &["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2"];
 
+/// Version of the production cache key encoding. Bump it when the encoding changes.
+pub const PRODUCTION_CACHE_KEY_SCHEMA_VERSION: u32 = 1;
+
+/// Pinned ProjectReLink v0.7.9.2 commit SHA-1.
+pub const PROJECT_RELINK_PIN_SHA: &str = "16cba0845075868d211c63674156fa37401d852e";
+
 const DOMAIN_TAG: &[u8] = b"oot-build-probe.cache-key";
+const PRODUCTION_DOMAIN_TAG: &[u8] = b"oot-build.production-cache-key";
 
 /// A 32-byte cache key. `Display` writes lowercase hex.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CacheKey([u8; 32]);
 
 impl CacheKey {
+    /// Construct a `CacheKey` from raw SHA-256 digest bytes.
     pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// Return the raw 32-byte SHA-256 cache key digest.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
 impl std::fmt::Display for CacheKey {
+    // Format the cache key as 64 lowercase hexadecimal characters.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&crate::encode_hex(&self.0))
     }
 }
 
 impl std::fmt::Debug for CacheKey {
+    // Format a compact debug view displaying the lowercase hex digest.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "CacheKey({self})")
     }
@@ -60,6 +71,10 @@ pub enum CacheKeyField {
     CompilerIdentity,
     Options,
     Option,
+    RelinkPin,
+    PatchSeriesDigest,
+    CpuBaseline,
+    ProductionKey,
 }
 
 /// Validation failure for cache key inputs. Values are not echoed, so an
@@ -73,6 +88,7 @@ pub enum CacheKeyError {
 }
 
 impl std::fmt::Display for CacheKeyError {
+    // Format the invalid field name without echoing raw input values or host paths.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty(field) => write!(f, "cache key field {field:?} is empty"),
@@ -168,6 +184,7 @@ impl CompilerIdentity {
         Self::new(output.lines().next().unwrap_or("").trim())
     }
 
+    /// Return the validated compiler identity string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -178,6 +195,7 @@ impl CompilerIdentity {
 pub struct TargetTriple(String);
 
 impl TargetTriple {
+    /// Validate a target triple token, rejecting empty strings and unsafe characters.
     pub fn new(triple: &str) -> Result<Self, CacheKeyError> {
         validate_token(triple, CacheKeyField::Target)?;
         Ok(Self(triple.to_owned()))
@@ -188,9 +206,136 @@ impl TargetTriple {
         Self::new(output.lines().next().unwrap_or("").trim())
     }
 
+    /// Return the validated target triple string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// A validated CPU baseline token using only `[A-Za-z0-9._-]`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CpuBaseline(String);
+
+impl CpuBaseline {
+    /// Validate a CPU baseline identifier, rejecting host paths and invalid characters.
+    pub fn new(baseline: &str) -> Result<Self, CacheKeyError> {
+        validate_path_free_token(baseline, CacheKeyField::CpuBaseline)?;
+        Ok(Self(baseline.to_owned()))
+    }
+
+    /// Return the validated CPU baseline token string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A 32-byte production cache key. `Display` writes lowercase hex.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProductionCacheKey([u8; 32]);
+
+impl ProductionCacheKey {
+    /// Compute a production cache key from validated inputs.
+    pub fn compute(inputs: &ProductionCacheKeyInputs<'_>) -> Result<Self, CacheKeyError> {
+        compute_production_cache_key(inputs)
+    }
+
+    /// Wrap raw 32-byte SHA-256 digest bytes as a `ProductionCacheKey`.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Parse a 64-character lowercase hexadecimal production cache key.
+    pub fn from_hex(hex: &str) -> Result<Self, CacheKeyError> {
+        validate_lower_hex(hex, 64, CacheKeyField::ProductionKey)?;
+        let bytes = crate::decode_hex_32(hex).ok_or(CacheKeyError::InvalidCharacter(
+            CacheKeyField::ProductionKey,
+        ))?;
+        Ok(Self(bytes))
+    }
+
+    /// Return the raw 32-byte production cache key digest.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Encode the production cache key as 64 lowercase hexadecimal characters.
+    pub fn to_hex(&self) -> String {
+        crate::encode_hex(&self.0)
+    }
+}
+
+impl std::fmt::Display for ProductionCacheKey {
+    // Format the production cache key as 64 lowercase hexadecimal characters.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl std::fmt::Debug for ProductionCacheKey {
+    // Format a compact debug view displaying the lowercase hex digest.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ProductionCacheKey({self})")
+    }
+}
+
+/// All inputs to one production build cache key. No field holds a host path.
+#[derive(Debug, Clone)]
+pub struct ProductionCacheKeyInputs<'a> {
+    pub accepted_copy_digest: [u8; 32],
+    pub relink_pin: &'a str,
+    pub patch_series_digest: &'a str,
+    pub compiler: &'a CompilerIdentity,
+    pub target: &'a TargetTriple,
+    pub cpu_baseline: &'a CpuBaseline,
+    pub build_options: &'a [&'a str],
+}
+
+/// Compute the deterministic production cache key with the current schema version.
+pub fn compute_production_cache_key(
+    inputs: &ProductionCacheKeyInputs<'_>,
+) -> Result<ProductionCacheKey, CacheKeyError> {
+    compute_production_with_schema(PRODUCTION_CACHE_KEY_SCHEMA_VERSION, inputs)
+}
+
+/// Encoding, in order (each field length-prefixed as u64 LE; u32 as 4-byte LE):
+///
+/// production domain tag, schema version, accepted copy digest, relink pin SHA,
+/// patch series digest, compiler identity, target triple, CPU baseline,
+/// build option count, build option*.
+pub(crate) fn compute_production_with_schema(
+    schema_version: u32,
+    inputs: &ProductionCacheKeyInputs<'_>,
+) -> Result<ProductionCacheKey, CacheKeyError> {
+    // Re-validate every path-neutral input before hashing so host paths can never
+    // leak into the production cache key even via direct struct construction.
+    validate_lower_hex(inputs.relink_pin, 40, CacheKeyField::RelinkPin)?;
+    validate_lower_hex(
+        inputs.patch_series_digest,
+        64,
+        CacheKeyField::PatchSeriesDigest,
+    )?;
+    validate_identity_text(inputs.compiler.as_str(), CacheKeyField::CompilerIdentity)?;
+    validate_path_free_token(inputs.target.as_str(), CacheKeyField::Target)?;
+    validate_path_free_token(inputs.cpu_baseline.as_str(), CacheKeyField::CpuBaseline)?;
+    for option in inputs.build_options {
+        validate_option(option)?;
+    }
+
+    // Hash domain tag and length-prefixed fields in fixed canonical order.
+    let mut hasher = Sha256::new();
+    put_field(&mut hasher, PRODUCTION_DOMAIN_TAG);
+    put_field(&mut hasher, &schema_version.to_le_bytes());
+    put_field(&mut hasher, &inputs.accepted_copy_digest);
+    put_field(&mut hasher, inputs.relink_pin.as_bytes());
+    put_field(&mut hasher, inputs.patch_series_digest.as_bytes());
+    put_field(&mut hasher, inputs.compiler.as_str().as_bytes());
+    put_field(&mut hasher, inputs.target.as_str().as_bytes());
+    put_field(&mut hasher, inputs.cpu_baseline.as_str().as_bytes());
+    put_count(&mut hasher, inputs.build_options.len());
+    for option in inputs.build_options {
+        put_field(&mut hasher, option.as_bytes());
+    }
+    Ok(ProductionCacheKey(hasher.finalize().into()))
 }
 
 /// All inputs to one cache key. No field holds a host path.
@@ -248,6 +393,8 @@ pub(crate) fn compute_with_versions(
         validate_option(option)?;
     }
 
+    // Feed length-prefixed fields in canonical schema order so field boundaries
+    // cannot collide across variable-length inputs.
     let mut hasher = Sha256::new();
     put_field(&mut hasher, DOMAIN_TAG);
     put_field(&mut hasher, &schema_version.to_le_bytes());
@@ -268,15 +415,18 @@ pub(crate) fn compute_with_versions(
     Ok(CacheKey(hasher.finalize().into()))
 }
 
+// Write a 64-bit little-endian element or byte count into `hasher`.
 fn put_count(hasher: &mut Sha256, count: usize) {
     hasher.update((count as u64).to_le_bytes());
 }
 
+// Write a length-prefixed byte slice into `hasher`.
 fn put_field(hasher: &mut Sha256, bytes: &[u8]) {
     put_count(hasher, bytes.len());
     hasher.update(bytes);
 }
 
+// Return true if `byte` belongs to the path-free token alphabet `[A-Za-z0-9._-]`.
 fn is_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
 }
@@ -287,6 +437,42 @@ fn validate_token(value: &str, field: CacheKeyField) -> Result<(), CacheKeyError
         return Err(CacheKeyError::Empty(field));
     }
     if !value.bytes().all(is_token_byte) {
+        return Err(CacheKeyError::InvalidCharacter(field));
+    }
+    Ok(())
+}
+
+/// Token that explicitly distinguishes host paths before checking `[A-Za-z0-9._-]`.
+fn validate_path_free_token(value: &str, field: CacheKeyField) -> Result<(), CacheKeyError> {
+    if value.is_empty() {
+        return Err(CacheKeyError::Empty(field));
+    }
+    if looks_like_host_path(value) || value.bytes().any(|byte| matches!(byte, b'/' | b':' | b'~')) {
+        return Err(CacheKeyError::PathLike(field));
+    }
+    if !value.bytes().all(is_token_byte) {
+        return Err(CacheKeyError::InvalidCharacter(field));
+    }
+    Ok(())
+}
+
+/// Exact-length lowercase hexadecimal digest, rejecting host paths and non-hex text.
+fn validate_lower_hex(
+    value: &str,
+    expected_len: usize,
+    field: CacheKeyField,
+) -> Result<(), CacheKeyError> {
+    if value.is_empty() {
+        return Err(CacheKeyError::Empty(field));
+    }
+    if looks_like_host_path(value) || value.bytes().any(|byte| matches!(byte, b'/' | b':' | b'~')) {
+        return Err(CacheKeyError::PathLike(field));
+    }
+    if value.len() != expected_len
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
         return Err(CacheKeyError::InvalidCharacter(field));
     }
     Ok(())
@@ -865,5 +1051,270 @@ mod tests {
         assert_eq!(key.to_string(), "ab".repeat(32));
         assert_eq!(format!("{key:?}"), format!("CacheKey({})", "ab".repeat(32)));
         assert_eq!(key.as_bytes(), &[0xab; 32]);
+    }
+
+    const SAMPLE_PATCH_SERIES_DIGEST: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SAMPLE_ACCEPTED_DIGEST: [u8; 32] = [0x42; 32];
+    const SAMPLE_BUILD_OPTIONS: &[&str] = &["RX_RELEASE=1", "-O2", "-march=x86-64-v3"];
+
+    fn sample_cpu() -> CpuBaseline {
+        CpuBaseline::new("x86-64-v3").unwrap()
+    }
+
+    fn sample_production_key() -> ProductionCacheKey {
+        let target = TargetTriple::new("x86_64-unknown-linux-gnu").unwrap();
+        let compiler = CompilerIdentity::new(
+            "clang version 22.1.8 (https://github.com/llvm/llvm-project abc)",
+        )
+        .unwrap();
+        let cpu = sample_cpu();
+        ProductionCacheKey::compute(&ProductionCacheKeyInputs {
+            accepted_copy_digest: SAMPLE_ACCEPTED_DIGEST,
+            relink_pin: PROJECT_RELINK_PIN_SHA,
+            patch_series_digest: SAMPLE_PATCH_SERIES_DIGEST,
+            compiler: &compiler,
+            target: &target,
+            cpu_baseline: &cpu,
+            build_options: SAMPLE_BUILD_OPTIONS,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn production_identical_inputs_give_identical_keys_and_lowercase_hex() {
+        let a = sample_production_key();
+        let b = sample_production_key();
+        assert_eq!(a, b);
+        let hex = a.to_string();
+        assert_eq!(hex.len(), 64);
+        assert_eq!(a.to_hex(), hex);
+        assert!(hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        assert_eq!(format!("{a:?}"), format!("ProductionCacheKey({hex})"));
+    }
+
+    #[test]
+    fn production_every_input_field_changes_the_key() {
+        let target = TargetTriple::new("x86_64-unknown-linux-gnu").unwrap();
+        let compiler = CompilerIdentity::new(
+            "clang version 22.1.8 (https://github.com/llvm/llvm-project abc)",
+        )
+        .unwrap();
+        let cpu = sample_cpu();
+        let base_inputs = ProductionCacheKeyInputs {
+            accepted_copy_digest: SAMPLE_ACCEPTED_DIGEST,
+            relink_pin: PROJECT_RELINK_PIN_SHA,
+            patch_series_digest: SAMPLE_PATCH_SERIES_DIGEST,
+            compiler: &compiler,
+            target: &target,
+            cpu_baseline: &cpu,
+            build_options: SAMPLE_BUILD_OPTIONS,
+        };
+        let base = compute_production_cache_key(&base_inputs).unwrap();
+
+        let mut changed_copy = base_inputs.clone();
+        changed_copy.accepted_copy_digest[0] ^= 1;
+        assert_ne!(base, compute_production_cache_key(&changed_copy).unwrap());
+
+        let mut changed_pin = base_inputs.clone();
+        changed_pin.relink_pin = "0000000000000000000000000000000000000000";
+        assert_ne!(base, compute_production_cache_key(&changed_pin).unwrap());
+
+        let mut changed_patch = base_inputs.clone();
+        changed_patch.patch_series_digest =
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        assert_ne!(base, compute_production_cache_key(&changed_patch).unwrap());
+
+        let other_compiler = CompilerIdentity::new("clang version 22.1.9").unwrap();
+        let mut changed_compiler = base_inputs.clone();
+        changed_compiler.compiler = &other_compiler;
+        assert_ne!(
+            base,
+            compute_production_cache_key(&changed_compiler).unwrap()
+        );
+
+        let other_target = TargetTriple::new("aarch64-linux-android").unwrap();
+        let mut changed_target = base_inputs.clone();
+        changed_target.target = &other_target;
+        assert_ne!(base, compute_production_cache_key(&changed_target).unwrap());
+
+        let other_cpu = CpuBaseline::new("armv8-a").unwrap();
+        let mut changed_cpu = base_inputs.clone();
+        changed_cpu.cpu_baseline = &other_cpu;
+        assert_ne!(base, compute_production_cache_key(&changed_cpu).unwrap());
+
+        let mut changed_opts = base_inputs.clone();
+        changed_opts.build_options = &["RX_RELEASE=1", "-O3", "-march=x86-64-v3"];
+        assert_ne!(base, compute_production_cache_key(&changed_opts).unwrap());
+
+        let mut reordered_opts = base_inputs.clone();
+        reordered_opts.build_options = &["-O2", "RX_RELEASE=1", "-march=x86-64-v3"];
+        assert_ne!(base, compute_production_cache_key(&reordered_opts).unwrap());
+
+        let mut empty_opts = base_inputs.clone();
+        empty_opts.build_options = &[];
+        assert_ne!(base, compute_production_cache_key(&empty_opts).unwrap());
+
+        assert_ne!(
+            base,
+            compute_production_with_schema(2, &base_inputs).unwrap()
+        );
+    }
+
+    #[test]
+    fn production_field_boundaries_are_unambiguous() {
+        let compiler = CompilerIdentity::new("clang").unwrap();
+        let make = |target: &str, cpu: &str, opts: &[&str]| {
+            let t = TargetTriple::new(target).unwrap();
+            let c = CpuBaseline::new(cpu).unwrap();
+            compute_production_cache_key(&ProductionCacheKeyInputs {
+                accepted_copy_digest: SAMPLE_ACCEPTED_DIGEST,
+                relink_pin: PROJECT_RELINK_PIN_SHA,
+                patch_series_digest: SAMPLE_PATCH_SERIES_DIGEST,
+                compiler: &compiler,
+                target: &t,
+                cpu_baseline: &c,
+                build_options: opts,
+            })
+            .unwrap()
+        };
+        assert_ne!(
+            make("x86_64a", "v3", &["-ab", "-c"]),
+            make("x86_64", "av3", &["-ab", "-c"])
+        );
+        assert_ne!(
+            make("x86_64", "v3", &["-ab", "-c"]),
+            make("x86_64", "v3", &["-a", "b-c"])
+        );
+    }
+
+    #[test]
+    fn production_host_paths_and_invalid_inputs_are_rejected() {
+        for bad_cpu in [
+            "/usr/bin", "C:\\cpu", "../avx2", "~/avx2", "avx2/foo", "avx2:foo",
+        ] {
+            assert_eq!(
+                CpuBaseline::new(bad_cpu),
+                Err(CacheKeyError::PathLike(CacheKeyField::CpuBaseline)),
+                "{bad_cpu:?}"
+            );
+        }
+        assert_eq!(
+            CpuBaseline::new(""),
+            Err(CacheKeyError::Empty(CacheKeyField::CpuBaseline))
+        );
+        assert_eq!(
+            CpuBaseline::new("avx2 v3"),
+            Err(CacheKeyError::InvalidCharacter(CacheKeyField::CpuBaseline))
+        );
+
+        let target = TargetTriple::new("x86_64-unknown-linux-gnu").unwrap();
+        let compiler = CompilerIdentity::new("clang version 22.1.8").unwrap();
+        let cpu = sample_cpu();
+        let base = ProductionCacheKeyInputs {
+            accepted_copy_digest: SAMPLE_ACCEPTED_DIGEST,
+            relink_pin: PROJECT_RELINK_PIN_SHA,
+            patch_series_digest: SAMPLE_PATCH_SERIES_DIGEST,
+            compiler: &compiler,
+            target: &target,
+            cpu_baseline: &cpu,
+            build_options: SAMPLE_BUILD_OPTIONS,
+        };
+
+        for bad_pin in [
+            "/tmp/pin",
+            "C:\\pin",
+            "~/pin",
+            "../pin",
+            "16cba0845075868d211c63674156fa37401d852e/x",
+        ] {
+            let mut inputs = base.clone();
+            inputs.relink_pin = bad_pin;
+            assert_eq!(
+                compute_production_cache_key(&inputs),
+                Err(CacheKeyError::PathLike(CacheKeyField::RelinkPin))
+            );
+        }
+        for bad_hex_pin in [
+            "16cba0845075868d211c63674156fa37401d852",
+            "16CBA0845075868D211C63674156FA37401D852E",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            let mut inputs = base.clone();
+            inputs.relink_pin = bad_hex_pin;
+            assert_eq!(
+                compute_production_cache_key(&inputs),
+                Err(CacheKeyError::InvalidCharacter(CacheKeyField::RelinkPin))
+            );
+        }
+
+        let mut bad_series = base.clone();
+        bad_series.patch_series_digest = "/etc/passwd";
+        assert_eq!(
+            compute_production_cache_key(&bad_series),
+            Err(CacheKeyError::PathLike(CacheKeyField::PatchSeriesDigest))
+        );
+
+        let mut bad_opt = base.clone();
+        bad_opt.build_options = &["-I/usr/include"];
+        assert_eq!(
+            compute_production_cache_key(&bad_opt),
+            Err(CacheKeyError::PathLike(CacheKeyField::Option))
+        );
+    }
+
+    #[test]
+    fn golden_production_cache_key() {
+        let mut expected = Sha256::new();
+        let push = |h: &mut Sha256, bytes: &[u8]| {
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        };
+        push(&mut expected, b"oot-build.production-cache-key");
+        push(&mut expected, &1u32.to_le_bytes());
+        push(&mut expected, &SAMPLE_ACCEPTED_DIGEST);
+        push(&mut expected, b"16cba0845075868d211c63674156fa37401d852e");
+        push(&mut expected, SAMPLE_PATCH_SERIES_DIGEST.as_bytes());
+        push(
+            &mut expected,
+            b"clang version 22.1.8 (https://github.com/llvm/llvm-project abc)",
+        );
+        push(&mut expected, b"x86_64-unknown-linux-gnu");
+        push(&mut expected, b"x86-64-v3");
+        expected.update((3u64).to_le_bytes());
+        push(&mut expected, b"RX_RELEASE=1");
+        push(&mut expected, b"-O2");
+        push(&mut expected, b"-march=x86-64-v3");
+        let expected_hex = crate::encode_hex(&expected.finalize());
+
+        let key = sample_production_key();
+        assert_eq!(key.to_string(), expected_hex);
+        assert_eq!(
+            key.to_string(),
+            "3d4fa480c831f426b396b410cd198cb363d3adf8334c25a069c2dbf4dd224cdf"
+        );
+    }
+
+    #[test]
+    fn production_key_hex_round_trips_and_rejects_invalid() {
+        let key = sample_production_key();
+        let hex = key.to_hex();
+        assert_eq!(ProductionCacheKey::from_hex(&hex).unwrap(), key);
+        assert_eq!(
+            ProductionCacheKey::from_hex(&hex.to_uppercase()),
+            Err(CacheKeyError::InvalidCharacter(
+                CacheKeyField::ProductionKey
+            ))
+        );
+        assert_eq!(
+            ProductionCacheKey::from_hex(""),
+            Err(CacheKeyError::Empty(CacheKeyField::ProductionKey))
+        );
+        assert_eq!(
+            ProductionCacheKey::from_hex("/etc/passwd"),
+            Err(CacheKeyError::PathLike(CacheKeyField::ProductionKey))
+        );
     }
 }

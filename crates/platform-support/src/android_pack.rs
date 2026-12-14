@@ -81,6 +81,7 @@ impl AndroidPackReadings {
     /// Widening before multiplication keeps all `i32` inputs safe. Invalid
     /// and absent values stay unknown.
     pub fn decide(self, requested_workers: usize) -> PackDecision {
+        // Widen to i64 before multiplying by 100 so arbitrary framework values cannot overflow.
         let battery_percent = match (self.battery_level, self.battery_scale) {
             (Some(level), Some(scale)) if scale > 0 && level >= 0 && level <= scale => {
                 Some((i64::from(level) * 100 / i64::from(scale)) as i32)
@@ -88,6 +89,7 @@ impl AndroidPackReadings {
             _ => None,
         };
 
+        // Android BatteryManager: 2=CHARGING, 5=FULL, 3=DISCHARGING, 4=NOT_CHARGING.
         let charging = match self.battery_status {
             Some(2 | 5) => Some(true),
             Some(3 | 4) => Some(false),
@@ -140,6 +142,7 @@ impl AndroidPackReadings {
         let thermal_status = self
             .thermal_status
             .filter(|status| (0..=SHUTDOWN_THERMAL_STATUS).contains(status));
+        // Critical/shutdown thermal status never permits override; severe holds wait unless overridden.
         if thermal_status.is_some_and(|status| status >= CRITICAL_THERMAL_STATUS)
             || (thermal_hold_active
                 && !allow_severe_override

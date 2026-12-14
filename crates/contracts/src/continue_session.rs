@@ -104,6 +104,7 @@ pub struct ContinueSession {
 }
 
 impl ContinueSession {
+    /// Creates an idle session starting at operation identity `1`.
     pub const fn new() -> Self {
         Self {
             state: State::Idle,
@@ -111,6 +112,17 @@ impl ContinueSession {
         }
     }
 
+    /// Creates an idle session whose next allocated operation has identity
+    /// `next`. Used by session runners executing an effect already issued by
+    /// a [`ContinueSession`] so completion events carry matching identities.
+    pub const fn idle_starting_at(next: OperationId) -> Self {
+        Self {
+            state: State::Idle,
+            next_operation: next.0,
+        }
+    }
+
+    /// Returns the current observable session state.
     pub const fn state(&self) -> State {
         self.state
     }
@@ -173,6 +185,7 @@ impl ContinueSession {
                     operation: event_operation,
                 },
             ) if operation == event_operation => self.fail(SessionError::LaunchFailed),
+            // Only clean exits trigger a post-exit push; crashes keep local state for recovery.
             (
                 State::Running { operation },
                 Event::Exited {
@@ -202,6 +215,7 @@ impl ContinueSession {
                     operation: event_operation,
                 },
             ) if operation == event_operation => self.fail(SessionError::PushFailed),
+            // Reject any completion whose ID does not match the active operation without mutating state.
             (_, event) if Some(event.operation()) != self.state.operation() => {
                 Err(SessionError::StaleCompletion)
             }
@@ -209,18 +223,21 @@ impl ContinueSession {
         }
     }
 
+    /// Allocates a new operation ID, transitions to `Pulling`, and returns a pull effect.
     fn begin_pull(&mut self) -> Result<Effect, SessionError> {
         let operation = self.next_id()?;
         self.state = State::Pulling { operation };
         Ok(Effect::Pull { operation })
     }
 
+    /// Allocates a new operation ID, transitions to `Pushing`, and returns a push effect.
     fn begin_push(&mut self) -> Result<Effect, SessionError> {
         let operation = self.next_id()?;
         self.state = State::Pushing { operation };
         Ok(Effect::Push { operation })
     }
 
+    /// Allocates the next monotonic `OperationId`, returning `OperationIdsExhausted` on overflow.
     fn next_id(&mut self) -> Result<OperationId, SessionError> {
         let id = OperationId(self.next_operation);
         self.next_operation = self
@@ -230,6 +247,7 @@ impl ContinueSession {
         Ok(id)
     }
 
+    /// Transitions to `State::Failed` with `error` and emits no further effect.
     fn fail(&mut self, error: SessionError) -> Result<Option<Effect>, SessionError> {
         self.state = State::Failed { error };
         Ok(None)
@@ -237,12 +255,14 @@ impl ContinueSession {
 }
 
 impl Default for ContinueSession {
+    // Starts in `State::Idle` with operation ID 1.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl Event {
+    /// Extracts the correlating `OperationId` carried by any completion event.
     const fn operation(self) -> OperationId {
         match self {
             Self::PullCompleted { operation, .. }
@@ -257,6 +277,7 @@ impl Event {
 }
 
 impl State {
+    /// Returns the active `OperationId` when an operation is in flight, or `None` when idle/failed.
     const fn operation(self) -> Option<OperationId> {
         match self {
             Self::Pulling { operation }

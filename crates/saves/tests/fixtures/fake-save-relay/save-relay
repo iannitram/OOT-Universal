@@ -1,0 +1,41 @@
+#!/bin/sh
+# Scripted stand-in for the save-relay command line. Authored for tests only: it never
+# touches a network, a save or a game copy. Behaviour comes from files the test writes into
+# the directory named by FAKE_RELAY_DIR, keyed by the command word ($1):
+#   <cmd>.out    bytes printed on stdout
+#   <cmd>.code   exit code (default 0)
+#   <cmd>.hang   if present, sleep instead of answering
+#   <cmd>.closed if present, close stdout and linger
+#   <cmd>.trickle if present, print one byte every few milliseconds forever
+#   <cmd>.big    if present, print this many bytes of filler and then exit
+# Every call appends its arguments to calls.log and its environment to env.log.
+cmd="$1"
+d="$FAKE_RELAY_DIR"
+printf '%s\n' "$*" >> "$d/calls.log"
+env > "$d/env.log"
+if [ -f "$d/$cmd.hang" ]; then
+    exec sleep 30
+fi
+if [ -f "$d/$cmd.closed" ]; then
+    exec >&-
+    exec sleep 30
+fi
+if [ -f "$d/$cmd.trickle" ]; then
+    while :; do
+        printf x
+        sleep 0.005
+    done
+fi
+if [ -f "$d/$cmd.big" ]; then
+    n=$(cat "$d/$cmd.big")
+    head -c "$n" /dev/zero | tr '\0' 'x'
+    exit 0
+fi
+if [ -f "$d/$cmd.out" ]; then
+    cat "$d/$cmd.out"
+fi
+code=0
+if [ -f "$d/$cmd.code" ]; then
+    code=$(cat "$d/$cmd.code")
+fi
+exit "$code"

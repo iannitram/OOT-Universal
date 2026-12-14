@@ -22,7 +22,9 @@ class ProbeError(RuntimeError):
 
 
 def _run(command: Sequence[str], timeout: float, *, runner: Callable[..., subprocess.CompletedProcess[str]]) -> str:
+    """Execute `command` with `timeout`, raising `ProbeError` on failure or non-zero exit."""
     try:
+        # Run without a shell and capture output so device and readback lines can be validated verbatim.
         completed = runner(list(command), capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProbeError(f"command failed or timed out: {Path(command[0]).name}: {exc}") from exc
@@ -33,10 +35,12 @@ def _run(command: Sequence[str], timeout: float, *, runner: Callable[..., subpro
 
 
 def _adb(adb: str, serial: str, *args: str) -> list[str]:
+    """Build an `adb -s <serial>` argument list targeting one explicit device."""
     return [adb, "-s", serial, *args]
 
 
 def _require_arm64(abilist: str, machine: str) -> None:
+    """Verify the connected Android device supports `arm64-v8a` and reports `aarch64`."""
     if "arm64-v8a" not in {item.strip() for item in abilist.split(",") if item.strip()}:
         raise ProbeError(f"device ABI list does not include arm64-v8a: {abilist.strip()!r}")
     if machine.strip() != "aarch64":
@@ -44,11 +48,13 @@ def _require_arm64(abilist: str, machine: str) -> None:
 
 
 def _validate_result(output: str, expected: str, probe: str) -> None:
+    """Verify `expected` appears as an exact line in the probe output."""
     if expected not in output.splitlines():
         raise ProbeError(f"{probe} probe did not publish the required readback result")
 
 
 def _validate_hardware_device(output: str, probe: str) -> None:
+    """Verify the probe selected a single integrated or discrete physical Vulkan GPU."""
     device_lines = [line for line in output.splitlines() if line.startswith("Vulkan device: ")]
     if len(device_lines) != 1:
         raise ProbeError(f"{probe} probe did not report exactly one selected Vulkan device")
@@ -75,6 +81,7 @@ def run_probes(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     token_factory: Callable[[], str] = lambda: secrets.token_hex(16),
 ) -> None:
+    """Push the Vulkan compute and draw probes + SPIR-V shaders to `serial`, verify hardware readback, and clean up."""
     if not serial.strip():
         raise ProbeError("an explicit non-empty ADB serial is required")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -87,6 +94,7 @@ def run_probes(
     deadline = time.monotonic() + timeout_seconds
 
     def call(*args: str) -> str:
+        """Invoke `adb -s <serial>` capped by `ADB_COMMAND_TIMEOUT_SECONDS` and the overall deadline."""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
@@ -145,6 +153,7 @@ def run_probes(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint parsing probe/shader/serial flags and returning `0` on pass or `1` on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--compute", required=True, type=Path)

@@ -1,11 +1,21 @@
 use oot_build_probe::{
-    setup::{SetupError, SetupRunner},
+    relink_progress::{parse_progress_line, ProgressEvent},
+    setup::{
+        parse_and_bridge_progress_line, BuildStepError, CopyGate, CopyGateError,
+        ProductionBuildRunner, ProductionSetupError, ProductionSetupResult, ProductionSetupRunner,
+        RendererBuildOutcome, SetupError, SetupRunner, ToolchainCheckOutcome,
+    },
     BuildConfig,
 };
 use oot_contracts::{
-    setup_progress::{SetupFailure, SetupStage, SetupState},
+    setup_progress::{
+        BuildSubstage, CopyRefusalReason, ProductionBuildProgress, ProductionSetupFailure,
+        ProductionSetupNotice, ProductionSetupStage, ProductionSetupState, SetupFailure,
+        SetupStage, SetupState,
+    },
     CopyIdentity,
 };
+use oot_copy::nup::NupMetadataError;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -76,7 +86,9 @@ fn invalid_copy_is_rejected_before_any_build_output_and_can_retry() {
         runner.state(),
         SetupState::Failed {
             stage: SetupStage::CopyVerification,
-            failure: SetupFailure::CopyRejected,
+            failure: SetupFailure::CopyRejected {
+                reason: oot_contracts::setup_progress::CopyRefusalReason::Incomplete,
+            },
             ..
         }
     ));
@@ -292,4 +304,539 @@ fn setup_runner_keyed_reuses_verified_generation_and_recovers_from_corruption() 
     );
     assert!(matches!(err, Err(SetupError::Build(_))));
     assert!(res3.generation.is_dir());
+}
+
+#[derive(Default)]
+struct FakeCopyGate {
+    calls: Vec<&'static str>,
+    verify_error: Option<CopyGateError>,
+    extract_error: Option<CopyGateError>,
+    cancel_on_extract: bool,
+}
+
+impl CopyGate for FakeCopyGate {
+    type VerifiedCopy = &'static str;
+    type ExtractedCopy = PathBuf;
+
+    fn verify_copy(
+        &mut self,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self::VerifiedCopy, CopyGateError> {
+        self.calls.push("verify_copy");
+        if cancelled() {
+            return Err(CopyGateError::Cancelled);
+        }
+        if let Some(error) = self.verify_error.take() {
+            return Err(error);
+        }
+        Ok("accepted-token")
+    }
+
+    fn extract_copy(
+        &mut self,
+        verified: &Self::VerifiedCopy,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self::ExtractedCopy, CopyGateError> {
+        assert_eq!(*verified, "accepted-token");
+        self.calls.push("extract_copy");
+        if self.cancel_on_extract || cancelled() {
+            return Err(CopyGateError::Cancelled);
+        }
+        if let Some(error) = self.extract_error.take() {
+            return Err(error);
+        }
+        Ok(PathBuf::from("extracted-romfs"))
+    }
+}
+
+struct FakeBuildRunner {
+    calls: Vec<&'static str>,
+    toolchain_outcome: ToolchainCheckOutcome,
+    renderer_cached: bool,
+    fail_at: Option<ProductionSetupStage>,
+    cancel_at: Option<ProductionSetupStage>,
+    progress_lines: Vec<String>,
+    published_path: PathBuf,
+}
+
+impl Default for FakeBuildRunner {
+    fn default() -> Self {
+        Self {
+            calls: Vec::new(),
+            toolchain_outcome: ToolchainCheckOutcome::NeedsProvision,
+            renderer_cached: false,
+            fail_at: None,
+            cancel_at: None,
+            progress_lines: Vec::new(),
+            published_path: PathBuf::from("generation-0001"),
+        }
+    }
+}
+
+impl FakeBuildRunner {
+    fn step_outcome(&mut self, stage: ProductionSetupStage) -> Result<(), BuildStepError> {
+        if self.cancel_at == Some(stage) {
+            return Err(BuildStepError::Cancelled);
+        }
+        if self.fail_at == Some(stage) {
+            return Err(BuildStepError::Failed(format!("failed at {stage:?}")));
+        }
+        Ok(())
+    }
+}
+
+impl ProductionBuildRunner<PathBuf> for FakeBuildRunner {
+    type StagedSource = &'static str;
+    type RendererArtifact = &'static str;
+    type GameArtifact = &'static str;
+
+    fn check_toolchain(
+        &mut self,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<ToolchainCheckOutcome, BuildStepError> {
+        self.calls.push("check_toolchain");
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        self.step_outcome(ProductionSetupStage::ToolchainCheck)?;
+        Ok(self.toolchain_outcome)
+    }
+
+    fn provision_toolchain(
+        &mut self,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), BuildStepError> {
+        self.calls.push("provision_toolchain");
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        self.step_outcome(ProductionSetupStage::ToolchainProvision)
+    }
+
+    fn stage_source(
+        &mut self,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self::StagedSource, BuildStepError> {
+        self.calls.push("stage_source");
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        self.step_outcome(ProductionSetupStage::SourceStage)?;
+        Ok("staged-source")
+    }
+
+    fn build_renderer(
+        &mut self,
+        source: &Self::StagedSource,
+        progress: &mut dyn FnMut(ProgressEvent),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<RendererBuildOutcome<Self::RendererArtifact>, BuildStepError> {
+        assert_eq!(*source, "staged-source");
+        self.calls.push("build_renderer");
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        if self.renderer_cached {
+            return Ok(RendererBuildOutcome::Cached("cached-renderer"));
+        }
+        progress(parse_progress_line("@@stage compile building renderer"));
+        self.step_outcome(ProductionSetupStage::RendererBuild)?;
+        Ok(RendererBuildOutcome::Built("built-renderer"))
+    }
+
+    fn build_game(
+        &mut self,
+        extracted: &PathBuf,
+        source: &Self::StagedSource,
+        renderer: &Self::RendererArtifact,
+        progress: &mut dyn FnMut(ProgressEvent),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self::GameArtifact, BuildStepError> {
+        assert_eq!(extracted, Path::new("extracted-romfs"));
+        assert_eq!(*source, "staged-source");
+        assert!(matches!(*renderer, "built-renderer" | "cached-renderer"));
+        self.calls.push("build_game");
+        for line in &self.progress_lines {
+            progress(parse_progress_line(line));
+        }
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        self.step_outcome(ProductionSetupStage::GameBuild)?;
+        Ok("built-game")
+    }
+
+    fn verify_and_publish(
+        &mut self,
+        game: &Self::GameArtifact,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<PathBuf, BuildStepError> {
+        assert_eq!(*game, "built-game");
+        self.calls.push("verify_and_publish");
+        if cancelled() {
+            return Err(BuildStepError::Cancelled);
+        }
+        self.step_outcome(ProductionSetupStage::VerifyPublish)?;
+        Ok(self.published_path.clone())
+    }
+}
+
+#[test]
+fn production_setup_happy_path_runs_all_stages_and_bridges_relink_progress() {
+    let copy_gate = FakeCopyGate::default();
+    let build_runner = FakeBuildRunner {
+        progress_lines: vec![
+            "@@stage read Reading /private/owner/copy.nup".to_owned(),
+            "@@stage lift Lifting guest blocks".to_owned(),
+            "@@stage compile Compiling C units".to_owned(),
+            "@@progress 0.50".to_owned(),
+            "progress 0.75 Compiling unit 4".to_owned(),
+            "@@times 12.5 9.0 -1".to_owned(),
+            "@@done /private/install/output".to_owned(),
+        ],
+        ..Default::default()
+    };
+    let mut runner = ProductionSetupRunner::new(copy_gate, build_runner);
+    let mut notices = Vec::new();
+    let result = runner.run(|| false, |notice| notices.push(notice)).unwrap();
+
+    assert_eq!(
+        result,
+        ProductionSetupResult {
+            attempt: 1,
+            generation: PathBuf::from("generation-0001"),
+        }
+    );
+    assert_eq!(
+        runner.copy_gate().calls,
+        vec!["verify_copy", "extract_copy"]
+    );
+    assert_eq!(
+        runner.build_runner().calls,
+        vec![
+            "check_toolchain",
+            "provision_toolchain",
+            "stage_source",
+            "build_renderer",
+            "build_game",
+            "verify_and_publish",
+        ]
+    );
+
+    let state_stages: Vec<ProductionSetupState> = notices
+        .iter()
+        .filter_map(|n| match n {
+            ProductionSetupNotice::State(state) => Some(*state),
+            ProductionSetupNotice::BuildProgress { .. } => None,
+        })
+        .collect();
+    assert_eq!(state_stages.len(), 8);
+    assert!(matches!(
+        state_stages.last(),
+        Some(ProductionSetupState::Ready { attempt }) if attempt.get() == 1
+    ));
+
+    let game_progress: Vec<&ProductionBuildProgress> = notices
+        .iter()
+        .filter_map(|n| match n {
+            ProductionSetupNotice::BuildProgress {
+                stage: ProductionSetupStage::GameBuild,
+                progress,
+                ..
+            } => Some(progress),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        game_progress,
+        vec![
+            &ProductionBuildProgress::Stage {
+                substage: BuildSubstage::Read,
+                text: "Reading <path>".to_owned(),
+            },
+            &ProductionBuildProgress::Stage {
+                substage: BuildSubstage::Lift,
+                text: "Lifting guest blocks".to_owned(),
+            },
+            &ProductionBuildProgress::Stage {
+                substage: BuildSubstage::Compile,
+                text: "Compiling C units".to_owned(),
+            },
+            &ProductionBuildProgress::Progress { fraction: 0.5 },
+            &ProductionBuildProgress::Step {
+                fraction: 0.75,
+                text: "Compiling unit 4".to_owned(),
+            },
+            &ProductionBuildProgress::Times {
+                total_secs: 12.5,
+                compile_secs: 9.0,
+                previous_secs: None,
+            },
+            &ProductionBuildProgress::Done,
+        ]
+    );
+}
+
+#[test]
+fn production_setup_skips_provision_and_cached_renderer() {
+    let copy_gate = FakeCopyGate::default();
+    let build_runner = FakeBuildRunner {
+        toolchain_outcome: ToolchainCheckOutcome::Ready,
+        renderer_cached: true,
+        ..Default::default()
+    };
+    let mut runner = ProductionSetupRunner::new(copy_gate, build_runner);
+    let mut states = Vec::new();
+    runner
+        .run(
+            || false,
+            |notice| {
+                if let ProductionSetupNotice::State(state) = notice {
+                    states.push(state);
+                }
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        runner.build_runner().calls,
+        vec![
+            "check_toolchain",
+            "stage_source",
+            "build_renderer",
+            "build_game",
+            "verify_and_publish",
+        ]
+    );
+    assert!(matches!(
+        states.as_slice(),
+        [
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::CopyExtract,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::ToolchainCheck,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::ToolchainProvision,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::SourceStage,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::RendererBuild,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::GameBuild,
+                ..
+            },
+            ProductionSetupState::InProgress {
+                stage: ProductionSetupStage::VerifyPublish,
+                ..
+            },
+            ProductionSetupState::Ready { .. },
+        ]
+    ));
+}
+
+#[test]
+fn production_setup_bridges_b7_copy_refusal_reasons_and_retries() {
+    let cases = [
+        (
+            NupMetadataError::Invalid("expected a NUP v1 header"),
+            CopyRefusalReason::WrongGame,
+        ),
+        (
+            NupMetadataError::MissingUpdate,
+            CopyRefusalReason::WrongUpdate,
+        ),
+        (
+            NupMetadataError::UnsupportedBuildId([0; 4]),
+            CopyRefusalReason::WrongBuild,
+        ),
+        (NupMetadataError::DigestMismatch, CopyRefusalReason::Damaged),
+        (NupMetadataError::MissingNpdm, CopyRefusalReason::Incomplete),
+        (
+            NupMetadataError::SourceChanged,
+            CopyRefusalReason::FileChanged,
+        ),
+    ];
+    for (nup_err, expected_reason) in cases {
+        let gate_err = CopyGateError::from(nup_err);
+        let copy_gate = FakeCopyGate {
+            verify_error: Some(gate_err),
+            ..Default::default()
+        };
+        let build_runner = FakeBuildRunner::default();
+        let mut runner = ProductionSetupRunner::new(copy_gate, build_runner);
+        let err = runner.run(|| false, |_| {}).unwrap_err();
+        assert!(matches!(err, ProductionSetupError::Copy(_)));
+        assert_eq!(runner.copy_gate().calls, vec!["verify_copy"]);
+        assert!(runner.build_runner().calls.is_empty());
+        assert!(matches!(
+            runner.state(),
+            ProductionSetupState::Failed {
+                stage: ProductionSetupStage::CopyVerify,
+                failure: ProductionSetupFailure::CopyRejected { reason },
+                ..
+            } if reason == expected_reason
+        ));
+
+        // Running again without retry fails with NotInProgress.
+        assert!(matches!(
+            runner.run(|| false, |_| {}),
+            Err(ProductionSetupError::NotInProgress)
+        ));
+
+        // Retry succeeds on attempt 2.
+        assert_eq!(runner.retry().unwrap(), 2);
+        let ok = runner.run(|| false, |_| {}).unwrap();
+        assert_eq!(ok.attempt, 2);
+    }
+}
+
+#[test]
+fn production_setup_failures_and_cancellations_record_exact_stage() {
+    let fail_cases = [
+        (
+            ProductionSetupStage::ToolchainCheck,
+            ProductionSetupFailure::ToolchainCheckFailed,
+        ),
+        (
+            ProductionSetupStage::ToolchainProvision,
+            ProductionSetupFailure::ToolchainProvisionFailed,
+        ),
+        (
+            ProductionSetupStage::SourceStage,
+            ProductionSetupFailure::SourceStageFailed,
+        ),
+        (
+            ProductionSetupStage::RendererBuild,
+            ProductionSetupFailure::RendererBuildFailed,
+        ),
+        (
+            ProductionSetupStage::GameBuild,
+            ProductionSetupFailure::GameBuildFailed,
+        ),
+        (
+            ProductionSetupStage::VerifyPublish,
+            ProductionSetupFailure::VerificationFailed,
+        ),
+    ];
+    for (stage, expected_failure) in fail_cases {
+        let mut runner = ProductionSetupRunner::new(
+            FakeCopyGate::default(),
+            FakeBuildRunner {
+                fail_at: Some(stage),
+                ..Default::default()
+            },
+        );
+        let err = runner.run(|| false, |_| {}).unwrap_err();
+        assert!(matches!(
+            err,
+            ProductionSetupError::Build { stage: s, .. } if s == stage
+        ));
+        assert!(matches!(
+            runner.state(),
+            ProductionSetupState::Failed {
+                stage: s,
+                failure,
+                ..
+            } if s == stage && failure == expected_failure
+        ));
+    }
+
+    // Extraction failure.
+    let mut extract_fail_runner = ProductionSetupRunner::new(
+        FakeCopyGate {
+            extract_error: Some(CopyGateError::ExtractionFailed("disk full".to_owned())),
+            ..Default::default()
+        },
+        FakeBuildRunner::default(),
+    );
+    assert!(matches!(
+        extract_fail_runner.run(|| false, |_| {}),
+        Err(ProductionSetupError::Copy(CopyGateError::ExtractionFailed(
+            _
+        )))
+    ));
+    assert!(matches!(
+        extract_fail_runner.state(),
+        ProductionSetupState::Failed {
+            stage: ProductionSetupStage::CopyExtract,
+            failure: ProductionSetupFailure::CopyExtractionFailed,
+            ..
+        }
+    ));
+
+    // Cancellation during GameBuild, followed by retry.
+    let mut cancel_runner = ProductionSetupRunner::new(
+        FakeCopyGate::default(),
+        FakeBuildRunner {
+            cancel_at: Some(ProductionSetupStage::GameBuild),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        cancel_runner.run(|| false, |_| {}),
+        Err(ProductionSetupError::Cancelled {
+            stage: ProductionSetupStage::GameBuild
+        })
+    ));
+    assert!(matches!(
+        cancel_runner.state(),
+        ProductionSetupState::Cancelled {
+            stage: ProductionSetupStage::GameBuild,
+            ..
+        }
+    ));
+    cancel_runner.build_runner_mut().cancel_at = None;
+    assert_eq!(cancel_runner.retry().unwrap(), 2);
+    let recovered = cancel_runner.run(|| false, |_| {}).unwrap();
+    assert_eq!(recovered.attempt, 2);
+}
+
+#[test]
+fn production_setup_pre_start_cancellation_and_progress_redaction() {
+    let mut runner =
+        ProductionSetupRunner::new(FakeCopyGate::default(), FakeBuildRunner::default());
+    let mut states = Vec::new();
+    let err = runner
+        .run(|| true, |notice| states.push(notice))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        ProductionSetupError::Cancelled {
+            stage: ProductionSetupStage::CopyVerify
+        }
+    );
+    assert!(runner.copy_gate().calls.is_empty());
+    assert!(runner.build_runner().calls.is_empty());
+    assert!(matches!(
+        states.as_slice(),
+        [ProductionSetupNotice::State(
+            ProductionSetupState::Cancelled {
+                stage: ProductionSetupStage::CopyVerify,
+                ..
+            }
+        )]
+    ));
+
+    assert_eq!(
+        parse_and_bridge_progress_line("@@error failed reading C:\\owner\\copy.nup"),
+        ProductionBuildProgress::Error {
+            text: "failed reading <path>".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_and_bridge_progress_line("plain log /var/private/dir"),
+        ProductionBuildProgress::Log {
+            text: "plain log <path>".to_owned(),
+        }
+    );
 }

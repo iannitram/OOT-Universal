@@ -31,17 +31,20 @@ class ManifestError(ValueError):
 
 
 def _require(condition, message):
+    """Raise `ManifestError(message)` when `condition` is false."""
     if not condition:
         raise ManifestError(message)
 
 
 def _only_keys(value, allowed, name):
+    """Verify `value` is a dict containing no keys outside `allowed`."""
     _require(isinstance(value, dict), f"{name} must be an object")
     unknown = set(value) - set(allowed)
     _require(not unknown, f"{name} has unknown fields: {', '.join(sorted(unknown))}")
 
 
 def _number(value, name, *, minimum=0, maximum=1_000_000_000):
+    """Validate that `value` is a finite numeric scalar within `[minimum, maximum]`."""
     _require(isinstance(value, (int, float)) and not isinstance(value, bool), f"{name} must be numeric")
     if isinstance(value, float):
         _require(math.isfinite(value), f"{name} must be finite")
@@ -56,11 +59,13 @@ def _number(value, name, *, minimum=0, maximum=1_000_000_000):
 
 
 def _text(value, name):
+    """Require `value` to be a non-empty string and return its stripped form."""
     _require(isinstance(value, str) and bool(value.strip()), f"{name} is required")
     return value.strip()
 
 
 def _validate_candidate(name, candidate):
+    """Validate candidate commit pin, artifact digest, patch records, and provenance metadata."""
     _only_keys(candidate, {"source_commit", "source_url", "artifact_name", "artifact_sha256", "build_record", "patch_records", "patch_status", "provenance"}, f"{name} candidate")
     expected = CANDIDATES[name]
     _require(candidate.get("source_commit") == expected["commit"], f"{name} source commit is not the selected pin")
@@ -101,6 +106,7 @@ def _validate_candidate(name, candidate):
 
 
 def _validate_settings(settings):
+    """Validate matched hardware, capture, power-profile, warm-cache, and correctness settings."""
     _only_keys(settings, {
         "device_model", "os_version", "gpu", "driver", "scene_route", "render_resolution",
         "output_resolution", "refresh_hz", "frame_cap", "upscaling", "frame_generation",
@@ -150,6 +156,7 @@ def _validate_settings(settings):
 
 
 def validate_manifest(data):
+    """Validate a complete version-1 paired benchmark manifest and return a summary status dict."""
     _only_keys(data, {"schema_version", "attestation_scope", "candidates", "settings", "runs"}, "manifest")
     _require(type(data.get("schema_version")) is int and data.get("schema_version") == VERSION,
              f"schema_version must be integer {VERSION}")
@@ -257,10 +264,12 @@ def validate_manifest(data):
 
 
 def main(argv=None):
+    """CLI entrypoint reading a regular manifest JSON file and validating its schema and bounds."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="redacted version-1 benchmark JSON")
     args = parser.parse_args(argv)
     try:
+        # Open without blocking and verify S_ISREG before reading a bounded byte count.
         fd = os.open(args.manifest, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -272,9 +281,11 @@ def main(argv=None):
             raise ManifestError(f"manifest exceeds {MAX_BYTES} byte limit")
 
         def reject_constant(value):
+            """JSON `parse_constant` hook rejecting `NaN`, `Infinity`, and `-Infinity`."""
             raise ManifestError(f"nonfinite JSON constant {value} is forbidden")
 
         def unique_object(pairs):
+            """JSON `object_pairs_hook` rejecting duplicate keys in manifest objects."""
             value = {}
             for key, item in pairs:
                 if key in value:

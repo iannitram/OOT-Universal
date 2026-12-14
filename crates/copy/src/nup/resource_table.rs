@@ -72,6 +72,10 @@ pub fn crc32_ieee(bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// Validate required RomFS asset paths and precompute their IEEE CRC-32 hashes.
+///
+/// Rejects path counts above `RESOURCE_TABLE_MAX_ENTRIES` or invalid asset paths
+/// before any table bytes are read.
 pub(super) fn prepare_required_assets<'a>(
     required_assets: &[&'a str],
 ) -> Result<Vec<RequiredAsset<'a>>, NupMetadataError> {
@@ -106,6 +110,11 @@ pub fn verify_resource_table_contents<R: Read>(
     verify_stream(reader, None, required, NupMetadataError::Io)
 }
 
+/// Stream and validate a decompressed `RESTBL` table from `reader`.
+///
+/// Checks the 22-byte header, optionally verifies total byte length against
+/// `declared_frame_size`, validates all CRC and name entries, rejects trailing
+/// bytes, and ensures every entry in `required` was matched.
 pub(super) fn verify_stream<R: Read>(
     mut reader: R,
     declared_frame_size: Option<u64>,
@@ -168,6 +177,7 @@ struct ParsedHeader {
     expected_bytes: u64,
 }
 
+// Parse and bounds-check the 22-byte `RESTBL` header before reading table entries.
 fn parse_header(
     header: &[u8; RESOURCE_TABLE_HEADER_BYTES],
     declared_frame_size: Option<u64>,
@@ -196,6 +206,8 @@ fn parse_header(
         ));
     }
 
+    // Ensure entry counts, string-slot stride, and total table size stay within
+    // strict memory/DoS limits without overflowing 64-bit arithmetic.
     let total_entries = crc_entry_count
         .checked_add(name_entry_count)
         .filter(|&count| count <= RESOURCE_TABLE_MAX_ENTRIES)
@@ -232,6 +244,7 @@ fn parse_header(
     })
 }
 
+// Stream `count` 8-byte `(crc32, size)` entries, rejecting duplicates and out-of-bounds sizes.
 fn verify_crc_entries(
     reader: &mut impl Read,
     count: u32,
@@ -262,6 +275,8 @@ fn verify_crc_entries(
     Ok(())
 }
 
+// Stream `count` fixed-stride `(name, size)` entries, validating NUL-padded UTF-8
+// portable paths, case-insensitive uniqueness, and body-size limits.
 fn verify_name_entries(
     reader: &mut impl Read,
     count: u32,
@@ -285,6 +300,7 @@ fn verify_name_entries(
         let size = u32_at(&entry, string_block_size);
         validate_entry_body_size(size)?;
 
+        // Require an explicit NUL terminator followed strictly by zero padding bytes.
         let nul_pos = slot.iter().position(|&byte| byte == 0).ok_or(
             NupMetadataError::ResourceTableInvalidEntry("unterminated RESTBL path entry"),
         )?;
@@ -309,6 +325,7 @@ fn verify_name_entries(
     Ok(())
 }
 
+// Reject zero or >1 GiB declared resource body sizes in a `RESTBL` entry.
 fn validate_entry_body_size(size: u32) -> Result<(), NupMetadataError> {
     if size == 0 {
         return Err(NupMetadataError::ResourceTableInvalidEntry(
@@ -323,6 +340,8 @@ fn validate_entry_body_size(size: u32) -> Result<(), NupMetadataError> {
     Ok(())
 }
 
+// Validate a relative `RESTBL` resource path against length, UTF-8, control
+// characters, Windows-unsafe characters/reserved stems, `.part` suffixes, and traversal.
 fn validate_resource_path(bytes: &[u8]) -> Result<&str, NupMetadataError> {
     if bytes.is_empty() || bytes.len() > RESOURCE_TABLE_MAX_PATH_BYTES as usize {
         return Err(NupMetadataError::ResourceTableInvalidPath);
@@ -359,6 +378,7 @@ fn validate_resource_path(bytes: &[u8]) -> Result<&str, NupMetadataError> {
     Ok(path)
 }
 
+// Read `buf.len()` bytes from `reader`, mapping `UnexpectedEof` to `eof_err`.
 fn read_exact_or_eof(
     reader: &mut impl Read,
     buf: &mut [u8],

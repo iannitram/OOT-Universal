@@ -9,6 +9,7 @@ api_level="${ANDROID_API_LEVEL:-24}"
 target="aarch64-linux-android"
 ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 
+# Validate Android NDK path, numeric API level, Linux x86_64 host, and toolchain binaries.
 if [[ -z "$ndk_root" || ! -d "$ndk_root/toolchains/llvm/prebuilt" ]]; then
   echo "Set ANDROID_NDK_HOME to an installed Android NDK." >&2
   exit 2
@@ -31,10 +32,12 @@ if [[ ! -x "$clang" || ! -x "$readelf" ]]; then
   exit 2
 fi
 
+# Cross-compile the Rust ABI probe staticlib for aarch64-linux-android.
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
 cargo +1.100.0 build --locked --manifest-path "$repo_root/tools/probes/abi/Cargo.toml" \
   --release --target "$target" --target-dir "$repo_root/target"
 
+# Link the PIE Android executable against the Rust staticlib and verify ELF64 AArch64 headers.
 output_dir="$repo_root/target/android-arm64"
 mkdir -p "$output_dir"
 "$clang" -std=c11 -Wall -Wextra -Werror -Wl,--no-undefined -Wl,-z,relro,-z,now -pie \

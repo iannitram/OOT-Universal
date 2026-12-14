@@ -21,6 +21,7 @@ pub enum AndroidBuildPathError {
 }
 
 impl std::fmt::Display for AndroidBuildPathError {
+    // Formats a plain-language error for an invalid Android private storage root.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyRoot => f.write_str("Android private storage root is empty"),
@@ -51,6 +52,7 @@ pub fn resolve_android_build_root(
     if no_backup_files_dir.as_os_str().is_empty() {
         return Err(AndroidBuildPathError::EmptyRoot);
     }
+    // Check encoded bytes for embedded NULs before inspecting path components.
     if no_backup_files_dir
         .as_os_str()
         .as_encoded_bytes()
@@ -68,6 +70,7 @@ pub fn resolve_android_build_root(
         return Err(AndroidBuildPathError::Traversal);
     }
 
+    // On Windows test hosts, reject UNC/device prefixes and allow only drive-letter disks.
     if let Some(Component::Prefix(prefix)) = no_backup_files_dir.components().next() {
         if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
             return Err(AndroidBuildPathError::UnsupportedPrefix);

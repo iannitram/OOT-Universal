@@ -62,9 +62,12 @@ METADATA_KEYS = {
     "same_device", "presents", "profiling_setting",
 }
 SAFE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+ -]{0,79}")
+# Opt-in transport prefix added by the host logger: "[hos <thread>] ", anchored at line start.
+HOST_PREFIX = re.compile(r"\[hos [A-Za-z0-9._:-]{1,64}\] ")
 
 
 def _number(match, index):
+    """Extract regex group `index` as a finite, non-negative float."""
     value = float(match.group(index))
     if not math.isfinite(value) or value < 0:
         raise ValueError("report contains a negative or non-finite value")
@@ -72,11 +75,13 @@ def _number(match, index):
 
 
 def _near(actual, expected, description):
+    """Verify `actual` and `expected` agree within renderer rounding tolerance."""
     if not math.isclose(actual, expected, rel_tol=0.015, abs_tol=0.025):
         raise ValueError(f"inconsistent {description} summary")
 
 
 def _parse_report(lines, start):
+    """Parse one 600-present GPU timing block starting at `start` into public and local-only dicts."""
     header = HEADER.fullmatch(lines[start])
     if not header:
         raise ValueError("unknown GPU timing report header")
@@ -249,13 +254,32 @@ def _parse_report(lines, start):
     }
 
 
-def _parse_log(text):
+def _strip_host_prefix(lines):
+    """Remove the anchored host prefix from every non-empty line, or fail closed."""
+    if not any(HOST_PREFIX.match(line) for line in lines if line):
+        raise ValueError("no host-prefixed lines found for --host-log-prefix")
+    stripped = []
+    for line in lines:
+        if not line:
+            stripped.append(line)
+            continue
+        match = HOST_PREFIX.match(line)
+        if not match:
+            raise ValueError("mixed or bare lines under --host-log-prefix; refusing to guess")
+        stripped.append(line[match.end():])
+    return stripped
+
+
+def _parse_log(text, host_log_prefix=False):
+    """Parse bounded GPU pass timing log text into `(public_summary, local_only_lookup)`."""
     encoded = text.encode("utf-8")
     if len(encoded) > MAX_INPUT_BYTES:
         raise ValueError("input exceeds the 16 MiB limit")
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         raise ValueError("input exceeds the line-count limit")
+    if host_log_prefix:
+        lines = _strip_host_prefix(lines)
     if any(len(line) > MAX_LINE_LENGTH for line in lines):
         raise ValueError("input contains a line exceeding 4096 characters")
     if not any(MARKER.fullmatch(line) for line in lines):
@@ -305,12 +329,13 @@ def _parse_log(text):
     return public, local
 
 
-def parse_log(text):
+def parse_log(text, host_log_prefix=False):
     """Return only the redacted public summary; raw labels are intentionally omitted."""
-    return _parse_log(text)[0]
+    return _parse_log(text, host_log_prefix=host_log_prefix)[0]
 
 
 def validate_metadata(data):
+    """Validate the capture provenance sidecar object and return a sorted canonical copy."""
     if not isinstance(data, dict) or set(data) != METADATA_KEYS:
         raise ValueError("metadata must contain exactly the documented capture fields")
     for name in ("build_revision", "device_model", "driver_version", "mesa_version"):
@@ -337,6 +362,7 @@ def validate_metadata(data):
 
 
 def _unique_object(pairs):
+    """JSON `object_pairs_hook` that rejects duplicate object keys."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -346,9 +372,11 @@ def _unique_object(pairs):
 
 
 def _write_private_json(path, value):
+    """Exclusively create `path` with `0600` permissions (no symlink follow) and write `value` as JSON."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    # Open with O_CREAT|O_EXCL (and O_NOFOLLOW when available) so existing files or symlinks are rejected.
     fd = os.open(path, flags, 0o600)
     created = os.fstat(fd)
     try:
@@ -370,9 +398,15 @@ def _write_private_json(path, value):
 
 
 def main(argv=None):
+    """CLI entrypoint parsing a GPU pass timing capture and printing redacted JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path, help="captured log in the selected pinned format")
     parser.add_argument("--metadata", type=Path, help="optional JSON capture provenance sidecar")
+    parser.add_argument(
+        "--host-log-prefix",
+        action="store_true",
+        help="strip an anchored '[hos <thread>] ' prefix from every line; fails if lines are mixed or bare",
+    )
     parser.add_argument(
         "--local-only-output",
         type=Path,
@@ -386,7 +420,7 @@ def main(argv=None):
         if len(raw_log) > MAX_INPUT_BYTES:
             raise ValueError("input exceeds the 16 MiB limit")
         text = raw_log.decode("utf-8", errors="strict")
-        public, local = _parse_log(text)
+        public, local = _parse_log(text, host_log_prefix=args.host_log_prefix)
         if args.metadata:
             with args.metadata.open("rb") as metadata_file:
                 raw_metadata = metadata_file.read(MAX_METADATA_BYTES + 1)

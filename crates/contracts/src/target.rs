@@ -39,6 +39,7 @@ pub struct TargetProfileError {
 }
 
 impl fmt::Display for TargetProfileError {
+    // Formats the unsupported `(architecture, platform)` pair diagnostic.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -51,6 +52,8 @@ impl fmt::Display for TargetProfileError {
 impl std::error::Error for TargetProfileError {}
 
 impl TargetProfile {
+    /// Constructs a [`TargetProfile`] if `(architecture, platform)` is in the
+    /// project's supported target matrix; returns [`TargetProfileError`] otherwise.
     pub fn new(
         architecture: Architecture,
         platform: TargetPlatform,
@@ -76,14 +79,17 @@ impl TargetProfile {
         })
     }
 
+    /// Returns the CPU architecture of this target profile.
     pub const fn architecture(self) -> Architecture {
         self.architecture
     }
 
+    /// Returns the operating system platform of this target profile.
     pub const fn platform(self) -> TargetPlatform {
         self.platform
     }
 
+    /// Classifies the platform into `Desktop` or `Mobile`.
     pub const fn family(self) -> TargetFamily {
         match self.platform {
             TargetPlatform::Linux | TargetPlatform::Windows | TargetPlatform::MacOS => {

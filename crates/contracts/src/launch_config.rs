@@ -37,11 +37,12 @@ impl LaunchFrameCap {
     }
 }
 
-/// Launch-time upscaler mode.
+/// Launch-time upscaler mode (0..=2 tiers, provisional R10).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LaunchUpscaler {
     Off,
     PlatformDefault,
+    High,
 }
 
 /// Typed launch parameter emitted by [`RuntimeLaunchConfig`].
@@ -55,6 +56,7 @@ pub enum LaunchFlag {
     FrameCap(LaunchFrameCap),
     UpscalerOff,
     UpscalerPlatformDefault,
+    UpscalerHigh,
     BaseExtrasDisabled,
     BaseExtrasEnabled,
 }
@@ -70,6 +72,7 @@ impl LaunchFlag {
             Self::FrameCap(cap) => format!("--fps-cap={}", cap.fps()),
             Self::UpscalerOff => "--upscaler=off".to_owned(),
             Self::UpscalerPlatformDefault => "--upscaler=platform-default".to_owned(),
+            Self::UpscalerHigh => "--upscaler=high".to_owned(),
             Self::BaseExtrasDisabled => "--base-extras=off".to_owned(),
             Self::BaseExtrasEnabled => "--base-extras=on".to_owned(),
         }
@@ -83,6 +86,7 @@ pub enum LaunchConfigError {
 }
 
 impl fmt::Display for LaunchConfigError {
+    // Formats the schema mismatch error for display.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion(version) => {
@@ -107,7 +111,11 @@ pub struct RuntimeLaunchConfig {
 
 impl RuntimeLaunchConfig {
     /// Translates validated [`Settings`] into typed runtime launch parameters.
+    ///
+    /// Returns `UnsupportedSchemaVersion` if `settings.schema_version()` does not
+    /// match `SETTINGS_SCHEMA_VERSION`.
     pub fn from_settings(settings: &Settings) -> Result<Self, LaunchConfigError> {
+        // Reject unknown schema versions before translating any individual field.
         if settings.schema_version() != SETTINGS_SCHEMA_VERSION {
             return Err(LaunchConfigError::UnsupportedSchemaVersion(
                 settings.schema_version(),
@@ -127,6 +135,7 @@ impl RuntimeLaunchConfig {
         let upscaler = match settings.upscaler() {
             Upscaler::Off => LaunchUpscaler::Off,
             Upscaler::PlatformDefault => LaunchUpscaler::PlatformDefault,
+            Upscaler::High => LaunchUpscaler::High,
         };
 
         Ok(Self {
@@ -137,14 +146,17 @@ impl RuntimeLaunchConfig {
         })
     }
 
+    /// Returns the resolved launch-time display resolution target.
     pub const fn resolution(self) -> LaunchResolution {
         self.resolution
     }
 
+    /// Returns the resolved launch-time frame rate cap.
     pub const fn frame_cap(self) -> LaunchFrameCap {
         self.frame_cap
     }
 
+    /// Returns the resolved launch-time upscaler mode.
     pub const fn upscaler(self) -> LaunchUpscaler {
         self.upscaler
     }
@@ -165,6 +177,7 @@ impl RuntimeLaunchConfig {
         let upscaler_flag = match self.upscaler {
             LaunchUpscaler::Off => LaunchFlag::UpscalerOff,
             LaunchUpscaler::PlatformDefault => LaunchFlag::UpscalerPlatformDefault,
+            LaunchUpscaler::High => LaunchFlag::UpscalerHigh,
         };
         let extras_flag = if self.base_extras {
             LaunchFlag::BaseExtrasEnabled
@@ -181,12 +194,17 @@ impl RuntimeLaunchConfig {
     }
 
     /// Returns deterministic CLI-style launch arguments in fixed order.
+    ///
+    /// These flags are a display and test form only. The pinned runtime takes
+    /// any unknown argv token as its image path, so they must never reach
+    /// process argv; use [`crate::relink_invocation::RuntimeInvocation`].
     pub fn to_args(self) -> Vec<String> {
         self.flags().into_iter().map(LaunchFlag::as_arg).collect()
     }
 }
 
 impl Default for RuntimeLaunchConfig {
+    // Mirrors `Settings::default()`: native resolution, 60 FPS cap, upscaler off, extras disabled.
     fn default() -> Self {
         Self {
             resolution: LaunchResolution::Native,

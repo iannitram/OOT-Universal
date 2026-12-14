@@ -8,6 +8,8 @@ mod copy;
 pub mod launch_config;
 pub mod launcher_focus;
 pub mod launcher_pages;
+pub mod options_ini;
+pub mod relink_invocation;
 mod settings;
 pub mod setup_progress;
 mod target;
@@ -18,10 +20,12 @@ pub use launch_config::{
     RuntimeLaunchConfig,
 };
 pub use launcher_pages::{
-    AboutAction, AboutEffect, AboutError, AboutFocus, AboutSummary, AboutViewModel,
-    AttributionEntry, LauncherPage, LicenseInfo, PageNavAction, PageSwitcher, SaveBackupSummary,
-    SaveSlotSummary, SaveSyncFailure, SaveSyncStatus, SavesAction, SavesEffect, SavesFocus,
-    SavesViewModel,
+    copy_refusal_message, AboutAction, AboutEffect, AboutError, AboutFocus, AboutSummary,
+    AboutViewModel, AttributionEntry, ContinueCardSummary, ContinueViewModel, LaunchMode,
+    LauncherPage, LicenseInfo, PageNavAction, PageSwitcher, SaveBackupSummary, SaveSlotSummary,
+    SaveSyncFailure, SaveSyncStatus, SavesAction, SavesEffect, SavesFocus, SavesViewModel,
+    SettingsAction, SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect,
+    SetupFocus, SetupViewModel, SteamAction, SteamShortcutState, ToolchainConsent,
 };
 pub use settings::{FrameCap, Resolution, Settings, SettingsError, Upscaler};
 pub use target::{Architecture, TargetFamily, TargetPlatform, TargetProfile, TargetProfileError};

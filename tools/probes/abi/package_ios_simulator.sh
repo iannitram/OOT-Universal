@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+# Builds, ad-hoc signs, and verifies the synthetic arm64 iOS Simulator `.app`
+# bundle wrapping the C/Rust ABI driver in a minimal UIKit AppDelegate.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$repo_root"
+
+# Verify pinned Rust toolchain and macOS ARM64 host requirements.
 
 rustc_version="$(rustc --version | awk '{print $2}')"
 if [[ "$rustc_version" != "1.100.0" ]]; then
@@ -18,6 +22,7 @@ case "$(uname -s):$(uname -m)" in
     ;;
 esac
 
+# Resolve non-clobbering `.app` output path and create a sibling staging scratch directory.
 output_app="${1:-$repo_root/target/ios-simulator/OotAbiSimulator.app}"
 mkdir -p "$(dirname "$output_app")"
 output_parent="$(cd "$(dirname "$output_app")" && pwd)"
@@ -39,6 +44,7 @@ bundle_stage="$work_dir/bundle"
 app_dir="$bundle_stage/$app_name.app"
 mkdir -p "$app_dir"
 
+# Build the Rust ABI staticlib and link the Objective-C UIKit app against the C driver.
 cargo build --locked --manifest-path tools/probes/abi/Cargo.toml \
   --release --target "$rust_target" --target-dir "$work_dir/target"
 
@@ -55,6 +61,7 @@ xcrun --sdk iphonesimulator clang \
   "$work_dir/target/$rust_target/release/liboot_abi_probe.a" \
   -framework UIKit -framework Foundation -o "$app_dir/$app_name"
 
+# Copy and validate Info.plist and confirm the Mach-O binary is arm64 IOSSIMULATOR.
 cp tools/probes/abi/ios-simulator/Info.plist "$app_dir/Info.plist"
 plutil -lint "$app_dir/Info.plist"
 
@@ -76,6 +83,7 @@ if ! grep -Eq 'platform[[:space:]]+IOSSIMULATOR([[:space:]]|$)' <<< "$build_meta
 fi
 echo "PASS: app executable is arm64 Mach-O for IOSSIMULATOR"
 
+# Ad-hoc sign the app bundle, verify signature details, and atomically publish into target dir.
 codesign --force --sign - --timestamp=none "$app_dir"
 codesign --verify --strict --verbose=2 "$app_dir"
 signature_details="$(codesign --display --verbose=4 "$app_dir" 2>&1)"

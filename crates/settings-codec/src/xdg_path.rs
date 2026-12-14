@@ -19,6 +19,7 @@ pub enum SettingsPathError {
 }
 
 impl fmt::Display for SettingsPathError {
+    // Formats a plain-language diagnostic for invalid XDG config or home variables.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingHome => f.write_str("HOME is not set for XDG config fallback"),
@@ -47,6 +48,7 @@ pub fn resolve_config_home(
     home: Option<&OsStr>,
 ) -> Result<PathBuf, SettingsPathError> {
     let xdg_path = xdg_config_home.map(Path::new);
+    // Reject embedded NUL bytes in whichever base directory (XDG_CONFIG_HOME or HOME) is used.
     let base = match xdg_path {
         Some(path) if path.is_absolute() => {
             if path.as_os_str().as_encoded_bytes().contains(&0) {

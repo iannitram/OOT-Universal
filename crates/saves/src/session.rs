@@ -24,12 +24,46 @@ use std::path::{Component, Path, PathBuf};
 pub struct RemoteState {
     pub online: bool,
     pub revision: Option<String>,
+    /// Another device's open-elsewhere mark, when the relay reports one.
+    pub held: Option<HeldBy>,
+}
+
+/// Another device's open-elsewhere mark on the remote save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldBy {
+    pub device: String,
+    /// Timestamp text exactly as the relay reported it.
+    pub since: String,
+}
+
+/// How a transfer must treat a conflict or an open-elsewhere mark.
+///
+/// The relay CLI answers a conflict (exit 3) or a held save (exit 6) again on
+/// every plain call, so a caller that has the user's decision must pass it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferMode {
+    /// No decision: the relay may report a conflict or a held save.
+    Auto,
+    /// Explicit conflict resolution: upload the local save (`--resolve keep-local`).
+    KeepLocal,
+    /// Explicit conflict resolution: take the server save (`--resolve keep-server`).
+    KeepServer,
+    /// Pull although another device holds the save (`--anyway`). The pinned
+    /// CLI only reports Held for a pull, so a push never carries this.
+    Anyway,
+    /// Explicit conflict resolution while another device holds the save
+    /// (`--resolve keep-server --anyway`). The relay decides Held before it
+    /// looks at a conflict, so `KeepServer` alone would be refused again.
+    KeepServerAnyway,
 }
 
 /// Result of a completed pull or push transfer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferResult {
     pub revision: String,
+    /// Relay-side history entry that preserves the losing side of a resolved
+    /// conflict, when the relay made one.
+    pub backup: Option<String>,
 }
 
 /// Trait abstracting save-relay operations for a launcher-owned save directory.
@@ -43,11 +77,11 @@ pub trait RelayBackend {
     fn observe_remote(&mut self) -> Result<RemoteState, Self::Error>;
 
     /// Pull the remote save into `save_dir`, returning the resulting revision.
-    fn pull(&mut self, save_dir: &Path) -> Result<TransferResult, Self::Error>;
+    fn pull(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error>;
 
     /// Push the local save from `save_dir` to the remote relay, returning the
     /// resulting agreed revision.
-    fn push(&mut self, save_dir: &Path) -> Result<TransferResult, Self::Error>;
+    fn push(&mut self, save_dir: &Path, mode: TransferMode) -> Result<TransferResult, Self::Error>;
 }
 
 /// Durable session state tracked across launches. `session_store::PersistedSaveRelaySession`
@@ -118,6 +152,14 @@ pub enum PreLaunchOutcome {
         local_backup: Option<SnapshotRecovery>,
         crash_backup: Option<SnapshotRecovery>,
     },
+    /// Another device holds the remote save. Nothing was pulled and no launch
+    /// happened: the user can wait, or call
+    /// [`SaveRelaySession::pre_launch_anyway`] to pull regardless.
+    HeldElsewhere {
+        device: String,
+        since: String,
+        crash_backup: Option<SnapshotRecovery>,
+    },
 }
 
 /// Outcome of [`SaveRelaySession::finish_session`].
@@ -170,11 +212,19 @@ pub enum RetryOutcome {
 pub enum ResolutionOutcome {
     KeptLocal {
         revision: String,
+        /// Relay history entry that preserves the replaced server save.
+        relay_backup: Option<String>,
     },
     KeptRemote {
         revision: String,
         local_backup: Option<SnapshotRecovery>,
+        /// Relay history entry that preserves the replaced local save.
+        relay_backup: Option<String>,
     },
+    /// Keeping the server save was refused because another device now holds
+    /// it. Nothing was pulled. The user can wait, or call
+    /// [`SaveRelaySession::resolve_conflict_anyway`] to go on regardless.
+    HeldElsewhere { device: String, since: String },
 }
 
 /// Errors returned by [`SaveRelaySession`].
@@ -197,6 +247,7 @@ pub enum SessionError<E = Infallible> {
 }
 
 impl<E: fmt::Debug> fmt::Display for SessionError<E> {
+    /// Formats a human-readable save-relay session, scope, backup, or backend error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath { path, reason } => {
@@ -217,6 +268,7 @@ impl<E: fmt::Debug> fmt::Display for SessionError<E> {
 impl<E: fmt::Debug> std::error::Error for SessionError<E> {}
 
 impl<E> From<BackupError> for SessionError<E> {
+    /// Wraps a `BackupError` in `SessionError::Backup`.
     fn from(err: BackupError) -> Self {
         Self::Backup(err)
     }
@@ -286,13 +338,27 @@ impl SaveRelaySession {
         &mut self,
         backend: &mut B,
     ) -> Result<PreLaunchOutcome, SessionError<B::Error>> {
-        self.validate_scope()?;
+        self.pre_launch_with(backend, false)
+    }
 
-        let crash_backup = if self.state.dirty_session {
-            self.backup_if_present()?
-        } else {
-            None
-        };
+    /// Like [`pre_launch`](Self::pre_launch), but the user chose not to wait:
+    /// a pull that would be refused because another device holds the save is
+    /// made anyway, after the usual verified local backup.
+    pub fn pre_launch_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<PreLaunchOutcome, SessionError<B::Error>> {
+        self.pre_launch_with(backend, true)
+    }
+
+    /// Inner pre-launch state machine; `anyway` permits pulling even when another device holds
+    /// the save.
+    fn pre_launch_with<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        anyway: bool,
+    ) -> Result<PreLaunchOutcome, SessionError<B::Error>> {
+        self.validate_scope()?;
 
         let local = backend
             .observe_local(&self.save_dir)
@@ -304,6 +370,28 @@ impl SaveRelaySession {
             self.state.baseline.as_deref(),
             remote.online,
         );
+
+        // The relay decides Held before any sync decision for a launch, so
+        // another device's mark blocks every online launch (clean, push, pull
+        // or conflict) until the user waits or chooses to go on anyway.
+        // Nothing is transferred here and the session stays dirty, so no crash
+        // backup is taken: a retry loop must not write one snapshot per try.
+        if remote.online && !anyway {
+            if let Some(held) = remote.held.clone() {
+                return Ok(PreLaunchOutcome::HeldElsewhere {
+                    device: held.device,
+                    since: held.since,
+                    crash_backup: None,
+                });
+            }
+        }
+
+        // Take a crash-recovery backup only once we know we are not aborting for HeldElsewhere.
+        let crash_backup = if self.state.dirty_session {
+            self.backup_if_present()?
+        } else {
+            None
+        };
 
         match decision.action {
             RelayAction::DeferOffline => {
@@ -330,7 +418,13 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Remote } => {
-                let (transfer, pre_pull_backup) = self.pull_with_backup(backend)?;
+                let mode = if remote.held.is_some() {
+                    TransferMode::Anyway
+                } else {
+                    TransferMode::Auto
+                };
+                let (transfer, pre_pull_backup) = self.pull_with_backup(backend, mode)?;
+                // Re-validate scope after pulling so a remote tree cannot introduce forbidden files.
                 self.validate_scope()?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
@@ -342,7 +436,9 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                match backend.push(&self.save_dir) {
+                // A push is never held (the pinned CLI reports Held for a
+                // pull only), so it carries no `--anyway`.
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -390,6 +486,7 @@ impl SaveRelaySession {
     ) -> Result<PostExitOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
 
+        // Never push on an unclean exit: capture a verified local backup and leave dirty set.
         if !exit_clean {
             let backup = self.backup_if_present()?;
             self.state.dirty_session = true;
@@ -424,7 +521,9 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                match backend.push(&self.save_dir) {
+                // A held mark never stops a push (the pinned CLI reports Held
+                // for a pull only), so the push carries no `--anyway`.
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -453,6 +552,15 @@ impl SaveRelaySession {
                 })
             }
         }
+    }
+
+    /// Ends a session whose game never started. The saves are exactly as
+    /// `pre_launch` left them, so this only clears the dirty flag; it observes
+    /// nothing, pushes nothing, and keeps any pending push for the next retry.
+    pub fn abandon_launch<E>(&mut self) -> Result<(), SessionError<E>> {
+        self.validate_scope()?;
+        self.state.dirty_session = false;
+        Ok(())
     }
 
     /// Retry a previously deferred push when connectivity may have returned.
@@ -490,7 +598,7 @@ impl SaveRelaySession {
                 })
             }
             RelayAction::SuggestTransfer { from: Side::Local } => {
-                match backend.push(&self.save_dir) {
+                match backend.push(&self.save_dir, TransferMode::Auto) {
                     Ok(transfer) => {
                         self.state.baseline = Some(transfer.revision.clone());
                         self.state.pending_push = false;
@@ -522,26 +630,72 @@ impl SaveRelaySession {
     ///
     /// `KeepRemote` always takes a verified local backup first so the losing
     /// local save is preserved in `backup_root`.
+    ///
+    /// Keeping the server save is a pull, so while another device holds the
+    /// save it transfers nothing and returns
+    /// [`ResolutionOutcome::HeldElsewhere`]: choosing which side wins is not
+    /// consent to override a hold. Use
+    /// [`SaveRelaySession::resolve_conflict_anyway`] after the user opts in.
+    /// Keeping the local save is a push, which the relay never holds.
     pub fn resolve_conflict<B: RelayBackend>(
         &mut self,
         backend: &mut B,
         resolution: ConflictResolution,
     ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
+        self.resolve_conflict_with(backend, resolution, false)
+    }
+
+    /// Like [`SaveRelaySession::resolve_conflict`], but the user has chosen to
+    /// go on even if another device holds the save (`--anyway`).
+    pub fn resolve_conflict_anyway<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        resolution: ConflictResolution,
+    ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
+        self.resolve_conflict_with(backend, resolution, true)
+    }
+
+    /// Inner conflict-resolution helper; `anyway` allows `KeepRemote` to override a held lock.
+    fn resolve_conflict_with<B: RelayBackend>(
+        &mut self,
+        backend: &mut B,
+        resolution: ConflictResolution,
+        anyway: bool,
+    ) -> Result<ResolutionOutcome, SessionError<B::Error>> {
         self.validate_scope()?;
         match resolution {
             ConflictResolution::KeepLocal => {
+                // Only a pull can be held, so a keep-local resolution never
+                // waits on or overrides another device's mark.
                 let transfer = backend
-                    .push(&self.save_dir)
+                    .push(&self.save_dir, TransferMode::KeepLocal)
                     .map_err(SessionError::Backend)?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
                 self.state.dirty_session = false;
                 Ok(ResolutionOutcome::KeptLocal {
                     revision: transfer.revision,
+                    relay_backup: transfer.backup,
                 })
             }
             ConflictResolution::KeepRemote => {
-                let (transfer, local_backup) = self.pull_with_backup(backend)?;
+                // A held save refuses a bare `--resolve`; only pass
+                // `--anyway` when the user explicitly opted in.
+                let held = backend
+                    .observe_remote()
+                    .map_err(SessionError::Backend)?
+                    .held;
+                let mode = match held {
+                    Some(held) if !anyway => {
+                        return Ok(ResolutionOutcome::HeldElsewhere {
+                            device: held.device,
+                            since: held.since,
+                        });
+                    }
+                    Some(_) => TransferMode::KeepServerAnyway,
+                    None => TransferMode::KeepServer,
+                };
+                let (transfer, local_backup) = self.pull_with_backup(backend, mode)?;
                 self.validate_scope()?;
                 self.state.baseline = Some(transfer.revision.clone());
                 self.state.pending_push = false;
@@ -549,19 +703,23 @@ impl SaveRelaySession {
                 Ok(ResolutionOutcome::KeptRemote {
                     revision: transfer.revision,
                     local_backup,
+                    relay_backup: transfer.backup,
                 })
             }
         }
     }
 
+    /// Takes a verified snapshot backup of `save_dir` (if it exists) before running `backend.pull`,
+    /// retaining the recovery receipt if the pull fails.
     fn pull_with_backup<B: RelayBackend>(
         &self,
         backend: &mut B,
+        mode: TransferMode,
     ) -> Result<(TransferResult, Option<SnapshotRecovery>), SessionError<B::Error>> {
         if self.save_dir.exists() {
             fs::create_dir_all(&self.backup_root).map_err(BackupError::Io)?;
             match run_after_verified_backup(&self.save_dir, &self.backup_root, &self.limits, || {
-                backend.pull(&self.save_dir)
+                backend.pull(&self.save_dir, mode)
             }) {
                 Ok(success) => Ok((
                     success.value,
@@ -587,7 +745,7 @@ impl SaveRelaySession {
             fs::create_dir_all(&self.save_dir).map_err(BackupError::Io)?;
             let transfer =
                 backend
-                    .pull(&self.save_dir)
+                    .pull(&self.save_dir, mode)
                     .map_err(|error| SessionError::PullFailed {
                         error,
                         recovery: None,
@@ -596,6 +754,8 @@ impl SaveRelaySession {
         }
     }
 
+    /// Captures a verified snapshot backup of `save_dir` when present, returning `Ok(None)` if
+    /// no save directory exists yet.
     fn backup_if_present<E>(&self) -> Result<Option<SnapshotRecovery>, SessionError<E>> {
         if !self.save_dir.exists() {
             return Ok(None);
@@ -613,6 +773,8 @@ impl SaveRelaySession {
         }
     }
 
+    /// Verifies that neither `save_dir` nor any entry within `limits` belongs to a forbidden
+    /// non-save category (caches, keys, game libraries, or `.save-relay-*` metadata).
     fn validate_scope<E>(&self) -> Result<(), SessionError<E>> {
         if let Some(name) = self.save_dir.file_name().and_then(|n| n.to_str()) {
             if let Some(category) = classify_forbidden_name(name) {
@@ -636,6 +798,7 @@ impl SaveRelaySession {
     }
 }
 
+/// Validates that a session directory path is non-empty, absolute, and free of `..` segments.
 fn validate_dir_path<E>(path: &Path) -> Result<(), SessionError<E>> {
     if path.as_os_str().is_empty() {
         return Err(SessionError::InvalidPath {
@@ -658,6 +821,7 @@ fn validate_dir_path<E>(path: &Path) -> Result<(), SessionError<E>> {
     Ok(())
 }
 
+/// Recursively scans `dir` within `max_depth`/`max_entries` to reject forbidden non-save names.
 fn scan_forbidden_entries<E>(
     root: &Path,
     dir: &Path,
@@ -704,7 +868,9 @@ fn scan_forbidden_entries<E>(
     Ok(())
 }
 
-fn classify_forbidden_name(name: &str) -> Option<ForbiddenCategory> {
+/// Classifies directory or file names that are disallowed in save scope (relay metadata, caches,
+/// cryptographic keys, or game libraries).
+pub(crate) fn classify_forbidden_name(name: &str) -> Option<ForbiddenCategory> {
     let lower = name.to_ascii_lowercase();
     if lower.starts_with(".save-relay-") {
         return Some(ForbiddenCategory::ReservedRelayMetadata);

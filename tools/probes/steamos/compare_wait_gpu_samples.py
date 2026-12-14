@@ -24,6 +24,7 @@ METADATA_FIELDS = set(MATCH_FIELDS) | {"host_load", "policy", "capture_sha256"}
 
 
 def read_metadata(path):
+    """Read and strictly validate a bounded capture metadata JSON sidecar."""
     try:
         raw = read_bounded(path, MAX_METADATA_BYTES)
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
@@ -64,6 +65,7 @@ def read_metadata(path):
 
 
 def unique_object(pairs):
+    """JSON `object_pairs_hook` rejecting duplicate object keys."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -73,10 +75,12 @@ def unique_object(pairs):
 
 
 def reject_json_constant(value):
+    """JSON `parse_constant` hook rejecting `NaN`, `Infinity`, and `-Infinity`."""
     raise ValueError(f"invalid JSON number: {value}")
 
 
 def read_bounded(path, maximum):
+    """Read up to `maximum` bytes from `path`, raising `ValueError` if exceeded."""
     with path.open("rb") as source:
         data = source.read(maximum + 1)
     if len(data) > maximum:
@@ -85,6 +89,7 @@ def read_bounded(path, maximum):
 
 
 def read_frames(path):
+    """Read and validate a contiguous luma CSV (`frame,time_s,full_yavg,region_yavg`)."""
     frames = []
     try:
         raw = read_bounded(path, MAX_SAMPLE_BYTES)
@@ -124,6 +129,7 @@ def read_frames(path):
 
 
 def compare(default_meta, default_csv, wait_meta, wait_csv):
+    """Validate paired `default` vs `wait_gpu_0` captures and count full/region luma jumps."""
     default = read_metadata(default_meta)
     wait = read_metadata(wait_meta)
     if default["policy"] != "default" or wait["policy"] != "wait_gpu_0":
@@ -154,11 +160,13 @@ def compare(default_meta, default_csv, wait_meta, wait_csv):
 
 
 def count_jumps(values, threshold):
+    """Count consecutive sample pairs whose absolute difference exceeds `threshold`."""
     return sum(abs(current - previous) > threshold
                for previous, current in itertools.pairwise(values))
 
 
 def main():
+    """CLI entrypoint comparing paired `default` and `wait_gpu_0` metadata/sample CSVs."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("default_metadata", type=Path)
     parser.add_argument("default_samples", type=Path)

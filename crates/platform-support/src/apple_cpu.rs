@@ -18,6 +18,8 @@ pub struct AppleCpuAudit {
 }
 
 impl AppleCpuAudit {
+    /// Returns `true` when all required M1 baseline macros are present and no
+    /// post-M1 forbidden feature macros appear.
     pub fn passes(&self) -> bool {
         self.missing.is_empty() && self.forbidden.is_empty()
     }
@@ -26,6 +28,7 @@ impl AppleCpuAudit {
 /// Checks the donor's M1 floor against Clang's predefined-macro report.
 /// This audits compiler promises. It cannot prove a linked app runs on a device.
 pub fn audit_m1_macros(report: &str) -> AppleCpuAudit {
+    // Extract macro names from `#define <NAME> ...` lines produced by `clang -dM -E`.
     let macros: BTreeSet<_> = report
         .lines()
         .filter_map(|line| {

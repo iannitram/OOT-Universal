@@ -1,0 +1,98 @@
+name: Linux probes
+on:
+  pull_request:
+    paths:
+      - 'tools/**'
+      - 'crates/build/**'
+      - 'crates/contracts/**'
+      - 'crates/copy/**'
+      - 'src/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/linux-probes.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/**'
+      - 'crates/build/**'
+      - 'crates/contracts/**'
+      - 'crates/copy/**'
+      - 'src/**'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/linux-probes.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  python-suites:
+    name: Python probe suites and ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: tools/benchmark:tools/probes/steamos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install ruff
+        run: python3 -m pip install --user 'ruff==0.17.5'
+
+      - name: Lint the Python tools
+        run: |
+          python3 -m ruff check --isolated tools/benchmark tools/probes/steamos tools/probes/build
+          python3 -m ruff check --isolated --ignore EXE001 \
+            tools/probes/android/run_android_abi.py tools/probes/android/test_run_android_abi.py \
+            tools/probes/android/run_android_g2.py tools/probes/android/test_run_android_g2.py \
+            tools/probes/android/run_android_shared_library.py tools/probes/android/test_run_android_shared_library.py \
+            tools/probes/android/run_android_vulkan.py tools/probes/android/test_run_android_vulkan.py
+          python3 -m ruff check --isolated \
+            tools/probes/android/run_android_storage.py tools/probes/android/test_run_android_storage.py
+
+      - name: Run the benchmark, SteamOS, package and Android runner suites
+        run: >-
+          python3 -B -m unittest
+          test_parse_gpu_pass_timing
+          test_summarize_frames
+          test_validate_manifest
+          test_compare_wait_gpu_samples
+          tools.probes.build.test_linux_package
+          tools.probes.android.test_run_android_abi
+          tools.probes.android.test_run_android_g2
+          tools.probes.android.test_run_android_shared_library
+          tools.probes.android.test_run_android_storage
+          tools.probes.android.test_run_android_vulkan
+
+  relink-so:
+    name: Emitted shared library (pinned ProjectReLink)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang
+          # The worker requires a regular-file clang++ beside the canonical clang;
+          # the distro ships clang++ as a symlink, so replace it with a copy.
+          clang_real="$(readlink -f /usr/bin/clang)"
+          sudo cp --remove-destination "$clang_real" "$(dirname "$clang_real")/clang++"
+          test -f "$(dirname "$clang_real")/clang++" && ! test -L "$(dirname "$clang_real")/clang++"
+
+      - name: Fetch the pinned ProjectReLink revision
+        run: git fetch --no-tags --depth=1 origin 16cba0845075868d211c63674156fa37401d852e
+
+      - name: Build, verify, tamper-check and clean up the emitted shared library
+        env:
+          OOT_BUILD_TEST_COMPILER: /usr/bin/clang
+        run: cargo test --locked -p oot-build-probe --test relink_so -- --ignored
