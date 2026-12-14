@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use oot_contracts::options_ini::{apply_file, apply_file_exact, merge, merge_exact, IniEdit};
-use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
+use oot_contracts::relink_invocation::{InvocationError, RendererDiagnostics, RuntimeInvocation};
 use oot_contracts::{FrameCap, Resolution, RuntimeLaunchConfig, Settings, Upscaler};
 
 // Absolute paths in the host platform's own form: a leading `/` is not
@@ -486,4 +486,106 @@ fn apply_file_writes_utf8_values_into_a_non_utf8_file_as_utf8() {
         b"# \xf6\nNOTE=caf\xc3\xa9\n".to_vec()
     );
     fs::remove_dir_all(&dir).unwrap();
+}
+
+const DIAG_KEYS: [&str; 3] = ["RX_VK_FAST_SYNC", "RX_VK_FRAME_LOG", "RX_VK_WAIT_GPU"];
+
+#[cfg(not(windows))]
+const FRAME_LOG: &str = "/data/captures/frames.csv";
+#[cfg(windows)]
+const FRAME_LOG: &str = r"C:\data\captures\frames.csv";
+
+#[test]
+fn renderer_diagnostics_are_untouched_by_default_and_by_every_setting() {
+    for settings in [
+        Settings::default(),
+        explicit(1920, 1080, FrameCap::Fps30, Upscaler::PlatformDefault, true),
+    ] {
+        let inv = invocation(settings);
+        for key in DIAG_KEYS {
+            assert_eq!(env_value(&inv, key), None);
+            assert!(!inv.env_remove.iter().any(|k| k == key));
+            assert!(!inv.env_file_edits.iter().any(|e| e.key == key));
+        }
+    }
+}
+
+#[test]
+fn renderer_diagnostics_write_each_switch_into_env_file_and_process_env() {
+    let inv = invocation(Settings::default())
+        .with_renderer_diagnostics(&RendererDiagnostics {
+            wait_gpu: Some(false),
+            fast_sync: Some(true),
+            frame_log: Some(PathBuf::from(FRAME_LOG)),
+        })
+        .unwrap();
+    assert_eq!(env_value(&inv, "RX_VK_WAIT_GPU"), Some("0"));
+    assert_eq!(env_value(&inv, "RX_VK_FAST_SYNC"), Some("1"));
+    assert_eq!(env_value(&inv, "RX_VK_FRAME_LOG"), Some(FRAME_LOG));
+    assert!(inv
+        .env_file_edits
+        .contains(&IniEdit::set("RX_VK_WAIT_GPU", "0")));
+    // The settings mapping is unchanged and the lists stay sorted.
+    assert_eq!(env_value(&inv, "HOS_FPS_CAP"), Some("0"));
+    assert!(inv.env.windows(2).all(|w| w[0] <= w[1]));
+    assert!(inv.env_file_edits.windows(2).all(|w| w[0].key <= w[1].key));
+    assert!(inv.env_remove.windows(2).all(|w| w[0] <= w[1]));
+    assert!(inv.env_remove.iter().all(|k| env_value(&inv, k).is_none()));
+}
+
+#[test]
+fn renderer_diagnostics_default_value_clears_stale_lines_and_inherited_variables() {
+    let inv = invocation(Settings::default())
+        .with_renderer_diagnostics(&RendererDiagnostics::default())
+        .unwrap();
+    for key in DIAG_KEYS {
+        assert_eq!(env_value(&inv, key), None);
+        assert!(inv.env_remove.iter().any(|k| k == key));
+        assert!(inv.env_file_edits.contains(&IniEdit::remove(key)));
+    }
+    let merged = merge(
+        "RX_VK_WAIT_GPU=0\nRX_VK_FRAME_LOG=/old.csv\nOTHER=1\n",
+        &inv.env_file_edits,
+    );
+    assert!(merged.contains("OTHER=1\n"));
+    assert!(!merged.contains("RX_VK_"));
+}
+
+#[test]
+fn renderer_diagnostics_reach_the_env_file_on_disk() {
+    let dir = std::env::temp_dir().join(format!("oot-diag-env-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("relink");
+    let log = dir.join("frames.csv");
+    let inv = RuntimeInvocation::new(&config(Settings::default()), &exe, &dir.join("saves"))
+        .unwrap()
+        .with_renderer_diagnostics(&RendererDiagnostics {
+            wait_gpu: Some(false),
+            fast_sync: None,
+            frame_log: Some(log.clone()),
+        })
+        .unwrap();
+    inv.write_files().unwrap();
+    let text = fs::read_to_string(dir.join("relink_env.txt")).unwrap();
+    assert!(text.contains("RX_VK_WAIT_GPU=0"));
+    assert!(text.contains(&format!("RX_VK_FRAME_LOG={}", log.display())));
+    assert!(!text.contains("RX_VK_FAST_SYNC"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn renderer_diagnostics_reject_unusable_frame_log_paths() {
+    let bad = [
+        PathBuf::from("frames.csv"),
+        exe_dir().join("a\nHOS_ENV_FILE=x"),
+    ];
+    for path in bad {
+        let err = invocation(Settings::default())
+            .with_renderer_diagnostics(&RendererDiagnostics {
+                frame_log: Some(path),
+                ..RendererDiagnostics::default()
+            })
+            .unwrap_err();
+        assert_eq!(err, InvocationError::InvalidFrameLogPath);
+    }
 }
