@@ -182,6 +182,7 @@ mod relink_game;
 pub mod relink_progress;
 #[cfg(target_os = "linux")]
 mod relink_so;
+pub mod relink_source;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod toolchain;
