@@ -8,8 +8,12 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
     let cases = [
         (NupMetadataError::Io(io_err()), CopyRefusalReason::Damaged),
         (
-            NupMetadataError::Invalid("bad magic"),
+            NupMetadataError::Invalid("expected a NUP v1 header"),
             CopyRefusalReason::WrongGame,
+        ),
+        (
+            NupMetadataError::Invalid("inconsistent file, TOC or payload bounds"),
+            CopyRefusalReason::Damaged,
         ),
         (NupMetadataError::TocTooLarge, CopyRefusalReason::Damaged),
         (NupMetadataError::DigestMismatch, CopyRefusalReason::Damaged),
@@ -25,11 +29,11 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
         (NupMetadataError::DuplicateMain, CopyRefusalReason::Damaged),
         (
             NupMetadataError::UnsupportedCodec { codec: 9 },
-            CopyRefusalReason::WrongBuild,
+            CopyRefusalReason::Damaged,
         ),
         (
             NupMetadataError::UnsupportedResourceTableCodec { codec: 9 },
-            CopyRefusalReason::WrongBuild,
+            CopyRefusalReason::Damaged,
         ),
         (
             NupMetadataError::CompressedMain(io_err()),
@@ -49,11 +53,11 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
         ),
         (
             NupMetadataError::ShortCompressedPrefix,
-            CopyRefusalReason::Incomplete,
+            CopyRefusalReason::Damaged,
         ),
         (
             NupMetadataError::ShortCompressedMainHeader,
-            CopyRefusalReason::Incomplete,
+            CopyRefusalReason::Damaged,
         ),
         (
             NupMetadataError::MainDigestMismatch,
@@ -227,7 +231,7 @@ fn every_nup_metadata_error_maps_to_expected_refusal_reason() {
         ),
     ];
 
-    assert_eq!(cases.len(), 60);
+    assert_eq!(cases.len(), 61);
     for (err, expected) in cases {
         assert_eq!(err.refusal_reason(), expected, "{err:?}");
         assert_eq!(CopyRefusalReason::from(&err), expected, "{err:?}");
