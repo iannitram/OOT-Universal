@@ -58,7 +58,7 @@ fn read_small(path: &Path) -> io::Result<Option<String>> {
 }
 
 impl SteamProbe for FsSteamProbe {
-    /// Reads `<home>/.steam/steam.pid` if present.
+    /// Reads the configured `pid_file` if present (bounded to `MAX_PROBE_BYTES`).
     fn read_pid_file(&self) -> io::Result<Option<String>> {
         read_small(&self.pid_file)
     }

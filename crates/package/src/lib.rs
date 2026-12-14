@@ -244,8 +244,8 @@ pub fn icon_member_path(size: u32) -> String {
 pub(crate) fn is_square_png(bytes: &[u8], size: u32) -> bool {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let size = size.to_be_bytes();
-    // Require the 8-byte PNG signature followed immediately by the 4-byte length + IHDR chunk
-    // header containing big-endian width (bytes 16..20) and height (bytes 20..24).
+    // Require the 8-byte PNG signature, IHDR chunk tag (bytes 12..16), and big-endian
+    // width/height (bytes 16..24); bytes 8..12 are unchecked.
     bytes.len() >= 24
         && bytes[..8] == SIGNATURE
         && bytes[12..16] == *b"IHDR"

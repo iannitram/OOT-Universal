@@ -121,7 +121,7 @@ fn verify_real_dir(metadata: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-/// Ensures `destination` is either absent or a real regular file (refusing symlinks/directories).
+/// Ensures `path` is either absent or a real regular file (refusing symlinks/directories).
 pub(crate) fn check_destination_regular_or_absent(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
