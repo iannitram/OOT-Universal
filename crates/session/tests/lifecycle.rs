@@ -8,9 +8,9 @@ use oot_contracts::{RuntimeLaunchConfig, SaveSyncFailure, SaveSyncStatus};
 use oot_platform_support::linux_launch::{DirectReason, LaunchRoute, ScopeOptions};
 use oot_platform_support::linux_paths::{resolve_linux_save_layout, LinuxSaveLayout};
 use oot_saves::{
-    read_session_state, BackupLimits, LocalOnlyBackend, LockError, PostExitOutcome,
-    PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, RetryOutcome, SaveRootLock,
-    TransferMode, TransferResult,
+    read_receipt, read_session_state, restore, BackupLimits, LocalOnlyBackend, LockError,
+    PostExitOutcome, PreLaunchOutcome, RelayBackend, RelaySessionState, RemoteState, RetryOutcome,
+    SaveRootLock, TransferMode, TransferResult, DEFAULT_KEEP_NEWEST,
 };
 use oot_session::{
     classify_exit, run_continue, ExitClass, RunError, SessionReport, SessionRequest,
@@ -587,4 +587,194 @@ fn a_post_exit_conflict_is_a_push_failure_and_reports_conflict() {
         }
     );
     assert_eq!(backend.pushes, 0);
+}
+
+fn update_backup_dirs(backups_root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(backups_root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("update-"))
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+#[test]
+fn run_continue_prunes_backups_to_five_newest_across_crashes_and_keeps_active_saves() {
+    let fx = Fixture::new("exit 3");
+    fx.write_save(b"save-v1");
+
+    // 7 crashing sessions produce >5 backups (each crash exit creates one, and
+    // each subsequent dirty open creates a pre-launch crash backup).
+    let mut last_backup = None;
+    for round in 0..7u8 {
+        fx.write_save(format!("save-round-{round}").as_bytes());
+        let (report, _) = fx.run(&mut local());
+        assert_eq!(report.exit, Some(ExitClass::Code(3)));
+        if let Some(PostExitOutcome::CrashPreserved {
+            backup: Some(recovery),
+        }) = report.post_exit
+        {
+            last_backup = Some(recovery.backup_root);
+        }
+    }
+
+    let kept = update_backup_dirs(&fx.layout.backups);
+    assert_eq!(kept.len(), DEFAULT_KEEP_NEWEST);
+    assert_eq!(DEFAULT_KEEP_NEWEST, 5);
+    let newest = last_backup.expect("last crash backup recorded");
+    assert!(kept.contains(&newest), "newest backup must be kept");
+
+    // Active save is untouched and the newest backup is restorable & valid.
+    assert_eq!(
+        fs::read(fx.layout.saves.join("slot.bin")).unwrap(),
+        b"save-round-6"
+    );
+    read_receipt(&newest, &BackupLimits::default()).unwrap();
+    let restore_dir = fx.root.join("restored");
+    fs::create_dir(&restore_dir).unwrap();
+    restore(&newest, &restore_dir, &BackupLimits::default()).unwrap();
+    assert_eq!(
+        fs::read(restore_dir.join("slot.bin")).unwrap(),
+        b"save-round-6"
+    );
+}
+
+#[test]
+fn run_continue_prunes_backups_to_five_after_pre_launch_pull_and_conflict() {
+    struct PullBackend {
+        pulled_bytes: &'static [u8],
+    }
+    impl RelayBackend for PullBackend {
+        type Error = &'static str;
+        fn observe_local(&mut self, _: &Path) -> Result<Option<String>, Self::Error> {
+            Ok(Some("L".into()))
+        }
+        fn observe_remote(&mut self) -> Result<RemoteState, Self::Error> {
+            Ok(RemoteState {
+                online: true,
+                revision: Some("R".into()),
+                held: None,
+            })
+        }
+        fn pull(
+            &mut self,
+            save_dir: &Path,
+            _: TransferMode,
+        ) -> Result<TransferResult, Self::Error> {
+            fs::write(save_dir.join("slot.bin"), self.pulled_bytes).unwrap();
+            Ok(TransferResult {
+                revision: "R".into(),
+                backup: None,
+            })
+        }
+        fn push(&mut self, _: &Path, _: TransferMode) -> Result<TransferResult, Self::Error> {
+            Err("no push")
+        }
+    }
+
+    let fx = Fixture::new("exit 0");
+    // Baseline "L" so remote "R" triggers a pre-launch pull.
+    oot_saves::write_session_state_atomic(
+        &fx.layout.session_state,
+        &RelaySessionState {
+            baseline: Some("L".into()),
+            pending_push: false,
+            dirty_session: false,
+        },
+    )
+    .unwrap();
+    fx.write_save(b"local-before-pull");
+
+    // Pre-seed 6 verified backups before running `run_continue`.
+    for i in 0..6u8 {
+        oot_saves::run_after_verified_backup(
+            &fx.layout.saves,
+            &fx.layout.backups,
+            &BackupLimits::default(),
+            || Ok::<(), ()>(()),
+        )
+        .unwrap();
+        let _ = i;
+    }
+    assert_eq!(update_backup_dirs(&fx.layout.backups).len(), 6);
+
+    let (pull_report, _) = fx.run(&mut PullBackend {
+        pulled_bytes: b"remote-pulled",
+    });
+    assert!(pull_report.error.is_none(), "{:?}", pull_report.error);
+    let pre_pull_backup = match pull_report.pre_launch {
+        Some(PreLaunchOutcome::PulledAndLaunch {
+            pre_pull_backup: Some(b),
+            ..
+        }) => b.backup_root,
+        other => panic!("expected PulledAndLaunch with backup, got {other:?}"),
+    };
+    let after_pull = update_backup_dirs(&fx.layout.backups);
+    assert_eq!(after_pull.len(), 5);
+    assert!(after_pull.contains(&pre_pull_backup));
+    assert_eq!(
+        fs::read(fx.layout.saves.join("slot.bin")).unwrap(),
+        b"remote-pulled"
+    );
+
+    // Seed 2 more backups (7 total) and trigger a pre-launch conflict; must prune back to 5.
+    for _ in 0..2 {
+        oot_saves::run_after_verified_backup(
+            &fx.layout.saves,
+            &fx.layout.backups,
+            &BackupLimits::default(),
+            || Ok::<(), ()>(()),
+        )
+        .unwrap();
+    }
+    assert_eq!(update_backup_dirs(&fx.layout.backups).len(), 7);
+    let mut conflict_backend = Scripted {
+        local: Some("L2".into()),
+        remote: Ok(RemoteState {
+            online: true,
+            revision: Some("R2".into()),
+            held: None,
+        }),
+    };
+    let (conflict_report, _) = fx.run(&mut conflict_backend);
+    let conflict_backup = match conflict_report.pre_launch {
+        Some(PreLaunchOutcome::Conflict {
+            local_backup: Some(b),
+            ..
+        }) => b.backup_root,
+        other => panic!("expected Conflict with backup, got {other:?}"),
+    };
+    let after_conflict = update_backup_dirs(&fx.layout.backups);
+    assert_eq!(after_conflict.len(), 5);
+    assert!(after_conflict.contains(&conflict_backup));
+    assert_eq!(
+        fs::read(fx.layout.saves.join("slot.bin")).unwrap(),
+        b"remote-pulled"
+    );
+}
+
+#[test]
+fn run_continue_pruning_is_best_effort_and_preserves_unverifiable_entries() {
+    let fx = Fixture::new("exit 0");
+    fx.write_save(b"active-save");
+    // Unverifiable update-* directory (corrupt receipt): prune_backups refuses to delete it
+    // and leaves it in report.unverifiable without failing the session.
+    let corrupt = fx.layout.backups.join("update-1-1-0");
+    fs::create_dir(&corrupt).unwrap();
+    fs::write(corrupt.join("receipt"), b"corrupt").unwrap();
+
+    let (report, flow) = fx.run(&mut local());
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert_eq!(flow.state(), State::Idle);
+    assert!(corrupt.exists());
+    assert_eq!(
+        fs::read(fx.layout.saves.join("slot.bin")).unwrap(),
+        b"active-save"
+    );
 }

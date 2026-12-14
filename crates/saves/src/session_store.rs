@@ -497,6 +497,11 @@ impl PersistedSaveRelaySession {
         self.recovery_required
     }
 
+    /// Returns the held save-root lock when opened via [`Self::open_locked`].
+    pub fn lock(&self) -> Option<&SaveRootLock> {
+        self._lock.as_ref()
+    }
+
     pub fn pre_launch<B: RelayBackend>(
         &mut self,
         backend: &mut B,

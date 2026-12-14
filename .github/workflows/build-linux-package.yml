@@ -4,6 +4,7 @@ on:
     paths:
       - 'crates/package/**'
       - 'crates/platform-support/**'
+      - 'crates/saves/**'
       - 'crates/steam/**'
       - 'crates/launcher/**'
       - 'licenses/NOTICE.txt'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'crates/package/**'
       - 'crates/platform-support/**'
+      - 'crates/saves/**'
       - 'crates/steam/**'
       - 'crates/launcher/**'
       - 'licenses/NOTICE.txt'
@@ -50,6 +52,7 @@ jobs:
         run: |
           cargo test --locked -p oot-package
           cargo build --locked --workspace --bins
+          test -x target/debug/oot-launcher
           test -x target/debug/oot-steam
           test -x target/debug/oot-install
 
@@ -81,9 +84,11 @@ jobs:
           ./target/debug/oot-install verify --archive "$WORK/pkg-v1a.tar"
 
           XDG_DATA_HOME="$WORK/xdg-data"
+          XDG_CONFIG_HOME="$WORK/xdg-config"
+          XDG_STATE_HOME="$WORK/xdg-state"
           FAKE_HOME="$WORK/home"
           STEAM_ROOT="$WORK/steam"
-          mkdir -p "$XDG_DATA_HOME/oot-universal/saves" "$FAKE_HOME" "$STEAM_ROOT/userdata/1001/config"
+          mkdir -p "$XDG_DATA_HOME/oot-universal/saves" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$FAKE_HOME" "$STEAM_ROOT/userdata/1001/config"
 
           printf 'synthetic-save-data\n' > "$XDG_DATA_HOME/oot-universal/saves/slot0.sav"
           SAVE_SHA="$(sha256sum "$XDG_DATA_HOME/oot-universal/saves/slot0.sav" | awk '{print $1}')"
@@ -98,6 +103,15 @@ jobs:
 
           EXEC_PATH="$XDG_DATA_HOME/oot-universal/app/current/bin/oot-universal"
           test -x "$EXEC_PATH"
+
+          # Clean-env smoke test of the installed launcher binary.
+          env -i \
+            HOME="$FAKE_HOME" \
+            XDG_DATA_HOME="$XDG_DATA_HOME" \
+            XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+            XDG_STATE_HOME="$XDG_STATE_HOME" \
+            PATH="/usr/bin:/bin" \
+            "$EXEC_PATH" --print-state | grep -q "^page="
 
           # Register against fake Steam tree.
           ./target/debug/oot-steam register \
@@ -138,7 +152,7 @@ jobs:
             --home "$FAKE_HOME" | grep -q "registered"
 
           # Uninstall and verify saves remain intact.
-          ./target/debug/oot-install uninstall \
+          XDG_CONFIG_HOME="$XDG_CONFIG_HOME" ./target/debug/oot-install uninstall \
             --xdg-data-home "$XDG_DATA_HOME" \
             --home "$FAKE_HOME" \
             --steam-root "$STEAM_ROOT" \
@@ -154,12 +168,18 @@ jobs:
           AFTER_SHA="$(sha256sum "$XDG_DATA_HOME/oot-universal/saves/slot0.sav" | awk '{print $1}')"
           test "$SAVE_SHA" = "$AFTER_SHA"
 
+          # Emit M10 release file list (signed package.manifest + USTAR member list) alongside the .tar.
+          tar -xOf "$WORK/pkg-v1a.tar" package.manifest > "${{ runner.temp }}/package.manifest"
+          tar -tf "$WORK/pkg-v1a.tar" > "${{ runner.temp }}/release-files.txt"
           cp "$WORK/pkg-v1a.tar" "${{ runner.temp }}/oot-universal-linux-package.tar"
 
-      - name: Upload verified Linux application package
+      - name: Upload verified Linux application package and M10 file list
         uses: actions/upload-artifact@v4
         with:
           name: linux-application-package
-          path: ${{ runner.temp }}/oot-universal-linux-package.tar
+          path: |
+            ${{ runner.temp }}/oot-universal-linux-package.tar
+            ${{ runner.temp }}/package.manifest
+            ${{ runner.temp }}/release-files.txt
           if-no-files-found: error
           retention-days: 7

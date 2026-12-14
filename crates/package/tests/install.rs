@@ -369,3 +369,129 @@ fn cli_package_verify_install_status_rollback_round_trip() {
         Some("0.1.0")
     );
 }
+
+fn list_update_backups(layout: &LinuxInstallLayout) -> Vec<PathBuf> {
+    let backups_dir = layout
+        .data_home()
+        .join("oot-universal")
+        .join("save-backups");
+    if !backups_dir.exists() {
+        return Vec::new();
+    }
+    let mut out: Vec<PathBuf> = fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("update-"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn update_and_rollback_create_verified_save_backups_when_saves_are_non_empty() {
+    let s = Scratch::new("backup-gate");
+    let layout = s.layout();
+    let save = s.seed_save("slot0.sav", b"save-before-update");
+    let tar_v1 = s.build_tar("0.1.0", b"launcher-v1");
+    let tar_v2 = s.build_tar("0.2.0", b"launcher-v2");
+
+    let fresh = install_package_file(&layout, &tar_v1).unwrap();
+    assert!(fresh.save_backup.is_none());
+    assert!(list_update_backups(&layout).is_empty());
+
+    // Updating 0.1.0 -> 0.2.0 creates a verified backup before flipping `current`.
+    let updated = install_package_file(&layout, &tar_v2).unwrap();
+    let update_backup = updated
+        .save_backup
+        .expect("update with non-empty saves must create a verified backup");
+    let backups_after_update = list_update_backups(&layout);
+    assert_eq!(backups_after_update, vec![update_backup.clone()]);
+    oot_saves::read_receipt(&update_backup, &oot_saves::BackupLimits::default()).unwrap();
+    let restored_update = s.root.join("restored-update");
+    fs::create_dir(&restored_update).unwrap();
+    oot_saves::restore(
+        &update_backup,
+        &restored_update,
+        &oot_saves::BackupLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(restored_update.join("slot0.sav")).unwrap(),
+        b"save-before-update"
+    );
+
+    // Simulate gameplay modifying the save before rolling back to 0.1.0.
+    fs::write(&save, b"save-before-rollback").unwrap();
+    let rolled = rollback_version(&layout).unwrap();
+    let rollback_backup = rolled
+        .save_backup
+        .expect("rollback with non-empty saves must create a verified backup");
+    assert_ne!(rollback_backup, update_backup);
+    let backups_after_rollback = list_update_backups(&layout);
+    assert_eq!(backups_after_rollback.len(), 2);
+    let restored_rollback = s.root.join("restored-rollback");
+    fs::create_dir(&restored_rollback).unwrap();
+    oot_saves::restore(
+        &rollback_backup,
+        &restored_rollback,
+        &oot_saves::BackupLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(restored_rollback.join("slot0.sav")).unwrap(),
+        b"save-before-rollback"
+    );
+    assert_eq!(fs::read(&save).unwrap(), b"save-before-rollback");
+}
+
+#[test]
+fn failed_save_backup_aborts_update_and_rollback_without_flipping_current() {
+    let s = Scratch::new("backup-fail");
+    let layout = s.layout();
+    s.seed_save("slot0.sav", b"save-data");
+    let tar_v1 = s.build_tar("0.1.0", b"launcher-v1");
+    let tar_v2 = s.build_tar("0.2.0", b"launcher-v2");
+
+    install_package_file(&layout, &tar_v1).unwrap();
+
+    // Put a symlink inside `saves/` so `oot_saves::run_after_verified_backup` rejects it.
+    let outside = s.root.join("outside.txt");
+    fs::write(&outside, b"outside").unwrap();
+    let bad_link = s.saves_dir().join("bad-link");
+    std::os::unix::fs::symlink(&outside, &bad_link).unwrap();
+
+    let err = install_package_file(&layout, &tar_v2).unwrap_err();
+    assert!(matches!(err, InstallError::SaveBackup(_)), "{err:?}");
+    assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.1.0"));
+    assert_eq!(fs::read(layout.exec_path()).unwrap(), b"launcher-v1");
+    assert!(!layout.version_dir("0.2.0").unwrap().exists());
+
+    // Remove bad symlink, update to 0.2.0 cleanly, then break `save-backups` to fail rollback.
+    fs::remove_file(&bad_link).unwrap();
+    install_package_file(&layout, &tar_v2).unwrap();
+    assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.2.0"));
+
+    let backups_dir = layout
+        .data_home()
+        .join("oot-universal")
+        .join("save-backups");
+    fs::remove_dir_all(&backups_dir).unwrap();
+    fs::write(&backups_dir, b"not-a-directory").unwrap();
+
+    let err = rollback_version(&layout).unwrap_err();
+    assert!(matches!(err, InstallError::NotADirectory(_)), "{err:?}");
+    assert_eq!(current_version(&layout).unwrap().as_deref(), Some("0.2.0"));
+    assert_eq!(fs::read(layout.exec_path()).unwrap(), b"launcher-v2");
+    assert_eq!(
+        read_install_status(&layout)
+            .unwrap()
+            .active_version
+            .as_deref(),
+        Some("0.2.0")
+    );
+}

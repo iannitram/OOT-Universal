@@ -11,7 +11,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oot_package::install::install_package_file;
-use oot_package::uninstall::{uninstall, SteamUninstallOptions, UninstallError};
+use oot_package::uninstall::{
+    uninstall, uninstall_with_options, SteamUninstallOptions, UninstallError, UninstallOptions,
+};
 use oot_package::{write_package_file, PackageInput};
 use oot_platform_support::linux_install::LinuxInstallLayout;
 use oot_platform_support::linux_paths::resolve_linux_save_root;
@@ -346,4 +348,178 @@ fn cli_uninstall_removes_install_and_steam_shortcut_while_keeping_saves() {
         ShortcutState::Absent
     );
     assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+}
+
+#[test]
+fn uninstall_default_preserves_builds_while_purge_builds_removes_them_and_keeps_saves_settings_backups(
+) {
+    let s = Scratch::new("purge-builds");
+    let layout = s.layout();
+    let oot_data = layout.data_home().join("oot-universal");
+    let save_file = seed_saves(&s.saves_dir());
+    let backups_dir = oot_data.join("save-backups");
+    fs::create_dir_all(&backups_dir).unwrap();
+    fs::write(backups_dir.join("backup.txt"), b"keep-backup").unwrap();
+
+    let xdg_config = s.root.join("xdg-config");
+    let settings_file = xdg_config.join("oot-universal").join("settings.json");
+    fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+    fs::write(&settings_file, b"{\"fps\":60}").unwrap();
+
+    let gen1 = oot_data.join("builds").join("generation-abc");
+    let staging = oot_data.join("builds").join("staging-tmp");
+    let gen2 = oot_data.join("generations").join("generation-def");
+    fs::create_dir_all(&gen1).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    fs::create_dir_all(&gen2).unwrap();
+    fs::write(gen1.join("artifact.manifest"), b"gen1").unwrap();
+    fs::write(staging.join("tmp.o"), b"staging").unwrap();
+    fs::write(gen2.join("relink_vk.so"), b"gen2").unwrap();
+
+    // Default options (`purge_builds: false`) leave builds untouched.
+    assert!(!UninstallOptions::default().purge_builds);
+    s.install_version("0.1.0");
+    let default_outcome = uninstall(&layout, None).unwrap();
+    assert!(default_outcome.removed_builds.is_empty());
+    assert!(gen1.exists());
+    assert!(staging.exists());
+    assert!(gen2.exists());
+    assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+    assert_eq!(
+        fs::read(backups_dir.join("backup.txt")).unwrap(),
+        b"keep-backup"
+    );
+    assert_eq!(fs::read(&settings_file).unwrap(), b"{\"fps\":60}");
+
+    // Opt-in `purge_builds: true` removes build generation dirs while preserving saves/settings/backups.
+    s.install_version("0.2.0");
+    let purge_outcome =
+        uninstall_with_options(&layout, None, &UninstallOptions { purge_builds: true }).unwrap();
+    assert_eq!(purge_outcome.removed_builds.len(), 3);
+    assert!(!gen1.exists());
+    assert!(!staging.exists());
+    assert!(!gen2.exists());
+    assert!(!oot_data.join("builds").exists());
+    assert!(!oot_data.join("generations").exists());
+    assert!(!layout.app_root().exists());
+    assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+    assert_eq!(
+        fs::read(backups_dir.join("backup.txt")).unwrap(),
+        b"keep-backup"
+    );
+    assert_eq!(fs::read(&settings_file).unwrap(), b"{\"fps\":60}");
+}
+
+#[test]
+fn uninstall_purge_builds_refuses_symlinked_builds_root_before_mutating() {
+    let s = Scratch::new("purge-symlink");
+    let layout = s.layout();
+    let oot_data = layout.data_home().join("oot-universal");
+    s.install_version("0.1.0");
+
+    let outside = s.root.join("outside-builds");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), b"outside").unwrap();
+    std::os::unix::fs::symlink(&outside, oot_data.join("builds")).unwrap();
+
+    let err = uninstall_with_options(&layout, None, &UninstallOptions { purge_builds: true })
+        .unwrap_err();
+    assert!(matches!(err, UninstallError::SymlinkedPath(_)), "{err:?}");
+    assert!(layout.current_link().exists());
+    assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"outside");
+}
+
+#[test]
+fn cli_uninstall_purge_builds_and_prints_preserved_paths() {
+    let s = Scratch::new("cli-purge-builds");
+    let layout = s.layout();
+    let oot_data = layout.data_home().join("oot-universal");
+    let save_file = seed_saves(&s.saves_dir());
+    let backups_dir = oot_data.join("save-backups");
+    fs::create_dir_all(&backups_dir).unwrap();
+    fs::write(backups_dir.join("b.txt"), b"backup").unwrap();
+
+    let xdg_config = s.root.join("xdg-config");
+    let settings_file = xdg_config.join("oot-universal").join("settings.json");
+    fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+    fs::write(&settings_file, b"{}").unwrap();
+
+    let gen1 = oot_data.join("builds").join("generation-001");
+    let gen2 = oot_data.join("generations").join("generation-002");
+    fs::create_dir_all(&gen1).unwrap();
+    fs::create_dir_all(&gen2).unwrap();
+    fs::write(gen1.join("a"), b"1").unwrap();
+    fs::write(gen2.join("b"), b"2").unwrap();
+
+    // First without --purge-builds: builds stay intact, preserved paths printed.
+    s.install_version("0.1.0");
+    let out = Command::new(env!("CARGO_BIN_EXE_oot-install"))
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args([
+            "uninstall",
+            "--xdg-data-home",
+            s.xdg_data_home.to_str().unwrap(),
+            "--home",
+            s.home.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("removed_builds: 0\n"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("saves_preserved: {}\n", s.saves_dir().display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("backups_preserved: {}\n", backups_dir.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "settings_preserved: {}\n",
+            settings_file.display()
+        )),
+        "{stdout}"
+    );
+    assert!(gen1.exists());
+    assert!(gen2.exists());
+
+    // Now with --purge-builds: build dirs removed, saves/backups/settings preserved & printed.
+    s.install_version("0.2.0");
+    let out = Command::new(env!("CARGO_BIN_EXE_oot-install"))
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args([
+            "uninstall",
+            "--xdg-data-home",
+            s.xdg_data_home.to_str().unwrap(),
+            "--home",
+            s.home.to_str().unwrap(),
+            "--purge-builds",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("removed_builds: 2\n"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("saves_preserved: {}\n", s.saves_dir().display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("backups_preserved: {}\n", backups_dir.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "settings_preserved: {}\n",
+            settings_file.display()
+        )),
+        "{stdout}"
+    );
+    assert!(!gen1.exists());
+    assert!(!gen2.exists());
+    assert_eq!(fs::read(&save_file).unwrap(), b"precious-player-save");
+    assert_eq!(fs::read(backups_dir.join("b.txt")).unwrap(), b"backup");
+    assert_eq!(fs::read(&settings_file).unwrap(), b"{}");
 }

@@ -30,15 +30,18 @@ use oot_platform_support::linux_launch::{
 };
 use oot_platform_support::linux_paths::{LinuxLayoutError, LinuxSaveLayout};
 use oot_saves::{
-    BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
-    PreLaunchOutcome, RelayBackend, RetryOutcome, SaveRootLock, SessionStoreError,
+    prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
+    PostExitOutcome, PreLaunchOutcome, RelayBackend, RetentionPolicy, RetryOutcome, SaveRootLock,
+    SessionError, SessionStoreError,
 };
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 /// How the runtime ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,11 +269,19 @@ fn session<B: RelayBackend>(
     };
 
     match saves.retry_pending_push(backend) {
-        Ok(outcome) => run.report.retry = Some(outcome),
+        Ok(outcome) => {
+            if let Some(backup) = retry_backup(&outcome) {
+                prune_backups_best_effort(&saves, &layout.backups, Some(backup), &request.limits);
+            }
+            run.report.retry = Some(outcome);
+        }
         Err(error) => return run.pull_failed(pull, error.into()),
     }
     let launch = match saves.pre_launch(backend) {
         Ok(outcome) => {
+            if let Some(backup) = pre_launch_backup(&outcome) {
+                prune_backups_best_effort(&saves, &layout.backups, Some(backup), &request.limits);
+            }
             let usable = !matches!(outcome, PreLaunchOutcome::Conflict { .. });
             run.report.pre_launch = Some(outcome);
             if !usable {
@@ -286,7 +297,21 @@ fn session<B: RelayBackend>(
                 result: PullResult::Usable,
             })
         }
-        Err(error) => return run.pull_failed(pull, error.into()),
+        Err(error) => {
+            if let PersistedSessionError::Session(SessionError::PullFailed {
+                recovery: Some(recovery),
+                ..
+            }) = &error
+            {
+                prune_backups_best_effort(
+                    &saves,
+                    &layout.backups,
+                    Some(&recovery.backup_root),
+                    &request.limits,
+                );
+            }
+            return run.pull_failed(pull, error.into());
+        }
     };
     let Some(Effect::Launch { operation: launch }) = launch else {
         return;
@@ -334,6 +359,9 @@ fn session<B: RelayBackend>(
 
     match saves.finish_session(backend, exit.is_clean()) {
         Ok(outcome) => {
+            if let Some(backup) = post_exit_backup(&outcome) {
+                prune_backups_best_effort(&saves, &layout.backups, Some(backup), &request.limits);
+            }
             if let Some(operation) = push {
                 run.report.sync_status = status_after(&outcome);
                 let event = match outcome {
@@ -354,6 +382,78 @@ fn session<B: RelayBackend>(
             if let Some(operation) = push {
                 run.apply(Event::PushFailed { operation });
             }
+        }
+    }
+}
+
+fn retry_backup(outcome: &RetryOutcome) -> Option<&Path> {
+    match outcome {
+        RetryOutcome::Conflict { local_backup, .. } => {
+            local_backup.as_ref().map(|r| r.backup_root.as_path())
+        }
+        _ => None,
+    }
+}
+
+fn pre_launch_backup(outcome: &PreLaunchOutcome) -> Option<&Path> {
+    match outcome {
+        PreLaunchOutcome::PulledAndLaunch {
+            pre_pull_backup,
+            crash_backup,
+            ..
+        } => pre_pull_backup
+            .as_ref()
+            .or(crash_backup.as_ref())
+            .map(|r| r.backup_root.as_path()),
+        PreLaunchOutcome::Conflict {
+            local_backup,
+            crash_backup,
+            ..
+        } => local_backup
+            .as_ref()
+            .or(crash_backup.as_ref())
+            .map(|r| r.backup_root.as_path()),
+        PreLaunchOutcome::LaunchClean { crash_backup, .. }
+        | PreLaunchOutcome::LaunchOffline { crash_backup, .. }
+        | PreLaunchOutcome::PushedLocalAndLaunch { crash_backup, .. }
+        | PreLaunchOutcome::LaunchWithPendingPush { crash_backup }
+        | PreLaunchOutcome::HeldElsewhere { crash_backup, .. } => {
+            crash_backup.as_ref().map(|r| r.backup_root.as_path())
+        }
+    }
+}
+
+fn post_exit_backup(outcome: &PostExitOutcome) -> Option<&Path> {
+    match outcome {
+        PostExitOutcome::CrashPreserved { backup } => {
+            backup.as_ref().map(|r| r.backup_root.as_path())
+        }
+        PostExitOutcome::Conflict { local_backup, .. } => {
+            local_backup.as_ref().map(|r| r.backup_root.as_path())
+        }
+        _ => None,
+    }
+}
+
+/// Best-effort R14 retention (keep 5 newest backups); never hides runtime or save errors.
+fn prune_backups_best_effort(
+    saves: &PersistedSaveRelaySession,
+    backups_root: &Path,
+    just_created: Option<&Path>,
+    limits: &BackupLimits,
+) {
+    let Some(lock) = saves.lock() else {
+        return;
+    };
+    if !backups_root.is_dir() {
+        return;
+    }
+    let policy = RetentionPolicy::default();
+    let now = SystemTime::now();
+    for _ in 0..8 {
+        match prune_backups(lock, backups_root, just_created, &[], &policy, limits, now) {
+            Ok(report) if report.truncated => continue,
+            _ => break,
         }
     }
 }
