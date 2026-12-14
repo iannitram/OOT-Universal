@@ -127,7 +127,9 @@ fn setup_failure_retries_on_confirm_with_new_attempt() {
     let first = a.snapshot().setup_attempt;
     a.apply(AppEvent::Setup(SetupEvent::Failed {
         attempt: first,
-        failure: SetupFailure::CopyRejected,
+        failure: SetupFailure::CopyRejected {
+            reason: oot_contracts::setup_progress::CopyRefusalReason::Damaged,
+        },
     }));
     assert!(matches!(a.snapshot().setup, SetupState::Failed { .. }));
     let effect = a.press(Nav::Confirm).expect("retry effect");
