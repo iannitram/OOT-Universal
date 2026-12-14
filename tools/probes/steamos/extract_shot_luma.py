@@ -1,6 +1,6 @@
 """Turn renderer screenshots (RX_VK_SHOTS) into a luma CSV for the comparator.
 
-Each PNG in the shots directory yields one row: the full-frame and fixed-crop
+Each vk_<present>.png shot in the shots directory yields one row: the full-frame and fixed-crop
 mean luma (ffmpeg signalstats YAVG, 0-255
 full range: shots are converted to full-range yuvj444p first, because ffmpeg's
 default RGB-to-YUV path is limited range and would squeeze values into 16-235). The CSV header matches what
@@ -10,6 +10,7 @@ only; it must never be used for FPS or performance claims.
 
 import argparse
 import csv
+import itertools
 import math
 import os
 import re
@@ -27,6 +28,7 @@ MAX_LOG_BYTES = 256 * 1024 * 1024
 FFMPEG_TIMEOUT_SECONDS = 60
 FLASH_MARKER = "vk: flash at present"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SHOT_NAME = re.compile(r"vk_(\d{6,})\.png", re.IGNORECASE)
 YAVG = re.compile(r"lavfi\.signalstats\.YAVG=(\S+)")
 
 
@@ -102,27 +104,40 @@ def ffmpeg_luma(path, crop):
     return parse_yavg(done.stdout)
 
 
-def natural_key(path):
-    return [int(part) if part.isdigit() else part.lower()
-            for part in re.split(r"(\d+)", path.name)]
-
-
 def extract(shots, crop, shot_every, fps, runner=ffmpeg_luma,
             max_files=MAX_FILES, max_bytes=MAX_FILE_BYTES):
-    """Return (frame, time_s, full_yavg, region_yavg) rows for a shots directory."""
+    """Return (frame, time_s, full_yavg, region_yavg) rows for a shots directory.
+
+    Only the renderer's periodic vk_<present>.png shots are accepted. Any other PNG
+    (flash_* triplets, *_made interpolation images, strays) is refused, and the
+    present numbers must advance by exactly shot_every, so a gap or a mixed set can
+    never be relabelled as evenly spaced frames.
+    """
     if shot_every < 1 or not math.isfinite(fps) or fps <= 0:
         raise ValueError("shot-every must be >= 1 and fps must be positive")
     shots = Path(shots)
     if not shots.is_dir():
         raise ValueError(f"shots directory not found: {shots}")
-    files = sorted((p for p in shots.iterdir() if p.is_file() and p.suffix.lower() == ".png"),
-                   key=natural_key)
-    if not files:
+    found = []
+    for path in shots.iterdir():
+        if not path.is_file() or path.suffix.lower() != ".png":
+            continue
+        match = SHOT_NAME.fullmatch(path.name)
+        if match is None:
+            raise ValueError(f"{path.name} is not a periodic vk_<present>.png shot; "
+                             "run without RX_VK_FLASH and RX_VK_SHOT_MADE")
+        found.append((int(match.group(1)), path))
+    if not found:
         raise ValueError(f"no PNG shots in {shots}")
-    if len(files) > max_files:
-        raise ValueError(f"{len(files)} shots exceeds the {max_files} limit")
+    if len(found) > max_files:
+        raise ValueError(f"{len(found)} shots exceeds the {max_files} limit")
+    found.sort(key=lambda item: item[0])
+    for (before, _), (after, path) in itertools.pairwise(found):
+        if after - before != shot_every:
+            raise ValueError(f"{path.name} follows present {before} by {after - before}, "
+                             f"not shot-every {shot_every}: shots are missing or mixed")
     rows = []
-    for index, path in enumerate(files):
+    for index, (_, path) in enumerate(found):
         if path.stat().st_size > max_bytes:
             raise ValueError(f"{path.name} exceeds {max_bytes} bytes")
         rows.append((index, index * shot_every / fps,

@@ -79,11 +79,12 @@ class ExtractTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_rows_use_natural_order_and_shot_spacing(self):
-        for name in ("shot_2.png", "shot_10.png", "shot_1.png"):
+    def test_rows_follow_present_numbers_and_shot_spacing(self):
+        names = ["vk_000612.png", "vk_000600.png", "vk_000606.png"]
+        for name in names:
             (self.root / name).write_bytes(b"x")
         table = {}
-        for index, name in enumerate(["shot_1.png", "shot_2.png", "shot_10.png"]):
+        for index, name in enumerate(sorted(names)):
             table[(name, False)] = 10.0 + index
             table[(name, True)] = 50.0 + index
         rows = extractor.extract(self.root, (4, 4, 0, 0), shot_every=6, fps=60.0,
@@ -93,6 +94,30 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual([row[2] for row in rows], [10.0, 11.0, 12.0])
         self.assertEqual([row[3] for row in rows], [50.0, 51.0, 52.0])
 
+    def test_renderer_side_images_are_refused(self):
+        # The renderer writes these beside the periodic shots (flash triplets, interpolation image).
+        for extra in ("flash_700_a.png", "vk_000900_made.png", "white_801.png"):
+            with self.subTest(extra=extra):
+                for name in ("vk_000600.png", "vk_000601.png", extra):
+                    (self.root / name).write_bytes(b"x")
+                with self.assertRaises(ValueError) as caught:
+                    extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}))
+                self.assertIn(extra, str(caught.exception))
+                for name in ("vk_000600.png", "vk_000601.png", extra):
+                    (self.root / name).unlink()
+
+    def test_gap_or_wrong_spacing_between_present_numbers_is_refused(self):
+        for names, every in ((("vk_000600.png", "vk_000900.png"), 1),
+                             (("vk_000600.png", "vk_000900.png"), 600),
+                             (("vk_000300.png", "vk_000600.png", "vk_001200.png"), 300)):
+            with self.subTest(names=names, every=every):
+                for name in names:
+                    (self.root / name).write_bytes(b"x")
+                with self.assertRaises(ValueError):
+                    extractor.extract(self.root, (4, 4, 0, 0), every, 60.0, FakeRunner({}))
+                for name in names:
+                    (self.root / name).unlink()
+
     def test_empty_directory_and_non_png_are_refused(self):
         with self.assertRaises(ValueError):
             extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}))
@@ -101,7 +126,7 @@ class ExtractTests(unittest.TestCase):
             extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}))
 
     def test_too_many_or_oversized_files_are_refused(self):
-        (self.root / "a.png").write_bytes(b"x" * 16)
+        (self.root / "vk_000001.png").write_bytes(b"x" * 16)
         with self.assertRaises(ValueError):
             extractor.extract(self.root, (4, 4, 0, 0), 1, 60.0, FakeRunner({}), max_bytes=8)
         with self.assertRaises(ValueError):
@@ -181,8 +206,8 @@ class FfmpegTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             # Left half 40, right half 200; the crop covers only the right half.
-            write_gray_png(root / "s_0.png", 16, 16, lambda x, y: 40 if x < 8 else 200)
-            write_gray_png(root / "s_1.png", 16, 16, lambda x, y: 100)
+            write_gray_png(root / "vk_000001.png", 16, 16, lambda x, y: 40 if x < 8 else 200)
+            write_gray_png(root / "vk_000002.png", 16, 16, lambda x, y: 100)
             rows = extractor.extract(root, (8, 16, 8, 0), 1, 60.0)
             self.assertAlmostEqual(rows[0][2], 120.0, delta=3.0)
             self.assertAlmostEqual(rows[0][3], 200.0, delta=3.0)
@@ -206,9 +231,9 @@ class FfmpegTests(unittest.TestCase):
     def test_rgb_and_rgba_shots_use_full_range_luma(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
-            write_color_png(root / "s_0.png", 16, 16, (0, 0, 0, 255))
-            write_color_png(root / "s_1.png", 16, 16, (255, 255, 255, 255), alpha=True)
-            write_color_png(root / "s_2.png", 16, 16, (128, 128, 128, 255))
+            write_color_png(root / "vk_000001.png", 16, 16, (0, 0, 0, 255))
+            write_color_png(root / "vk_000002.png", 16, 16, (255, 255, 255, 255), alpha=True)
+            write_color_png(root / "vk_000003.png", 16, 16, (128, 128, 128, 255))
             rows = extractor.extract(root, (8, 8, 0, 0), 1, 60.0)
             self.assertAlmostEqual(rows[0][2], 0.0, delta=1.0)
             self.assertAlmostEqual(rows[1][2], 255.0, delta=1.0)
@@ -224,10 +249,10 @@ class FfmpegTests(unittest.TestCase):
             previous = os.getcwd()
             os.chdir(root)
             try:
-                rows = extractor.extract(".", (4, 4, 0, 0), 1, 60.0)
+                value = extractor.ffmpeg_luma(Path("concat:s_0.png"), None)
             finally:
                 os.chdir(previous)
-            self.assertEqual(sorted(round(row[2]) for row in rows), [10, 200])
+            self.assertEqual(round(value), 10)
 
 
 class CommandTests(unittest.TestCase):
