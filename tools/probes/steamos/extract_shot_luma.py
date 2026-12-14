@@ -91,6 +91,7 @@ def ffmpeg_luma(path, crop):
     chain.append("format=yuvj444p")
     chain.append("signalstats")
     chain.append("metadata=mode=print:key=lavfi.signalstats.YAVG:file=-")
+    # Invoke ffmpeg with `-f image2 -pattern_type none` and explicit `file:` prefix so shot filenames cannot trigger globbing or protocols.
     command = ["ffmpeg", "-nostdin", "-v", "error", "-f", "image2", "-pattern_type", "none",
                "-i", "file:" + os.path.abspath(path),
                "-frames:v", "1", "-vf", ",".join(chain), "-f", "null", "-"]
@@ -173,6 +174,7 @@ def write_csv(path, rows):
 
 
 def read_flash_count(path):
+    """Safely read a regular renderer log file (bounded to `MAX_LOG_BYTES`) and count flash markers."""
     path = Path(path)
     try:
         # Check before opening: open() on a FIFO blocks until a writer appears.
@@ -190,6 +192,7 @@ def read_flash_count(path):
 
 
 def main(argv=None):
+    """CLI entrypoint extracting full/crop YAVG luma rows from `RX_VK_SHOTS` PNGs to CSV."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shots", required=True, help="directory of PNG shots")
     parser.add_argument("--crop", required=True, help="fixed region as w:h:x:y")

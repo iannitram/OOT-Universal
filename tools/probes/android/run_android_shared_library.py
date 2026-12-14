@@ -30,7 +30,9 @@ def _run(
     runner: Callable[..., subprocess.CompletedProcess[str]],
     expected_returncode: int = 0,
 ) -> str:
+    """Execute `command` with `timeout`, asserting `expected_returncode` and returning stdout (or stderr on non-zero)."""
     try:
+        # Capture stdout/stderr directly so both success and dlopen-failure checks see exact output.
         completed = runner(
             list(command), capture_output=True, text=True, timeout=timeout, check=False
         )
@@ -47,10 +49,12 @@ def _run(
 
 
 def _adb(adb: str, serial: str, *args: str) -> list[str]:
+    """Build an `adb -s <serial>` argument list targeting one explicit device."""
     return [adb, "-s", serial, *args]
 
 
 def _require_arm64(abilist: str, machine: str) -> None:
+    """Verify the target device reports `arm64-v8a` ABI support and `aarch64` architecture."""
     architectures = {item.strip() for item in abilist.split(",") if item.strip()}
     if "arm64-v8a" not in architectures:
         raise ProbeError(f"device ABI list does not include arm64-v8a: {abilist.strip()!r}")
@@ -59,11 +63,13 @@ def _require_arm64(abilist: str, machine: str) -> None:
 
 
 def _validate_success(output: str) -> None:
+    """Verify the loader printed the exact expected `SUCCESS_RESULT` line."""
     if output.splitlines() != [SUCCESS_RESULT]:
         raise ProbeError("loader did not publish the exact synthetic success result")
 
 
 def _validate_missing_library(output: str, missing_path: str) -> None:
+    """Verify stderr reports an Android `dlopen` not-found failure for `missing_path`."""
     lines = output.splitlines()
     expected_prefix = f'dlopen failed: library "{missing_path}" '
     rejected = False
@@ -91,6 +97,7 @@ def run_probe(
     token_factory: Callable[[], str] = lambda: secrets.token_hex(16),
     monotonic: Callable[[], float] = time.monotonic,
 ) -> None:
+    """Push the loader and shared library to an exclusive device dir, run positive/negative `dlopen` checks, and clean up."""
     if not serial.strip():
         raise ProbeError("an explicit non-empty ADB serial is required")
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -102,6 +109,7 @@ def run_probe(
     deadline = monotonic() + timeout_seconds
 
     def call(*args: str, expected_returncode: int = 0) -> str:
+        """Invoke `adb -s <serial>` capped by `ADB_COMMAND_TIMEOUT_SECONDS` and the overall deadline."""
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError("overall device run timed out")
@@ -165,6 +173,7 @@ def run_probe(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint parsing loader/library/serial flags and returning `0` on pass or `1` on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="explicit adb device serial")
     parser.add_argument("--loader", required=True, type=Path, help="Android ARM64 loader executable")

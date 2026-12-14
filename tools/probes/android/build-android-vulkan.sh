@@ -8,6 +8,7 @@ api_level="${ANDROID_API_LEVEL:-24}"
 target="aarch64-linux-android"
 ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 
+# Validate Android NDK toolchain, Linux x86_64 host, and `glslc` shader compiler.
 if [[ -z "$ndk_root" || ! -d "$ndk_root/toolchains/llvm/prebuilt" ]]; then
   echo "Set ANDROID_NDK_HOME to an installed Android NDK." >&2
   exit 2
@@ -33,6 +34,7 @@ if ! command -v glslc >/dev/null 2>&1; then
   exit 2
 fi
 
+# Compile compute and graphics GLSL fixtures to Vulkan 1.0 SPIR-V binaries.
 probe_dir="$repo_root/tools/probes/vulkan"
 output_dir="$repo_root/target/android-arm64-vulkan"
 mkdir -p "$output_dir"
@@ -40,6 +42,7 @@ glslc --target-env=vulkan1.0 "$probe_dir/compute.comp" -o "$output_dir/compute.s
 glslc --target-env=vulkan1.0 "$probe_dir/triangle.vert" -o "$output_dir/triangle.vert.spv"
 glslc --target-env=vulkan1.0 "$probe_dir/triangle.frag" -o "$output_dir/triangle.frag.spv"
 
+# Cross-link compute and draw probes against `libvulkan` and verify ELF64 AArch64 headers + DT_NEEDED.
 for probe in compute draw; do
   if [[ "$probe" == compute ]]; then
     source="$probe_dir/probe.c"

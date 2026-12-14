@@ -19,10 +19,12 @@ SOURCE = "third_party/a64-kit/lift/"
 
 
 def run(*args):
+    """Run an external compiler, probe, or helper command in `ROOT`, failing on non-zero exit."""
     subprocess.run(args, cwd=ROOT, check=True)
 
 
 def translate(library):
+    """Load `emitter` shared library via `ctypes` and translate five representative AArch64 instructions."""
     lib = ctypes.CDLL(str(library))
     lib.a64_config.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.a64_config.restype = None
@@ -57,6 +59,7 @@ def translate(library):
 
 
 def main():
+    """Fetch pinned emitter/lifter sources, compile and run native/AArch64/lifter checks, and optionally export `.inc` files."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--clangxx", default="clang++")
@@ -81,6 +84,7 @@ def main():
             (directory / "suyu").mkdir(parents=True)
             for item in ("a64emit.cpp", "a64emit.py", "a64_lift.py", "suyu/arm64_to_c.h"):
                 try:
+                    # Extract pinned files straight from git history without checking out the branch.
                     data = subprocess.check_output(
                         ["git", "show", f"{revision}:{SOURCE}{item}"], cwd=ROOT
                     )
@@ -95,6 +99,7 @@ def main():
             if os.name != "nt":
                 cmd.append("-fPIC")
             run(*cmd, str(directory / "a64emit.cpp"), "-o", str(library))
+            # Invoke this script in `--child` mode to isolate `ctypes` CDLL loading per candidate.
             emitted = json.loads(subprocess.check_output(
                 [sys.executable, __file__, "--child", str(library)], cwd=ROOT
             ))

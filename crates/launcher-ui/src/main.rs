@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+/// Runs the desktop Slint launcher UI and maps any startup or runtime error to exit code `1`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main() -> ExitCode {
     match desktop::run() {
@@ -13,6 +14,7 @@ fn main() -> ExitCode {
     }
 }
 
+/// Exits cleanly with an error code on mobile targets where the desktop UI is unsupported.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn main() -> ExitCode {
     eprintln!("oot-launcher-ui desktop UI is not supported on this target");
@@ -40,6 +42,7 @@ mod desktop {
     use oot_launcher_ui::{LauncherUiController, MainWindow};
     use slint::{ComponentHandle, Timer, TimerMode};
 
+    /// Builds a deterministic synthetic absolute path under the platform root for fallback defaults.
     fn fallback_abs_path(leaf: &str) -> PathBuf {
         #[cfg(windows)]
         {
@@ -51,11 +54,13 @@ mod desktop {
         }
     }
 
+    /// Runs the synthetic setup service synchronously and feeds stage progress and completion into `controller`.
     fn execute_synthetic_setup(
         setup_service: &mut SyntheticSetupService,
         attempt: AttemptId,
         controller: &LauncherUiController,
     ) {
+        // Drive the synthetic setup pipeline in-process and forward each event to the UI controller.
         let Ok(outcome) = setup_service.run_setup(
             &SetupRequest::synthetic(attempt, ToolchainConsent::NotRequired),
             &mut |update| {
@@ -74,9 +79,11 @@ mod desktop {
         }
     }
 
+    /// Parses CLI arguments, initializes services and the Slint window, polls gamepads, and runs the UI loop.
     pub fn run() -> Result<(), String> {
         let config = parse_args(std::env::args().skip(1)).map_err(|e| e.to_string())?;
 
+        // Start file-backed settings persistence only when a settings path was passed on the CLI.
         let settings_service = if let Some(path) = config.settings_path {
             let exe = config
                 .runtime
@@ -116,6 +123,7 @@ mod desktop {
         let setup_for_fx = Rc::clone(&setup_cell);
         let controller_for_fx = Rc::clone(&controller_slot);
 
+        // Bind window callbacks to `App`, re-entering `setup_cell` via a weak controller handle.
         let controller = Rc::new(LauncherUiController::bind(
             window,
             app,
@@ -144,6 +152,7 @@ mod desktop {
             }
         }
 
+        // Poll `gilrs` at ~60 Hz on the Slint UI thread to translate controller input into `Nav`.
         let start = Instant::now();
         let poller = Rc::new(RefCell::new(GamepadPoller::try_new(
             GamepadConfig::default(),
@@ -163,6 +172,7 @@ mod desktop {
         Ok(())
     }
 
+    /// Constructs static About-page metadata describing the current binary target and supported copy tuple.
     fn default_about_summary() -> AboutSummary {
         let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
             .expect("static supported copy tuple is valid");

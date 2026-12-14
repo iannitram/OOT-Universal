@@ -28,6 +28,7 @@ class PackageError(ValueError):
 
 
 def _octal(field: bytes, label: str) -> int:
+    """Decode a NUL/space-padded USTAR octal header field, rejecting base-256 extensions."""
     # USTAR numbers are NUL/space padded octal. Base-256 numbers are forbidden.
     if not field or field[0] & 0x80:
         raise PackageError(f"invalid {label} encoding")
@@ -40,6 +41,7 @@ def _octal(field: bytes, label: str) -> int:
 
 
 def _header_name(header: bytes) -> str:
+    """Decode a plain ASCII USTAR member name, rejecting prefixes and trailing non-NUL bytes."""
     raw_name = header[0:100]
     raw_prefix = header[345:500]
     name = raw_name.split(b"\0", 1)[0]
@@ -57,6 +59,7 @@ def _header_name(header: bytes) -> str:
 
 
 def _parse_member(data: bytes, offset: int) -> tuple[str, bytes, int]:
+    """Parse and strictly validate one USTAR regular-file member starting at `offset`."""
     header = data[offset : offset + BLOCK]
     if len(header) != BLOCK:
         raise PackageError("truncated tar header")
@@ -138,7 +141,9 @@ def verify_bytes(data: bytes) -> dict[str, bytes]:
 
 
 def verify_file(path: Path) -> dict[str, bytes]:
+    """Open `path` without following symlinks, enforce regular-file and size bounds, and verify its tar bytes."""
     try:
+        # Refuse symlinks (O_NOFOLLOW) and non-blocking special files before reading bounded bytes.
         flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags)
         metadata = os.fstat(descriptor)
@@ -156,6 +161,7 @@ def verify_file(path: Path) -> dict[str, bytes]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint verifying a Linux synthetic smoke archive without executing its contents."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     args = parser.parse_args(argv)

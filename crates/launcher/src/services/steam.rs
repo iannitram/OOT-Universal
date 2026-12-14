@@ -253,6 +253,7 @@ impl SteamServiceError {
 }
 
 impl fmt::Display for SteamServiceError {
+    /// Formats a user-facing description of the Steam service failure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingSteamHome => {
@@ -271,6 +272,7 @@ impl fmt::Display for SteamServiceError {
 }
 
 impl std::error::Error for SteamServiceError {
+    /// Returns the underlying `oot-steam` locate or register error when present.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::MissingSteamHome | Self::InvalidPath(_) | Self::UnsupportedOnHost => None,
@@ -284,6 +286,7 @@ impl std::error::Error for SteamServiceError {
 
 #[cfg(target_os = "linux")]
 impl From<oot_steam::LocateError> for SteamServiceError {
+    /// Wraps an `oot_steam::LocateError` into [`SteamServiceError::Locate`].
     fn from(err: oot_steam::LocateError) -> Self {
         Self::Locate(err)
     }
@@ -291,6 +294,7 @@ impl From<oot_steam::LocateError> for SteamServiceError {
 
 #[cfg(target_os = "linux")]
 impl From<oot_steam::RegisterError> for SteamServiceError {
+    /// Wraps an `oot_steam::RegisterError` into [`SteamServiceError::Register`].
     fn from(err: oot_steam::RegisterError) -> Self {
         Self::Register(err)
     }
@@ -308,6 +312,7 @@ impl SteamService {
         Self { config }
     }
 
+    /// Returns the [`SteamConfig`] used by this service.
     pub const fn config(&self) -> &SteamConfig {
         &self.config
     }
@@ -374,6 +379,7 @@ impl SteamService {
     }
 }
 
+/// Validates that a Steam path is non-empty, absolute, UTF-8, free of `..`/forbidden bytes, and not a symlink.
 #[cfg(target_os = "linux")]
 fn validate_steam_path(
     path: &Path,
@@ -442,6 +448,7 @@ fn validate_steam_path(
 
 #[cfg(target_os = "linux")]
 impl SteamService {
+    /// Builds an [`oot_steam::FsSteamProbe`] after validating `steam_home`, `.steam`, and `proc_root`.
     fn build_probe(&self) -> Result<oot_steam::FsSteamProbe, SteamServiceError> {
         let Some(home) = self.config.steam_home.as_deref() else {
             return Err(SteamServiceError::MissingSteamHome);
@@ -459,6 +466,7 @@ impl SteamService {
         Ok(oot_steam::FsSteamProbe::new(pid_file, proc_root))
     }
 
+    /// Validates Steam paths, locates the Steam installation, and constructs an [`oot_steam::Registration`].
     fn build_registration(&self) -> Result<oot_steam::Registration, SteamServiceError> {
         if let Some(root) = self.config.steam_root.as_deref() {
             validate_steam_path(root, "steam_root", false, Some(true))?;
@@ -516,6 +524,7 @@ impl SteamService {
     }
 }
 
+/// Converts an `oot_steam::RegisterReport` into a launcher [`SteamAddOutcome`].
 #[cfg(target_os = "linux")]
 fn map_register_report(report: oot_steam::RegisterReport) -> SteamAddOutcome {
     SteamAddOutcome {
@@ -541,6 +550,7 @@ fn map_register_report(report: oot_steam::RegisterReport) -> SteamAddOutcome {
     }
 }
 
+/// Converts an `oot_steam::UnregisterReport` into a launcher [`SteamRemoveOutcome`].
 #[cfg(target_os = "linux")]
 fn map_unregister_report(report: oot_steam::UnregisterReport) -> SteamRemoveOutcome {
     SteamRemoveOutcome {
@@ -562,6 +572,7 @@ fn map_unregister_report(report: oot_steam::UnregisterReport) -> SteamRemoveOutc
     }
 }
 
+/// Converts an `oot_steam::StatusReport` into a launcher [`SteamStatusOutcome`].
 #[cfg(target_os = "linux")]
 fn map_status_report(report: oot_steam::StatusReport) -> SteamStatusOutcome {
     SteamStatusOutcome {

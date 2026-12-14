@@ -100,6 +100,7 @@ pub enum HeadlessError {
 }
 
 impl fmt::Display for HeadlessError {
+    /// Formats a user-facing description of the headless CLI or execution failure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(msg) => f.write_str(msg),
@@ -126,24 +127,28 @@ impl fmt::Display for HeadlessError {
 impl std::error::Error for HeadlessError {}
 
 impl From<io::Error> for HeadlessError {
+    /// Wraps an I/O error into [`HeadlessError::Io`].
     fn from(err: io::Error) -> Self {
         Self::Io(err)
     }
 }
 
 impl From<SettingsServiceError> for HeadlessError {
+    /// Wraps a settings service error into [`HeadlessError::Settings`].
     fn from(err: SettingsServiceError) -> Self {
         Self::Settings(err)
     }
 }
 
 impl From<SetupServiceError> for HeadlessError {
+    /// Wraps a setup service error into [`HeadlessError::Setup`].
     fn from(err: SetupServiceError) -> Self {
         Self::Setup(err)
     }
 }
 
 impl From<SteamServiceError> for HeadlessError {
+    /// Wraps a Steam service error into [`HeadlessError::Steam`].
     fn from(err: SteamServiceError) -> Self {
         Self::Steam(err)
     }
@@ -254,6 +259,7 @@ where
     Ok(cfg)
 }
 
+/// Consumes the next non-flag CLI argument for `flag`, returning a usage error if absent.
 fn next_value(
     iter: &mut impl Iterator<Item = String>,
     flag: &str,
@@ -269,6 +275,7 @@ fn next_value(
     Ok(val)
 }
 
+/// Consumes and validates the next CLI path argument for `flag`.
 fn next_path_value(
     iter: &mut impl Iterator<Item = String>,
     flag: &str,
@@ -278,6 +285,7 @@ fn next_path_value(
     validate_cli_path(&raw, flag, reject_quotes)
 }
 
+/// Validates that a CLI path argument is non-empty, absolute, free of `..` traversal, and free of control/quote bytes.
 fn validate_cli_path(raw: &str, flag: &str, reject_quotes: bool) -> Result<PathBuf, HeadlessError> {
     if raw.is_empty() {
         return Err(HeadlessError::Usage(format!("{flag} must not be empty")));
@@ -309,6 +317,7 @@ fn validate_cli_path(raw: &str, flag: &str, reject_quotes: bool) -> Result<PathB
     Ok(path)
 }
 
+/// Records `action` into `slot`, rejecting conflicting Steam flags on the same invocation.
 fn set_steam_action(
     slot: &mut Option<SteamAction>,
     action: SteamAction,
@@ -536,6 +545,7 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
     out
 }
 
+/// Dispatches one [`AppEffect`] emitted by [`App`] during headless execution.
 fn dispatch_effect(
     app: &mut App,
     effect: AppEffect,
@@ -594,6 +604,7 @@ fn dispatch_effect(
     }
 }
 
+/// Resolves the launcher executable path for Steam shortcuts from `--steam-exe`, the Linux install layout, or `current_exe`.
 fn resolve_steam_launcher_exe(config: &HeadlessConfig) -> Result<PathBuf, HeadlessError> {
     if let Some(exe) = &config.steam_exe {
         return Ok(exe.clone());
@@ -630,6 +641,7 @@ fn resolve_steam_launcher_exe(config: &HeadlessConfig) -> Result<PathBuf, Headle
     Ok(std::env::current_exe()?)
 }
 
+/// Validates the installed `current` symlink against `app_root`/`versions` and returns its exec path if present.
 #[cfg(target_os = "linux")]
 fn resolve_installed_launcher_exe(
     layout: &oot_platform_support::linux_install::LinuxInstallLayout,
@@ -691,6 +703,7 @@ fn resolve_installed_launcher_exe(
     Ok(Some(PathBuf::from(layout.exec_path())))
 }
 
+/// Constructs a [`SteamService`] from the resolved launcher executable and CLI Steam overrides.
 fn build_steam_service(config: &HeadlessConfig) -> Result<SteamService, HeadlessError> {
     let launcher_exe = resolve_steam_launcher_exe(config)?;
     let mut steam_cfg = SteamConfig::new(launcher_exe);
@@ -702,6 +715,7 @@ fn build_steam_service(config: &HeadlessConfig) -> Result<SteamService, Headless
     Ok(SteamService::new(steam_cfg))
 }
 
+/// Redacts a [`SteamActionOutcome`] into a path-free [`SteamSummary`] for headless output.
 fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) -> SteamSummary {
     let snap = outcome.to_snapshot();
     let action_name = match action {
@@ -746,6 +760,7 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
     }
 }
 
+/// Validates XDG data/state/user overrides and resolves the Linux save layout when configured.
 #[cfg(target_os = "linux")]
 fn resolve_linux_layout(
     config: &HeadlessConfig,
@@ -807,6 +822,7 @@ fn resolve_linux_layout(
     Ok(layout)
 }
 
+/// Resolves the effective saves directory from `--user-dir` or the Linux XDG save layout.
 fn resolve_user_dir(
     config: &HeadlessConfig,
     #[cfg(target_os = "linux")] linux_layout: Option<
@@ -823,6 +839,7 @@ fn resolve_user_dir(
     None
 }
 
+/// Starts a [`SettingsService`] backed by `--settings-path` or `--config-home`, if provided.
 fn init_settings_service(
     config: &HeadlessConfig,
     user_dir: Option<&Path>,
@@ -853,6 +870,7 @@ fn init_settings_service(
     Ok(Some(SettingsService::start(store, exe, saves)?))
 }
 
+/// Builds a deterministic synthetic absolute path under the platform root for placeholder service args.
 fn fallback_abs_path(leaf: &str) -> PathBuf {
     #[cfg(windows)]
     {
@@ -864,6 +882,7 @@ fn fallback_abs_path(leaf: &str) -> PathBuf {
     }
 }
 
+/// Executes a Linux Continue session via `oot_session::run_continue` and feeds events back into `app`.
 #[cfg(target_os = "linux")]
 fn run_session_effect(
     app: &mut App,
@@ -893,6 +912,7 @@ fn run_session_effect(
         .ensure_layout()
         .map_err(|e| HeadlessError::Layout(e.to_string()))?;
 
+    // Reuse the settings service invocation only when it already targets `runtime` and `layout.saves`.
     let invocation = match settings_service {
         Some(svc)
             if svc.invocation().executable == runtime
@@ -912,6 +932,7 @@ fn run_session_effect(
         }
     };
 
+    // Run the full pull -> launch -> push session pipeline and record the redacted summary.
     let cancel = AtomicBool::new(false);
     let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
@@ -942,6 +963,7 @@ fn run_session_effect(
     Ok(())
 }
 
+/// Rejects live Continue session execution on non-Linux hosts with [`HeadlessError::SessionUnsupportedOnHost`].
 #[cfg(not(target_os = "linux"))]
 fn run_session_effect(
     _app: &mut App,
@@ -954,6 +976,7 @@ fn run_session_effect(
     Err(HeadlessError::SessionUnsupportedOnHost)
 }
 
+/// Builds static About-page metadata describing the current binary target and supported copy tuple.
 fn default_about_summary() -> AboutSummary {
     let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
         .expect("static supported copy tuple is valid");

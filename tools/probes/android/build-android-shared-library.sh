@@ -8,6 +8,7 @@ api_level="${ANDROID_API_LEVEL:-24}"
 target="aarch64-linux-android"
 ndk_root="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 
+# Validate Android NDK environment, numeric API level, and Linux x86_64 host tools.
 if [[ -z "$ndk_root" || ! -d "$ndk_root/toolchains/llvm/prebuilt" ]]; then
   echo "Set ANDROID_NDK_HOME to an installed Android NDK." >&2
   exit 2
@@ -36,6 +37,7 @@ mkdir -p "$output_dir"
 library="$output_dir/liboot_probe.so"
 loader="$output_dir/oot-shared-loader"
 
+# Compile the synthetic shared library (`liboot_probe.so`) and `dlopen` PIE loader.
 "$clang" -std=c11 -Wall -Wextra -Werror -fPIC -shared \
   -Wl,--no-undefined -Wl,-z,relro,-z,now -Wl,-soname,liboot_probe.so \
   "$probe_dir/library.c" -o "$library"
@@ -43,6 +45,7 @@ loader="$output_dir/oot-shared-loader"
   -Wl,--no-undefined -Wl,-z,relro,-z,now \
   "$probe_dir/loader.c" -ldl -o "$loader"
 
+# Verify shared library ELF64 AArch64 headers, soname, and exported probe symbols.
 library_header="$("$readelf" -h "$library")"
 printf '%s\n' "$library_header"
 grep -Eq 'Class:[[:space:]]+ELF64' <<<"$library_header"
@@ -54,6 +57,7 @@ symbols="$("$nm" -D --defined-only "$library")"
 grep -Eq '[[:space:]]oot_shared_transform$' <<<"$symbols"
 grep -Eq '[[:space:]]oot_shared_version$' <<<"$symbols"
 
+# Verify loader ELF64 AArch64 headers, dynamic linker path, and absence of direct DT_NEEDED on liboot_probe.so.
 loader_header="$("$readelf" -h "$loader")"
 printf '%s\n' "$loader_header"
 grep -Eq 'Class:[[:space:]]+ELF64' <<<"$loader_header"

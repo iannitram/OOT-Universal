@@ -5,6 +5,7 @@ import types
 from pathlib import Path
 
 # The parent built the upstream emitter; avoid its build helper's host assumptions.
+# Stub `build_emit` before importing `a64_lift` so it points at the prebuilt shared library in `sys.argv[2]`.
 build = types.ModuleType("build_emit")
 build.build = lambda: sys.argv[2]
 sys.modules["build_emit"] = build
@@ -13,6 +14,8 @@ lift = importlib.import_module("a64_lift")
 emit = importlib.import_module("a64emit")
 
 class Image:
+    """Minimal synthetic AArch64 code-image stub providing `entries`, `hooks`, and instruction words."""
+
     entries = {0x10000, 0x20000, 0x20020, 0x20040}
     hooks = {}
     # cbz x0, zero; add x0, x0, #7; ret; zero: add x0, x0, #3; ret
@@ -37,8 +40,11 @@ class Image:
         0x20050: 0xd65f03c0,  # ret
     }
     def in_code(self, pc):
+        """Return `True` if `pc` lies within the synthetic instruction word map."""
         return pc in self.words
+
     def word(self, pc):
+        """Return the 32-bit AArch64 instruction word at guest address `pc`."""
         return self.words[pc]
 
 lifter = lift.Lifter(Image())

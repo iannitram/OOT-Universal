@@ -316,6 +316,7 @@ impl App {
         }
     }
 
+    /// Handles a [`Nav`] input on the Continue page and updates Settings-open focus routing.
     fn press_continue(&mut self, nav: Nav) -> Option<AppEffect> {
         let effect = self
             .settings_vm
@@ -333,6 +334,7 @@ impl App {
         }
     }
 
+    /// Handles a [`Nav`] input on the Settings page and returns to Continue when closed.
     fn press_settings(&mut self, nav: Nav) -> Option<AppEffect> {
         let effect = self.settings_vm.handle(nav.settings_action()?)?;
         self.pages.select(LauncherPage::Continue);
@@ -342,6 +344,7 @@ impl App {
         }
     }
 
+    /// Starts or retries a Continue play session, or redirects to Setup if unverified.
     fn continue_requested(&mut self) -> Option<AppEffect> {
         if !self.generation_verified {
             self.pages.select(LauncherPage::Setup);
@@ -355,6 +358,7 @@ impl App {
         result.ok().map(AppEffect::Session)
     }
 
+    /// Handles a [`Nav`] input on the Setup page, starting/retrying setup or exiting once ready.
     fn press_setup(&mut self, nav: Nav) -> Option<AppEffect> {
         if matches!(self.setup.state(), SetupState::Ready { .. }) {
             if nav == Nav::Back && self.generation_verified {
@@ -390,6 +394,7 @@ impl App {
         }
     }
 
+    /// Handles a [`Nav`] input on the Saves page, returning to Continue or emitting a save effect.
     fn press_saves(&mut self, nav: Nav) -> Option<AppEffect> {
         match self.saves.handle(nav.saves_action()?)? {
             SavesEffect::ExitToContinue => {
@@ -400,6 +405,7 @@ impl App {
         }
     }
 
+    /// Handles a [`Nav`] input on the About page, returning to Continue when backed out.
     fn press_about(&mut self, nav: Nav) -> Option<AppEffect> {
         if let Some(AboutEffect::ExitToContinue) = self.about.handle(nav.about_action()?) {
             self.pages.handle(PageNavAction::Back);

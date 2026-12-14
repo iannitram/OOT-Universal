@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# Builds, signs (with an ephemeral test keystore), and verifies a synthetic
+# ARM64 NativeActivity ABI probe APK. Does not execute on a device.
 set -euo pipefail
 
-# Builds and verifies a synthetic ARM64 NativeActivity APK. This does not run it.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$repo_root"
+
+# Validate Linux x86_64 host and locate NDK/SDK build and inspection tools.
 
 if [[ "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]]; then
   echo "Android APK packaging currently requires Linux x86_64." >&2
@@ -37,6 +40,7 @@ for tool in "$aapt2" "$zipalign" "$apksigner"; do
 done
 printf 'NDK: %s\nSDK platform: %s\nBuild-tools: %s\n' "$ndk_root" "${platform_dir##*/}" "$build_tools_dir"
 
+# Prepare a fresh non-clobbering output APK path and isolated scratch workspace.
 output_dir="$repo_root/target/android-apk"
 mkdir -p "$output_dir"
 output_apk="$output_dir/OotAbiProbe.apk"
@@ -47,6 +51,7 @@ fi
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/oot-android-apk.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
+# Cross-compile the Rust staticlib and link the 16 KiB-aligned arm64-v8a NativeActivity shared library.
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
 cargo +1.100.0 build --locked --manifest-path tools/probes/abi/Cargo.toml \
   --release --target aarch64-linux-android --target-dir "$work_dir/target"
@@ -60,6 +65,7 @@ cargo +1.100.0 build --locked --manifest-path tools/probes/abi/Cargo.toml \
   "$work_dir/target/aarch64-linux-android/release/liboot_abi_probe.a" \
   -ldl -llog -lunwind -lm -lc -o "$work_dir/liboot_abi_probe.so"
 
+# Verify ELF64 AArch64 DYN headers, >= 16 KiB LOAD segment alignment, and exported JNI/driver symbols.
 header="$("$readelf" -h "$work_dir/liboot_abi_probe.so")"
 grep -Eq 'Class:[[:space:]]+ELF64' <<<"$header"
 grep -Eq 'Machine:[[:space:]]+AArch64' <<<"$header"
@@ -76,6 +82,7 @@ symbols="$("$nm" -D --defined-only "$work_dir/liboot_abi_probe.so")"
 grep -Eq '[[:space:]]ANativeActivity_onCreate$' <<<"$symbols"
 grep -Eq '[[:space:]]oot_abi_driver_main$' <<<"$symbols"
 
+# Package resources + uncompressed native library into a 16 KiB zipaligned APK.
 mkdir -p "$work_dir/apk/lib/arm64-v8a"
 cp "$work_dir/liboot_abi_probe.so" "$work_dir/apk/lib/arm64-v8a/"
 "$aapt2" link -o "$work_dir/base.apk" -I "$android_jar" \
@@ -97,6 +104,7 @@ keytool -genkeypair -noprompt -keystore "$work_dir/synthetic.jks" \
 "$apksigner" verify --verbose --print-certs "$work_dir/signed.apk"
 "$zipalign" -c -P 16 -v 4 "$work_dir/signed.apk"
 
+# Verify APK signature, zipalign, badging metadata, manifest XML, and stored .so integrity, then publish.
 package_info="$("$aapt2" dump badging "$work_dir/signed.apk")"
 grep -Fq "package: name='dev.ootuniversal.abiprobe'" <<<"$package_info"
 grep -Fq "launchable-activity: name='android.app.NativeActivity'" <<<"$package_info"

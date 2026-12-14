@@ -32,6 +32,7 @@ pub const fn map_button_to_nav(button: Button) -> Option<Nav> {
     }
 }
 
+/// Returns `true` when `nav` is one of the four directional navigation inputs.
 const fn is_directional(nav: Nav) -> bool {
     matches!(nav, Nav::Up | Nav::Down | Nav::Left | Nav::Right)
 }
@@ -79,6 +80,7 @@ pub struct GamepadConfig {
 }
 
 impl Default for GamepadConfig {
+    /// Returns the default analog deadzone, debounce, and auto-repeat timings.
     fn default() -> Self {
         Self {
             activate_threshold: 0.55,
@@ -98,6 +100,7 @@ struct AxisPairState {
 }
 
 impl Default for AxisPairState {
+    /// Returns a centered axis pair with no active direction.
     fn default() -> Self {
         Self {
             x: 0.0,
@@ -108,10 +111,16 @@ impl Default for AxisPairState {
 }
 
 impl AxisPairState {
+    /// Updates the `x` or `y` axis reading and applies deadzone hysteresis.
+    ///
+    /// Ignores non-finite values, holds any active direction until its component
+    /// drops below `cfg.release_threshold`, and only emits a new [`Nav`] when a
+    /// direction crosses `cfg.activate_threshold`.
     fn update(&mut self, is_x: bool, value: f32, cfg: GamepadConfig) -> Option<Nav> {
         if !value.is_finite() {
             return None;
         }
+        // Normalize raw hardware readings into [-1.0, 1.0] before hysteresis checks.
         let clamped = value.clamp(-1.0, 1.0);
         if is_x {
             self.x = clamped;
@@ -133,12 +142,16 @@ impl AxisPairState {
             self.active = None;
         }
 
+        // Select the strongest axis once neither component holds the active state.
         let candidate = pick_dominant_direction(self.x, self.y, cfg.activate_threshold);
         self.active = candidate;
         candidate
     }
 }
 
+/// Resolves the dominant cardinal direction from `(x, y)` if either axis meets `threshold`.
+///
+/// Ties on magnitude resolve horizontally (`Left`/`Right`) to avoid diagonal jitter.
 fn pick_dominant_direction(x: f32, y: f32, threshold: f32) -> Option<Nav> {
     let abs_x = x.abs();
     let abs_y = y.abs();
@@ -176,6 +189,7 @@ struct DeviceState {
 }
 
 impl DeviceState {
+    /// Returns `true` when this device has no held buttons, active axes, or pending repeats.
     fn is_idle(&self) -> bool {
         self.pressed_buttons.is_empty()
             && self.left_stick.active.is_none()
@@ -184,6 +198,7 @@ impl DeviceState {
             && self.held_stick.is_none()
     }
 
+    /// Returns the most recent still-held D-pad direction (button or axis) for repeat fallback.
     fn fallback_dpad_direction(&self) -> Option<Nav> {
         self.pressed_buttons
             .iter()
@@ -192,6 +207,7 @@ impl DeviceState {
             .or(self.axis_dpad.active)
     }
 
+    /// Records a button press, arms directional repeat if applicable, and enforces release debounce.
     fn on_button_down(&mut self, button: Button, now: Duration, cfg: GamepadConfig) -> Option<Nav> {
         if self.pressed_buttons.contains(&button) {
             return None;
@@ -213,6 +229,7 @@ impl DeviceState {
         self.emit_debounced(nav, now, cfg.debounce)
     }
 
+    /// Releases a button, records its release timestamp for debounce, and updates held D-pad repeat.
     fn on_button_up(&mut self, button: Button, now: Duration, cfg: GamepadConfig) {
         let was_pressed = self.pressed_buttons.contains(&button);
         self.pressed_buttons.retain(|&b| b != button);
@@ -233,6 +250,7 @@ impl DeviceState {
         }
     }
 
+    /// Handles a left-stick or axis-D-pad change, updating repeat timers and returning debounced [`Nav`].
     fn on_axis(
         &mut self,
         axis: Axis,
@@ -282,6 +300,7 @@ impl DeviceState {
         self.emit_debounced(activated, now, cfg.debounce)
     }
 
+    /// Emits a due directional auto-repeat at `now` (prioritizing D-pad over left stick) and reschedules it.
     fn tick(&mut self, now: Duration, cfg: GamepadConfig) -> Option<Nav> {
         if let Some(repeat) = &mut self.held_dpad {
             if now >= repeat.next_at {
@@ -299,6 +318,7 @@ impl DeviceState {
         None
     }
 
+    /// Emits `nav` unless the same input was already emitted within `debounce`.
     fn emit_debounced(&mut self, nav: Nav, now: Duration, debounce: Duration) -> Option<Nav> {
         if let Some((_, prev)) = self.last_emitted.iter_mut().find(|(n, _)| *n == nav) {
             if now.saturating_sub(*prev) < debounce {
@@ -421,6 +441,9 @@ impl GamepadMapper {
         self.devices.clear();
     }
 
+    /// Returns mutable state for `device_id`, evicting an idle slot if the device cap is reached.
+    ///
+    /// Returns `None` if `MAX_TRACKED_DEVICES` slots are all actively held.
     fn device_state_mut(&mut self, device_id: usize) -> Option<&mut DeviceState> {
         if let Some(idx) = self.devices.iter().position(|(id, _)| *id == device_id) {
             return Some(&mut self.devices[idx].1);

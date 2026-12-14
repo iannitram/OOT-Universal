@@ -54,6 +54,7 @@ DONOR_SHA256 = PATCHES[0]["before"]
 
 
 def sha256(path: Path) -> str:
+    """Compute the lowercase hexadecimal SHA-256 digest of `path` in 1 MiB chunks."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -62,8 +63,10 @@ def sha256(path: Path) -> str:
 
 
 def revision(source: Path) -> str | None:
+    """Return `HEAD` commit SHA if `source` is a git checkout, or `None` for plain directories."""
     if not (source / ".git").exists():
         return None
+    # Query git directly rather than parsing `.git/HEAD` so worktrees and packed refs resolve accurately.
     result = subprocess.run(
         ["git", "-C", str(source), "rev-parse", "HEAD"],
         check=False,
@@ -76,6 +79,7 @@ def revision(source: Path) -> str | None:
 
 
 def verify_donors(source: Path) -> None:
+    """Verify `source` matches `PIN` (when a git repo) and all unmodified donor SHA-256 hashes."""
     source_revision = revision(source)
     if source_revision is not None and source_revision != PIN:
         raise ValueError("source checkout is not the selected public ReLink revision")
@@ -97,6 +101,7 @@ TOUCHED = sorted({path for patch in PATCHES for path in patch["before"]})
 
 
 def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirectory[str], Path]:
+    """Copy touched files to a temp dir, verify patch/before/after hashes, and test-apply via `git apply`."""
     temporary = tempfile.TemporaryDirectory(prefix="oot-relink-portability-")
     staging = Path(temporary.name)
     try:
@@ -113,6 +118,7 @@ def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirect
             for relative, expected in patch["before"].items():
                 if sha256(staging / relative) != expected:
                     raise ValueError(f"{relative} does not match the expected hash before {name}")
+            # Dry-run apply the verified patch inside the isolated temporary staging directory.
             result = subprocess.run(
                 ["git", "apply", "-"],
                 check=False,
@@ -133,6 +139,7 @@ def stage_patch(source: Path, patch_dir: Path) -> tuple[tempfile.TemporaryDirect
 
 
 def apply_staged(source: Path, staging: Path) -> None:
+    """Atomically replace the verified target files in `source` from `staging`, preserving file modes."""
     pending: list[tuple[Path, Path]] = []
     try:
         for relative in TOUCHED:
@@ -153,6 +160,7 @@ def apply_staged(source: Path, staging: Path) -> None:
 
 
 def main() -> int:
+    """CLI entrypoint validating ReLink donor hashes and either checking or applying the portability patch."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path, help="exact public ReLink source root")
     parser.add_argument("--apply", action="store_true", help="apply after all provenance and patch checks pass")
