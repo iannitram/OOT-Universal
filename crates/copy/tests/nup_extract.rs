@@ -5,8 +5,7 @@ use oot_copy::extract::{
     ExtractError, ExtractProgress, EXTRACT_MANIFEST_NAME,
 };
 use oot_copy::nup::{
-    accept_nup_file, accept_nup_stable, crc32_ieee, FileSource, NupMetadataError,
-    SourceFingerprint, StableSource,
+    accept_nup_stable, crc32_ieee, FileSource, NupMetadataError, SourceFingerprint, StableSource,
 };
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use sha2::{Digest, Sha256};
@@ -486,6 +485,7 @@ fn resume_verifies_sha256_and_never_skips_same_size_corrupt_file() {
 #[cfg(unix)]
 #[test]
 fn refuses_planted_symlinks_in_root_exefs_romfs_and_targets() {
+    use oot_copy::nup::accept_nup_file;
     use std::os::unix::fs::symlink;
 
     let tmp = TempDir::new("symlinks");
