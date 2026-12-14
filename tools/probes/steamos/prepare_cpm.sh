@@ -93,7 +93,7 @@ while read -r rel repo sha extra; do
     fi
     mkdir -p -- "$partial/$rel"
     git -C "$work" archive "$sha" | tar -x -C "$partial/$rel"
-    if [ -n "$(find "$partial/$rel" -type l -print -quit)" ]; then
+    if [ -n "$(find "$partial/$rel" -type l -print)" ]; then
         echo "prepare_cpm: extracted archive contains a symlink for $rel" >&2
         exit 1
     fi
