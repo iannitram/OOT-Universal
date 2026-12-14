@@ -201,8 +201,14 @@ pub use cache_key::{
 };
 #[cfg(target_os = "linux")]
 pub use relink_game::{
-    publish_relink_game_generation, verify_relink_game_generation, GameArtifactRecord,
-    GameFileRecord, RELINK_GAME_ARTIFACT_ID,
+    build_relink_game, evict_relink_game_generation, lookup_verified_relink_game_generation,
+    prune_relink_game_generations, publish_keyed_relink_game_generation,
+    publish_relink_game_generation, read_relink_game_key_receipt,
+    verify_keyed_relink_game_generation, verify_relink_game_generation, GameArtifactRecord,
+    GameBuildSpec, GameFileRecord, GameGenerationLock, GameKeyReceipt, GameKeyedRecord,
+    GameRetentionError, GameRetentionPolicy, GameRetentionReport, GameRetentionRequest,
+    GameSandbox, DEFAULT_CPU_BASELINE, DEFAULT_KEEP_ROLLBACKS, DEFAULT_MAX_GAME_ROOT_BYTES,
+    RELINK_GAME_ARTIFACT_ID,
 };
 #[cfg(target_os = "linux")]
 pub use relink_renderer::{
@@ -258,6 +264,10 @@ pub enum BuildError {
     SharedLibraryWorkerDrain(io::Error),
     SharedLibraryDiagnostics(io::Error),
     SharedLibraryVerification(VerifyError),
+    GameWorkerFailed { status: Option<i32>, stderr: String },
+    GameVerification(VerifyError),
+    ExtractedCopyVerification(oot_copy::extract::ExtractError),
+    CacheKey(CacheKeyError),
     UnexpectedOutput(String),
     Publication(io::Error),
     CacheLookup(CacheLookupError),
@@ -312,6 +322,18 @@ impl std::fmt::Display for BuildError {
             Self::SharedLibraryVerification(error) => {
                 write!(f, "ReLink SO verification failed: {error}")
             }
+            Self::GameWorkerFailed { status, stderr } => {
+                write!(f, "ReLink game worker failed ({status:?}): {stderr}")
+            }
+            Self::GameVerification(error) => {
+                write!(f, "ReLink game verification failed: {error}")
+            }
+            Self::ExtractedCopyVerification(error) => {
+                write!(f, "extracted copy verification failed: {error}")
+            }
+            Self::CacheKey(error) => {
+                write!(f, "production cache key failed: {error}")
+            }
             Self::UnexpectedOutput(output) => write!(f, "unexpected probe output: {output:?}"),
             Self::Publication(error) => write!(f, "could not publish build generation: {error}"),
             Self::CacheLookup(error) => write!(f, "cache lookup failed: {error}"),
@@ -333,6 +355,9 @@ impl std::error::Error for BuildError {
             | Self::SharedLibraryDiagnostics(error)
             | Self::Publication(error) => Some(error),
             Self::CacheLookup(error) => Some(error),
+            Self::ExtractedCopyVerification(error) => Some(error),
+            Self::CacheKey(error) => Some(error),
+            Self::GameVerification(error) => Some(error),
             _ => None,
         }
     }
@@ -602,15 +627,22 @@ fn parse_key_receipt(bytes: &[u8]) -> Result<(CacheKey, String), VerifyError> {
     if lines.next().is_some() || !valid_hex(key, 64) || !valid_hex(manifest, 64) {
         return Err(VerifyError::MalformedKeyReceipt("invalid fields"));
     }
-    let mut key_bytes = [0u8; 32];
-    let (pairs, remainder) = key.as_bytes().as_chunks::<2>();
-    debug_assert!(remainder.is_empty());
-    for (index, pair) in pairs.iter().enumerate() {
-        key_bytes[index] = (hex_nibble(pair[0]).unwrap() << 4) | hex_nibble(pair[1]).unwrap();
-    }
+    let key_bytes = decode_hex_32(key).ok_or(VerifyError::MalformedKeyReceipt("invalid fields"))?;
     Ok((CacheKey::from_bytes(key_bytes), manifest.to_owned()))
 }
-fn valid_hex(value: &str, len: usize) -> bool {
+pub(crate) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
+    if !valid_hex(value, 64) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+    debug_assert!(remainder.is_empty());
+    for (index, pair) in pairs.iter().enumerate() {
+        bytes[index] = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    }
+    Some(bytes)
+}
+pub(crate) fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
@@ -1845,6 +1877,13 @@ impl Drop for StagingGuard {
     }
 }
 
+pub(crate) fn is_active_staging(path: &Path) -> bool {
+    ACTIVE_STAGING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(path)
+}
+
 fn cleanup_stale_staging_dirs(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -1866,11 +1905,7 @@ fn cleanup_stale_staging_dirs(root: &Path) -> io::Result<()> {
             }
         }
         let path = entry.path();
-        let is_active = ACTIVE_STAGING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&path);
-        if !is_active {
+        if !is_active_staging(&path) {
             let _ = fs::remove_dir_all(path);
         }
     }

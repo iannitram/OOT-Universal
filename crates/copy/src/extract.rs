@@ -14,7 +14,7 @@ use crate::nup::{
     stream_raw_to_writer, stream_zstd_to_writer, validate_portable_segment, AcceptedCopy,
     AcceptedSourceRecord, FileSource, NupMetadataError, StableSource, StreamWriteError,
     MAIN_VERIFY_BUFFER_BYTES, ROMFS_ALL_MAX_BLOCKS_PER_RECORD, ROMFS_ALL_MAX_DEPTH,
-    ROMFS_ALL_MAX_PATH_BYTES,
+    ROMFS_ALL_MAX_FILES, ROMFS_ALL_MAX_PATH_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -386,14 +386,7 @@ pub fn extract_nup<R: StableSource>(
     let exefs_files = accepted.exefs_sources().len();
     let romfs_files = accepted.romfs_sources().len();
     let total_files = exefs_files + romfs_files;
-    let total_logical_bytes = accepted
-        .exefs_sources()
-        .iter()
-        .chain(accepted.romfs_sources().iter())
-        .try_fold(0u64, |acc, r| acc.checked_add(r.logical_size))
-        .ok_or(ExtractError::UnsafePath(
-            "total logical size overflow".to_owned(),
-        ))?;
+    let total_logical_bytes = expected_total_logical_bytes(accepted)?;
 
     let mut files_completed = 0usize;
     let mut extracted_files = 0usize;
@@ -623,15 +616,261 @@ fn sweep_stale_parts(dir: &Path) -> Result<(), ExtractError> {
     Ok(())
 }
 
+/// Re-verifies an already extracted ExeFS/RomFS tree and `extract.manifest`
+/// against `accepted`.
+///
+/// Refuses any manifest mismatch (including `accepted_digest`), missing or
+/// tampered files, unexpected extra files or directories (drift), and any
+/// symlinks or reparse points inside `dest_root`.
+pub fn verify_extracted_copy(
+    dest_root: &Path,
+    accepted: &AcceptedCopy,
+    cancelled: &AtomicBool,
+) -> Result<ExtractManifest, ExtractError> {
+    verify_extracted_copy_cancellable(dest_root, accepted, || cancelled.load(Ordering::Relaxed))
+}
+
+/// Re-verifies an already extracted ExeFS/RomFS tree and `extract.manifest`
+/// against `accepted`, polling `cancelled` during directory walks and hashing.
+pub fn verify_extracted_copy_cancellable<F: FnMut() -> bool>(
+    dest_root: &Path,
+    accepted: &AcceptedCopy,
+    mut cancelled: F,
+) -> Result<ExtractManifest, ExtractError> {
+    verify_extracted_copy_inner(dest_root, accepted, &mut cancelled)
+}
+
+fn verify_extracted_copy_inner(
+    dest_root: &Path,
+    accepted: &AcceptedCopy,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<ExtractManifest, ExtractError> {
+    if cancelled() {
+        return Err(ExtractError::Cancelled);
+    }
+    let dest_root = normalize_dest_root(dest_root)?;
+    check_existing_dir_not_link(&dest_root)?;
+    let manifest = read_extract_manifest(&dest_root)?;
+    let expected_bytes = expected_total_logical_bytes(accepted)?;
+    if manifest.toc_sha256 != accepted.toc_sha256()
+        || manifest.accepted_digest != accepted.accepted_digest()
+        || manifest.romfs_manifest_sha256 != accepted.romfs().manifest_sha256
+    {
+        return Err(ExtractError::DigestMismatch {
+            path: EXTRACT_MANIFEST_NAME.to_owned(),
+        });
+    }
+    if manifest.total_logical_bytes != expected_bytes {
+        return Err(ExtractError::SizeMismatch {
+            path: EXTRACT_MANIFEST_NAME.to_owned(),
+        });
+    }
+    if manifest.program_id != accepted.update().program_id
+        || manifest.version != accepted.update().version
+        || manifest.build_id != accepted.identity().build_id
+        || manifest.exefs_files != accepted.exefs_sources().len()
+        || manifest.romfs_files != accepted.romfs_sources().len()
+    {
+        return Err(ExtractError::InvalidManifest(
+            "manifest does not match accepted copy",
+        ));
+    }
+
+    validate_extract_sources(accepted.exefs_sources(), accepted.romfs_sources())?;
+
+    let mut seen_top = HashSet::new();
+    for entry in fs::read_dir(&dest_root)? {
+        if cancelled() {
+            return Err(ExtractError::Cancelled);
+        }
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+            return Err(ExtractError::SymlinkRefused(path));
+        }
+        let name = entry.file_name().into_string().map_err(|_| {
+            ExtractError::UnsafePath("non-UTF-8 entry in extraction root".to_owned())
+        })?;
+        let allowed = match name.as_str() {
+            EXTRACT_MANIFEST_NAME => meta.is_file(),
+            "exefs" | "romfs" => meta.is_dir(),
+            _ => false,
+        };
+        if !allowed {
+            return Err(ExtractError::UnsafePath(format!(
+                "unexpected entry in extraction root: {name}"
+            )));
+        }
+        seen_top.insert(name);
+    }
+    if !seen_top.contains("exefs") || !seen_top.contains("romfs") {
+        return Err(ExtractError::InvalidManifest(
+            "extraction root is missing exefs or romfs",
+        ));
+    }
+
+    let exefs_root = dest_root.join("exefs");
+    let romfs_root = dest_root.join("romfs");
+    check_existing_dir_not_link(&exefs_root)?;
+    check_existing_dir_not_link(&romfs_root)?;
+
+    for (area_root, area_name, single_segment, records) in [
+        (&exefs_root, "exefs", true, accepted.exefs_sources()),
+        (&romfs_root, "romfs", false, accepted.romfs_sources()),
+    ] {
+        verify_extracted_area(area_root, area_name, single_segment, records, cancelled)?;
+    }
+
+    Ok(manifest)
+}
+
+fn expected_total_logical_bytes(accepted: &AcceptedCopy) -> Result<u64, ExtractError> {
+    accepted
+        .exefs_sources()
+        .iter()
+        .chain(accepted.romfs_sources().iter())
+        .try_fold(0u64, |acc, r| acc.checked_add(r.logical_size))
+        .ok_or_else(|| ExtractError::UnsafePath("total logical size overflow".to_owned()))
+}
+
+fn verify_extracted_area(
+    area_root: &Path,
+    area_name: &str,
+    single_segment: bool,
+    records: &[AcceptedSourceRecord],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), ExtractError> {
+    let mut expected_files = HashSet::with_capacity(records.len());
+    let mut expected_dirs = HashSet::new();
+    for record in records {
+        let segments = validate_relative_extract_path(&record.path, single_segment)?;
+        expected_files.insert(record.path.as_str());
+        let mut dir_rel = String::new();
+        for &seg in &segments[..segments.len() - 1] {
+            if !dir_rel.is_empty() {
+                dir_rel.push('/');
+            }
+            dir_rel.push_str(seg);
+            expected_dirs.insert(dir_rel.clone());
+        }
+    }
+
+    // Walk without following symlinks and reject any unexpected file, directory, or link.
+    let max_entries = ROMFS_ALL_MAX_FILES
+        .saturating_add(expected_dirs.len())
+        .saturating_add(64);
+    let mut visited = 0usize;
+    let mut stack = vec![(area_root.to_path_buf(), String::new(), 0usize)];
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        if depth > ROMFS_ALL_MAX_DEPTH {
+            return Err(ExtractError::UnsafePath(format!(
+                "directory depth exceeded in {area_name}"
+            )));
+        }
+        for entry in fs::read_dir(&dir)? {
+            if cancelled() {
+                return Err(ExtractError::Cancelled);
+            }
+            visited += 1;
+            if visited > max_entries {
+                return Err(ExtractError::UnsafePath(format!(
+                    "entry count exceeded in {area_name}"
+                )));
+            }
+            let entry = entry?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                return Err(ExtractError::SymlinkRefused(path));
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| ExtractError::UnsafePath(format!("non-UTF-8 entry in {area_name}")))?;
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if meta.is_dir() {
+                if !expected_dirs.contains(&rel) {
+                    return Err(ExtractError::UnsafePath(format!(
+                        "unexpected directory in {area_name}: {rel}"
+                    )));
+                }
+                stack.push((path, rel, depth + 1));
+            } else if meta.is_file() {
+                if !expected_files.contains(rel.as_str()) {
+                    return Err(ExtractError::UnsafePath(format!(
+                        "unexpected file in {area_name}: {rel}"
+                    )));
+                }
+            } else {
+                return Err(ExtractError::UnsafePath(format!(
+                    "non-regular entry in {area_name}: {rel}"
+                )));
+            }
+        }
+    }
+
+    for record in records {
+        if cancelled() {
+            return Err(ExtractError::Cancelled);
+        }
+        let mut dst = area_root.to_path_buf();
+        for seg in record.path.split('/') {
+            dst.push(seg);
+        }
+        let logical_path = format!("{area_name}/{}", record.path);
+        match check_regular_file_sha256(&dst, record.logical_size, &record.sha256, cancelled)? {
+            FileMatch::Match => {}
+            FileMatch::Missing => {
+                return Err(ExtractError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("missing extracted file: {logical_path}"),
+                )));
+            }
+            FileMatch::SizeMismatch => {
+                return Err(ExtractError::SizeMismatch { path: logical_path });
+            }
+            FileMatch::DigestMismatch => {
+                return Err(ExtractError::DigestMismatch { path: logical_path });
+            }
+        }
+    }
+    Ok(())
+}
+
+enum FileMatch {
+    Match,
+    Missing,
+    SizeMismatch,
+    DigestMismatch,
+}
+
 fn verify_existing(
     dst: &Path,
     expected_size: u64,
     expected_sha256: &[u8; 32],
     cancelled: &AtomicBool,
 ) -> Result<bool, ExtractError> {
+    let mut check_cancelled = || cancelled.load(Ordering::Relaxed);
+    Ok(matches!(
+        check_regular_file_sha256(dst, expected_size, expected_sha256, &mut check_cancelled)?,
+        FileMatch::Match
+    ))
+}
+
+fn check_regular_file_sha256(
+    dst: &Path,
+    expected_size: u64,
+    expected_sha256: &[u8; 32],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<FileMatch, ExtractError> {
     let link_meta = match fs::symlink_metadata(dst) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FileMatch::Missing),
         Err(error) => return Err(ExtractError::Io(error)),
     };
     if link_meta.file_type().is_symlink() || is_reparse_point(&link_meta) {
@@ -644,7 +883,7 @@ fn verify_existing(
         )));
     }
     if link_meta.len() != expected_size {
-        return Ok(false);
+        return Ok(FileMatch::SizeMismatch);
     }
 
     let mut file = open_read_only(dst)?;
@@ -656,14 +895,14 @@ fn verify_existing(
         return Err(ExtractError::SymlinkRefused(dst.to_path_buf()));
     }
     if opened.len() != expected_size {
-        return Ok(false);
+        return Ok(FileMatch::SizeMismatch);
     }
 
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; MAIN_VERIFY_BUFFER_BYTES];
     let mut total = 0u64;
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err(ExtractError::Cancelled);
         }
         let count = file.read(&mut buffer)?;
@@ -672,15 +911,19 @@ fn verify_existing(
         }
         total = total.saturating_add(count as u64);
         if total > expected_size {
-            return Ok(false);
+            return Ok(FileMatch::SizeMismatch);
         }
         hasher.update(&buffer[..count]);
     }
     if total != expected_size {
-        return Ok(false);
+        return Ok(FileMatch::SizeMismatch);
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    Ok(digest == *expected_sha256)
+    if digest == *expected_sha256 {
+        Ok(FileMatch::Match)
+    } else {
+        Ok(FileMatch::DigestMismatch)
+    }
 }
 
 fn write_manifest_atomic(

@@ -2,7 +2,7 @@
 
 use oot_copy::extract::{
     extract_nup, extract_nup_file, read_extract_manifest, validate_relative_extract_path,
-    ExtractError, ExtractProgress, EXTRACT_MANIFEST_NAME,
+    verify_extracted_copy, ExtractError, ExtractProgress, EXTRACT_MANIFEST_NAME,
 };
 use oot_copy::nup::{
     accept_nup_stable, crc32_ieee, FileSource, NupMetadataError, SourceFingerprint, StableSource,
@@ -965,4 +965,184 @@ fn path_validator_rejects_traversal_and_nul() {
     assert!(validate_relative_extract_path("/abs/path", false).is_err());
     assert!(validate_relative_extract_path("bad\0name", false).is_err());
     assert!(validate_relative_extract_path("exefs/nested", true).is_err());
+}
+
+#[test]
+fn verify_extracted_copy_accepts_valid_and_refuses_tampering_drift_and_wrong_copy() {
+    let temp = TempDir::new("verify-copy");
+    let pkg = build_sample_package(0x22);
+    let nup_path = temp.path().join("sample.nup");
+    fs::write(&nup_path, &pkg.bytes).unwrap();
+    let out_dir = temp.path().join("extracted");
+
+    let mut source = FileSource::open(&nup_path).unwrap();
+    let accepted = accept_nup_stable(&mut source, &[REQUIRED]).unwrap();
+    extract_nup(
+        &accepted,
+        &mut source,
+        &out_dir,
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    let manifest =
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)).expect("valid copy");
+    assert_eq!(manifest.accepted_digest, accepted.accepted_digest());
+
+    // Wrong AcceptedCopy (different sdk byte -> different accepted_digest).
+    let other_pkg = build_sample_package(0x99);
+    let other_nup = temp.path().join("other.nup");
+    fs::write(&other_nup, &other_pkg.bytes).unwrap();
+    let mut other_src = FileSource::open(&other_nup).unwrap();
+    let other_accepted = accept_nup_stable(&mut other_src, &[REQUIRED]).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &other_accepted, &AtomicBool::new(false)),
+        Err(ExtractError::DigestMismatch { .. })
+    ));
+
+    // Tampered manifest accepted_digest.
+    let manifest_path = out_dir.join(EXTRACT_MANIFEST_NAME);
+    let orig_manifest = fs::read_to_string(&manifest_path).unwrap();
+    let bad_manifest = orig_manifest.replace(
+        &format!(
+            "accepted_digest={}",
+            manifest
+                .encode()
+                .lines()
+                .find(|l| l.starts_with("accepted_digest="))
+                .unwrap()
+                .strip_prefix("accepted_digest=")
+                .unwrap()
+        ),
+        &format!("accepted_digest={}", "0".repeat(64)),
+    );
+    fs::write(&manifest_path, bad_manifest).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::DigestMismatch { .. })
+    ));
+    fs::write(&manifest_path, &orig_manifest).unwrap();
+
+    // Tampered ExeFS file (same size -> DigestMismatch, different size -> SizeMismatch).
+    let sdk_path = out_dir.join("exefs/sdk");
+    let orig_sdk = fs::read(&sdk_path).unwrap();
+    let mut flipped_sdk = orig_sdk.clone();
+    flipped_sdk[16] ^= 0xff;
+    fs::write(&sdk_path, &flipped_sdk).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::DigestMismatch { .. })
+    ));
+    let mut longer_sdk = orig_sdk.clone();
+    longer_sdk.push(0);
+    fs::write(&sdk_path, &longer_sdk).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::SizeMismatch { .. })
+    ));
+    fs::write(&sdk_path, &orig_sdk).unwrap();
+
+    // Tampered RomFS file.
+    let data_path = out_dir.join("romfs/Pack/sub/data.bin");
+    let orig_data = fs::read(&data_path).unwrap();
+    let mut flipped_data = orig_data.clone();
+    flipped_data[0] ^= 0xff;
+    fs::write(&data_path, &flipped_data).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::DigestMismatch { .. })
+    ));
+    fs::write(&data_path, &orig_data).unwrap();
+
+    // Extra drift file in root, exefs, romfs, and extra empty dir in romfs.
+    let root_drift = out_dir.join("stray.txt");
+    fs::write(&root_drift, b"drift").unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::UnsafePath(_))
+    ));
+    fs::remove_file(&root_drift).unwrap();
+
+    let exefs_drift = out_dir.join("exefs/extra");
+    fs::write(&exefs_drift, b"drift").unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::UnsafePath(_))
+    ));
+    fs::remove_file(&exefs_drift).unwrap();
+
+    let romfs_drift = out_dir.join("romfs/Pack/drift.bin");
+    fs::write(&romfs_drift, b"drift").unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::UnsafePath(_))
+    ));
+    fs::remove_file(&romfs_drift).unwrap();
+
+    let romfs_dir_drift = out_dir.join("romfs/Pack/extra_dir");
+    fs::create_dir(&romfs_dir_drift).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::UnsafePath(_))
+    ));
+    fs::remove_dir(&romfs_dir_drift).unwrap();
+
+    // Cancellation stops immediately.
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(true)),
+        Err(ExtractError::Cancelled)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_extracted_copy_refuses_symlinks_everywhere() {
+    use std::os::unix::fs::symlink;
+    let temp = TempDir::new("verify-symlinks");
+    let pkg = build_sample_package(0x22);
+    let nup_path = temp.path().join("sample.nup");
+    fs::write(&nup_path, &pkg.bytes).unwrap();
+    let out_dir = temp.path().join("extracted");
+
+    let mut source = FileSource::open(&nup_path).unwrap();
+    let accepted = accept_nup_stable(&mut source, &[REQUIRED]).unwrap();
+    extract_nup(
+        &accepted,
+        &mut source,
+        &out_dir,
+        |_| {},
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    // Symlink in romfs/.
+    let link_in_romfs = out_dir.join("romfs/link");
+    symlink("/etc/passwd", &link_in_romfs).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::SymlinkRefused(_))
+    ));
+    fs::remove_file(&link_in_romfs).unwrap();
+
+    // Symlinked exefs file.
+    let sdk_path = out_dir.join("exefs/sdk");
+    let real_sdk = temp.path().join("real-sdk");
+    fs::copy(&sdk_path, &real_sdk).unwrap();
+    fs::remove_file(&sdk_path).unwrap();
+    symlink(&real_sdk, &sdk_path).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&out_dir, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::SymlinkRefused(_))
+    ));
+    fs::remove_file(&sdk_path).unwrap();
+    fs::copy(&real_sdk, &sdk_path).unwrap();
+
+    // Symlinked dest_root itself.
+    let link_root = temp.path().join("linked-extracted");
+    symlink(&out_dir, &link_root).unwrap();
+    assert!(matches!(
+        verify_extracted_copy(&link_root, &accepted, &AtomicBool::new(false)),
+        Err(ExtractError::SymlinkRefused(_))
+    ));
 }
