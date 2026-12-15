@@ -328,7 +328,7 @@ impl<'a> XmlCursor<'a> {
                         match b {
                             b'"' | b'\'' => quote = Some(b),
                             b'[' => depth += 1,
-                            b'] => depth = depth.saturating_sub(1),
+                            b']' => depth = depth.saturating_sub(1),
                             b'>' if depth == 0 => {
                                 found = Some(i + 1);
                                 break;
