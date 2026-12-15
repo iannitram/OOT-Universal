@@ -162,7 +162,7 @@ pub fn qualcomm_driver_needs_shuffle_xor(vendor_id: u32, driver_info: Option<&st
     };
     if contains_ascii_ci(info, "turnip") || contains_ascii_ci(info, "mesa") {
         return false;
-    };
+    }
     if let Some(pos) = find_ascii_ci(info, "v@0") {
         let digits = &info.as_bytes()[pos + 3..];
         if let Some(&major_hundreds) = digits.first() {
