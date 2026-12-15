@@ -1079,9 +1079,20 @@ impl From<io::Error> for GameRetentionError {
 /// immutable generation directory so `verify_relink_game_generation` layout stays untouched.
 #[derive(Debug)]
 pub struct GameGenerationLock {
+    /// Open advisory lock file handle held for the lifetime of this guard.
     _file: File,
+    /// Canonical path of the locked `generation-*` directory.
     generation: PathBuf,
+    /// Sibling `.generation-*.lock` path under the output root.
     lock_path: PathBuf,
+}
+
+impl Drop for GameGenerationLock {
+    /// Explicitly releases the advisory OS lock via `LOCK_UN` so a concurrent thread's
+    /// pre-`execve` `fork()` descriptor copy cannot keep the shared lock alive past drop.
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
 }
 
 impl GameGenerationLock {
@@ -1118,12 +1129,28 @@ impl GameGenerationLock {
             Ok(()) => {
                 // Re-verify after acquiring the shared lock so we never hold a lock on
                 // a generation that was concurrently evicted or unlinked.
-                check_real_dir_no_symlink(&canon_gen)?;
-                let lock_meta = fs::symlink_metadata(&lock_path)?;
-                let opened_meta = file.metadata()?;
+                if let Err(err) = check_real_dir_no_symlink(&canon_gen) {
+                    let _ = file.unlock();
+                    return Err(err);
+                }
+                let lock_meta = match fs::symlink_metadata(&lock_path) {
+                    Ok(meta) => meta,
+                    Err(err) => {
+                        let _ = file.unlock();
+                        return Err(GameRetentionError::Io(err));
+                    }
+                };
+                let opened_meta = match file.metadata() {
+                    Ok(meta) => meta,
+                    Err(err) => {
+                        let _ = file.unlock();
+                        return Err(GameRetentionError::Io(err));
+                    }
+                };
                 if lock_meta.file_type().is_symlink()
                     || (opened_meta.dev(), opened_meta.ino()) != (lock_meta.dev(), lock_meta.ino())
                 {
+                    let _ = file.unlock();
                     return Err(GameRetentionError::GenerationInUse(canon_gen));
                 }
                 Ok(Self {
@@ -1287,8 +1314,8 @@ fn validate_direct_generation_child(
     Ok((name, child_path))
 }
 
-// Probe non-blocking exclusive lock on a generation's sibling lock file to see
-// whether another process currently holds a shared [`GameGenerationLock`].
+/// Probes a non-blocking exclusive lock on a generation's sibling lock file to check
+/// whether another caller currently holds a shared [`GameGenerationLock`].
 fn is_lock_held(
     canon_root: &Path,
     gen_name: &str,
@@ -1297,7 +1324,10 @@ fn is_lock_held(
     let lock_path = sibling_lock_path(canon_root, gen_name);
     match open_lock_file(&lock_path, false) {
         Ok(file) => match file.try_lock() {
-            Ok(()) => Ok(false),
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(error)) => Err(GameRetentionError::Io(error)),
         },
@@ -1407,11 +1437,15 @@ pub fn evict_relink_game_generation(
 
     let (held_lock, lock_path) =
         acquire_exclusive_lock_for_evict(&canon_root, &target_name, &target_path)?;
-    check_real_dir_no_symlink(&target_path)?;
-    let freed = remove_verified_real_tree(&target_path)?;
-    let _ = fs::remove_file(lock_path);
+    let evict_res = (|| {
+        check_real_dir_no_symlink(&target_path)?;
+        let freed = remove_verified_real_tree(&target_path)?;
+        let _ = fs::remove_file(lock_path);
+        Ok(freed)
+    })();
+    let _ = held_lock.unlock();
     drop(held_lock);
-    Ok(freed)
+    evict_res
 }
 
 // Read `artifact.manifest` (or directory fallback) mtime in nanoseconds for rollback ordering.
