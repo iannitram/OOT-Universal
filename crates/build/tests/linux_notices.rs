@@ -125,3 +125,61 @@ fn linux_notice_bundle_matches_renderer_constants() {
         );
     }
 }
+
+#[test]
+fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
+    let notice_lf = NOTICE_TXT.replace("\r\n", "\n");
+    let root_license_lf = include_str!("../../../LICENSE").replace("\r\n", "\n");
+    assert!(
+        notice_lf.contains(root_license_lf.trim()),
+        "licenses/NOTICE.txt Section 1 must embed full verbatim GNU GPL v3 from root LICENSE"
+    );
+    assert!(
+        !notice_lf.contains("is not compiled into\nthe `oot-launcher` binary currently packaged"),
+        "licenses/NOTICE.txt must not claim oot-launcher-ui is unpackaged"
+    );
+    assert!(
+        NOTICE_TXT.len() < 262_144,
+        "licenses/NOTICE.txt ({}) must stay below MAX_NOTICE_BYTES (262144)",
+        NOTICE_TXT.len()
+    );
+    for required in [
+        "bin/oot-launcher-ui",
+        "slint",
+        "1.18.1",
+        "gilrs",
+        "0.11.2",
+        "winit",
+        "wayland-client",
+        "x11rb",
+        "i-slint-renderer-software",
+        "euclid",
+        "fastrand",
+        "grid",
+        "tree_magic_mini",
+        "web-time",
+        "zlib-rs",
+        "tiny-skia",
+        "icu_collections",
+        "Unicode-3.0",
+        "UNICODE LICENSE V3",
+        "zerocopy",
+        "arrayref",
+        "BSD-2-Clause",
+        "inotify",
+        "libloading",
+        "ISC",
+        "miniz_oxide",
+        "foldhash",
+        "slotmap",
+        "Zlib",
+        "Sacrappy/HeyListen",
+        "06860a060e4d738fbd4d42b36d11e164472768cd",
+        "linux_udmabuf.rs",
+    ] {
+        assert!(
+            NOTICE_TXT.contains(required),
+            "licenses/NOTICE.txt missing oot-launcher-ui / HeyListen closure entry: {required}"
+        );
+    }
+}
