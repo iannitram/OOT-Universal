@@ -38,6 +38,10 @@ use crate::{
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeadlessConfig {
+    /// Enables on-device toolchain and `RX_CPM` header provisioning during `--production-setup`.
+    pub provision_toolchains: bool,
+    /// Optional Git host base URL override for `PrepareCpmHeaders` (for example, `file:///...`).
+    pub cpm_base_url: Option<String>,
     pub trigger_continue: bool,
     pub print_state: bool,
     pub read_stdin: bool,
@@ -296,6 +300,12 @@ where
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--provision-toolchains" => cfg.provision_toolchains = true,
+            "--cpm-base-url" => {
+                let raw = next_value(&mut iter, "--cpm-base-url")?;
+                validate_cpm_base_url_cli(&raw)?;
+                cfg.cpm_base_url = Some(raw);
+            }
             "--continue" => cfg.trigger_continue = true,
             "--print-state" => cfg.print_state = true,
             "--stdin" => cfg.read_stdin = true,
@@ -504,9 +514,35 @@ pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
     resolve_env_defaults_from(config, steam_deck.as_deref(), home.as_deref());
 }
 
+/// Validates `--cpm-base-url` on the CLI (`https://`, `http://`, or `file:///`, without traversal or control bytes).
+fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw
+            .bytes()
+            .any(|b| b == 0 || b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must be a non-empty URL without whitespace or control characters"
+                .to_owned(),
+        ));
+    }
+    if !(raw.starts_with("https://") || raw.starts_with("http://") || raw.starts_with("file:///")) {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must start with https://, http://, or file:///".to_owned(),
+        ));
+    }
+    if raw.split('/').any(|seg| seg == "..") {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must not contain `..` segments".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -1824,7 +1860,11 @@ fn build_cli_production_setup_config(
         HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
     })?;
 
-    let mut toolchain = ToolchainSpec::new(config.tool_search_dirs.clone(), rx_cpm, work_dir);
+    let mut toolchain = ToolchainSpec::new(
+        config.tool_search_dirs.clone(),
+        rx_cpm.clone(),
+        work_dir.clone(),
+    );
     if let Some(cpuinfo) = &config.cpuinfo_path {
         toolchain.cpuinfo_path = cpuinfo.clone();
     }
@@ -1839,6 +1879,54 @@ fn build_cli_production_setup_config(
         output_root,
     );
     prod_cfg.nup_path = config.setup_nup.clone();
+
+    if config.provision_toolchains || config.cpm_base_url.is_some() {
+        use oot_build_probe::prepare_cpm::CpmProvisionSpec;
+        use oot_build_probe::provision::ProvisionSpec;
+
+        let mut tool_path = config.tool_search_dirs.clone();
+        for sys_dir in [PathBuf::from("/usr/bin"), PathBuf::from("/bin")] {
+            if !tool_path.contains(&sys_dir) && tool_path.len() < 32 {
+                tool_path.push(sys_dir);
+            }
+        }
+        let flatpak_path = tool_path
+            .iter()
+            .map(|d| d.join("flatpak"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/flatpak"));
+        let home_dir = config
+            .steam_home
+            .clone()
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| work_dir.join("home"));
+        let data_home = config
+            .data_home
+            .clone()
+            .or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| home_dir.join(".local/share"));
+        let venv_dir = work_dir.join("python-venv");
+        let log_dir = work_dir.join("provision-logs");
+
+        let mut cpm_spec = CpmProvisionSpec::new(rx_cpm);
+        if let Some(base_url) = &config.cpm_base_url {
+            cpm_spec = cpm_spec.with_base_url(base_url.clone());
+        }
+        let mut prov_spec =
+            ProvisionSpec::new(flatpak_path, home_dir, data_home, venv_dir, log_dir)
+                .with_cpm(cpm_spec);
+        prov_spec.tool_path = tool_path;
+        prod_cfg.provision = Some(prov_spec);
+    }
+
     Ok(prod_cfg)
 }
 

@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use oot_build_probe::prepare_cpm::CpmProvisionSpec;
 use oot_build_probe::provision::{
     plan_provisioning, run_provisioning, ProvisionConsent, ProvisionError, ProvisionObserver,
     ProvisionReport, ProvisionSpec, ProvisionStepKind,
@@ -1217,7 +1218,7 @@ impl ProductionSetupService {
                 tc_report
             }
             Err(failure) => {
-                let Some(provision_spec) = &self.config.provision else {
+                let Some(raw_provision_spec) = &self.config.provision else {
                     ctx.record_build_failed(
                         ProductionSetupFailure::ToolchainCheckFailed,
                         260,
@@ -1225,6 +1226,12 @@ impl ProductionSetupService {
                     );
                     return None;
                 };
+                let mut effective_provision = raw_provision_spec.clone();
+                if effective_provision.cpm.is_none() {
+                    effective_provision.cpm =
+                        Some(CpmProvisionSpec::new(self.config.toolchain.rx_cpm.clone()));
+                }
+                let provision_spec = &effective_provision;
 
                 ctx.record_prod(ProductionSetupEvent::StageCompleted {
                     attempt,
@@ -2052,6 +2059,9 @@ fn provision_step_progress(step: ProvisionStepKind) -> (u16, &'static str) {
         ProvisionStepKind::CreatePythonVenv => (320, "Creating isolated Python environment..."),
         ProvisionStepKind::InstallPythonPackages => {
             (335, "Installing required Python build modules...")
+        }
+        ProvisionStepKind::PrepareCpmHeaders => {
+            (338, "Preparing pinned Vulkan and SPIR-V headers...")
         }
     }
 }

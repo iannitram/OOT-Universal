@@ -43,11 +43,28 @@ impl Drop for TempDir {
 }
 
 fn write_script(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).unwrap();
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".tmp-script-{}-{id}", std::process::id()));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&tmp)
+            .unwrap();
+        f.write_all(format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes())
+            .unwrap();
+        f.set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
     }
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&tmp, path).unwrap();
 }
 
 fn base_spec(root: &Path) -> ProvisionSpec {
@@ -685,4 +702,148 @@ fn planner_defaults_python_to_user_flatpak_sdk_and_handles_online_pip_mode() {
         .args()
         .iter()
         .any(|arg| arg == "--no-index" || arg == "--find-links"));
+}
+
+#[test]
+fn prepare_cpm_headers_plans_last_and_stages_bare_git_headers_to_05_log() {
+    use oot_build_probe::prepare_cpm::{
+        CpmProvisionSpec, PREPARE_CPM_HEADERS_LOG_NAME, SPIRV_HEADERS_PIN, VULKAN_HEADERS_PIN,
+        VULKAN_MEMORY_ALLOCATOR_PIN,
+    };
+    use std::process::Command;
+
+    fn git_run(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@users.noreply.github.com")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@users.noreply.github.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn create_bare(remotes: &Path, slug: &str, marker: &str) -> String {
+        let work = remotes.join("src").join(slug);
+        fs::create_dir_all(work.join(Path::new(marker).parent().unwrap())).unwrap();
+        git_run(&work, &["init", "--quiet"]);
+        fs::write(work.join(marker), format!("// {slug}\n")).unwrap();
+        git_run(&work, &["add", "."]);
+        git_run(&work, &["commit", "--quiet", "-m", "fixture"]);
+        let sha = git_run(&work, &["rev-parse", "HEAD"]);
+        let bare = remotes.join("bare").join(slug);
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git_run(
+            remotes,
+            &[
+                "clone",
+                "--quiet",
+                "--bare",
+                work.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        sha
+    }
+
+    let temp = TempDir::new();
+    let remotes = temp.0.join("remotes");
+    let vk = create_bare(
+        &remotes,
+        "KhronosGroup/Vulkan-Headers",
+        "include/vulkan/vulkan.h",
+    );
+    let sp = create_bare(
+        &remotes,
+        "KhronosGroup/SPIRV-Headers",
+        "include/spirv/unified1/spirv.h",
+    );
+    let vma = create_bare(
+        &remotes,
+        "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+        "include/vk_mem_alloc.h",
+    );
+
+    write_script(&temp.0.join("bin/flatpak"), "exit 0");
+    write_script(
+        &temp.0.join("bin/python3"),
+        r#"if [ "${3:-}" = "venv" ]; then
+    mkdir -p "$5/bin"
+    cat > "$5/bin/python3" << 'EOS'
+#!/bin/sh
+exit 0
+EOS
+    chmod 755 "$5/bin/python3"
+fi
+exit 0"#,
+    );
+
+    let rx_cpm = temp.0.join("rx_cpm");
+    let mut spec = base_spec(&temp.0)
+        .with_cpm(
+            CpmProvisionSpec::new(rx_cpm.clone())
+                .with_base_url(format!("file://{}", remotes.join("bare").display())),
+        )
+        .with_cpm_pins(vec![
+            VULKAN_HEADERS_PIN.with_sha(vk),
+            SPIRV_HEADERS_PIN.with_sha(sp),
+            VULKAN_MEMORY_ALLOCATOR_PIN.with_sha(vma),
+        ]);
+    spec.tool_path = vec![
+        temp.0.join("bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ];
+
+    let full_plan = plan_provisioning(&spec, None).unwrap();
+    assert_eq!(
+        full_plan.step_kinds(),
+        vec![
+            ProvisionStepKind::InstallFlatpakSdk,
+            ProvisionStepKind::InstallFlatpakLlvmExtension,
+            ProvisionStepKind::CreatePythonVenv,
+            ProvisionStepKind::InstallPythonPackages,
+            ProvisionStepKind::PrepareCpmHeaders,
+        ]
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_sink = seen.clone();
+    let observer = Arc::new(move |step: ProvisionStepKind, line: &str| {
+        seen_sink.lock().unwrap().push((step, line.to_owned()));
+    });
+
+    let report = run_provisioning(
+        &spec,
+        &full_plan,
+        ProvisionConsent::Granted,
+        Some(observer),
+        || false,
+    )
+    .unwrap();
+    assert_eq!(
+        report.executed_steps.last(),
+        Some(&ProvisionStepKind::PrepareCpmHeaders)
+    );
+    assert!(spec.log_dir.join(PREPARE_CPM_HEADERS_LOG_NAME).is_file());
+    assert!(rx_cpm
+        .join("vulkanheaders/v1.4.345/include/vulkan/vulkan.h")
+        .is_file());
+    assert!(rx_cpm
+        .join("spirv-headers/vulkan-sdk-1.4.341.0/include/spirv/unified1/spirv.h")
+        .is_file());
+    assert!(rx_cpm
+        .join("vulkanmemoryallocator/v3.3.0/include/vk_mem_alloc.h")
+        .is_file());
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(step, line)| *step == ProvisionStepKind::PrepareCpmHeaders
+            && line.contains("RX_CPM ready")));
 }
