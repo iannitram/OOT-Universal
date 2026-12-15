@@ -14,48 +14,79 @@ use oot_package::{
 use oot_platform_support::linux_install::LinuxInstallLayout;
 use oot_steam::AUTHORED_HICOLOR_ICONS;
 
+/// CLI usage text printed on `--help` or argument errors.
 const USAGE: &str = "\
 usage:
-  oot-install package --version VER --launcher FILE --output FILE [--steam-bin FILE] [--install-bin FILE] [--icon SIZE=FILE]...
+  oot-install package --version VER --launcher FILE --output FILE [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--icon SIZE=FILE]...
   oot-install verify --archive FILE
   oot-install install --archive FILE [--xdg-data-home DIR] [--home DIR]
   oot-install rollback [--xdg-data-home DIR] [--home DIR]
   oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running] [--purge-builds]
   oot-install status [--xdg-data-home DIR] [--home DIR]";
 
+/// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
 enum Command {
+    /// Build and verify a deterministic USTAR application package archive.
     Package {
+        /// Validated package version label.
         version: String,
+        /// Path to `bin/oot-universal` binary input.
         launcher: PathBuf,
+        /// Path to optional `bin/oot-launcher-ui` binary input.
+        launcher_ui_bin: Option<PathBuf>,
+        /// Output `.tar` file path.
         output: PathBuf,
+        /// Path to optional `bin/oot-steam` binary input.
         steam_bin: Option<PathBuf>,
+        /// Path to optional `bin/oot-install` binary input.
         install_bin: Option<PathBuf>,
+        /// Custom `(size, png_path)` icon overrides.
         icons: Vec<(u32, PathBuf)>,
     },
+    /// Verify a `.tar` package archive's USTAR structure, manifest, and SHA-256 digests.
     Verify {
+        /// Path to the `.tar` archive to verify.
         archive: PathBuf,
     },
+    /// Atomically install or upgrade an application release from a verified `.tar` archive.
     Install {
+        /// Path to the `.tar` package archive to install.
         archive: PathBuf,
+        /// Optional `XDG_DATA_HOME` directory override.
         xdg_data_home: Option<PathBuf>,
+        /// Optional user home directory override.
         home: Option<PathBuf>,
     },
+    /// Atomically roll `current` back to the retained `previous` release slot.
     Rollback {
+        /// Optional `XDG_DATA_HOME` directory override.
         xdg_data_home: Option<PathBuf>,
+        /// Optional user home directory override.
         home: Option<PathBuf>,
     },
+    /// Remove installed application binaries, desktop entry, icons, and optional build cache.
     Uninstall {
+        /// Optional `XDG_DATA_HOME` directory override.
         xdg_data_home: Option<PathBuf>,
+        /// Optional user home directory override.
         home: Option<PathBuf>,
+        /// Optional Steam installation root directory override.
         steam_root: Option<PathBuf>,
+        /// Optional home directory override for Steam shortcut cleanup.
         steam_home: Option<PathBuf>,
+        /// Optional Steam3 `accountid` target override.
         user: Option<u32>,
+        /// Permit Steam shortcut removal even when Steam appears to be running.
         allow_running: bool,
+        /// Also purge cached build artifacts while preserving user saves.
         purge_builds: bool,
     },
+    /// Print current/previous installed release versions and path status.
     Status {
+        /// Optional `XDG_DATA_HOME` directory override.
         xdg_data_home: Option<PathBuf>,
+        /// Optional user home directory override.
         home: Option<PathBuf>,
     },
 }
@@ -71,13 +102,17 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
     match sub.as_str() {
         "package" => {
             let (mut version, mut launcher, mut output) = (None, None, None);
-            let (mut steam_bin, mut install_bin) = (None, None);
+            let (mut launcher_ui_bin, mut steam_bin, mut install_bin) = (None, None, None);
             let mut icons = Vec::new();
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
                     "--version" => version = Some(take_val(&mut raw, "--version")?),
                     "--launcher" => {
                         launcher = Some(PathBuf::from(take_val(&mut raw, "--launcher")?))
+                    }
+                    "--launcher-ui-bin" => {
+                        launcher_ui_bin =
+                            Some(PathBuf::from(take_val(&mut raw, "--launcher-ui-bin")?))
                     }
                     "--output" => output = Some(PathBuf::from(take_val(&mut raw, "--output")?)),
                     "--steam-bin" => {
@@ -102,6 +137,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
             Ok(Command::Package {
                 version: version.ok_or("--version is required")?,
                 launcher: launcher.ok_or("--launcher is required")?,
+                launcher_ui_bin,
                 output: output.ok_or("--output is required")?,
                 steam_bin,
                 install_bin,
@@ -245,6 +281,7 @@ fn run(cmd: Command) -> Result<(), String> {
         Command::Package {
             version,
             launcher,
+            launcher_ui_bin,
             output,
             steam_bin,
             install_bin,
@@ -252,6 +289,9 @@ fn run(cmd: Command) -> Result<(), String> {
         } => {
             let launcher_bytes = read_input_file(&launcher, MAX_LAUNCHER_BYTES)?;
             let mut input = PackageInput::new(version, launcher_bytes);
+            if let Some(p) = launcher_ui_bin {
+                input.launcher_ui_bin = Some(read_input_file(&p, MAX_LAUNCHER_BYTES)?);
+            }
             if let Some(p) = steam_bin {
                 input.steam_bin = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
             }

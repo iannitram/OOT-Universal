@@ -343,13 +343,10 @@ fn write_exec_bytes(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let parent = path
         .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).unwrap();
-    let base_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("exec");
+    let base_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("exec");
     let seq = WRITE_EXEC_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1722,5 +1719,204 @@ fn runtime_shader_prep_hook_kills_forked_descendants_holding_pipes_on_leader_exi
     assert!(
         gone,
         "forked descendant PID {desc_pid} survived shader prep teardown"
+    );
+}
+
+#[test]
+fn offline_bare_git_prepare_cpm_headers_provisions_empty_rx_cpm_and_launches_continue_without_runtime_flag(
+) {
+    use oot_build_probe::prepare_cpm::{
+        CpmProvisionSpec, PREPARE_CPM_HEADERS_LOG_NAME, SPIRV_HEADERS_PIN, VULKAN_HEADERS_PIN,
+        VULKAN_MEMORY_ALLOCATOR_PIN,
+    };
+    use oot_launcher::headless::{
+        build_production_setup_service, parse_args, run_headless_with_production_setup,
+        HeadlessConfig,
+    };
+
+    fn create_bare_cpm_repo(remotes: &Path, slug: &str, marker: &str) -> String {
+        let src = remotes.join("src").join(slug);
+        fs::create_dir_all(src.join(Path::new(marker).parent().unwrap())).unwrap();
+        git(&src, &["init", "-q"]);
+        fs::write(src.join(marker), format!("/* authored {slug} */\n")).unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "pinned header fixture"]);
+        let sha = git(&src, &["rev-parse", "HEAD"]);
+        let bare = remotes.join("bare").join(slug);
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git(
+            remotes,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                src.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        sha
+    }
+
+    let fx = ProductionFixture::new("offline-cpm-and-gap-a", true, false);
+    // Replace `authored-relink` with host PIE `/bin/true` so `verify_relink_game_generation`
+    // accepts the ELF PIE binary AND post-setup `Continue` executes `<generation>/relink` cleanly!
+    let true_bytes = fs::read(host_tool("true")).unwrap();
+    write_exec_bytes(&fx.relink_bin, &true_bytes);
+
+    let remotes = fx.root.0.join("cpm-remotes");
+    let vk_sha = create_bare_cpm_repo(
+        &remotes,
+        "KhronosGroup/Vulkan-Headers",
+        "include/vulkan/vulkan.h",
+    );
+    let sp_sha = create_bare_cpm_repo(
+        &remotes,
+        "KhronosGroup/SPIRV-Headers",
+        "include/spirv/unified1/spirv.h",
+    );
+    let vma_sha = create_bare_cpm_repo(
+        &remotes,
+        "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+        "include/vk_mem_alloc.h",
+    );
+    let base_url = format!("file://{}", remotes.join("bare").display());
+
+    // Start from a completely empty (non-existent) `rx_cpm` directory!
+    let empty_cpm = fx.root.0.join("empty-rx-cpm");
+    assert!(!empty_cpm.exists());
+
+    // Verify Gap C CLI parsing (`--provision-toolchains` + `--cpm-base-url`) constructs a valid service.
+    let manifest_file = fx.root.0.join("patches.manifest");
+    fs::write(
+        &manifest_file,
+        format!(
+            "format oot-relink-patches.v1\npin {}\npatch {} {}\nbefore {} {}\nafter {} {}\n",
+            fx.patch_manifest.pin,
+            fx.patch_manifest.patches[0].name,
+            fx.patch_manifest.patches[0].sha256,
+            fx.patch_manifest.patches[0].before[0].path,
+            fx.patch_manifest.patches[0].before[0].sha256,
+            fx.patch_manifest.patches[0].after[0].path,
+            fx.patch_manifest.patches[0].after[0].sha256,
+        ),
+    )
+    .unwrap();
+    let parsed_cli = parse_args(
+        [
+            "--headless",
+            "--production-setup",
+            "--grant-toolchain-consent",
+            "--provision-toolchains",
+            "--cpm-base-url",
+            &base_url,
+            "--setup-nup",
+            fx.nup_path.to_str().unwrap(),
+            "--extracted-dir",
+            fx.extracted_dir.to_str().unwrap(),
+            "--git-dir",
+            fx.git_dir.to_str().unwrap(),
+            "--patch-dir",
+            fx.patch_dir.to_str().unwrap(),
+            "--patch-manifest",
+            manifest_file.to_str().unwrap(),
+            "--source-staging-root",
+            fx.source_staging_root.to_str().unwrap(),
+            "--output-root",
+            fx.output_root.to_str().unwrap(),
+            "--rx-cpm",
+            empty_cpm.to_str().unwrap(),
+            "--toolchain-work-dir",
+            fx.toolchain.work_dir.to_str().unwrap(),
+            "--tool-search-dir",
+            fx.toolchain.search_dirs[0].to_str().unwrap(),
+            "--cpuinfo-path",
+            fx.toolchain.cpuinfo_path.to_str().unwrap(),
+            "--data-home",
+            fx.root.0.join("cli-data").to_str().unwrap(),
+            "--state-home",
+            fx.root.0.join("cli-state").to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(parsed_cli.headless);
+    assert!(parsed_cli.provision_toolchains);
+    assert_eq!(parsed_cli.cpm_base_url.as_deref(), Some(base_url.as_str()));
+    let _cli_svc = build_production_setup_service(&parsed_cli, None)
+        .expect("CLI --provision-toolchains builds ProductionSetupService cleanly");
+
+    // 1. Verify `ProductionSetupService` reports `(338, "Preparing pinned Vulkan and SPIR-V headers...")`
+    // and writes `05-prepare-cpm-headers.log` when provisioning an empty `rx_cpm`.
+    let mut cfg = fx.config(true);
+    cfg.toolchain.rx_cpm = empty_cpm.clone();
+    let prov = cfg
+        .provision
+        .take()
+        .unwrap()
+        .with_cpm(CpmProvisionSpec::new(empty_cpm.clone()).with_base_url(base_url.clone()))
+        .with_cpm_pins(vec![
+            VULKAN_HEADERS_PIN.with_sha(vk_sha),
+            SPIRV_HEADERS_PIN.with_sha(sp_sha),
+            VULKAN_MEMORY_ALLOCATOR_PIN.with_sha(vma_sha),
+        ]);
+    let prov_log_dir = prov.log_dir.clone();
+    cfg.provision = Some(prov);
+
+    let mut svc = ProductionSetupService::new(cfg.clone());
+    let mut seen_updates = Vec::new();
+    let attempt = oot_contracts::setup_progress::SetupProgress::new().attempt();
+    let report = svc
+        .run_production_setup(
+            &SetupRequest::for_nup(attempt, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |u| {
+                seen_updates.push((u.progress_per_mille, u.status_message));
+            },
+        )
+        .unwrap();
+    assert!(report.outcome.generation_verified);
+    assert!(seen_updates
+        .iter()
+        .any(|(pm, msg)| { *pm == 338 && msg == "Preparing pinned Vulkan and SPIR-V headers..." }));
+    assert!(prov_log_dir.join(PREPARE_CPM_HEADERS_LOG_NAME).is_file());
+    assert!(empty_cpm
+        .join("vulkanheaders/v1.4.345/include/vulkan/vulkan.h")
+        .is_file());
+    assert!(empty_cpm
+        .join("spirv-headers/vulkan-sdk-1.4.341.0/include/spirv/unified1/spirv.h")
+        .is_file());
+    assert!(empty_cpm
+        .join("vulkanmemoryallocator/v3.3.0/include/vk_mem_alloc.h")
+        .is_file());
+
+    // 2. Verify Gap A: `run_headless_with_production_setup` with `runtime: None` and `trigger_continue: true`
+    // automatically captures `<generation>/relink` upon setup completion and launches the Continue session cleanly!
+    let data = fx.root.0.join("gapa-data");
+    let state = fx.root.0.join("gapa-state");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let headless_cfg = HeadlessConfig {
+        headless: true,
+        auto_setup: true,
+        production_setup: true,
+        setup_nup: Some(fx.nup_path.clone()),
+        grant_toolchain_consent: true,
+        trigger_continue: true,
+        runtime: None,
+        data_home: Some(data),
+        state_home: Some(state),
+        ..HeadlessConfig::default()
+    };
+    let outcome = run_headless_with_production_setup(&headless_cfg, &[], cfg).unwrap();
+    assert!(outcome.snapshot.generation_verified);
+    assert_eq!(outcome.snapshot.page, LauncherPage::Continue);
+    let sess = outcome
+        .session_summary
+        .expect("Continue launched <generation>/relink without --runtime flag");
+    assert_eq!(sess.exit, "Clean");
+    assert!(
+        sess.error.is_none(),
+        "unexpected session error: {:?}",
+        sess.error
     );
 }
