@@ -412,3 +412,109 @@ fn embedded_notice_covers_shipped_rust_and_redtunic_dependencies() {
         );
     }
 }
+
+#[test]
+fn packages_and_verifies_optional_launcher_ui_bin_up_to_nine_members() {
+    use oot_package::LAUNCHER_UI_BIN_MEMBER;
+
+    let mut input = PackageInput::new("1.2.3", b"#!/bin/sh\nexit 0\n".to_vec())
+        .with_launcher_ui_bin(b"#!/bin/sh\necho ui\n".to_vec());
+    input.steam_bin = Some(b"#!/bin/sh\necho steam\n".to_vec());
+    input.install_bin = Some(b"#!/bin/sh\necho install\n".to_vec());
+
+    let archive = build_package_bytes(&input).unwrap();
+    let archive_repeat = build_package_bytes(&input).unwrap();
+    assert_eq!(
+        archive, archive_repeat,
+        "archive with launcher_ui_bin must remain byte-deterministic"
+    );
+    let without_ui = PackageInput::new("1.2.3", b"#!/bin/sh\nexit 0\n".to_vec());
+    assert!(
+        verify_package_bytes(&build_package_bytes(&without_ui).unwrap())
+            .unwrap()
+            .member(LAUNCHER_UI_BIN_MEMBER)
+            .is_none()
+    );
+    let verified = verify_package_bytes(&archive).unwrap();
+    // 4 binaries + NOTICE.txt + 3 icons = 8? Wait: 4 binaries + 1 NOTICE + 3 icons = 8, or wait:
+    // Let's check exact count: bin/oot-install, bin/oot-launcher-ui, bin/oot-steam, bin/oot-universal,
+    // icons 48, 128, 256, licenses/NOTICE.txt => 8 members! (And if 4 icons or up to 9 allowed, 8 <= 9!)
+    assert_eq!(verified.members.len(), 8);
+    let ui_member = verified
+        .member(LAUNCHER_UI_BIN_MEMBER)
+        .expect("bin/oot-launcher-ui member present");
+    assert_eq!(ui_member.mode, 0o755);
+    assert_eq!(ui_member.bytes, b"#!/bin/sh\necho ui\n");
+
+    // Empty launcher_ui_bin is rejected.
+    let empty_ui =
+        PackageInput::new("1.2.3", b"launcher".to_vec()).with_launcher_ui_bin(Vec::new());
+    assert!(matches!(
+        build_package_bytes(&empty_ui),
+        Err(PackageError::EmptyPayload(LAUNCHER_UI_BIN_MEMBER))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn oot_install_cli_packages_and_installs_launcher_ui_bin_with_0755_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let scratch = Scratch::new("cli-launcher-ui");
+    let launcher_file = scratch.0.join("oot-universal");
+    let ui_file = scratch.0.join("oot-launcher-ui");
+    let archive_file = scratch.0.join("pkg.tar");
+    let xdg_data = scratch.0.join("xdg-data");
+    let home_dir = scratch.0.join("home");
+    std::fs::create_dir_all(&xdg_data).unwrap();
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::write(&launcher_file, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&ui_file, b"#!/bin/sh\necho ui-ran\n").unwrap();
+
+    let pkg_out = Command::new(env!("CARGO_BIN_EXE_oot-install"))
+        .args([
+            "package",
+            "--version",
+            "1.4.0",
+            "--launcher",
+            launcher_file.to_str().unwrap(),
+            "--launcher-ui-bin",
+            ui_file.to_str().unwrap(),
+            "--output",
+            archive_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(pkg_out.status.success(), "{pkg_out:?}");
+
+    let inst_out = Command::new(env!("CARGO_BIN_EXE_oot-install"))
+        .args([
+            "install",
+            "--archive",
+            archive_file.to_str().unwrap(),
+            "--xdg-data-home",
+            xdg_data.to_str().unwrap(),
+            "--home",
+            home_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(inst_out.status.success(), "{inst_out:?}");
+
+    let layout = oot_platform_support::linux_install::LinuxInstallLayout::resolve(
+        Some(xdg_data.as_os_str()),
+        Some(home_dir.as_os_str()),
+    )
+    .unwrap();
+    let installed_ui = layout
+        .current_link()
+        .join(oot_package::LAUNCHER_UI_BIN_MEMBER);
+    let meta = std::fs::symlink_metadata(&installed_ui).unwrap();
+    assert!(meta.is_file() && !meta.file_type().is_symlink());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+    assert_eq!(
+        oot_platform_support::linux_install::LAUNCHER_NAME,
+        "oot-universal"
+    );
+}
