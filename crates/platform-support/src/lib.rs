@@ -8,4 +8,6 @@ pub mod linux_install;
 #[cfg(target_os = "linux")]
 pub mod linux_launch;
 pub mod linux_paths;
+/// Linux `/dev/udmabuf` device preflight probing, classification, and remediation hints.
+pub mod linux_udmabuf;
 pub mod macos_links;
