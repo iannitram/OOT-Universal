@@ -1609,3 +1609,137 @@ mod linux_pr295_regressions {
         assert_eq!(saves_mode, 0o700);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = std::env::temp_dir().join(format!(
+        "oot-e2e-gui-exec-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin_dir = scratch.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    let copied_launcher = bin_dir.join("oot-universal");
+    std::fs::copy(env!("CARGO_BIN_EXE_oot-launcher"), &copied_launcher).unwrap();
+    std::fs::set_permissions(&copied_launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let marker = scratch.join("delegated.txt");
+    let sibling_ui = bin_dir.join("oot-launcher-ui");
+    std::fs::write(
+        &sibling_ui,
+        format!(
+            "#!/bin/sh\nprintf 'ui-args:%s\\n' \"$*\" > '{}'\nexit 0\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&sibling_ui, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Graphical session (`WAYLAND_DISPLAY` set) without `--headless` or batch flags -> execs sibling `oot-launcher-ui` forwarding args!
+    let delegated = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(delegated.status.success(), "{delegated:?}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "ui-args:--game-mode"
+    );
+
+    // 2. Passing `--headless` suppresses delegation even when `WAYLAND_DISPLAY` is set.
+    let _ = std::fs::remove_file(&marker);
+    let headless_out = Command::new(&copied_launcher)
+        .args(["--headless", "--game-mode"])
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    assert!(headless_out.status.success(), "{headless_out:?}");
+    assert!(!marker.exists(), "--headless must not exec oot-launcher-ui");
+
+    // 3. Unsetting both `WAYLAND_DISPLAY` and `DISPLAY` falls back cleanly to headless mode.
+    let no_disp = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(no_disp.status.success(), "{no_disp:?}");
+    assert!(
+        !marker.exists(),
+        "headless display env must not exec oot-launcher-ui"
+    );
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn udmabuf_helpers_attach_hint_only_on_non_ready_failures_and_public_legacy_import_works() {
+    use oot_launcher::headless::{
+        enrich_session_error_with_udmabuf, run_legacy_save_import,
+        udmabuf_remediation_for_session_failure, HeadlessConfig,
+    };
+    use oot_platform_support::linux_udmabuf::UdmabufStatus;
+    use oot_session::ExitClass;
+
+    // Clean exit never surfaces a false-positive udmabuf remediation warning.
+    assert!(udmabuf_remediation_for_session_failure(
+        false,
+        Some(ExitClass::Clean),
+        UdmabufStatus::DeviceMissing
+    )
+    .is_none());
+
+    // Ready host never attaches a udmabuf hint even on runtime crash.
+    assert!(udmabuf_remediation_for_session_failure(
+        true,
+        Some(ExitClass::Code(1)),
+        UdmabufStatus::Ready { size_limit_mb: 64 }
+    )
+    .is_none());
+
+    let hint = udmabuf_remediation_for_session_failure(
+        false,
+        Some(ExitClass::Code(1)),
+        UdmabufStatus::DeviceMissing,
+    )
+    .expect("non-zero exit on non-Ready host yields udmabuf hint");
+    assert!(hint.contains("modprobe udmabuf"));
+
+    let enriched = enrich_session_error_with_udmabuf(
+        Some("runtime launch failed".to_owned()),
+        UdmabufStatus::PermissionDenied,
+    )
+    .unwrap();
+    assert!(enriched.contains("usermod -aG kvm"));
+
+    let scratch = std::env::temp_dir().join(format!("oot-gap-b-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let data_home = scratch.join("data");
+    let state_home = scratch.join("state");
+    let legacy_dir = data_home.join("relink");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("slot0.sav"), b"legacy-save-bytes").unwrap();
+
+    let cfg = HeadlessConfig {
+        data_home: Some(data_home.clone()),
+        state_home: Some(state_home),
+        import_legacy_saves: true,
+        ..Default::default()
+    };
+    let summary = run_legacy_save_import(&cfg).unwrap();
+    assert_eq!(summary.files, 1);
+    assert!(data_home.join("oot-universal/saves/slot0.sav").is_file());
+    let _ = std::fs::remove_dir_all(&scratch);
+}
