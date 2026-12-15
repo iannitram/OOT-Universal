@@ -9,3 +9,5 @@ pub mod linux_install;
 pub mod linux_launch;
 pub mod linux_paths;
 pub mod macos_links;
+pub mod windows_fossilize;
+pub mod windows_paths;
