@@ -197,8 +197,9 @@ error:
 }
 
 /* Verifies on API 34+ via public `Activity.getLaunchedFromUid()` that nonreturning
- * mode was requested only by root (0), system (1000), ADB shell (2000), or this UID,
- * backing up the manifest's `android.permission.DUMP` gate.
+ * mode was requested only by root (0), system (1000), ADB shell (2000), or this UID
+ * when the launcher shares its identity, backing up the manifest's
+ * `android.permission.DUMP` gate; an unshared identity (INVALID_UID) relies on that gate.
  */
 static int is_privileged_caller(JNIEnv *env, jobject activity) {
     char sdk_prop[PROP_VALUE_MAX] = {0};
@@ -217,7 +218,10 @@ static int is_privileged_caller(JNIEnv *env, jobject activity) {
     jint caller_uid = (*env)->CallIntMethod(env, activity, get_uid);
     if ((*env)->ExceptionCheck(env)) goto pop_error;
     (*env)->PopLocalFrame(env, NULL);
-    if (caller_uid < 0) return 0;
+    /* `adb shell am start` does not share its identity, so API 34+ returns
+       Process.INVALID_UID (-1) for it; the manifest's DUMP permission gate,
+       enforced by the activity manager before launch, is then the guard. */
+    if (caller_uid < 0) return 1;
     uid_t uid = (uid_t)caller_uid;
     return uid == 0 || uid == 1000 || uid == 2000 || uid == getuid();
 

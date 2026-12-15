@@ -125,8 +125,11 @@ all four fixes in code and host tests:
    (UID `2000`, `adb shell am start -n`) holds while unprivileged third-party
    apps cannot acquire it. On API 34+ (including the API 37 target),
    `NativeActivity.c` also checks `Activity.getLaunchedFromUid()` (`0`, `1000`,
-   `2000`, or same-app UID) before honoring `oot_compiler_cancel_test`, and the
-   packaging script and host runner reject APKs exposing `launchable-activity`.
+   `2000`, or same-app UID) before honoring `oot_compiler_cancel_test` when the
+   launcher shares its identity. `adb shell am start` does not share it, so the
+   method returns `Process.INVALID_UID` (`-1`) there and the probe relies on the
+   manifest `DUMP` gate (review fix: refusing `-1` would have blocked the ADB
+   cancellation run on the API 37 target), and the packaging script and host runner reject APKs exposing `launchable-activity`.
 3. **Owned-install cleanup, install reconciliation, all-user absence, and
    independent grace budgets**: Uninstall cleanup stays strictly gated on
    confirmed install ownership. If `adb install` fails, times out, or prints
