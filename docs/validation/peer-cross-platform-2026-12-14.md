@@ -1,0 +1,18 @@
+# Mobile Vulkan shader workaround adaptations — 2026-12-14
+
+Pure-Rust mobile Vulkan workaround helpers in `oot-platform-support` (`Closes #316`; roadmap references `U06` / `U12`, library helpers only with no caller claiming roadmap closure). Zero game data, keys, firmware, copy-derived constants, title IDs, or machine/home details were inspected or imported. `Cargo.toml`, `Cargo.lock`, and the pinned ProjectReLink base (`16cba0845075868d211c63674156fa37401d852e`) are unchanged.
+
+## Donor provenance and SHA-256 digests
+
+| Local module / file | Donor repository, commit & path | License & authorship | Inspected donor SHA-256 (bytes) |
+|---|---|---|---|
+| `crates/platform-support/licenses/droidplay-core-MIT.txt` | `enjoyerofslop/droidplay-core` `LICENSE` @ `f9c4792d9a86ba67381562739c069f40d037943f` (git blob `ed93689ad6ab59c679f8f92bc05ccf5074352adc`) | `MIT` (retains upstream `seedds/nxnative` fork notice verbatim alongside `enjoyerofslop`, `DeathKhan`, and `droidplay-core` contributor attribution) | `a65554a74de59bf4d2210f3d4381c67d6fc6fa78f237f83c85543773319efa7b` (`1,063` B) |
+| `crates/platform-support/src/spirv_shuffle_xor.rs` | `enjoyerofslop/droidplay-core` `dm/android/spv_shx.h` @ `8115593e8a7f9ebfa0659008a1accadb9c79a8e9` & `f9c4792d9a86ba67381562739c069f40d037943f` (`dm/tools/tests/test_spv_shx.py` cross-checked) | `MIT` (`enjoyerofslop` and `droidplay-core` contributors; `licenses/droidplay-core-MIT.txt`) | `dm/android/spv_shx.h`: `6808f296c3012b64b4395a57da0b23535a4991480757bf3c125f88c31e2a2846` (`4,367` B); `dm/tools/tests/test_spv_shx.py`: `f127ebf4f4d804d7a1e4adb1743177cc36c5ce1a8c7e6ef1f4a3f12ac8b09189` (`13,448` B) |
+| `crates/platform-support/src/adreno_layer_scratch.rs` | `enjoyerofslop/droidplay-core` `dm/android/layer_scratch.h` @ `f9c4792d9a86ba67381562739c069f40d037943f` (`dm/tools/tests/test_layer_scratch.py`, `dm/android/gfx_vk_layerscratch.inc` cross-checked) | `MIT` (`DeathKhan`, `enjoyerofslop`, and `droidplay-core` contributors; `licenses/droidplay-core-MIT.txt`) | `dm/android/layer_scratch.h`: `12e45f587d8e6e769e98924e8897e1edaa16cf991448b7e6e3a5d110e9ad459c` (`1,729` B); `dm/tools/tests/test_layer_scratch.py`: `d265c8aacaf6f33bcf5170a1e9bd19ec1d95c5f5b601c4ce59bb10755f1e17e8` (`3,716` B); `dm/android/gfx_vk_layerscratch.inc`: `a6bb73338944701373ec64838d799716127aae95c629ae2cd00e6e03958c8e3d` (`7,900` B) |
+
+## Scope boundaries
+
+- **Pure, platform-agnostic safe Rust**: Both modules enforce `#![forbid(unsafe_code)]` and `#![deny(missing_docs)]`, operate strictly on `&str`, `&[u32]`, and plain descriptors without OS-restricted syscalls, and cross-check across Linux, Windows MSVC, and Android ARM64 targets.
+- **SPIR-V subgroup shuffle-to-XOR pass (`spirv_shuffle_xor`)**: Rewrites eligible `OpGroupNonUniformShuffle` instructions into `OpLoad(SubgroupLocalInvocationId) + OpBitwiseXor + OpGroupNonUniformShuffleXor` for Qualcomm `V@07xx` `libllvm-qgl.so` compatibility. On SPIR-V 1.4+ (`version >= 0x0001_0400`), appends `SubgroupLocalInvocationId` to the `OpEntryPoint` `Interface` operand list of each entry point that directly or transitively calls a rewritten shuffle (if not already present), while leaving SPIR-V 1.0–1.3 `OpEntryPoint` instructions and unaffected entry points unchanged. Validated against `spirv-val` for both SPIR-V 1.3 and SPIR-V 1.4+.
+- **Adreno 830 layer-scratch predicate (`adreno_layer_scratch`)**: Evaluates the Qualcomm Adreno 830 (`0x5143` / `0x80320048`) non-layered single-sample single-mip multi-layer 2D/cubemap MRT color-attachment hazard (`layer_scratch.h`).
+- **Non-claims**: Host-side verification only; production Vulkan renderer caller wiring and physical Qualcomm/Adreno device shader compilation remain open.
