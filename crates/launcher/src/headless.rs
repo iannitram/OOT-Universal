@@ -38,6 +38,8 @@ use crate::{
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeadlessConfig {
+    /// Forces in-process headless execution without delegating to sibling `oot-launcher-ui`.
+    pub headless: bool,
     /// Enables on-device toolchain and `RX_CPM` header provisioning during `--production-setup`.
     pub provision_toolchains: bool,
     /// Optional Git host base URL override for `PrepareCpmHeaders` (for example, `file:///...`).
@@ -88,6 +90,19 @@ impl HeadlessConfig {
         } else {
             LaunchMode::Standard
         }
+    }
+
+    /// Returns `true` when `oot-launcher` was invoked interactively without `--headless` or batch CLI flags
+    /// and may delegate to a sibling `oot-launcher-ui` binary on graphical sessions.
+    pub fn should_delegate_to_gui(&self) -> bool {
+        !self.headless
+            && !self.print_state
+            && !self.read_stdin
+            && self.cli_navs.is_empty()
+            && !self.trigger_continue
+            && self.steam_action.is_none()
+            && !self.import_legacy_saves
+            && !self.production_setup
     }
 }
 
@@ -300,6 +315,7 @@ where
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--headless" => cfg.headless = true,
             "--provision-toolchains" => cfg.provision_toolchains = true,
             "--cpm-base-url" => {
                 let raw = next_value(&mut iter, "--cpm-base-url")?;
@@ -542,7 +558,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -569,6 +585,7 @@ enum SetupRunner {
 
 struct DriverState<'a> {
     config: &'a HeadlessConfig,
+    active_runtime: Option<PathBuf>,
     settings_service: Option<SettingsService>,
     setup_runner: SetupRunner,
     active_picker: Option<FilePicker>,
@@ -652,6 +669,7 @@ fn run_headless_inner(
 
     let mut state = DriverState {
         config,
+        active_runtime: config.runtime.clone(),
         settings_service,
         setup_runner,
         active_picker: None,
@@ -878,7 +896,14 @@ fn dispatch_effect(
                             });
                         },
                     ) {
-                        Ok(outcome) => outcome,
+                        Ok(outcome) => {
+                            if outcome.generation_verified && state.active_runtime.is_none() {
+                                if let Some(gen_dir) = svc.last_generation() {
+                                    state.active_runtime = Some(gen_dir.join("relink"));
+                                }
+                            }
+                            outcome
+                        }
                         Err(SetupServiceError::ToolchainConsentRequired) => {
                             app.set_toolchain_consent(ToolchainConsent::Pending);
                             app.mark_setup_unstarted();
@@ -898,7 +923,7 @@ fn dispatch_effect(
         AppEffect::Session(SessionEffect::Pull { operation }) => run_session_effect(
             app,
             operation,
-            state.config,
+            state.active_runtime.as_deref(),
             state.settings_service.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
@@ -2171,12 +2196,12 @@ pub fn run_linux_session_push_blocking(
 fn run_session_effect(
     app: &mut App,
     pull_operation: OperationId,
-    config: &HeadlessConfig,
+    runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
     session_summary: &mut Option<SessionSummary>,
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<(), HeadlessError> {
-    let Some(runtime) = config.runtime.as_deref() else {
+    let Some(runtime) = runtime_override else {
         return Err(HeadlessError::MissingRuntimePath);
     };
     let Some(layout) = linux_layout else {
@@ -2222,11 +2247,11 @@ fn run_session_effect(
 fn run_session_effect(
     _app: &mut App,
     _pull_operation: OperationId,
-    config: &HeadlessConfig,
+    runtime_override: Option<&Path>,
     _settings_service: Option<&SettingsService>,
     _session_summary: &mut Option<SessionSummary>,
 ) -> Result<(), HeadlessError> {
-    let _ = &config.runtime;
+    let _ = runtime_override;
     Err(HeadlessError::SessionUnsupportedOnHost)
 }
 

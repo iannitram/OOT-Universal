@@ -37,6 +37,11 @@ pub mod setup_production {
         ) -> Self {
             Self { _private: () }
         }
+
+        /// Returns `None` on non-Linux targets where production setup is unsupported.
+        pub fn last_generation(&self) -> Option<std::path::PathBuf> {
+            None
+        }
     }
 
     impl SetupService for ProductionSetupService {

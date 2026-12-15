@@ -31,10 +31,17 @@ pub const PACKAGE_FORMAT_VERSION: u32 = 1;
 /// Canonical package identifier.
 pub const PACKAGE_ARTIFACT_ID: &str = "oot-universal.linux-app.v1";
 
+/// Archive path of the pinned package manifest header file.
 pub const MANIFEST_MEMBER: &str = "package.manifest";
+/// Archive path of the embedded third-party notice bundle.
 pub const NOTICE_MEMBER: &str = "licenses/NOTICE.txt";
+/// Archive path of the primary launcher entrypoint (`bin/oot-universal`).
 pub const LAUNCHER_MEMBER: &str = "bin/oot-universal";
+/// Archive path of the optional desktop/SteamOS Slint GUI launcher binary (`bin/oot-launcher-ui`).
+pub const LAUNCHER_UI_BIN_MEMBER: &str = "bin/oot-launcher-ui";
+/// Archive path of the optional `oot-steam` helper binary.
 pub const STEAM_BIN_MEMBER: &str = "bin/oot-steam";
+/// Archive path of the optional `oot-install` helper binary.
 pub const INSTALL_BIN_MEMBER: &str = "bin/oot-install";
 
 /// Maximum total archive size (256 MiB).
@@ -171,10 +178,17 @@ impl From<LinuxInstallError> for PackageError {
 /// Inputs required to build a deterministic Linux application package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageInput {
+    /// Validated application version label.
     pub version: String,
+    /// Executable payload bytes for `bin/oot-universal`.
     pub launcher: Vec<u8>,
+    /// Optional executable payload bytes for `bin/oot-launcher-ui`.
+    pub launcher_ui_bin: Option<Vec<u8>>,
+    /// Optional executable payload bytes for `bin/oot-steam`.
     pub steam_bin: Option<Vec<u8>>,
+    /// Optional executable payload bytes for `bin/oot-install`.
     pub install_bin: Option<Vec<u8>>,
+    /// Hicolor PNG icons `(size, png_bytes)`.
     pub icons: Vec<(u32, Vec<u8>)>,
 }
 
@@ -188,10 +202,17 @@ impl PackageInput {
         Self {
             version: version.into(),
             launcher,
+            launcher_ui_bin: None,
             steam_bin: None,
             install_bin: None,
             icons,
         }
+    }
+
+    /// Attaches optional `bin/oot-launcher-ui` executable bytes to this package input.
+    pub fn with_launcher_ui_bin(mut self, launcher_ui_bin: Vec<u8>) -> Self {
+        self.launcher_ui_bin = Some(launcher_ui_bin);
+        self
     }
 }
 
