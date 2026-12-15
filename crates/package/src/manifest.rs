@@ -88,7 +88,7 @@ impl PackageManifest {
         let count_str = parse_kv(lines.next(), "file_count")?;
         let file_count = parse_canonical_decimal(count_str)
             .ok_or(PackageError::InvalidManifest("invalid file_count"))?;
-        if !(2..=8).contains(&file_count) {
+        if !(2..=9).contains(&file_count) {
             return Err(PackageError::InvalidManifest(
                 "file_count out of allowed range",
             ));
