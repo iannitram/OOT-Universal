@@ -1,3 +1,4 @@
+pub mod android_cpu;
 pub mod android_pack;
 pub mod android_paths;
 pub mod apple_cpu;
