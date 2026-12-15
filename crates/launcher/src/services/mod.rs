@@ -6,6 +6,7 @@ pub mod setup;
 pub mod setup_production;
 pub mod steam;
 
+/// Non-Linux stub module mirroring the Linux `setup_production` API surface.
 #[cfg(not(target_os = "linux"))]
 pub mod setup_production {
     //! Non-Linux stub for [`ProductionSetupService`].
@@ -36,6 +37,11 @@ pub mod setup_production {
             _hook: Box<dyn ShaderPrepHook>,
         ) -> Self {
             Self { _private: () }
+        }
+
+        /// Returns `None` on non-Linux targets where production setup is unsupported.
+        pub fn last_generation(&self) -> Option<std::path::PathBuf> {
+            None
         }
     }
 

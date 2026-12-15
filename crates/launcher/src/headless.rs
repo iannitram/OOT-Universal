@@ -38,41 +38,83 @@ use crate::{
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeadlessConfig {
+    /// Forces in-process headless execution without delegating to sibling `oot-launcher-ui`.
+    pub headless: bool,
+    /// Enables on-device toolchain and `RX_CPM` header provisioning during `--production-setup`.
+    pub provision_toolchains: bool,
+    /// Optional Git host base URL override for `PrepareCpmHeaders` (for example, `file:///...`).
+    pub cpm_base_url: Option<String>,
+    /// Triggers `Continue` after initial setup/nav steps complete.
     pub trigger_continue: bool,
+    /// Prints a deterministic key=value snapshot of launcher state to stdout.
     pub print_state: bool,
+    /// Reads newline-delimited `Nav` commands from stdin.
     pub read_stdin: bool,
+    /// Starts the launcher state machine with a pre-verified generation flag.
     pub verified: bool,
+    /// Automatically runs synthetic setup at startup before applying navigation commands.
     pub auto_setup: bool,
+    /// Selects Steam Deck / Game Mode UI behavior (`LaunchMode::GameMode`).
     pub game_mode: bool,
+    /// Scans and imports legacy Linux save files before initializing launcher state.
     pub import_legacy_saves: bool,
+    /// Enables the real Linux production setup pipeline instead of synthetic setup.
     pub production_setup: bool,
+    /// Optional path to a `.nup` game copy archive for production setup.
     pub setup_nup: Option<PathBuf>,
+    /// Grants toolchain provisioning consent without interactive confirmation.
     pub grant_toolchain_consent: bool,
+    /// Enables the optional shader-preparation stage after game compilation.
     pub prepare_shaders: bool,
+    /// Root directory exposed to the in-app `.nup` file picker.
     pub browse_root: Option<PathBuf>,
+    /// Optional scratch directory override for `.nup` extraction.
     pub extracted_dir: Option<PathBuf>,
+    /// Optional path to the local ProjectReLink Git repository or mirror.
     pub git_dir: Option<PathBuf>,
+    /// Optional directory containing ordered ProjectReLink patch files.
     pub patch_dir: Option<PathBuf>,
+    /// Optional path to the ProjectReLink patch manifest file.
     pub patch_manifest: Option<PathBuf>,
+    /// Optional staging directory root for patched ProjectReLink source trees.
     pub source_staging_root: Option<PathBuf>,
+    /// Optional output root directory for verified game generations.
     pub output_root: Option<PathBuf>,
+    /// Optional `RX_CPM` header cache directory override.
     pub rx_cpm: Option<PathBuf>,
+    /// Optional working directory override for toolchain verification probes.
     pub toolchain_work_dir: Option<PathBuf>,
+    /// Explicit directories searched for host build tools (`git`, `flatpak`, `cmake`, etc.).
     pub tool_search_dirs: Vec<PathBuf>,
+    /// Optional `/proc/cpuinfo` override path for AVX2 capability detection in tests.
     pub cpuinfo_path: Option<PathBuf>,
+    /// Optional one-shot Steam shortcut registration/removal/status CLI action.
     pub steam_action: Option<SteamAction>,
+    /// Optional Steam installation root directory override.
     pub steam_root: Option<PathBuf>,
+    /// Optional home directory override used when resolving Steam paths.
     pub steam_home: Option<PathBuf>,
+    /// Optional `/proc` root override used when checking for a running Steam client.
     pub steam_proc_root: Option<PathBuf>,
+    /// Optional Steam3 `accountid` (`userdata/<id>`) target override.
     pub steam_user: Option<u32>,
+    /// Optional launcher executable path recorded in Steam `shortcuts.vdf`.
     pub steam_exe: Option<PathBuf>,
+    /// Permits Steam `shortcuts.vdf` mutations even if Steam appears to be running.
     pub allow_running_steam: bool,
+    /// Optional explicit `config.bin` settings file path override.
     pub settings_path: Option<PathBuf>,
+    /// Optional `XDG_CONFIG_HOME` override directory.
     pub config_home: Option<PathBuf>,
+    /// Optional `XDG_DATA_HOME` override directory.
     pub data_home: Option<PathBuf>,
+    /// Optional `XDG_STATE_HOME` override directory.
     pub state_home: Option<PathBuf>,
+    /// Optional explicit path to the compiled `relink` runtime executable.
     pub runtime: Option<PathBuf>,
+    /// Optional explicit runtime user/saves directory override.
     pub user_dir: Option<PathBuf>,
+    /// Ordered `Nav` actions supplied via `--nav` CLI flags.
     pub cli_navs: Vec<Nav>,
 }
 
@@ -84,6 +126,19 @@ impl HeadlessConfig {
         } else {
             LaunchMode::Standard
         }
+    }
+
+    /// Returns `true` when `oot-launcher` was invoked interactively without `--headless` or batch CLI flags
+    /// and may delegate to a sibling `oot-launcher-ui` binary on graphical sessions.
+    pub fn should_delegate_to_gui(&self) -> bool {
+        !self.headless
+            && !self.print_state
+            && !self.read_stdin
+            && self.cli_navs.is_empty()
+            && !self.trigger_continue
+            && self.steam_action.is_none()
+            && !self.import_legacy_saves
+            && !self.production_setup
     }
 }
 
@@ -296,6 +351,13 @@ where
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--headless" => cfg.headless = true,
+            "--provision-toolchains" => cfg.provision_toolchains = true,
+            "--cpm-base-url" => {
+                let raw = next_value(&mut iter, "--cpm-base-url")?;
+                validate_cpm_base_url_cli(&raw)?;
+                cfg.cpm_base_url = Some(raw);
+            }
             "--continue" => cfg.trigger_continue = true,
             "--print-state" => cfg.print_state = true,
             "--stdin" => cfg.read_stdin = true,
@@ -505,8 +567,35 @@ pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
 }
 
 /// Help text for `oot-launcher`.
+/// Validates `--cpm-base-url` on the CLI (`https://`, `http://`, or `file:///`, without traversal or control bytes).
+fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw
+            .bytes()
+            .any(|b| b == 0 || b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must be a non-empty URL without whitespace or control characters"
+                .to_owned(),
+        ));
+    }
+    if !(raw.starts_with("https://") || raw.starts_with("http://") || raw.starts_with("file:///")) {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must start with https://, http://, or file:///".to_owned(),
+        ));
+    }
+    if raw.split('/').any(|seg| seg == "..") {
+        return Err(HeadlessError::Usage(
+            "--cpm-base-url must not contain `..` segments".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -526,20 +615,35 @@ pub fn run_headless_with_production_setup(
     run_headless_inner(config, script_navs, Some(prod_config))
 }
 
+/// Active setup backend used by the headless launcher driver.
 enum SetupRunner {
+    /// Deterministic in-memory setup backend for UI/navigation verification.
     Synthetic(SyntheticSetupService),
+    /// Real Linux `.nup` verification, provisioning, and ProjectReLink build pipeline.
     Production(Box<ProductionSetupService>),
 }
 
+/// Mutable execution state carried across navigation commands in `run_headless_inner`.
 struct DriverState<'a> {
+    /// Parsed CLI and environment configuration for this headless session.
     config: &'a HeadlessConfig,
+    /// Effective `relink` runtime binary path (from `--runtime` or completed production setup).
+    active_runtime: Option<PathBuf>,
+    /// Optional persistent settings service bound to `config.bin`.
     settings_service: Option<SettingsService>,
+    /// Active synthetic or production setup backend.
     setup_runner: SetupRunner,
+    /// Currently open `.nup` file picker state, when browsing.
     active_picker: Option<FilePicker>,
+    /// `.nup` path selected via the file picker or `--setup-nup`.
     selected_nup: Option<PathBuf>,
+    /// Basename of the selected `.nup` file for deterministic `--print-state` output.
     selected_copy_file: Option<String>,
+    /// Summary of the most recent runtime launch session, if one ran.
     session_summary: Option<SessionSummary>,
+    /// Summary string from the most recent save backup/restore action.
     saves_action_summary: Option<String>,
+    /// Resolved Linux XDG save/config/state layout when available.
     #[cfg(target_os = "linux")]
     linux_layout: Option<oot_platform_support::linux_paths::LinuxSaveLayout>,
 }
@@ -560,7 +664,7 @@ fn run_headless_inner(
     );
 
     let legacy_import_summary = if config.import_legacy_saves {
-        Some(run_legacy_save_import(
+        Some(run_legacy_save_import_with_layout(
             #[cfg(target_os = "linux")]
             linux_layout.as_ref(),
         )?)
@@ -616,6 +720,7 @@ fn run_headless_inner(
 
     let mut state = DriverState {
         config,
+        active_runtime: config.runtime.clone(),
         settings_service,
         setup_runner,
         active_picker: None,
@@ -842,7 +947,14 @@ fn dispatch_effect(
                             });
                         },
                     ) {
-                        Ok(outcome) => outcome,
+                        Ok(outcome) => {
+                            if outcome.generation_verified && state.active_runtime.is_none() {
+                                if let Some(gen_dir) = svc.last_generation() {
+                                    state.active_runtime = Some(gen_dir.join("relink"));
+                                }
+                            }
+                            outcome
+                        }
                         Err(SetupServiceError::ToolchainConsentRequired) => {
                             app.set_toolchain_consent(ToolchainConsent::Pending);
                             app.mark_setup_unstarted();
@@ -862,7 +974,7 @@ fn dispatch_effect(
         AppEffect::Session(SessionEffect::Pull { operation }) => run_session_effect(
             app,
             operation,
-            state.config,
+            state.active_runtime.as_deref(),
             state.settings_service.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
@@ -1340,9 +1452,25 @@ fn read_backup_summaries(
     }]
 }
 
-/// Runs the one-time legacy ProjectReLink save import on Linux and returns a path-free summary.
+/// Resolves the Linux XDG save layout for `config` and executes the one-time legacy ProjectReLink save import (`R6`).
+pub fn run_legacy_save_import(
+    config: &HeadlessConfig,
+) -> Result<LegacyImportSummary, HeadlessError> {
+    #[cfg(target_os = "linux")]
+    {
+        let linux_layout = resolve_linux_layout_for_config(config)?;
+        run_legacy_save_import_with_layout(linux_layout.as_ref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = config;
+        run_legacy_save_import_with_layout()
+    }
+}
+
+/// Runs the one-time legacy ProjectReLink save import on Linux against an already-resolved layout.
 #[cfg(target_os = "linux")]
-fn run_legacy_save_import(
+pub fn run_legacy_save_import_with_layout(
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<LegacyImportSummary, HeadlessError> {
     let Some(layout) = linux_layout else {
@@ -1362,7 +1490,7 @@ fn run_legacy_save_import(
 
 /// Rejects legacy save import on non-Linux hosts with [`HeadlessError::Layout`].
 #[cfg(not(target_os = "linux"))]
-fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
+pub fn run_legacy_save_import_with_layout() -> Result<LegacyImportSummary, HeadlessError> {
     Err(HeadlessError::Layout(
         "legacy save import is only supported on Linux".to_owned(),
     ))
@@ -1824,7 +1952,11 @@ fn build_cli_production_setup_config(
         HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
     })?;
 
-    let mut toolchain = ToolchainSpec::new(config.tool_search_dirs.clone(), rx_cpm, work_dir);
+    let mut toolchain = ToolchainSpec::new(
+        config.tool_search_dirs.clone(),
+        rx_cpm.clone(),
+        work_dir.clone(),
+    );
     if let Some(cpuinfo) = &config.cpuinfo_path {
         toolchain.cpuinfo_path = cpuinfo.clone();
     }
@@ -1839,6 +1971,54 @@ fn build_cli_production_setup_config(
         output_root,
     );
     prod_cfg.nup_path = config.setup_nup.clone();
+
+    if config.provision_toolchains || config.cpm_base_url.is_some() {
+        use oot_build_probe::prepare_cpm::CpmProvisionSpec;
+        use oot_build_probe::provision::ProvisionSpec;
+
+        let mut tool_path = config.tool_search_dirs.clone();
+        for sys_dir in [PathBuf::from("/usr/bin"), PathBuf::from("/bin")] {
+            if !tool_path.contains(&sys_dir) && tool_path.len() < 32 {
+                tool_path.push(sys_dir);
+            }
+        }
+        let flatpak_path = tool_path
+            .iter()
+            .map(|d| d.join("flatpak"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("/usr/bin/flatpak"));
+        let home_dir = config
+            .steam_home
+            .clone()
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| work_dir.join("home"));
+        let data_home = config
+            .data_home
+            .clone()
+            .or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| home_dir.join(".local/share"));
+        let venv_dir = work_dir.join("python-venv");
+        let log_dir = work_dir.join("provision-logs");
+
+        let mut cpm_spec = CpmProvisionSpec::new(rx_cpm);
+        if let Some(base_url) = &config.cpm_base_url {
+            cpm_spec = cpm_spec.with_base_url(base_url.clone());
+        }
+        let mut prov_spec =
+            ProvisionSpec::new(flatpak_path, home_dir, data_home, venv_dir, log_dir)
+                .with_cpm(cpm_spec);
+        prov_spec.tool_path = tool_path;
+        prod_cfg.provision = Some(prov_spec);
+    }
+
     Ok(prod_cfg)
 }
 
@@ -2078,17 +2258,54 @@ pub fn run_linux_session_push_blocking(
     }
 }
 
+/// Runs the non-blocking Linux `/dev/udmabuf` preflight probe via [`oot_platform_support::linux_udmabuf::probe_udmabuf`].
+#[cfg(target_os = "linux")]
+pub fn probe_linux_udmabuf() -> oot_platform_support::linux_udmabuf::UdmabufStatus {
+    oot_platform_support::linux_udmabuf::probe_udmabuf()
+}
+
+/// Returns a path-free `/dev/udmabuf` remediation hint when a Linux runtime launch fails or crashes
+/// on a host whose preflight [`oot_platform_support::linux_udmabuf::UdmabufStatus`] is not `Ready`.
+#[cfg(target_os = "linux")]
+pub fn udmabuf_remediation_for_session_failure(
+    has_launch_error: bool,
+    exit: Option<oot_session::ExitClass>,
+    udmabuf_status: oot_platform_support::linux_udmabuf::UdmabufStatus,
+) -> Option<&'static str> {
+    let failed_or_crashed =
+        has_launch_error || matches!(exit, Some(e) if !matches!(e, oot_session::ExitClass::Clean));
+    if failed_or_crashed {
+        udmabuf_status.remediation_hint()
+    } else {
+        None
+    }
+}
+
+/// Appends the non-ready `/dev/udmabuf` remediation hint to an existing redacted session error string.
+#[cfg(target_os = "linux")]
+pub fn enrich_session_error_with_udmabuf(
+    base_error: Option<String>,
+    udmabuf_status: oot_platform_support::linux_udmabuf::UdmabufStatus,
+) -> Option<String> {
+    match (base_error, udmabuf_status.remediation_hint()) {
+        (Some(err), Some(hint)) => Some(format!("{err} ({hint})")),
+        (Some(err), None) => Some(err),
+        (None, Some(hint)) => Some(hint.to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// Executes a Linux Continue session via `oot_session::run_continue` and feeds events back into `app`.
 #[cfg(target_os = "linux")]
 fn run_session_effect(
     app: &mut App,
     pull_operation: OperationId,
-    config: &HeadlessConfig,
+    runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
     session_summary: &mut Option<SessionSummary>,
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<(), HeadlessError> {
-    let Some(runtime) = config.runtime.as_deref() else {
+    let Some(runtime) = runtime_override else {
         return Err(HeadlessError::MissingRuntimePath);
     };
     let Some(layout) = linux_layout else {
@@ -2096,6 +2313,10 @@ fn run_session_effect(
             "missing XDG data/state layout for Linux session".to_owned(),
         ));
     };
+
+    // Non-blocking pre-launch check: never blocks fake-runtime CI tests when `/dev/udmabuf` is absent,
+    // while capturing host readiness so post-crash / launch-failure diagnostics surface exact remediation.
+    let udmabuf_status = oot_platform_support::linux_udmabuf::probe_udmabuf();
 
     let invocation = prepare_linux_session_invocation(
         runtime,
@@ -2116,15 +2337,33 @@ fn run_session_effect(
     let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
     app.set_saves_slots_and_backups(slots, backups);
 
+    let base_error = report
+        .error
+        .as_ref()
+        .map(|e| redact_host_paths(&e.to_string()));
+    let error = if udmabuf_remediation_for_session_failure(
+        report.error.is_some(),
+        report.exit,
+        udmabuf_status,
+    )
+    .is_some()
+    {
+        if let Some(hint) = udmabuf_status.remediation_hint() {
+            eprintln!("oot-launcher udmabuf hint: {hint}");
+        }
+        base_error.map(|err| {
+            enrich_session_error_with_udmabuf(Some(err), udmabuf_status).unwrap_or_default()
+        })
+    } else {
+        base_error
+    };
+
     *session_summary = Some(SessionSummary {
         exit: report
             .exit
             .map_or_else(|| "None".to_owned(), |e| format!("{e:?}")),
         sync_status: report.sync_status,
-        error: report
-            .error
-            .as_ref()
-            .map(|e| redact_host_paths(&e.to_string())),
+        error,
     });
     Ok(())
 }
@@ -2134,11 +2373,11 @@ fn run_session_effect(
 fn run_session_effect(
     _app: &mut App,
     _pull_operation: OperationId,
-    config: &HeadlessConfig,
+    runtime_override: Option<&Path>,
     _settings_service: Option<&SettingsService>,
     _session_summary: &mut Option<SessionSummary>,
 ) -> Result<(), HeadlessError> {
-    let _ = &config.runtime;
+    let _ = runtime_override;
     Err(HeadlessError::SessionUnsupportedOnHost)
 }
 
