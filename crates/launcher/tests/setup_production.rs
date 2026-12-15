@@ -6,12 +6,13 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oot_build_probe::provision::ProvisionSpec;
@@ -328,20 +329,46 @@ fn host_tool(name: &str) -> PathBuf {
     panic!("required host POSIX utility `{name}` not found on PATH");
 }
 
+static WRITE_EXEC_LOCK: Mutex<()> = Mutex::new(());
+static WRITE_EXEC_SEQ: AtomicUsize = AtomicUsize::new(0);
+
 fn write_exec(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!("#!/bin/sh\nset -eu\n{body}\n");
+    write_exec_bytes(path, script.as_bytes());
 }
 
 fn write_exec_bytes(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
+    let _guard = WRITE_EXEC_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).unwrap();
+    let base_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("exec");
+    let seq = WRITE_EXEC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = parent.join(format!(".tmp-{base_name}-{seq}-{nanos}"));
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&tmp_path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
+        file.sync_all().unwrap();
     }
-    fs::write(path, bytes).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&tmp_path, path).unwrap();
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

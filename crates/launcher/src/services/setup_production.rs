@@ -329,6 +329,24 @@ fn parse_shader_prep_line(raw: &str, current_pm: u16) -> Option<(u16, String, us
     }
 }
 
+/// Spawns `cmd`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a concurrent
+/// thread's `fork()` transiently inherited a recently closed executable write descriptor.
+fn spawn_retrying(cmd: &mut Command) -> io::Result<Child> {
+    const ETXTBSY: i32 = 26;
+    const MAX_ATTEMPTS: usize = 20;
+    const BACKOFF: Duration = Duration::from_millis(5);
+    let mut attempts = 0;
+    loop {
+        match cmd.spawn() {
+            Err(err) if err.raw_os_error() == Some(ETXTBSY) && attempts < MAX_ATTEMPTS => {
+                attempts += 1;
+                thread::sleep(BACKOFF);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Spawns `invocation` in its own process group, streams sanitized progress, and enforces `timeout` and `cancelled`.
 fn run_shader_prep_process(
     invocation: &RuntimeInvocation,
@@ -350,8 +368,7 @@ fn run_shader_prep_process(
         cmd.env(key, value);
     }
 
-    let mut child = cmd
-        .spawn()
+    let mut child = spawn_retrying(&mut cmd)
         .map_err(|_| ShaderPrepError::Failed("failed to launch shader preparation".to_owned()))?;
     let pgid = child.id() as i32;
     let stdout = child.stdout.take();
