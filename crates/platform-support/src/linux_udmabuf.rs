@@ -459,6 +459,7 @@ mod tests {
                 UdmabufObservation {
                     file_kind: Some(UdmabufFileKind::CharDevice),
                     open: UdmabufOpenOutcome::OtherError(Some(16)),
+                    size_limit_mb: None,
                 },
                 UdmabufStatus::OpenFailed {
                     raw_os_error: Some(16),
