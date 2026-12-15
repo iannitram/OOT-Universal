@@ -187,6 +187,9 @@ mod win32 {
 }
 
 mod cache_key;
+/// Git-commit-SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
+#[cfg(unix)]
+pub mod prepare_cpm;
 #[cfg(target_os = "linux")]
 pub mod provision;
 #[cfg(target_os = "linux")]
@@ -1665,7 +1668,7 @@ fn spawn_contained(command: Command) -> io::Result<RunningChild> {
 /// Spawns `command`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a
 /// concurrent thread's `fork()` transiently inherited a recently closed write descriptor.
 #[cfg(not(windows))]
-fn spawn_retrying(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn spawn_retrying(command: &mut Command) -> io::Result<Child> {
     const ETXTBSY: i32 = 26;
     const MAX_RETRIES: usize = 20;
     const RETRY_DELAY: Duration = Duration::from_millis(5);
@@ -1708,7 +1711,7 @@ pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<R
 }
 
 #[cfg(target_os = "linux")]
-mod linux_process {
+pub(crate) mod linux_process {
     use std::io;
     unsafe extern "C" {
         // POSIX `kill(2)`; negative `pid` targets an entire process group.

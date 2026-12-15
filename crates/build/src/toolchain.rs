@@ -255,6 +255,13 @@ impl ToolchainFailure {
             )
         })
     }
+
+    /// Whether any reported problem points to missing C/C++ headers under `RX_CPM`.
+    pub fn needs_cpm_headers(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|problem| matches!(problem, ToolchainProblem::CppDependencyMissing(_)))
+    }
 }
 
 impl fmt::Display for ToolchainFailure {
