@@ -1609,3 +1609,114 @@ mod linux_pr295_regressions {
         assert_eq!(saves_mode, 0o700);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let scratch = std::env::temp_dir().join(format!(
+        "oot-e2e-gui-exec-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin_dir = scratch.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    let copied_launcher = bin_dir.join("oot-universal");
+    std::fs::copy(env!("CARGO_BIN_EXE_oot-launcher"), &copied_launcher).unwrap();
+    std::fs::set_permissions(&copied_launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let marker = scratch.join("delegated.txt");
+    let sibling_ui = bin_dir.join("oot-launcher-ui");
+    let script = format!(
+        "#!/bin/sh\nprintf 'ui-args:%s\\n' \"$*\" > '{}'\nexit 0\n",
+        marker.display()
+    );
+    std::fs::write(&sibling_ui, &script).unwrap();
+    std::fs::set_permissions(&sibling_ui, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Wayland graphical session with no arguments -> opens GUI (`ui-args:`) per 2026-12-15 owner ruling.
+    let no_arg_out = Command::new(&copied_launcher)
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(no_arg_out.status.success(), "{no_arg_out:?}");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ui-args:");
+
+    // 2. X11 `DISPLAY` graphical session with `--game-mode` -> execs sibling `oot-launcher-ui` forwarding args.
+    let _ = std::fs::remove_file(&marker);
+    let x11_out = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("DISPLAY", ":0")
+        .output()
+        .unwrap();
+    assert!(x11_out.status.success(), "{x11_out:?}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "ui-args:--game-mode"
+    );
+
+    // 3. Passing `--headless` suppresses delegation even when `WAYLAND_DISPLAY` is set.
+    let _ = std::fs::remove_file(&marker);
+    let headless_out = Command::new(&copied_launcher)
+        .args(["--headless", "--game-mode"])
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    assert!(headless_out.status.success(), "{headless_out:?}");
+    assert!(!marker.exists(), "--headless must not exec oot-launcher-ui");
+
+    // 4. Unsetting both `WAYLAND_DISPLAY` and `DISPLAY` stays in-process.
+    let no_disp = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert!(no_disp.status.success(), "{no_disp:?}");
+    assert!(!marker.exists(), "no display must not exec oot-launcher-ui");
+
+    // 5. Non-executable sibling stays in-process.
+    std::fs::set_permissions(&sibling_ui, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let non_exec = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    assert!(non_exec.status.success(), "{non_exec:?}");
+    assert!(!marker.exists(), "non-executable sibling must not exec");
+
+    // 6. Symlink sibling stays in-process.
+    std::fs::remove_file(&sibling_ui).unwrap();
+    let real_target = scratch.join("real-ui");
+    std::fs::write(&real_target, &script).unwrap();
+    std::fs::set_permissions(&real_target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&real_target, &sibling_ui).unwrap();
+    let sym_out = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    assert!(sym_out.status.success(), "{sym_out:?}");
+    assert!(!marker.exists(), "symlink sibling must not exec");
+
+    // 7. Missing sibling stays in-process.
+    std::fs::remove_file(&sibling_ui).unwrap();
+    let missing_out = Command::new(&copied_launcher)
+        .arg("--game-mode")
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    assert!(missing_out.status.success(), "{missing_out:?}");
+    assert!(!marker.exists());
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
