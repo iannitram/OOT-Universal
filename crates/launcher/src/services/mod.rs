@@ -58,7 +58,9 @@ pub use setup::{
     SyntheticSetupService,
 };
 #[cfg(target_os = "linux")]
-pub use setup_production::{ProductionSetupConfig, ProductionSetupReport, ProductionSetupService};
+pub use setup_production::{
+    ProductionSetupConfig, ProductionSetupReport, ProductionSetupService, RuntimeShaderPrepHook,
+};
 #[cfg(not(target_os = "linux"))]
 pub use setup_production::{ProductionSetupConfig, ProductionSetupService};
 pub use steam::{

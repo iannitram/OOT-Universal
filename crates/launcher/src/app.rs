@@ -1,5 +1,7 @@
 //! The launcher application: page models composed behind one input.
 
+use std::cell::Cell;
+
 use oot_contracts::continue_session::{
     ContinueSession, Effect as SessionEffect, Event as SessionEvent, State as SessionState,
 };
@@ -7,9 +9,9 @@ use oot_contracts::launcher_focus::Effect as FocusEffect;
 use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupProgress, SetupStage, SetupState};
 use oot_contracts::{
     AboutEffect, AboutSummary, AboutViewModel, ContinueCardSummary, ContinueViewModel, LaunchMode,
-    LauncherPage, PageNavAction, PageSwitcher, SaveSyncStatus, SavesEffect, SavesViewModel,
-    Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel, SteamAction,
-    ToolchainConsent,
+    LauncherPage, PageNavAction, PageSwitcher, SaveBackupSummary, SaveSyncStatus, SavesEffect,
+    SavesViewModel, Settings, SettingsEffect, SettingsViewModel, SetupEffect, SetupViewModel,
+    SteamAction, ToolchainConsent,
 };
 
 use crate::input::Nav;
@@ -27,6 +29,8 @@ pub enum AppEffect {
     ApplySettings(Settings),
     /// Begin the setup attempt with this identity.
     StartSetup { attempt: AttemptId },
+    /// Browse for a game copy using a bounded file picker.
+    BrowseCopy,
     /// A save backup, restore or sync retry. Leaving the page is handled
     /// inside the app and never appears here.
     Saves(SavesEffect),
@@ -61,7 +65,7 @@ pub struct App {
     session: ContinueSession,
     setup: SetupProgress,
     generation_verified: bool,
-    setup_started: bool,
+    setup_started: Cell<bool>,
     steam: SteamSnapshot,
 }
 
@@ -121,7 +125,9 @@ impl App {
             session: ContinueSession::new(),
             setup,
             generation_verified,
-            setup_started: !generation_verified,
+            // Do not mark setup started until `start()` or an interactive
+            // `"Start / Retry Setup"` press actually dispatches `StartSetup`.
+            setup_started: Cell::new(false),
             steam: SteamSnapshot::default(),
         }
     }
@@ -131,6 +137,7 @@ impl App {
     /// building, otherwise nothing.
     pub fn start(&self) -> Option<AppEffect> {
         (!self.generation_verified && self.setup_vm.toolchain_consent().allows_build()).then(|| {
+            self.setup_started.set(true);
             AppEffect::StartSetup {
                 attempt: self.setup.attempt(),
             }
@@ -141,7 +148,16 @@ impl App {
     pub fn set_toolchain_consent(&mut self, consent: ToolchainConsent) {
         self.setup_vm.set_toolchain_consent(consent);
         if !consent.allows_build() {
-            self.setup_started = false;
+            self.setup_started.set(false);
+        }
+    }
+
+    /// Marks the active `InProgress` setup attempt as not yet started so an
+    /// interactive `"Start / Retry Setup"` confirmation can dispatch it once
+    /// prerequisites (such as selecting a game copy or granting consent) are met.
+    pub fn mark_setup_unstarted(&mut self) {
+        if matches!(self.setup.state(), SetupState::InProgress { .. }) {
+            self.setup_started.set(false);
         }
     }
 
@@ -158,6 +174,20 @@ impl App {
     ) {
         self.setup_vm
             .set_progress(progress_per_mille, status_message);
+    }
+
+    /// Replaces the Saves page backup list after a backup or restore finishes.
+    pub fn set_saves_backups(&mut self, backups: Vec<SaveBackupSummary>) {
+        self.saves.set_backups(backups);
+    }
+
+    /// Replaces both Saves page slot and backup summaries after save or session updates.
+    pub fn set_saves_slots_and_backups(
+        &mut self,
+        slots: Vec<oot_contracts::SaveSlotSummary>,
+        backups: Vec<SaveBackupSummary>,
+    ) {
+        self.saves.set_slots_and_backups(slots, backups);
     }
 
     /// Opens a page directly, for adapters such as tabs. Returns whether the
@@ -216,7 +246,8 @@ impl App {
                         self.select_page(LauncherPage::Continue);
                     }
                 }
-                self.setup_started = matches!(self.setup.state(), SetupState::InProgress { .. });
+                self.setup_started
+                    .set(matches!(self.setup.state(), SetupState::InProgress { .. }));
                 self.setup_vm
                     .sync_state(self.setup.state(), self.generation_verified);
                 None
@@ -370,8 +401,8 @@ impl App {
         match effect {
             SetupEffect::StartOrRetrySetup => {
                 if matches!(self.setup.state(), SetupState::InProgress { .. }) {
-                    if !self.setup_started {
-                        self.setup_started = true;
+                    if !self.setup_started.get() {
+                        self.setup_started.set(true);
                         return Some(AppEffect::StartSetup {
                             attempt: self.setup.attempt(),
                         });
@@ -379,7 +410,7 @@ impl App {
                     return None;
                 }
                 let attempt = self.setup.retry().ok()?;
-                self.setup_started = true;
+                self.setup_started.set(true);
                 self.setup_vm
                     .sync_state(self.setup.state(), self.generation_verified);
                 Some(AppEffect::StartSetup { attempt })
@@ -390,7 +421,8 @@ impl App {
                 }
                 None
             }
-            SetupEffect::BrowseCopy | SetupEffect::ToggleToolchainConsent => None,
+            SetupEffect::BrowseCopy => Some(AppEffect::BrowseCopy),
+            SetupEffect::ToggleToolchainConsent => None,
         }
     }
 

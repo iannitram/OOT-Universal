@@ -6,12 +6,13 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oot_build_probe::provision::ProvisionSpec;
@@ -30,8 +31,9 @@ use oot_contracts::{
 };
 use oot_copy::nup::crc32_ieee;
 use oot_launcher::services::{
-    ProductionSetupConfig, ProductionSetupService, SetupRequest, SetupService, SetupServiceError,
-    SetupUpdate, ShaderPrepContext, ShaderPrepError, ShaderPrepHook, ShaderPrepReport,
+    ProductionSetupConfig, ProductionSetupService, RuntimeShaderPrepHook, SetupRequest,
+    SetupService, SetupServiceError, SetupUpdate, ShaderPrepContext, ShaderPrepError,
+    ShaderPrepHook, ShaderPrepReport,
 };
 use oot_launcher::{App, AppEffect, AppEvent};
 use sha2::{Digest, Sha256};
@@ -327,20 +329,46 @@ fn host_tool(name: &str) -> PathBuf {
     panic!("required host POSIX utility `{name}` not found on PATH");
 }
 
+static WRITE_EXEC_LOCK: Mutex<()> = Mutex::new(());
+static WRITE_EXEC_SEQ: AtomicUsize = AtomicUsize::new(0);
+
 fn write_exec(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!("#!/bin/sh\nset -eu\n{body}\n");
+    write_exec_bytes(path, script.as_bytes());
 }
 
 fn write_exec_bytes(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
+    let _guard = WRITE_EXEC_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).unwrap();
+    let base_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("exec");
+    let seq = WRITE_EXEC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = parent.join(format!(".tmp-{base_name}-{seq}-{nanos}"));
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&tmp_path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
+        file.sync_all().unwrap();
     }
-    fs::write(path, bytes).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&tmp_path, path).unwrap();
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -1431,5 +1459,268 @@ fn flatpak_sandbox_preserves_in_sandbox_paths_and_mounts_venv_ro() {
             fx.provision.venv_dir.display()
         )),
         "Flatpak must mount provisioned venv read-only, got:\n{args_text}"
+    );
+}
+
+#[test]
+fn runtime_shader_prep_hook_executes_relink_with_prepare_shaders_and_sanitizes_progress() {
+    let dir = TempDir::new("shader-hook-ok");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+
+    let args_log = dir.0.join("args.log");
+    let env_log = dir.0.join("env.log");
+    let relink = gen_dir.join("relink");
+    write_exec(
+        &relink,
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\n\
+             printf '%s:%s\\n' \"${{RELINK_NO_UPDATE_CHECK-unset}}\" \"${{HOS_ENV_FILE-unset}}\" > '{}'\n\
+             printf '%s\\n' 'progress 0.25 Warming shader 1 of 4'\n\
+             printf '%s\\n' 'Leaked /home/private/shader.bin'\n\
+             printf '%s\\n' 'progress 1.0 Warmed 4 of 4'\n\
+             exit 0\n",
+            args_log.display(),
+            env_log.display(),
+        ),
+    );
+    let vk_bytes = b"fake-vk-so";
+    let img_bytes = b"fake-image";
+    fs::write(gen_dir.join("relink_vk.so"), vk_bytes).unwrap();
+    fs::write(gen_dir.join("image.bin"), img_bytes).unwrap();
+    let relink_bytes = fs::read(&relink).unwrap();
+    let manifest = format!(
+        "format_version=1\nartifact_id=oot-build.relink-game-linux.v1\n\
+         relink_size={}\nrelink_sha256={}\n\
+         relink_vk_size={}\nrelink_vk_sha256={}\n\
+         image_size={}\nimage_sha256={}\n",
+        relink_bytes.len(),
+        sha_hex(&relink_bytes),
+        vk_bytes.len(),
+        sha_hex(vk_bytes),
+        img_bytes.len(),
+        sha_hex(img_bytes),
+    );
+    fs::write(gen_dir.join("artifact.manifest"), manifest).unwrap();
+
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(5));
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir.clone(),
+    };
+    let mut progress_updates: Vec<(u16, String)> = Vec::new();
+    let report = hook
+        .prepare_shaders(
+            &ctx,
+            &mut |pm, msg| progress_updates.push((pm, msg.to_owned())),
+            &mut || false,
+        )
+        .unwrap();
+
+    assert!(report.warmed_pipelines >= 1);
+    assert!(!progress_updates.is_empty());
+    for (_, msg) in &progress_updates {
+        assert!(!msg.contains('/'), "progress leaked path: {msg}");
+        assert!(!msg.contains("private"), "progress leaked path: {msg}");
+    }
+    assert!(progress_updates
+        .iter()
+        .any(|(pm, m)| *pm == 250 && m == "Warming shader 1 of 4"));
+    assert!(progress_updates
+        .iter()
+        .any(|(_, m)| m == "Leaked <path>" || m == "<redacted>"));
+
+    let args_text = fs::read_to_string(&args_log).unwrap();
+    let lines: Vec<_> = args_text.lines().collect();
+    assert_eq!(lines[0], "image.bin");
+    assert_eq!(lines[1], "--romfs");
+    assert_eq!(PathBuf::from(lines[2]), gen_dir.join("romfs"));
+    assert_eq!(lines[3], "--user");
+    assert_eq!(PathBuf::from(lines[4]), gen_dir.join("cache"));
+    assert_eq!(lines[5], "--prepare-shaders");
+
+    assert_eq!(fs::read_to_string(&env_log).unwrap().trim(), "1:unset");
+    // No relink_options.ini or relink_env.txt written inside generation_dir; only tolerated `cache` dir created.
+    assert!(!gen_dir.join("relink_options.ini").exists());
+    assert!(!gen_dir.join("relink_env.txt").exists());
+    assert!(gen_dir.join("cache").is_dir());
+}
+
+#[test]
+fn runtime_shader_prep_hook_handles_failure_cancellation_and_timeout() {
+    let dir = TempDir::new("shader-hook-fail");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+    let relink = gen_dir.join("relink");
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir.clone(),
+    };
+
+    // 1. Non-zero exit -> ShaderPrepError::Failed without host path leaks.
+    write_exec(
+        &relink,
+        "printf 'fatal error at /secret/dir\\n' >&2\nexit 7\n",
+    );
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(5));
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    match err {
+        ShaderPrepError::Failed(msg) => {
+            assert!(!msg.contains("/secret"), "leaked host path: {msg}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    // 2. Mid-run cancellation kills sleeping child and returns Cancelled quickly.
+    let sleep_bin = host_tool("sleep");
+    write_exec(&relink, &format!("exec '{}' 30\n", sleep_bin.display()));
+    let start = std::time::Instant::now();
+    let mut checks = 0usize;
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || {
+            checks += 1;
+            checks >= 3
+        })
+        .unwrap_err();
+    assert_eq!(err, ShaderPrepError::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // 3. Timeout kills sleeping child and returns Failed.
+    let mut short_hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_millis(80));
+    let start = std::time::Instant::now();
+    let err = short_hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    assert!(matches!(err, ShaderPrepError::Failed(_)));
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // 4. Symlinked relink binary is refused.
+    let real_other = dir.0.join("real-other");
+    write_exec(&real_other, "exit 0\n");
+    fs::remove_file(&relink).unwrap();
+    symlink(&real_other, &relink).unwrap();
+    let err = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .unwrap_err();
+    assert!(matches!(err, ShaderPrepError::Failed(_)));
+}
+
+#[test]
+fn headless_driver_invokes_production_setup_service_with_selected_nup() {
+    let fx = ProductionFixture::new("headless-prod", true, false);
+    let data = fx.root.0.join("data");
+    let state = fx.root.0.join("state");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&state).unwrap();
+
+    let cfg = oot_launcher::headless::HeadlessConfig {
+        auto_setup: true,
+        production_setup: true,
+        setup_nup: Some(fx.nup_path.clone()),
+        grant_toolchain_consent: true,
+        data_home: Some(data),
+        state_home: Some(state),
+        ..oot_launcher::headless::HeadlessConfig::default()
+    };
+    let outcome =
+        oot_launcher::headless::run_headless_with_production_setup(&cfg, &[], fx.config(false))
+            .unwrap();
+    assert!(outcome.snapshot.generation_verified);
+    assert_eq!(outcome.snapshot.page, LauncherPage::Continue);
+    assert!(fx.output_root.is_dir());
+}
+
+#[test]
+fn runtime_shader_prep_hook_drains_over_4096_lines_to_eof_without_epipe() {
+    let dir = TempDir::new("shader-hook-chatty");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+    let relink = gen_dir.join("relink");
+
+    // Emit 5200 stdout lines and 5200 stderr lines, failing immediately if any write hits EPIPE/SIGPIPE.
+    write_exec(
+        &relink,
+        r#"i=0
+while [ "$i" -lt 5200 ]; do
+    printf 'progress 0.5 Step %d
+' "$i" || exit 41
+    printf 'stderr chatter line %d
+' "$i" >&2 || exit 42
+    i=$((i + 1))
+done
+exit 0
+"#,
+    );
+
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(15));
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir,
+    };
+    let report = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .expect("chatty --prepare-shaders child must drain cleanly to EOF without EPIPE");
+    assert_eq!(report.warmed_pipelines, 4096);
+}
+
+#[test]
+fn runtime_shader_prep_hook_kills_forked_descendants_holding_pipes_on_leader_exit() {
+    let dir = TempDir::new("shader-hook-descendant");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("romfs")).unwrap();
+    let relink = gen_dir.join("relink");
+    let pid_file = dir.0.join("descendant.pid");
+    let sleep_bin = host_tool("sleep");
+
+    // Fork a background child inheriting stdout/stderr and exit the leader immediately.
+    let script = format!(
+        "'{}' 30 &\nprintf '%s\\n' \"$!\" > '{}'\nprintf 'progress 0.50 Warming\\n'\nexit 0\n",
+        sleep_bin.display(),
+        pid_file.display()
+    );
+    write_exec(&relink, &script);
+
+    let mut hook = RuntimeShaderPrepHook::new().with_timeout(Duration::from_secs(10));
+    let ctx = ShaderPrepContext {
+        attempt: unverified_app().snapshot().setup_attempt,
+        generation_dir: gen_dir,
+    };
+    let start = std::time::Instant::now();
+    let report = hook
+        .prepare_shaders(&ctx, &mut |_, _| {}, &mut || false)
+        .expect("leader exit must kill forked group members and unblock pipe readers");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "join_readers blocked on descendant pipe: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(report.warmed_pipelines, 1);
+
+    let desc_pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Poll briefly for kernel reaping/removal from `/proc/<pid>`.
+    let mut gone = false;
+    for _ in 0..40 {
+        let status_path = PathBuf::from(format!("/proc/{desc_pid}/status"));
+        match fs::read_to_string(&status_path) {
+            Err(_) => {
+                gone = true;
+                break;
+            }
+            Ok(txt) if txt.contains("State:\tZ") => {
+                gone = true;
+                break;
+            }
+            Ok(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    assert!(
+        gone,
+        "forked descendant PID {desc_pid} survived shader prep teardown"
     );
 }

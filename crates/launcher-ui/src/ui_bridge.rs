@@ -7,14 +7,137 @@ use std::rc::Rc;
 
 use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
-use oot_contracts::setup_progress::SetupState;
+use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupFailure, SetupStage, SetupState};
 use oot_contracts::{
-    AboutFocus, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus, SettingsFocus, SetupFocus,
+    AboutFocus, AboutSummary, LaunchMode, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus,
+    SavesViewModel, Settings, SettingsFocus, SetupFocus, SteamAction, SteamShortcutState,
     ToolchainConsent,
 };
+use oot_launcher::file_picker::{FilePicker, PickerEntryKind};
+use oot_launcher::headless::{redact_host_paths, HeadlessConfig, HeadlessError};
+use oot_launcher::services::SetupServiceError;
 use oot_launcher::{App, AppEffect, AppEvent, Nav, Snapshot};
+use slint::{ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
+
+/// Row stride (`28px` row + `4px` spacing) used by the `FilePicker` `Flickable` in `main.slint`.
+const PICKER_ROW_STRIDE_PX: f32 = 32.0;
+
+/// Approximate visible viewport height of the `FilePicker` `Flickable` inside the modal dialog.
+const PICKER_VIEWPORT_HEIGHT_PX: f32 = 340.0;
+
+/// Builds an [`App`] honoring `HeadlessConfig::launch_mode()` (`--game-mode` / `SteamDeck=1`).
+pub fn build_app_from_config(
+    config: &HeadlessConfig,
+    initial_settings: Settings,
+    saves: SavesViewModel,
+    about: AboutSummary,
+) -> App {
+    App::with_launch_mode(
+        initial_settings,
+        saves,
+        about,
+        config.verified,
+        config.launch_mode(),
+    )
+}
+
+/// Projects an optional [`FilePicker`] onto [`MainWindow`] modal overlay properties,
+/// scrolling the `Flickable` viewport to keep the selected row visible.
+pub fn sync_picker_to_window(window: &MainWindow, picker: Option<&FilePicker>) {
+    let Some(picker) = picker else {
+        window.set_picker_open(false);
+        window.set_picker_entries(ModelRc::default());
+        window.set_picker_selected_index(0);
+        window.set_picker_truncated(false);
+        window.set_picker_viewport_y(0.0);
+        return;
+    };
+    let items: Vec<SharedString> = picker
+        .entries()
+        .iter()
+        .map(|entry| match entry.kind {
+            PickerEntryKind::Directory => SharedString::from(format!("[{}/]", entry.name)),
+            PickerEntryKind::File => SharedString::from(entry.name.as_str()),
+        })
+        .collect();
+    let total_count = items.len();
+    let selected = picker.selected_index();
+    window.set_picker_entries(ModelRc::new(VecModel::from(items)));
+    window.set_picker_selected_index(selected as i32);
+    window.set_picker_truncated(picker.truncated());
+
+    let total_height = (total_count as f32) * PICKER_ROW_STRIDE_PX;
+    let min_scroll_y = -(total_height - PICKER_VIEWPORT_HEIGHT_PX).max(0.0);
+    let selected_top = (selected as f32) * PICKER_ROW_STRIDE_PX;
+    let desired_y = -(selected_top - (PICKER_VIEWPORT_HEIGHT_PX * 0.4)).max(0.0);
+    window.set_picker_viewport_y(desired_y.clamp(min_scroll_y, 0.0));
+    window.set_picker_open(true);
+}
+
+/// Applies a [`HeadlessError`] encountered while initializing or running production setup
+/// onto `controller` so the Setup UI surfaces toolchain consent prompts and sanitized
+/// failures instead of remaining wedged in `InProgress`.
+pub fn apply_production_setup_error(
+    controller: &LauncherUiController,
+    attempt: AttemptId,
+    err: &HeadlessError,
+) {
+    match err {
+        HeadlessError::Setup(SetupServiceError::ToolchainConsentRequired) => {
+            controller.with_app(|app| {
+                app.set_toolchain_consent(ToolchainConsent::Pending);
+                app.mark_setup_unstarted();
+                app.set_setup_progress(
+                    0,
+                    "Toolchain provisioning requires consent before setup can continue.",
+                );
+            });
+        }
+        other => {
+            let msg = redact_host_paths(&other.to_string());
+            if matches!(
+                controller.snapshot().setup,
+                SetupState::InProgress {
+                    attempt: cur,
+                    stage: SetupStage::CopyVerification,
+                } if cur == attempt
+            ) {
+                controller.apply_event(AppEvent::Setup(SetupEvent::StageCompleted {
+                    attempt,
+                    stage: SetupStage::CopyVerification,
+                }));
+            }
+            controller.apply_event(AppEvent::Setup(SetupEvent::Failed {
+                attempt,
+                failure: SetupFailure::BuildFailed,
+            }));
+            controller.with_app(|app| {
+                app.set_setup_progress(0, msg);
+            });
+        }
+    }
+}
+
+/// Converts a Slint `trigger-steam(int)` callback code into [`SteamAction`].
+pub const fn steam_action_from_code(code: i32) -> Option<SteamAction> {
+    match code {
+        0 => Some(SteamAction::AddToSteam),
+        1 => Some(SteamAction::RemoveFromSteam),
+        2 => Some(SteamAction::RefreshStatus),
+        _ => None,
+    }
+}
+
+/// Converts [`SteamAction`] into its Slint callback integer code (`0..=2`).
+pub const fn code_from_steam_action(action: SteamAction) -> i32 {
+    match action {
+        SteamAction::AddToSteam => 0,
+        SteamAction::RemoveFromSteam => 1,
+        SteamAction::RefreshStatus => 2,
+    }
+}
 
 /// Converts a Slint `nav(int)` callback code into [`Nav`].
 ///
@@ -168,8 +291,21 @@ const fn format_consent(consent: ToolchainConsent) -> &'static str {
     }
 }
 
+/// Formats [`SteamShortcutState`] into the label string expected by Slint About-page bindings.
+const fn format_steam_state(state: SteamShortcutState) -> &'static str {
+    match state {
+        SteamShortcutState::Unknown => "Unknown",
+        SteamShortcutState::Unsupported => "Unsupported",
+        SteamShortcutState::Absent => "Absent",
+        SteamShortcutState::Registered => "Registered",
+        SteamShortcutState::Outdated => "Outdated",
+        SteamShortcutState::RestartRequired => "RestartRequired",
+    }
+}
+
 /// Projects one [`Snapshot`] onto all properties of [`MainWindow`].
 pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
+    window.set_fullscreen(snapshot.launch_mode == LaunchMode::GameMode);
     window.set_active_page(index_from_page(snapshot.page));
     window.set_generation_verified(snapshot.generation_verified);
 
@@ -234,6 +370,11 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_about_license_summary(license.summary.into());
     window.set_about_license_expanded(about.license_expanded);
     window.set_about_focus(index_from_about_focus(about.focus));
+
+    // Steam integration status
+    window.set_steam_state(format_steam_state(snapshot.steam.state).into());
+    window.set_steam_artwork_complete(snapshot.steam.artwork_complete);
+    window.set_steam_restart_required(snapshot.steam.restart_required);
 }
 
 /// Moves focus on `page_index` via [`Nav::Down`] until `target_focus` is reached and confirms it.
@@ -269,12 +410,14 @@ fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> 
 }
 
 type EffectHandler = Box<dyn FnMut(AppEffect)>;
+type NavInterceptor = Box<dyn FnMut(Nav) -> bool>;
 
 struct ControllerCore {
     app: RefCell<App>,
     pending_effects: RefCell<VecDeque<AppEffect>>,
     draining: Cell<bool>,
     on_effect: RefCell<Option<EffectHandler>>,
+    nav_interceptor: RefCell<Option<NavInterceptor>>,
 }
 
 struct DrainGuard<'a> {
@@ -291,6 +434,17 @@ impl Drop for DrainGuard<'_> {
 }
 
 impl ControllerCore {
+    /// Runs the installed modal `Nav` interceptor (if any), returning `true` when consumed.
+    fn intercept_nav(&self, nav: Nav) -> bool {
+        let mut interceptor = self.nav_interceptor.borrow_mut().take();
+        let intercepted = interceptor.as_mut().is_some_and(|cb| cb(nav));
+        let mut slot = self.nav_interceptor.borrow_mut();
+        if slot.is_none() {
+            *slot = interceptor;
+        }
+        intercepted
+    }
+
     /// Enqueues an optional effect and flushes the queue FIFO while guarding against re-entrant handler calls.
     fn enqueue_and_flush(&self, effect: Option<AppEffect>) {
         if let Some(effect) = effect {
@@ -326,7 +480,7 @@ pub struct LauncherUiController {
 }
 
 impl LauncherUiController {
-    /// Binds `window` callbacks (`nav`, `select-page`, `activate-target`) to
+    /// Binds `window` callbacks (`nav`, `select-page`, `activate-target`, `trigger-steam`) to
     /// `app` and syncs the initial [`Snapshot`].
     pub fn bind<F>(window: MainWindow, app: App, on_effect: F) -> Self
     where
@@ -337,6 +491,7 @@ impl LauncherUiController {
             pending_effects: RefCell::new(VecDeque::new()),
             draining: Cell::new(false),
             on_effect: RefCell::new(Some(Box::new(on_effect))),
+            nav_interceptor: RefCell::new(None),
         });
 
         sync_snapshot_to_window(&window, &core.app.borrow().snapshot());
@@ -348,6 +503,9 @@ impl LauncherUiController {
                 let Some(nav) = nav_from_code(code) else {
                     return;
                 };
+                if core.intercept_nav(nav) {
+                    return;
+                }
                 let (effect, snapshot) = {
                     let mut app = core.app.borrow_mut();
                     let effect = app.press(nav);
@@ -364,6 +522,9 @@ impl LauncherUiController {
             let weak = window.as_weak();
             let core = Rc::clone(&core);
             window.on_select_page(move |index| {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
                 let Some(page) = page_from_index(index) else {
                     return;
                 };
@@ -383,6 +544,9 @@ impl LauncherUiController {
             let weak = window.as_weak();
             let core = Rc::clone(&core);
             window.on_activate_target(move |page_index, target_focus| {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
                 let (effect, snapshot) = {
                     let mut app = core.app.borrow_mut();
                     let effect = activate_target_on_app(&mut app, page_index, target_focus);
@@ -395,7 +559,30 @@ impl LauncherUiController {
             });
         }
 
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_trigger_steam(move |code| {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let Some(action) = steam_action_from_code(code) else {
+                    return;
+                };
+                let effect = core.app.borrow().trigger_steam(action);
+                core.enqueue_and_flush(Some(effect));
+            });
+        }
+
         Self { window, core }
+    }
+
+    /// Installs an optional `Nav` interceptor (e.g. for an open `FilePicker` overlay).
+    pub fn set_nav_interceptor<F>(&self, interceptor: F)
+    where
+        F: FnMut(Nav) -> bool + 'static,
+    {
+        *self.core.nav_interceptor.borrow_mut() = Some(Box::new(interceptor));
     }
 
     /// Returns a reference to the bound Slint [`MainWindow`].
@@ -405,6 +592,9 @@ impl LauncherUiController {
 
     /// Dispatches one [`Nav`] event into [`App`], re-syncs [`MainWindow`], and forwards any effect.
     pub fn dispatch_nav(&self, nav: Nav) -> Option<AppEffect> {
+        if self.core.intercept_nav(nav) {
+            return None;
+        }
         let (effect, snapshot) = {
             let mut app = self.core.app.borrow_mut();
             let effect = app.press(nav);
@@ -448,4 +638,25 @@ impl LauncherUiController {
         let snapshot = self.core.app.borrow().snapshot();
         sync_snapshot_to_window(&self.window, &snapshot);
     }
+}
+
+/// Applies a completed background session batch directly to [`App`] and projects the final
+/// [`Snapshot`] onto [`MainWindow`] without re-dispatching intermediate [`AppEffect`]s
+/// (preventing duplicate post-exit `SessionEffect::Push` workers).
+pub fn apply_completed_session_batch(
+    controller: &LauncherUiController,
+    events: impl IntoIterator<Item = oot_contracts::continue_session::Event>,
+    sync_status: oot_contracts::SaveSyncStatus,
+    mtime: Option<u64>,
+    slots: Vec<oot_contracts::SaveSlotSummary>,
+    backups: Vec<oot_contracts::SaveBackupSummary>,
+) {
+    controller.with_app(|app| {
+        for ev in events {
+            let _ = app.apply(AppEvent::Session(ev));
+        }
+        let _ = app.apply(AppEvent::SyncStatus(sync_status));
+        let _ = app.apply(AppEvent::SaveMtime(mtime));
+        app.set_saves_slots_and_backups(slots, backups);
+    });
 }

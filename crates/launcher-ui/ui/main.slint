@@ -6,6 +6,8 @@ export component MainWindow inherits Window {
     preferred-width: 960px;
     preferred-height: 600px;
     background: Palette.bg;
+    in property <bool> fullscreen: false;
+    full-screen: root.fullscreen;
 
     // Top-level state
     in property <int> active-page: 0;
@@ -64,10 +66,26 @@ export component MainWindow inherits Window {
     in property <bool> about-license-expanded: false;
     in property <int> about-focus: 0;
 
+    // Steam integration state
+    in property <string> steam-state: "Unknown";
+    in property <bool> steam-artwork-complete: false;
+    in property <bool> steam-restart-required: false;
+
+    // Bounded FilePicker modal overlay state (Setup -> Select Game Copy)
+    in property <bool> picker-open: false;
+    in property <[string]> picker-entries: [];
+    in property <int> picker-selected-index: 0;
+    in property <bool> picker-truncated: false;
+    in-out property <length> picker-viewport-y: 0px;
+
     // Nav codes: 0=Up, 1=Down, 2=Left, 3=Right, 4=Confirm, 5=Back, 6=Menu, 7=PageNext, 8=PagePrev
     callback nav(int);
     callback select-page(int);
     callback activate-target(int, int);
+    // Steam action codes: 0=AddToSteam, 1=RemoveFromSteam, 2=RefreshStatus
+    callback trigger-steam(int);
+    callback picker-select(int);
+    callback picker-cancel();
 
     forward-focus: key_scope;
 
@@ -116,6 +134,8 @@ export component MainWindow inherits Window {
         }
 
         VerticalLayout {
+            width: 100%;
+            height: 100%;
             padding: 20px;
             spacing: 16px;
 
@@ -141,6 +161,7 @@ export component MainWindow inherits Window {
                             vertical-alignment: center;
                         }
                         TouchArea {
+                            enabled: !root.picker-open;
                             clicked => { root.select-page(idx); }
                         }
                     }
@@ -217,7 +238,103 @@ export component MainWindow inherits Window {
                 license-summary: root.about-license-summary;
                 license-expanded: root.about-license-expanded;
                 about-focus: root.about-focus;
+                steam-state: root.steam-state;
+                steam-artwork-complete: root.steam-artwork-complete;
+                steam-restart-required: root.steam-restart-required;
                 activate-target(page, target) => { root.activate-target(page, target); }
+                trigger-steam(code) => { root.trigger-steam(code); }
+            }
+        }
+
+        if root.picker-open : picker_modal := Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            // Modal backdrop absorbs all background pointer input while the picker is open.
+            TouchArea { }
+
+            Rectangle {
+                width: min(parent.width - 80px, 720px);
+                height: min(parent.height - 80px, 460px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Palette.surface;
+                border-color: Palette.focus-ring;
+                border-width: 2px;
+                border-radius: 8px;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+                        Text {
+                            text: "Select Game Copy (bounded directory picker)";
+                            color: Palette.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        picker_cancel_btn := Rectangle {
+                            min-width: 88px;
+                            height: 30px;
+                            border-radius: 6px;
+                            background: Palette.surface-alt;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Cancel file picker";
+                            Text {
+                                text: "Cancel";
+                                color: Palette.text-primary;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.picker-cancel(); }
+                            }
+                        }
+                    }
+
+                    picker_flick := Flickable {
+                        vertical-stretch: 1;
+                        content-height: root.picker-entries.length * 32px;
+                        content-y <=> root.picker-viewport-y;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            for entry[idx] in root.picker-entries : Rectangle {
+                                height: 28px;
+                                border-radius: 4px;
+                                background: idx == root.picker-selected-index ? Palette.accent : Palette.surface-alt;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: entry;
+                                        color: Palette.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                TouchArea {
+                                    clicked => { root.picker-select(idx); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.picker-truncated : Text {
+                        text: "Directory listing truncated at bound.";
+                        color: Palette.warning;
+                        font-size: 11px;
+                    }
+                }
             }
         }
     }

@@ -1662,10 +1662,29 @@ fn spawn_contained(command: Command) -> io::Result<RunningChild> {
     win32::spawn(command)
 }
 
-// Spawn `command` as a direct child process on non-Windows targets.
+/// Spawns `command`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a
+/// concurrent thread's `fork()` transiently inherited a recently closed write descriptor.
+#[cfg(not(windows))]
+fn spawn_retrying(command: &mut Command) -> io::Result<Child> {
+    const ETXTBSY: i32 = 26;
+    const MAX_RETRIES: usize = 20;
+    const RETRY_DELAY: Duration = Duration::from_millis(5);
+    let mut retries = 0;
+    loop {
+        match command.spawn() {
+            Err(err) if err.raw_os_error() == Some(ETXTBSY) && retries < MAX_RETRIES => {
+                retries += 1;
+                std::thread::sleep(RETRY_DELAY);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Spawns `command` as a direct child process on non-Windows targets.
 #[cfg(not(windows))]
 fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
-    let child = command.spawn()?;
+    let child = spawn_retrying(&mut command)?;
     Ok(RunningChild {
         #[cfg(target_os = "linux")]
         process_group: None,
@@ -1681,7 +1700,7 @@ pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<R
     // Only the SO worker opts into a private process group; other Linux probe
     // cancellation retains its existing direct-child behavior.
     command.process_group(0);
-    let child = command.spawn()?;
+    let child = spawn_retrying(&mut command)?;
     Ok(RunningChild {
         process_group: Some(child.id() as i32),
         child,
@@ -1726,8 +1745,10 @@ mod linux_process {
         }
     }
 
-    // Scan `/proc/<pid>/stat` (capped at `MAX_PROC_ENTRIES`) for any live process in `pgid`.
+    /// Scans `/proc/<pid>/stat` (capped at `MAX_PROC_ENTRIES`) for any live process in `pgid`,
+    /// treating `ESRCH` (`errno == 3`, process exited between `open` and `read`) like `NotFound`.
     fn has_live_members(pgid: i32) -> io::Result<bool> {
+        const ESRCH: i32 = 3;
         const MAX_PROC_ENTRIES: usize = 131_072;
         for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
             if index == MAX_PROC_ENTRIES {
@@ -1750,7 +1771,7 @@ mod linux_process {
                     if matches!(
                         error.kind(),
                         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                    ) =>
+                    ) || error.raw_os_error() == Some(ESRCH) =>
                 {
                     continue
                 }

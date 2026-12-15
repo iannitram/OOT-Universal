@@ -585,3 +585,37 @@ fn game_mode_opens_directly_on_continue_screen_with_continue_focused() {
     assert!(verified_gm.snapshot().steam.artwork_complete);
     assert!(!verified_gm.snapshot().steam.restart_required);
 }
+
+#[test]
+fn setup_select_copy_emits_browse_copy_effect() {
+    use oot_contracts::SetupFocus;
+
+    let mut a = app(false);
+    assert_eq!(a.snapshot().page, LauncherPage::Setup);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::PrimaryAction);
+    a.press(Nav::Up);
+    assert_eq!(a.snapshot().setup_view.focus, SetupFocus::SelectCopy);
+    assert_eq!(a.press(Nav::Confirm), Some(AppEffect::BrowseCopy));
+}
+
+#[test]
+fn interactive_start_setup_without_auto_setup_fires_once_and_resets_when_unstarted() {
+    let mut a = app(false);
+    let attempt = a.snapshot().setup_attempt;
+    assert_eq!(a.snapshot().page, LauncherPage::Setup);
+
+    // Without calling `a.start()` (no `--auto-setup`), confirming PrimaryAction dispatches StartSetup.
+    assert_eq!(
+        a.press(Nav::Confirm),
+        Some(AppEffect::StartSetup { attempt })
+    );
+    // While in flight, duplicate Confirm presses are ignored.
+    assert_eq!(a.press(Nav::Confirm), None);
+
+    // If prerequisites were missing (e.g. no NUP chosen yet), marking unstarted allows re-dispatch.
+    a.mark_setup_unstarted();
+    assert_eq!(
+        a.press(Nav::Confirm),
+        Some(AppEffect::StartSetup { attempt })
+    );
+}
