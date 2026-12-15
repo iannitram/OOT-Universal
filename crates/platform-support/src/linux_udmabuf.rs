@@ -8,9 +8,14 @@
 //! See `crates/platform-support/licenses/heylisten-NOTICE.md` and `PEERS.md`.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Canonical Linux character device node required by the recompiled guest memory host.
 pub const DEFAULT_DEV_UDMABUF_PATH: &str = "/dev/udmabuf";
@@ -268,8 +273,8 @@ fn observe_udmabuf_at(paths: &UdmabufProbePaths) -> UdmabufObservation {
             }
         }
         Err(err) => {
-            // ELOOP (40 on Linux) means a symlink was swapped in at `open` time.
-            if err.raw_os_error() == Some(40) {
+            // ELOOP (40 on Linux, 62 on Darwin) means a symlink was swapped in at `open` time.
+            if err.raw_os_error() == Some(unix_eloop()) {
                 return UdmabufObservation {
                     file_kind: Some(UdmabufFileKind::Other),
                     open: UdmabufOpenOutcome::NotAttempted,
@@ -294,11 +299,19 @@ fn observe_udmabuf_at(paths: &UdmabufProbePaths) -> UdmabufObservation {
     }
 }
 
-/// Non-Unix fallback reporting [`UdmabufStatus::DeviceMissing`].
+/// Non-Unix metadata preflight classifying missing vs non-character-device paths without opening them.
 #[cfg(not(unix))]
-fn observe_udmabuf_at(_paths: &UdmabufProbePaths) -> UdmabufObservation {
+fn observe_udmabuf_at(paths: &UdmabufProbePaths) -> UdmabufObservation {
+    let Ok(sym_meta) = fs::symlink_metadata(&paths.dev_udmabuf) else {
+        return UdmabufObservation {
+            file_kind: None,
+            open: UdmabufOpenOutcome::NotAttempted,
+            size_limit_mb: None,
+        };
+    };
+    let _ = sym_meta;
     UdmabufObservation {
-        file_kind: None,
+        file_kind: Some(UdmabufFileKind::Other),
         open: UdmabufOpenOutcome::NotAttempted,
         size_limit_mb: None,
     }
@@ -325,26 +338,59 @@ fn read_size_limit_mb(size_limit_path: &Path) -> Option<u64> {
     buf.trim().parse::<u64>().ok()
 }
 
-/// Architecture-matched `O_NOFOLLOW` flag for Unix `open(2)`.
-#[cfg(unix)]
-const fn unix_o_nofollow() -> i32 {
-    if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
-        0o100_000
-    } else if cfg!(target_os = "macos") {
+/// Selects the target-matched `ELOOP` errno for Unix `open(2)` with `O_NOFOLLOW`.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+const fn select_unix_eloop(is_apple: bool) -> i32 {
+    if is_apple {
+        62
+    } else {
+        40
+    }
+}
+
+/// Selects the target-matched `O_NOFOLLOW` flag for Unix `open(2)`, checking Apple Darwin
+/// targets before Linux ARM/AArch64 so `aarch64-apple-darwin` / `aarch64-apple-ios` never
+/// receive `0o100_000` (Darwin `O_EVTONLY`).
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+const fn select_unix_o_nofollow(is_apple: bool, is_arm_family: bool) -> i32 {
+    if is_apple {
         0x0100
+    } else if is_arm_family {
+        0o100_000
     } else {
         0o400_000
     }
 }
 
-/// Architecture-matched `O_NONBLOCK` flag for Unix `open(2)`.
-#[cfg(unix)]
-const fn unix_o_nonblock() -> i32 {
-    if cfg!(target_os = "macos") {
+/// Selects the target-matched `O_NONBLOCK` flag for Unix `open(2)`.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+const fn select_unix_o_nonblock(is_apple: bool) -> i32 {
+    if is_apple {
         0x0004
     } else {
         0o4000
     }
+}
+
+/// Target-matched `ELOOP` errno for Unix `open(2)` with `O_NOFOLLOW`.
+#[cfg(unix)]
+const fn unix_eloop() -> i32 {
+    select_unix_eloop(cfg!(target_vendor = "apple"))
+}
+
+/// Target-matched `O_NOFOLLOW` flag for Unix `open(2)`.
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    select_unix_o_nofollow(
+        cfg!(target_vendor = "apple"),
+        cfg!(any(target_arch = "arm", target_arch = "aarch64")),
+    )
+}
+
+/// Target-matched `O_NONBLOCK` flag for Unix `open(2)`.
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    select_unix_o_nonblock(cfg!(target_vendor = "apple"))
 }
 
 #[cfg(test)]
@@ -413,7 +459,6 @@ mod tests {
                 UdmabufObservation {
                     file_kind: Some(UdmabufFileKind::CharDevice),
                     open: UdmabufOpenOutcome::OtherError(Some(16)),
-                    size_limit_mb: None,
                 },
                 UdmabufStatus::OpenFailed {
                     raw_os_error: Some(16),
@@ -529,5 +574,17 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn apple_silicon_selects_darwin_open_flags_before_linux_arm_bits() {
+        assert_eq!(select_unix_o_nofollow(true, true), 0x0100);
+        assert_eq!(select_unix_o_nofollow(true, false), 0x0100);
+        assert_eq!(select_unix_o_nofollow(false, true), 0o100_000);
+        assert_eq!(select_unix_o_nofollow(false, false), 0o400_000);
+        assert_eq!(select_unix_o_nonblock(true), 0x0004);
+        assert_eq!(select_unix_o_nonblock(false), 0o4000);
+        assert_eq!(select_unix_eloop(true), 62);
+        assert_eq!(select_unix_eloop(false), 40);
     }
 }

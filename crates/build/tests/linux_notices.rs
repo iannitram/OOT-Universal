@@ -128,13 +128,14 @@ fn linux_notice_bundle_matches_renderer_constants() {
 
 #[test]
 fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
-    let root_license = include_str!("../../../LICENSE");
+    let notice_lf = NOTICE_TXT.replace("\r\n", "\n");
+    let root_license_lf = include_str!("../../../LICENSE").replace("\r\n", "\n");
     assert!(
-        NOTICE_TXT.contains(root_license.trim()),
+        notice_lf.contains(root_license_lf.trim()),
         "licenses/NOTICE.txt Section 1 must embed full verbatim GNU GPL v3 from root LICENSE"
     );
     assert!(
-        !NOTICE_TXT.contains("is not compiled into\nthe `oot-launcher` binary currently packaged"),
+        !notice_lf.contains("is not compiled into\nthe `oot-launcher` binary currently packaged"),
         "licenses/NOTICE.txt must not claim oot-launcher-ui is unpackaged"
     );
     assert!(

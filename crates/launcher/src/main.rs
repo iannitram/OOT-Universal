@@ -1,15 +1,19 @@
 //! Entrypoint for `oot-launcher` (`bin/oot-universal`), supporting graphical delegation
 //! to sibling `oot-launcher-ui` on desktop/SteamOS sessions and headless CLI fallback (E5).
 
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oot_contracts::continue_session::State as SessionState;
+#[cfg(unix)]
+use oot_launcher::headless::HeadlessConfig;
 use oot_launcher::headless::{
     parse_args, parse_nav_script, render_legacy_import_summary, render_state, render_steam_summary,
-    resolve_env_defaults, run_headless, HeadlessConfig, HeadlessError,
+    resolve_env_defaults, run_headless, HeadlessError,
 };
 
 /// Upper bound on scripted `Nav` input read from `--stdin` (1 MiB).
