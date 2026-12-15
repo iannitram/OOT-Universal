@@ -6,6 +6,11 @@
 //! explicit [`ProvisionConsent::Granted`] and runs every step through the
 //! bounded, process-group-contained worker runner.
 
+use crate::prepare_cpm::{
+    prepare_cpm_headers_with_options, resolve_git_in_tool_path, validate_cpm_pins,
+    validate_cpm_spec, CpmPackagePin, CpmProvisionError, CpmProvisionOptions, CpmProvisionSpec,
+    DEFAULT_CPM_PINS, PREPARE_CPM_HEADERS_LOG_NAME,
+};
 use crate::toolchain::{
     ToolchainFailure, ToolchainReport, DEFAULT_FLATPAK_BRANCH, DEFAULT_FLATPAK_REMOTE,
     FLATPAK_LLVM_EXTENSION_REF, FLATPAK_SDK_REF, REQUIRED_PYTHON_MODULES,
@@ -87,6 +92,10 @@ pub struct ProvisionSpec {
     pub step_deadline: Duration,
     /// Maximum stdout and stderr bytes retained per step log.
     pub max_log_bytes: u64,
+    /// Optional SHA-pinned `RX_CPM` header directory provisioning configuration.
+    pub cpm: Option<CpmProvisionSpec>,
+    /// Optional override table of `RX_CPM` package pins (defaults to [`DEFAULT_CPM_PINS`]).
+    pub cpm_pins: Option<Vec<CpmPackagePin>>,
 }
 
 impl ProvisionSpec {
@@ -120,10 +129,24 @@ impl ProvisionSpec {
             log_dir,
             step_deadline: DEFAULT_STEP_DEADLINE,
             max_log_bytes: DEFAULT_MAX_LOG_BYTES,
+            cpm: None,
+            cpm_pins: None,
         }
     }
 
-    // Return the caller-supplied `python` path or derive the user Flatpak SDK `python3`.
+    /// Attaches an optional SHA-pinned `RX_CPM` header provisioning specification.
+    pub fn with_cpm(mut self, cpm: CpmProvisionSpec) -> Self {
+        self.cpm = Some(cpm);
+        self
+    }
+
+    /// Overrides the `RX_CPM` header pin table (primarily for offline bare-Git tests).
+    pub fn with_cpm_pins(mut self, pins: Vec<CpmPackagePin>) -> Self {
+        self.cpm_pins = Some(pins);
+        self
+    }
+
+    /// Return the caller-supplied `python` path or derive the user Flatpak SDK `python3`.
     fn effective_python(&self) -> PathBuf {
         self.python.clone().unwrap_or_else(|| {
             self.data_home
@@ -138,10 +161,16 @@ impl ProvisionSpec {
 /// Ordered provisioning step kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProvisionStepKind {
+    /// Install the user-level `org.freedesktop.Sdk//26.08` Flatpak runtime.
     InstallFlatpakSdk,
+    /// Install the user-level `org.freedesktop.Sdk.Extension.llvm22//26.08` Flatpak extension.
     InstallFlatpakLlvmExtension,
+    /// Create the isolated `--clear` Python virtual environment.
     CreatePythonVenv,
+    /// Install required Python build modules into the isolated virtual environment.
     InstallPythonPackages,
+    /// Fetch, SHA-verify, and stage missing `RX_CPM` C/C++ header trees via `git`.
+    PrepareCpmHeaders,
 }
 
 /// One planned, bounded worker invocation. Fields are read-only so callers
@@ -308,15 +337,16 @@ pub fn plan_provisioning(
 
     // Reinstalling/installing the Flatpak SDK invalidates any pre-existing venv,
     // so `sdk` forces Python venv creation and package installation too.
-    let (need_sdk, need_llvm, need_python) = match probe {
-        Some(Ok(_)) => (false, false, false),
+    let (need_sdk, need_llvm, need_python, need_cpm) = match probe {
+        Some(Ok(_)) => (false, false, false, false),
         Some(Err(failure)) => {
             let sdk = failure.needs_flatpak_sdk();
             let llvm = failure.needs_llvm_extension();
             let python = failure.needs_python_venv() || sdk;
-            (sdk, llvm, python)
+            let cpm = spec.cpm.is_some() && failure.needs_cpm_headers();
+            (sdk, llvm, python, cpm)
         }
-        None => (true, true, true),
+        None => (true, true, true, spec.cpm.is_some()),
     };
 
     let mut steps = Vec::new();
@@ -381,6 +411,26 @@ pub fn plan_provisioning(
                 spec.python_packages.join(", ")
             ),
         });
+    }
+
+    if need_cpm {
+        if let Some(cpm) = &spec.cpm {
+            let git_program = resolve_git_in_tool_path(&spec.tool_path)
+                .unwrap_or_else(|| spec.tool_path[0].join("git"));
+            let cpm_env = cpm_worker_env(spec)?;
+            steps.push(ProvisionStep {
+                kind: ProvisionStepKind::PrepareCpmHeaders,
+                program: git_program,
+                args: vec![
+                    OsString::from("--rx-cpm-dir"),
+                    cpm.rx_cpm_dir.clone().into_os_string(),
+                    OsString::from("--base-url"),
+                    OsString::from(&cpm.base_url),
+                ],
+                env: cpm_env,
+                summary: "prepare SHA-pinned RX_CPM C/C++ headers".to_owned(),
+            });
+        }
     }
 
     Ok(ProvisionPlan {
@@ -449,12 +499,51 @@ where
                 step: Some(step.kind),
             });
         }
+        let step_kind = step.kind;
+        if step_kind == ProvisionStepKind::PrepareCpmHeaders {
+            let cpm = spec
+                .cpm
+                .as_ref()
+                .ok_or(ProvisionError::InvalidSpec("missing cpm provisioning spec"))?;
+            let git_program = resolve_git_in_tool_path(&spec.tool_path).ok_or_else(|| {
+                ProvisionError::Launch {
+                    step: step_kind,
+                    detail: "git was not found in tool_path".to_owned(),
+                }
+            })?;
+            let cpm_options = CpmProvisionOptions {
+                git_program: Some(git_program),
+                tool_path: spec.tool_path.clone(),
+                home: Some(spec.home.clone()),
+                clear_env: true,
+                step_deadline: spec.step_deadline,
+                max_log_bytes: spec.max_log_bytes,
+                log_path: Some(spec.log_dir.join(PREPARE_CPM_HEADERS_LOG_NAME)),
+            };
+            let default_pins = DEFAULT_CPM_PINS;
+            let pins = spec.cpm_pins.as_deref().unwrap_or(&default_pins);
+            let step_observer = observer.as_ref().map(|obs| {
+                let obs = obs.clone();
+                move |line: &str| {
+                    obs(step_kind, line);
+                }
+            });
+            let obs_ref: Option<&dyn Fn(&str)> = step_observer
+                .as_ref()
+                .map(|closure| closure as &dyn Fn(&str));
+            let cpm_report =
+                prepare_cpm_headers_with_options(cpm, pins, &cpm_options, obs_ref, &mut cancelled)
+                    .map_err(|err| map_cpm_error(step_kind, err))?;
+            executed_steps.push(step_kind);
+            diagnostics.push((step_kind, cpm_report.diagnostics));
+            continue;
+        }
+
         let log_id = NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed);
         let log_path = spec.log_dir.join(format!(
             "provision-step-{index}-{}-{log_id}.log",
             std::process::id()
         ));
-        let step_kind = step.kind;
         let line_observer: Option<LineObserver> = observer.as_ref().map(|obs| {
             let obs = obs.clone();
             let observer: LineObserver = Arc::new(move |_stream, line| {
@@ -496,8 +585,8 @@ where
     })
 }
 
-// Re-derive the full plan from `spec` and confirm `plan` contains a strictly
-// ordered, unmodified subset of steps targeting `spec.venv_dir`.
+/// Re-derives the full plan from `spec` and confirms `plan` contains a strictly
+/// ordered, unmodified subset of steps targeting `spec.venv_dir`.
 fn verify_plan_matches_spec(
     spec: &ProvisionSpec,
     plan: &ProvisionPlan,
@@ -523,7 +612,16 @@ fn verify_plan_matches_spec(
                 "provisioning plan contains an unexpected step",
             ));
         };
-        if step != expected_step {
+        let step_matches = if step.kind == ProvisionStepKind::PrepareCpmHeaders {
+            step.args == expected_step.args
+                && step.env == expected_step.env
+                && step.summary == expected_step.summary
+                && (step.program == expected_step.program
+                    || spec.tool_path.iter().any(|d| d.join("git") == step.program))
+        } else {
+            step == expected_step
+        };
+        if !step_matches {
             return Err(ProvisionError::InvalidSpec(
                 "provisioning plan step does not match spec",
             ));
@@ -652,6 +750,52 @@ fn python_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, 
     ])
 }
 
+/// Spawns a provisioning command retrying up to 20 times (5 ms backoff) on Linux `ETXTBSY` (`errno == 26`).
+#[allow(dead_code)]
+pub(crate) fn spawn_provision_command_retrying_etxtbsy(
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    crate::spawn_command_retrying_etxtbsy(command)
+}
+
+/// Constructs the minimal isolated environment for `PrepareCpmHeaders` `git` invocations.
+fn cpm_worker_env(spec: &ProvisionSpec) -> Result<Vec<(OsString, OsString)>, ProvisionError> {
+    let path_list = std::env::join_paths(&spec.tool_path)
+        .map_err(|_| ProvisionError::InvalidSpec("tool_path contains an invalid PATH entry"))?;
+    Ok(vec![
+        (OsString::from("PATH"), path_list),
+        (OsString::from("LC_ALL"), OsString::from("C")),
+        (OsString::from("HOME"), spec.home.clone().into_os_string()),
+        (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
+        (
+            OsString::from("GIT_CONFIG_GLOBAL"),
+            OsString::from("/dev/null"),
+        ),
+        (OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")),
+    ])
+}
+
+/// Translates a [`CpmProvisionError`] into a step-tagged [`ProvisionError`].
+fn map_cpm_error(step: ProvisionStepKind, error: CpmProvisionError) -> ProvisionError {
+    match error {
+        CpmProvisionError::InvalidSpec(reason) => ProvisionError::InvalidSpec(reason),
+        CpmProvisionError::UnsafePath(reason) => ProvisionError::UnsafePath(reason),
+        CpmProvisionError::Cancelled => ProvisionError::Cancelled { step: Some(step) },
+        CpmProvisionError::Timeout => ProvisionError::Timeout { step },
+        CpmProvisionError::Launch(detail) => ProvisionError::Launch { step, detail },
+        CpmProvisionError::Drain(detail) => ProvisionError::Drain { step, detail },
+        CpmProvisionError::StepFailed {
+            status,
+            diagnostics,
+        } => ProvisionError::StepFailed {
+            step,
+            status,
+            diagnostics,
+        },
+        CpmProvisionError::Io(detail) => ProvisionError::Io(detail),
+    }
+}
+
 // Translate a generic worker runner failure into a step-tagged `ProvisionError`.
 fn map_worker_error(step: ProvisionStepKind, error: BuildError) -> ProvisionError {
     match error {
@@ -673,7 +817,7 @@ fn map_worker_error(step: ProvisionStepKind, error: BuildError) -> ProvisionErro
     }
 }
 
-// Validate all paths, Flatpak refs, package specs, timeouts, and log limits in `spec`.
+/// Validates all paths, Flatpak refs, package specs, timeouts, and log limits in `spec`.
 fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
     validate_abs_path(&spec.flatpak, "flatpak path must be absolute and plain")?;
     validate_abs_path(&spec.home, "home path must be absolute and plain")?;
@@ -719,6 +863,14 @@ fn validate_spec(spec: &ProvisionSpec) -> Result<(), ProvisionError> {
         return Err(ProvisionError::InvalidSpec(
             "max_log_bytes is out of bounds",
         ));
+    }
+    if let Some(cpm) = &spec.cpm {
+        validate_cpm_spec(cpm)
+            .map_err(|err| map_cpm_error(ProvisionStepKind::PrepareCpmHeaders, err))?;
+    }
+    if let Some(pins) = &spec.cpm_pins {
+        validate_cpm_pins(pins)
+            .map_err(|err| map_cpm_error(ProvisionStepKind::PrepareCpmHeaders, err))?;
     }
     Ok(())
 }
