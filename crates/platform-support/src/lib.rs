@@ -1,3 +1,4 @@
+pub mod adreno_layer_scratch;
 pub mod android_cpu;
 pub mod android_pack;
 pub mod android_paths;
@@ -9,3 +10,4 @@ pub mod linux_install;
 pub mod linux_launch;
 pub mod linux_paths;
 pub mod macos_links;
+pub mod spirv_shuffle_xor;
