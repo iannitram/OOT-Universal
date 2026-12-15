@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use oot_build_probe::prepare_cpm::CpmProvisionSpec;
 use oot_build_probe::provision::{
     plan_provisioning, run_provisioning, ProvisionConsent, ProvisionError, ProvisionObserver,
     ProvisionReport, ProvisionSpec, ProvisionStepKind,
@@ -195,8 +196,9 @@ impl ShaderProcessGuard {
     }
 
     /// Terminates the entire isolated process group while the leader PID is still unreaped,
-    /// then reaps the leader and disarms `pgid`.
+    /// drains surviving group descendants via `/proc`, then reaps the leader and disarms `pgid`.
     fn terminate_and_wait(&mut self) {
+        let group = self.pgid;
         if let Some(mut child) = self.child.take() {
             // Signal the entire process group BEFORE reaping `child` so `pgid` remains
             // pinned in the kernel PID table and no forked descendant survives or holds pipes open.
@@ -204,9 +206,13 @@ impl ShaderProcessGuard {
             self.pgid = 0;
             let _ = child.kill();
             let _ = child.wait();
-        } else if self.pgid > 0 {
+            if group > 0 {
+                drain_shader_group_best_effort(group);
+            }
+        } else if group > 0 {
             self.kill_group();
             self.pgid = 0;
+            drain_shader_group_best_effort(group);
         }
     }
 }
@@ -227,26 +233,94 @@ extern "C" {
     fn waitid(idtype: i32, id: u32, infop: *mut LinuxSigInfo, options: i32) -> i32;
 }
 
-/// Checks via `waitid(..., WEXITED | WNOHANG | WNOWAIT)` whether child `pid` has exited without reaping it yet.
+/// Checks via `waitid(..., WEXITED | WNOHANG | WNOWAIT)` whether child `pid` has exited without reaping it yet,
+/// retrying on transient `EINTR` (`errno == 4`).
 fn peek_leader_exited(pid: u32) -> io::Result<bool> {
-    let mut info = LinuxSigInfo {
-        si_signo: 0,
-        si_errno: 0,
-        si_code: 0,
-        _pad: [0; 116],
-    };
-    let rc = unsafe {
-        waitid(
-            LINUX_P_PID,
-            pid,
-            &mut info,
-            LINUX_WEXITED | LINUX_WNOHANG | LINUX_WNOWAIT,
-        )
-    };
-    if rc < 0 {
-        return Err(io::Error::last_os_error());
+    loop {
+        let mut info = LinuxSigInfo {
+            si_signo: 0,
+            si_errno: 0,
+            si_code: 0,
+            _pad: [0; 116],
+        };
+        let rc = unsafe {
+            waitid(
+                LINUX_P_PID,
+                pid,
+                &mut info,
+                LINUX_WEXITED | LINUX_WNOHANG | LINUX_WNOWAIT,
+            )
+        };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(4) {
+                continue;
+            }
+            return Err(err);
+        }
+        return Ok(info.si_signo != 0);
     }
-    Ok(info.si_signo != 0)
+}
+
+/// Polls `/proc/<pid>/stat` briefly until no non-zombie member of `pgid` remains, ignoring `ESRCH` (`errno == 3`).
+fn drain_shader_group_best_effort(pgid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return;
+        };
+        let mut live = false;
+        for entry in entries.take(131_072).flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(s) => s,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) || e.raw_os_error() == Some(3) =>
+                {
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let state = fields.next().unwrap_or_default();
+            let _ppid = fields.next();
+            let grp = fields.next().and_then(|v| v.parse::<i32>().ok());
+            if grp == Some(pgid) && state != "Z" && state != "X" {
+                live = true;
+                break;
+            }
+        }
+        if !live {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Spawns `cmd`, retrying up to 20 times with a 5 ms sleep on Linux `ETXTBSY` (`errno == 26`).
+fn spawn_shader_command_retrying_etxtbsy(cmd: &mut Command) -> io::Result<Child> {
+    let mut tries = 0usize;
+    loop {
+        match cmd.spawn() {
+            Err(err) if err.raw_os_error() == Some(26) && tries < 20 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Spawns a bounded line reader forwarding up to [`MAX_SHADER_PREP_LINES_PER_STREAM`] lines
@@ -329,24 +403,6 @@ fn parse_shader_prep_line(raw: &str, current_pm: u16) -> Option<(u16, String, us
     }
 }
 
-/// Spawns `cmd`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a concurrent
-/// thread's `fork()` transiently inherited a recently closed executable write descriptor.
-fn spawn_retrying(cmd: &mut Command) -> io::Result<Child> {
-    const ETXTBSY: i32 = 26;
-    const MAX_ATTEMPTS: usize = 20;
-    const BACKOFF: Duration = Duration::from_millis(5);
-    let mut attempts = 0;
-    loop {
-        match cmd.spawn() {
-            Err(err) if err.raw_os_error() == Some(ETXTBSY) && attempts < MAX_ATTEMPTS => {
-                attempts += 1;
-                thread::sleep(BACKOFF);
-            }
-            other => return other,
-        }
-    }
-}
-
 /// Spawns `invocation` in its own process group, streams sanitized progress, and enforces `timeout` and `cancelled`.
 fn run_shader_prep_process(
     invocation: &RuntimeInvocation,
@@ -368,7 +424,7 @@ fn run_shader_prep_process(
         cmd.env(key, value);
     }
 
-    let mut child = spawn_retrying(&mut cmd)
+    let mut child = spawn_shader_command_retrying_etxtbsy(&mut cmd)
         .map_err(|_| ShaderPrepError::Failed("failed to launch shader preparation".to_owned()))?;
     let pgid = child.id() as i32;
     let stdout = child.stdout.take();
@@ -430,11 +486,17 @@ fn run_shader_prep_process(
             Ok(true) => {
                 // Kill any surviving forked group members while the zombie leader still pins `pgid`
                 // so no descendant leaks or holds stdout/stderr open during `join_readers`.
+                let group = guard.pgid;
                 guard.kill_group();
                 guard.pgid = 0;
                 let mut child = guard.child.take().expect("child present when reaping");
                 match child.wait() {
-                    Ok(status) => break status,
+                    Ok(status) => {
+                        if group > 0 {
+                            drain_shader_group_best_effort(group);
+                        }
+                        break status;
+                    }
                     Err(_) => {
                         join_readers(&mut handles);
                         return Err(ShaderPrepError::Failed(
@@ -659,6 +721,14 @@ impl ProductionSetupService {
     /// Returns the detailed report from the most recent setup attempt.
     pub fn last_report(&self) -> Option<&ProductionSetupReport> {
         self.last_report.as_ref()
+    }
+
+    /// Returns the verified game generation directory published by the most recent completed setup run.
+    pub fn last_generation(&self) -> Option<PathBuf> {
+        self.last_report
+            .as_ref()
+            .filter(|r| r.outcome.generation_verified)
+            .and_then(|r| r.generation.clone())
     }
 
     /// Runs the full production setup pipeline and returns the detailed report.
@@ -1217,7 +1287,7 @@ impl ProductionSetupService {
                 tc_report
             }
             Err(failure) => {
-                let Some(provision_spec) = &self.config.provision else {
+                let Some(raw_provision_spec) = &self.config.provision else {
                     ctx.record_build_failed(
                         ProductionSetupFailure::ToolchainCheckFailed,
                         260,
@@ -1225,6 +1295,12 @@ impl ProductionSetupService {
                     );
                     return None;
                 };
+                let mut effective_provision = raw_provision_spec.clone();
+                if effective_provision.cpm.is_none() {
+                    effective_provision.cpm =
+                        Some(CpmProvisionSpec::new(self.config.toolchain.rx_cpm.clone()));
+                }
+                let provision_spec = &effective_provision;
 
                 ctx.record_prod(ProductionSetupEvent::StageCompleted {
                     attempt,
@@ -2052,6 +2128,9 @@ fn provision_step_progress(step: ProvisionStepKind) -> (u16, &'static str) {
         ProvisionStepKind::CreatePythonVenv => (320, "Creating isolated Python environment..."),
         ProvisionStepKind::InstallPythonPackages => {
             (335, "Installing required Python build modules...")
+        }
+        ProvisionStepKind::PrepareCpmHeaders => {
+            (338, "Preparing pinned Vulkan and SPIR-V headers...")
         }
     }
 }
