@@ -156,7 +156,7 @@ mod win32 {
                 period_user_time: 0,
                 period_kernel_time: 0,
                 page_faults: 0,
-                total_processes: u32::default(),
+                total_processes: 0,
                 active_processes: 0,
                 terminated_processes: 0,
             };
