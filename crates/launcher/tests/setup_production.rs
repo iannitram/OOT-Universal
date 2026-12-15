@@ -1724,3 +1724,259 @@ fn runtime_shader_prep_hook_kills_forked_descendants_holding_pipes_on_leader_exi
         "forked descendant PID {desc_pid} survived shader prep teardown"
     );
 }
+
+#[test]
+fn offline_bare_git_prepare_cpm_headers_provisions_empty_rx_cpm_and_enforces_consent_and_sha_pins()
+{
+    use oot_build_probe::prepare_cpm::{
+        CpmProvisionSpec, PREPARE_CPM_HEADERS_LOG_NAME, SPIRV_HEADERS_PIN, VULKAN_HEADERS_PIN,
+        VULKAN_MEMORY_ALLOCATOR_PIN,
+    };
+    use oot_launcher::headless::{build_production_setup_service, parse_args};
+
+    fn create_bare_cpm_repo(remotes: &Path, slug: &str, marker: &str, omit_marker: bool) -> String {
+        let src = remotes.join("src").join(slug);
+        fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q"]);
+        if omit_marker {
+            fs::write(src.join("README.txt"), "incomplete header tree\n").unwrap();
+        } else {
+            fs::create_dir_all(src.join(Path::new(marker).parent().unwrap())).unwrap();
+            fs::write(src.join(marker), format!("/* authored {slug} */\n")).unwrap();
+        }
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "pinned header fixture"]);
+        let sha = git(&src, &["rev-parse", "HEAD"]);
+        let bare = remotes.join("bare").join(slug);
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git(
+            remotes,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                src.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        sha
+    }
+
+    for bad_url in [
+        "ssh://github.com/org",
+        "https://github.com/../escape",
+        "file://relative/path",
+        "https://github.com/bad\nline",
+        "-bad",
+    ] {
+        assert!(
+            parse_args(["--cpm-base-url", bad_url].into_iter().map(str::to_owned)).is_err(),
+            "expected CLI rejection for {bad_url:?}"
+        );
+    }
+
+    let fx = ProductionFixture::new("offline-cpm-provision", true, false);
+    let remotes = fx.root.0.join("cpm-remotes");
+    let vk_sha = create_bare_cpm_repo(
+        &remotes,
+        "KhronosGroup/Vulkan-Headers",
+        "include/vulkan/vulkan.h",
+        false,
+    );
+    let sp_sha = create_bare_cpm_repo(
+        &remotes,
+        "KhronosGroup/SPIRV-Headers",
+        "include/spirv/unified1/spirv.h",
+        false,
+    );
+    let vma_sha = create_bare_cpm_repo(
+        &remotes,
+        "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+        "include/vk_mem_alloc.h",
+        false,
+    );
+    let base_url = format!("file://{}", remotes.join("bare").display());
+
+    let empty_cpm = fx.root.0.join("empty-rx-cpm");
+    assert!(!empty_cpm.exists());
+
+    let manifest_file = fx.root.0.join("patches.manifest");
+    fs::write(
+        &manifest_file,
+        format!(
+            "format oot-relink-patches.v1\npin {}\npatch {} {}\nbefore {} {}\nafter {} {}\n",
+            fx.patch_manifest.pin,
+            fx.patch_manifest.patches[0].name,
+            fx.patch_manifest.patches[0].sha256,
+            fx.patch_manifest.patches[0].before[0].path,
+            fx.patch_manifest.patches[0].before[0].sha256,
+            fx.patch_manifest.patches[0].after[0].path,
+            fx.patch_manifest.patches[0].after[0].sha256,
+        ),
+    )
+    .unwrap();
+    let parsed_cli = parse_args(
+        [
+            "--production-setup",
+            "--grant-toolchain-consent",
+            "--provision-toolchains",
+            "--cpm-base-url",
+            &base_url,
+            "--setup-nup",
+            fx.nup_path.to_str().unwrap(),
+            "--extracted-dir",
+            fx.extracted_dir.to_str().unwrap(),
+            "--git-dir",
+            fx.git_dir.to_str().unwrap(),
+            "--patch-dir",
+            fx.patch_dir.to_str().unwrap(),
+            "--patch-manifest",
+            manifest_file.to_str().unwrap(),
+            "--source-staging-root",
+            fx.source_staging_root.to_str().unwrap(),
+            "--output-root",
+            fx.output_root.to_str().unwrap(),
+            "--rx-cpm",
+            empty_cpm.to_str().unwrap(),
+            "--toolchain-work-dir",
+            fx.toolchain.work_dir.to_str().unwrap(),
+            "--tool-search-dir",
+            fx.toolchain.search_dirs[0].to_str().unwrap(),
+            "--cpuinfo-path",
+            fx.toolchain.cpuinfo_path.to_str().unwrap(),
+            "--data-home",
+            fx.root.0.join("cli-data").to_str().unwrap(),
+            "--state-home",
+            fx.root.0.join("cli-state").to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(parsed_cli.provision_toolchains);
+    assert_eq!(parsed_cli.cpm_base_url.as_deref(), Some(base_url.as_str()));
+    let _cli_svc = build_production_setup_service(&parsed_cli, None)
+        .expect("CLI --provision-toolchains builds ProductionSetupService cleanly");
+
+    let mut cfg = fx.config(true);
+    cfg.toolchain.rx_cpm = empty_cpm.clone();
+    let prov = cfg
+        .provision
+        .take()
+        .unwrap()
+        .with_cpm(CpmProvisionSpec::new(empty_cpm.clone()).with_base_url(base_url.clone()))
+        .with_cpm_pins(vec![
+            VULKAN_HEADERS_PIN.with_sha(vk_sha.clone()),
+            SPIRV_HEADERS_PIN.with_sha(sp_sha.clone()),
+            VULKAN_MEMORY_ALLOCATOR_PIN.with_sha(vma_sha.clone()),
+        ]);
+    let prov_log_dir = prov.log_dir.clone();
+    cfg.provision = Some(prov);
+
+    // 1. Non-consenting run returns `ToolchainConsentRequired` and writes nothing to `empty_cpm`.
+    let mut unconsented_svc = ProductionSetupService::new(cfg.clone());
+    let attempt0 = oot_contracts::setup_progress::SetupProgress::new().attempt();
+    let err = unconsented_svc
+        .run_setup(
+            &SetupRequest::for_nup(attempt0, fx.nup_path.clone(), ToolchainConsent::Pending),
+            &mut |_| {},
+        )
+        .expect_err("missing RX_CPM without consent must require consent");
+    assert!(matches!(err, SetupServiceError::ToolchainConsentRequired));
+    assert!(
+        !empty_cpm.exists(),
+        "non-consenting run must leave RX_CPM untouched"
+    );
+
+    // 2. Wrong 40-hex commit SHA fails and leaves `empty_cpm` untouched.
+    let mut bad_sha_cfg = cfg.clone();
+    let bad_sha = if let Some(rest) = vk_sha.strip_prefix('0') {
+        format!("1{rest}")
+    } else {
+        format!("0{}", &vk_sha[1..])
+    };
+    bad_sha_cfg.provision = Some(bad_sha_cfg.provision.unwrap().with_cpm_pins(vec![
+        VULKAN_HEADERS_PIN.with_sha(bad_sha),
+        SPIRV_HEADERS_PIN.with_sha(sp_sha.clone()),
+        VULKAN_MEMORY_ALLOCATOR_PIN.with_sha(vma_sha.clone()),
+    ]));
+    let mut bad_sha_svc = ProductionSetupService::new(bad_sha_cfg);
+    let attempt1 = oot_contracts::setup_progress::SetupProgress::new().attempt();
+    let bad_sha_report = bad_sha_svc
+        .run_production_setup(
+            &SetupRequest::for_nup(attempt1, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!bad_sha_report.outcome.generation_verified);
+    assert!(
+        !empty_cpm.join("vulkanheaders/v1.4.345").exists(),
+        "wrong commit SHA must leave RX_CPM unstaged"
+    );
+
+    // 3. Incomplete header tree fails marker verification and leaves package unstaged.
+    let inc_remotes = fx.root.0.join("cpm-incomplete");
+    let inc_vk_sha = create_bare_cpm_repo(
+        &inc_remotes,
+        "KhronosGroup/Vulkan-Headers",
+        "include/vulkan/vulkan.h",
+        true,
+    );
+    let inc_cpm = fx.root.0.join("inc-rx-cpm");
+    let mut inc_cfg = cfg.clone();
+    inc_cfg.toolchain.rx_cpm = inc_cpm.clone();
+    inc_cfg.provision = Some(
+        inc_cfg
+            .provision
+            .unwrap()
+            .with_cpm(
+                CpmProvisionSpec::new(inc_cpm.clone())
+                    .with_base_url(format!("file://{}", inc_remotes.join("bare").display())),
+            )
+            .with_cpm_pins(vec![
+                VULKAN_HEADERS_PIN.with_sha(inc_vk_sha),
+                SPIRV_HEADERS_PIN.with_sha(sp_sha),
+                VULKAN_MEMORY_ALLOCATOR_PIN.with_sha(vma_sha),
+            ]),
+    );
+    let mut inc_svc = ProductionSetupService::new(inc_cfg);
+    let attempt2 = oot_contracts::setup_progress::SetupProgress::new().attempt();
+    let inc_report = inc_svc
+        .run_production_setup(
+            &SetupRequest::for_nup(attempt2, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!inc_report.outcome.generation_verified);
+    assert!(
+        !inc_cpm.join("vulkanheaders/v1.4.345").exists(),
+        "incomplete header tree must leave RX_CPM unstaged"
+    );
+
+    // 4. Consenting run with matching 40-hex commit SHAs provisions `empty_cpm`, logs to `05-prepare-cpm-headers.log`, and verifies the generation.
+    let mut svc = ProductionSetupService::new(cfg);
+    let mut seen_updates = Vec::new();
+    let attempt3 = oot_contracts::setup_progress::SetupProgress::new().attempt();
+    let report = svc
+        .run_production_setup(
+            &SetupRequest::for_nup(attempt3, fx.nup_path.clone(), ToolchainConsent::Granted),
+            &mut |u| {
+                seen_updates.push((u.progress_per_mille, u.status_message));
+            },
+        )
+        .unwrap();
+    assert!(report.outcome.generation_verified);
+    assert!(seen_updates
+        .iter()
+        .any(|(pm, msg)| *pm == 338 && msg == "Preparing pinned Vulkan and SPIR-V headers..."));
+    assert!(prov_log_dir.join(PREPARE_CPM_HEADERS_LOG_NAME).is_file());
+    assert!(empty_cpm
+        .join("vulkanheaders/v1.4.345/include/vulkan/vulkan.h")
+        .is_file());
+    assert!(empty_cpm
+        .join("spirv-headers/vulkan-sdk-1.4.341.0/include/spirv/unified1/spirv.h")
+        .is_file());
+    assert!(empty_cpm
+        .join("vulkanmemoryallocator/v3.3.0/include/vk_mem_alloc.h")
+        .is_file());
+}
