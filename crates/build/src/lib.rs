@@ -156,7 +156,7 @@ mod win32 {
                 period_user_time: 0,
                 period_kernel_time: 0,
                 page_faults: 0,
-                total_processes: 0,
+                total_processes: u32::default(),
                 active_processes: 0,
                 terminated_processes: 0,
             };
@@ -187,6 +187,9 @@ mod win32 {
 }
 
 mod cache_key;
+/// SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
+#[cfg(unix)]
+pub mod prepare_cpm;
 #[cfg(target_os = "linux")]
 pub mod provision;
 #[cfg(target_os = "linux")]
@@ -1662,29 +1665,26 @@ fn spawn_contained(command: Command) -> io::Result<RunningChild> {
     win32::spawn(command)
 }
 
-/// Spawns `command`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a
-/// concurrent thread's `fork()` transiently inherited a recently closed write descriptor.
+/// Spawns `command`, retrying up to 20 times with a 5 ms sleep on Linux `ETXTBSY` (`errno == 26`)
+/// when a concurrent `fork()` briefly holds an inherited write descriptor across threads.
 #[cfg(not(windows))]
-fn spawn_retrying(command: &mut Command) -> io::Result<Child> {
-    const ETXTBSY: i32 = 26;
-    const MAX_RETRIES: usize = 20;
-    const RETRY_DELAY: Duration = Duration::from_millis(5);
-    let mut retries = 0;
+pub(crate) fn spawn_command_retrying_etxtbsy(command: &mut Command) -> io::Result<Child> {
+    let mut tries = 0usize;
     loop {
         match command.spawn() {
-            Err(err) if err.raw_os_error() == Some(ETXTBSY) && retries < MAX_RETRIES => {
-                retries += 1;
-                std::thread::sleep(RETRY_DELAY);
+            Err(error) if error.raw_os_error() == Some(26) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(5));
             }
             other => return other,
         }
     }
 }
 
-/// Spawns `command` as a direct child process on non-Windows targets.
+/// Spawns `command` as a direct child process on non-Windows targets, retrying transient `ETXTBSY`.
 #[cfg(not(windows))]
 fn spawn_contained(mut command: Command) -> io::Result<RunningChild> {
-    let child = spawn_retrying(&mut command)?;
+    let child = spawn_command_retrying_etxtbsy(&mut command)?;
     Ok(RunningChild {
         #[cfg(target_os = "linux")]
         process_group: None,
@@ -1700,21 +1700,34 @@ pub(crate) fn spawn_linux_worker_contained(mut command: Command) -> io::Result<R
     // Only the SO worker opts into a private process group; other Linux probe
     // cancellation retains its existing direct-child behavior.
     command.process_group(0);
-    let child = spawn_retrying(&mut command)?;
+    let child = spawn_command_retrying_etxtbsy(&mut command)?;
     Ok(RunningChild {
         process_group: Some(child.id() as i32),
         child,
     })
 }
 
+/// Sends `SIGKILL` to every member of Linux process group `pgid`, treating `ESRCH` as already drained.
+#[cfg(target_os = "linux")]
+pub(crate) fn kill_linux_worker_group(pgid: i32) -> io::Result<()> {
+    linux_process::kill_group(pgid)
+}
+
+/// Polls `/proc` up to 5 seconds until no live member of Linux process group `pgid` remains.
+#[cfg(target_os = "linux")]
+pub(crate) fn drain_linux_worker_group(pgid: i32) -> io::Result<()> {
+    linux_process::drain_group(pgid)
+}
+
+/// Linux `/proc` process-group termination and draining helpers.
 #[cfg(target_os = "linux")]
 mod linux_process {
     use std::io;
     unsafe extern "C" {
-        // POSIX `kill(2)`; negative `pid` targets an entire process group.
+        /// POSIX `kill(2)`; negative `pid` targets an entire process group.
         fn kill(pid: i32, signal: i32) -> i32;
     }
-    // Send `SIGKILL` to every member of process group `pgid`, treating `ESRCH` as drained.
+    /// Sends `SIGKILL` to every member of process group `pgid`, treating `ESRCH` as drained.
     pub fn kill_group(pgid: i32) -> io::Result<()> {
         const SIGKILL: i32 = 9;
         if unsafe { kill(-pgid, SIGKILL) } == 0 {
@@ -1727,7 +1740,7 @@ mod linux_process {
             Err(error)
         }
     }
-    // Poll `/proc` up to 5 seconds until no non-zombie/non-dead member of `pgid` remains.
+    /// Polls `/proc` up to 5 seconds until no non-zombie/non-dead member of `pgid` remains.
     pub fn drain_group(pgid: i32) -> io::Result<()> {
         const DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
         let deadline = std::time::Instant::now() + DEADLINE;
@@ -1746,9 +1759,8 @@ mod linux_process {
     }
 
     /// Scans `/proc/<pid>/stat` (capped at `MAX_PROC_ENTRIES`) for any live process in `pgid`,
-    /// treating `ESRCH` (`errno == 3`, process exited between `open` and `read`) like `NotFound`.
+    /// treating `ESRCH` (`errno == 3`) when `/proc/<pid>/stat` races a process exit like `NotFound`.
     fn has_live_members(pgid: i32) -> io::Result<bool> {
-        const ESRCH: i32 = 3;
         const MAX_PROC_ENTRIES: usize = 131_072;
         for (index, entry) in std::fs::read_dir("/proc")?.enumerate() {
             if index == MAX_PROC_ENTRIES {
@@ -1771,7 +1783,7 @@ mod linux_process {
                     if matches!(
                         error.kind(),
                         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                    ) || error.raw_os_error() == Some(ESRCH) =>
+                    ) || error.raw_os_error() == Some(3) =>
                 {
                     continue
                 }
