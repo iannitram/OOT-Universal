@@ -44,9 +44,9 @@ mod desktop {
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
-        prepare_linux_session_invocation, read_saves_slots_and_backups,
+        prepare_linux_session_invocation, probe_linux_udmabuf, read_saves_slots_and_backups,
         resolve_linux_layout_for_config, run_linux_session_blocking,
-        run_linux_session_push_blocking,
+        run_linux_session_push_blocking, udmabuf_remediation_for_session_failure,
     };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
@@ -68,13 +68,14 @@ mod desktop {
         resume_gamepad: bool,
     }
 
-    /// Runs production setup for `nup_path` and projects progress, completion, or errors onto `controller`.
+    /// Runs production setup for `nup_path`, projects progress/completion onto `controller`,
+    /// and returns `<generation>/relink` when setup completes with a verified generation.
     fn execute_production_setup(
         config: &HeadlessConfig,
         attempt: AttemptId,
         nup_path: PathBuf,
         controller: &LauncherUiController,
-    ) {
+    ) -> Option<PathBuf> {
         let consent = if config.grant_toolchain_consent {
             ToolchainConsent::Granted
         } else {
@@ -88,7 +89,7 @@ mod desktop {
                     redact_host_paths(&err.to_string())
                 );
                 apply_production_setup_error(controller, attempt, &err);
-                return;
+                return None;
             }
         };
         let outcome = match prod_svc.run_setup(
@@ -111,12 +112,20 @@ mod desktop {
                     redact_host_paths(&wrapped.to_string())
                 );
                 apply_production_setup_error(controller, attempt, &wrapped);
-                return;
+                return None;
             }
+        };
+        let verified_relink = if outcome.generation_verified {
+            prod_svc
+                .last_generation()
+                .map(|gen_dir| gen_dir.join("relink"))
+        } else {
+            None
         };
         for ev in outcome.events {
             controller.apply_event(AppEvent::Setup(ev));
         }
+        verified_relink
     }
 
     /// Runs the synthetic setup service synchronously and feeds stage progress and completion into `controller`.
@@ -230,6 +239,8 @@ mod desktop {
         let picker_cell: Rc<RefCell<Option<FilePicker>>> = Rc::new(RefCell::new(None));
         let selected_nup_cell: Rc<RefCell<Option<PathBuf>>> =
             Rc::new(RefCell::new(config.setup_nup.clone()));
+        let active_runtime_cell: Rc<RefCell<Option<PathBuf>>> =
+            Rc::new(RefCell::new(config.runtime.clone()));
         let controller_slot: Rc<RefCell<Weak<LauncherUiController>>> =
             Rc::new(RefCell::new(Weak::new()));
         let gamepad_paused = Arc::new(AtomicBool::new(false));
@@ -243,6 +254,7 @@ mod desktop {
         let setup_for_fx = Rc::clone(&setup_cell);
         let picker_for_fx = Rc::clone(&picker_cell);
         let selected_nup_for_fx = Rc::clone(&selected_nup_cell);
+        let active_runtime_for_fx = Rc::clone(&active_runtime_cell);
         let controller_for_fx = Rc::clone(&controller_slot);
         let config_for_fx = Rc::clone(&config_rc);
         let paused_for_fx = Arc::clone(&gamepad_paused);
@@ -298,7 +310,13 @@ mod desktop {
                             });
                             return;
                         };
-                        execute_production_setup(&config_for_fx, attempt, nup_path, &ctrl);
+                        if let Some(built_relink) =
+                            execute_production_setup(&config_for_fx, attempt, nup_path, &ctrl)
+                        {
+                            if config_for_fx.runtime.is_none() {
+                                *active_runtime_for_fx.borrow_mut() = Some(built_relink);
+                            }
+                        }
                     } else if config_for_fx.auto_setup {
                         execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
                     } else {
@@ -311,7 +329,7 @@ mod desktop {
                 AppEffect::Session(SessionEffect::Pull { operation }) => {
                     #[cfg(target_os = "linux")]
                     {
-                        let Some(runtime) = config_for_fx.runtime.clone() else {
+                        let Some(runtime) = active_runtime_for_fx.borrow().clone() else {
                             ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
                                 operation,
                             }));
@@ -344,11 +362,19 @@ mod desktop {
                         };
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
+                        let udmabuf_status = probe_linux_udmabuf();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
                                 let report =
                                     run_linux_session_blocking(&layout, &invocation, operation);
+                                if let Some(hint) = udmabuf_remediation_for_session_failure(
+                                    report.error.is_some(),
+                                    report.exit,
+                                    udmabuf_status,
+                                ) {
+                                    eprintln!("oot-launcher-ui udmabuf hint: {hint}");
+                                }
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
@@ -519,7 +545,13 @@ mod desktop {
             if let Some(AppEffect::StartSetup { attempt }) = controller.with_app(|a| a.start()) {
                 if config_rc.production_setup || selected_nup_cell.borrow().is_some() {
                     if let Some(nup_path) = selected_nup_cell.borrow().clone() {
-                        execute_production_setup(&config_rc, attempt, nup_path, &controller);
+                        if let Some(built_relink) =
+                            execute_production_setup(&config_rc, attempt, nup_path, &controller)
+                        {
+                            if config_rc.runtime.is_none() {
+                                *active_runtime_cell.borrow_mut() = Some(built_relink);
+                            }
+                        }
                     } else {
                         controller.with_app(|a| {
                             a.mark_setup_unstarted();

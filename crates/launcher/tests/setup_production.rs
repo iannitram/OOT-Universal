@@ -1980,3 +1980,38 @@ fn offline_bare_git_prepare_cpm_headers_provisions_empty_rx_cpm_and_enforces_con
         .join("vulkanmemoryallocator/v3.3.0/include/vk_mem_alloc.h")
         .is_file());
 }
+
+#[test]
+fn completed_production_setup_populates_last_generation_and_runs_continue_without_runtime_flag() {
+    use oot_launcher::headless::{run_headless_with_production_setup, HeadlessConfig};
+
+    let fx = ProductionFixture::new("post-setup-active-runtime", true, false);
+    let true_bytes = fs::read(host_tool("true")).unwrap();
+    write_exec_bytes(&fx.relink_bin, &true_bytes);
+
+    let cfg = fx.config(false);
+    let data = fx.root.0.join("active-rt-data");
+    let state = fx.root.0.join("active-rt-state");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let headless_cfg = HeadlessConfig {
+        headless: true,
+        auto_setup: true,
+        production_setup: true,
+        setup_nup: Some(fx.nup_path.clone()),
+        grant_toolchain_consent: true,
+        trigger_continue: true,
+        runtime: None,
+        data_home: Some(data),
+        state_home: Some(state),
+        ..HeadlessConfig::default()
+    };
+    let outcome = run_headless_with_production_setup(&headless_cfg, &[], cfg).unwrap();
+    assert!(outcome.snapshot.generation_verified);
+    assert_eq!(outcome.snapshot.page, LauncherPage::Continue);
+    let sess = outcome
+        .session_summary
+        .expect("Continue launched <generation>/relink without --runtime flag");
+    assert_eq!(sess.exit, "Clean");
+    assert!(sess.error.is_none(), "unexpected error: {:?}", sess.error);
+}

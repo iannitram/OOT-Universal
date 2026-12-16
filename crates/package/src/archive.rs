@@ -10,10 +10,10 @@ use crate::fs_util::{is_safe_relative_ascii_path, read_regular_bounded, write_at
 use crate::manifest::{verify_manifest_matches_members, ManifestEntry, PackageManifest};
 use crate::{
     icon_member_path, is_square_png, sha256_hex, PackageError, PackageInput, VerifiedPackage,
-    EMBEDDED_NOTICE, INSTALL_BIN_MEMBER, LAUNCHER_MEMBER, MANIFEST_MEMBER, MAX_ARCHIVE_BYTES,
-    MAX_HELPER_BIN_BYTES, MAX_ICON_BYTES, MAX_LAUNCHER_BYTES, MAX_MANIFEST_BYTES, MAX_NOTICE_BYTES,
-    NOTICE_MEMBER, PACKAGE_ARTIFACT_ID, PACKAGE_FORMAT_VERSION, R28_RENDERER_NOTE,
-    STEAM_BIN_MEMBER,
+    EMBEDDED_NOTICE, INSTALL_BIN_MEMBER, LAUNCHER_MEMBER, LAUNCHER_UI_BIN_MEMBER, MANIFEST_MEMBER,
+    MAX_ARCHIVE_BYTES, MAX_HELPER_BIN_BYTES, MAX_ICON_BYTES, MAX_LAUNCHER_BYTES,
+    MAX_MANIFEST_BYTES, MAX_NOTICE_BYTES, NOTICE_MEMBER, PACKAGE_ARTIFACT_ID,
+    PACKAGE_FORMAT_VERSION, R28_RENDERER_NOTE, STEAM_BIN_MEMBER,
 };
 
 const BLOCK: usize = 512;
@@ -39,7 +39,7 @@ pub(crate) fn member_rule(path: &str) -> Option<MemberRule> {
             max_bytes: MAX_NOTICE_BYTES,
             icon_size: None,
         }),
-        LAUNCHER_MEMBER => Some(MemberRule {
+        LAUNCHER_MEMBER | LAUNCHER_UI_BIN_MEMBER => Some(MemberRule {
             mode: 0o755,
             max_bytes: MAX_LAUNCHER_BYTES,
             icon_size: None,
@@ -110,6 +110,13 @@ pub(crate) fn build_package_bytes(input: &PackageInput) -> Result<Vec<u8>, Packa
         (0o644, EMBEDDED_NOTICE.as_bytes().to_vec()),
     );
 
+    if let Some(launcher_ui_bin) = &input.launcher_ui_bin {
+        check_payload_bounds(LAUNCHER_UI_BIN_MEMBER, launcher_ui_bin, MAX_LAUNCHER_BYTES)?;
+        payload.insert(
+            LAUNCHER_UI_BIN_MEMBER.to_owned(),
+            (0o755, launcher_ui_bin.clone()),
+        );
+    }
     if let Some(steam_bin) = &input.steam_bin {
         check_payload_bounds(STEAM_BIN_MEMBER, steam_bin, MAX_HELPER_BIN_BYTES)?;
         payload.insert(STEAM_BIN_MEMBER.to_owned(), (0o755, steam_bin.clone()));

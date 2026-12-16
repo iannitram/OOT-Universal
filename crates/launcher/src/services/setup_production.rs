@@ -662,6 +662,14 @@ impl ProductionSetupService {
         self.last_report.as_ref()
     }
 
+    /// Returns the verified game generation directory published by the most recent completed setup run.
+    pub fn last_generation(&self) -> Option<PathBuf> {
+        self.last_report
+            .as_ref()
+            .filter(|r| r.outcome.generation_verified)
+            .and_then(|r| r.generation.clone())
+    }
+
     /// Runs the full production setup pipeline and returns the detailed report.
     pub fn run_production_setup(
         &mut self,
