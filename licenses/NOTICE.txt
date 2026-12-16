@@ -50,7 +50,7 @@ Full verbatim GNU General Public License, Version 3 text (from root `LICENSE`,
 governing OOT-Universal, ProjectReLink, `slint` `1.18.1`, RedTunic adapted code,
 and Sacrappy/HeyListen adapted code):
 
-                    GNU GENERAL PUBLIC LICENSE
+GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
  Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
@@ -180,8 +180,8 @@ Major Component, or to implement a Standard Interface for which an
 implementation is available to the public in source code form.  A
 "Major Component", in this context, means a major essential component
 (kernel, window system, and so on) of the specific operating system
-(if any) on which the executable work runs, or a compiler used to produce
-the work, or an object code interpreter used to run it.
+(if any) on which the executable work runs, or a compiler used to
+produce the work, or an object code interpreter used to run it.
 
   The "Corresponding Source" for a work in object code form means all
 the source code needed to generate, install, and (for an executable
@@ -448,9 +448,9 @@ of that license document, provided that the further restriction does
 not survive such relicensing or conveying.
 
   If you add terms to a covered work in accord with this section, you
-must place, in the relevant source files, a statement of the additional
-terms that apply to those files, or a notice indicating where to find
-the applicable terms.
+must place, in the relevant source files, a statement of the
+additional terms that apply to those files, or a notice indicating
+where to find the applicable terms.
 
   Additional terms, permissive or non-permissive, may be stated in the
 form of a separately written license, or stated as exceptions;
@@ -1229,9 +1229,9 @@ loaded via `dlopen` (MIT License).
 
   5) The Font Software, modified or unmodified, in part or in whole,
   must be distributed entirely under this license, and must not be
-  distributed under any other license. The requirement for fonts to remain
-  under this license does not apply to any document created using the Font
-  Software.
+  distributed under any other license. The requirement for fonts to
+  remain under this license does not apply to any document created
+  using the Font Software.
 
   TERMINATION
   This license becomes null and void if any of the above conditions are
@@ -1239,14 +1239,14 @@ loaded via `dlopen` (MIT License).
 
   DISCLAIMER
   THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
   OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
   INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
   DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-  DEALINGS IN THE SOFTWARE.
+  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+  OTHER DEALINGS IN THE FONT SOFTWARE.
 
 - Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
   `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
@@ -1418,9 +1418,18 @@ Adapted peer code compiled into `oot-platform-support` (linked by
   `host/steam_shader_env.h` commit `6522f22aff59a933339404b77c321ff93d752c86`):
   Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
   Copyright (c) ProjectReLink contributors
-- nxnative and NX2Apple adapted target/Mach-O helpers
-  (`crates/platform-support/src/apple_cpu.rs` from `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`
-  and `crates/platform-support/src/macos_links.rs` from `8aad909bb5d0bfee39583dabf1d15d924b9f156c`):
+- nxnative and NX2Apple adapted Apple target, Mach-O, provisioning, signing,
+  and Metal helpers (`crates/platform-support/src/apple_cpu.rs` from
+  `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`,
+  `crates/platform-support/src/apple_metal.rs` from
+  `6304ee3c50f92b400dc1fc8dd4e2c35950b70c69` (`a886c5a19464`, `d589b0f25d07`),
+  `crates/platform-support/src/macos_links.rs` from
+  `8aad909bb5d0bfee39583dabf1d15d924b9f156c`, and
+  `crates/platform-support/src/apple_provisioning.rs` and
+  `crates/platform-support/src/apple_signing.rs` from
+  `02a1faf68adad8dc86a0c5ed73464816c28f32b9`; see
+  `crates/platform-support/licenses/nxnative-MIT.txt` and
+  `crates/platform-support/licenses/nx2apple-MIT.txt`):
   Licence: MIT
   Copyright (c) 2026 seedds
   Copyright (c) 2026 jhaizhou
