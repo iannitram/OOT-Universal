@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![forbid(unsafe_code)]
+//! Verifies that the Windows build file-level licence census (`licenses/NOTICE-windows.md`),
+//! the shared packaging notice bundle (`licenses/NOTICE.txt`), and `oot_package::EMBEDDED_NOTICE`
+//! cover every audited Windows component, embed verbatim licence texts (including the LLVM
+//! Exception and Boost Software License 1.0), stay within `MAX_NOTICE_BYTES`, and round-trip
+//! cleanly through `stage_windows_release_dir` and `verify_windows_release`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use oot_package::windows::{
+    stage_windows_release_dir, verify_windows_release, WindowsPackageInput,
+};
+use oot_package::{EMBEDDED_NOTICE, MAX_NOTICE_BYTES, NOTICE_MEMBER};
+
+const NOTICE_TXT: &str = include_str!("../../../licenses/NOTICE.txt");
+const NOTICE_WINDOWS_MD: &str = include_str!("../../../licenses/NOTICE-windows.md");
+const ROOT_LICENSE: &str = include_str!("../../../LICENSE");
+const PREPARE_CPM_SH: &str = include_str!("../../../tools/probes/steamos/prepare_cpm.sh");
+
+static NEXT_DIR_ID: AtomicUsize = AtomicUsize::new(0);
+
+struct TempNoticeStageDir(PathBuf);
+
+impl TempNoticeStageDir {
+    fn new(tag: &str) -> Self {
+        let seq = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let base = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!(
+            "oot-win-notices-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempNoticeStageDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
+    assert_eq!(
+        EMBEDDED_NOTICE, NOTICE_TXT,
+        "oot_package::EMBEDDED_NOTICE must match licenses/NOTICE.txt byte-for-byte"
+    );
+    assert!(
+        EMBEDDED_NOTICE.len() < MAX_NOTICE_BYTES,
+        "EMBEDDED_NOTICE ({}) must stay strictly below MAX_NOTICE_BYTES ({MAX_NOTICE_BYTES})",
+        EMBEDDED_NOTICE.len()
+    );
+
+    let required_terms = [
+        "16cba0845075868d211c63674156fa37401d852e",
+        "v0.7.9.2",
+        "GPL-3.0-or-later",
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later",
+        "provisional",
+        "R30",
+        "R28",
+        "RELINK_NGX_SDK",
+        "vk_ngx_msvc_rt.cpp",
+        "RELINK_VK_PREBUILT_OFF",
+        "WGPU_NATIVE",
+        "relink-game.exe",
+        "relink_vk.dll",
+        "oot-universal.exe",
+        "oot-launcher-ui.exe",
+        "oot-steam.exe",
+        "oot-install.exe",
+        "host_srcs",
+        "41",
+        "display.c",
+        "mf_av1.c",
+        "rx_nowgpu.c",
+        "mingw_msvc_shims.c",
+        "msvc_oldnames.c",
+        "win_manifest.py",
+        "rx_nvn.h",
+        "nvn_api.h",
+        "Copyright (c) 2020 h1k421",
+        "a64-kit",
+        "oot_wide.py",
+        "Ivan0xFF",
+        "NX2navi",
+        "opus",
+        "137",
+        "BSD-3-Clause",
+        "vk_jobs",
+        "212",
+        "143",
+        "eden",
+        "20",
+        "sirit",
+        "AGPL-3.0",
+        "GPL-3.0",
+        "suyu",
+        "decoders.cpp",
+        "astc.cpp",
+        "22",
+        "astcenc",
+        "Apache-2.0",
+        "25",
+        "ffx_api",
+        "MIT",
+        "stb_dxt.h",
+        "Unlicense",
+        "Rubik",
+        "SIL Open Font License",
+        "relink.png",
+        "SDL2.dll",
+        "sdl2-compat",
+        "2.32.74",
+        "SDL3.dll",
+        "3.4.20",
+        "zlib",
+        "FFmpeg",
+        "llvm-mingw-20261104-ucrt-x86_64",
+        "552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f",
+        "UCRT",
+        "slint",
+        "1.18.1",
+        "gilrs",
+        "0.11.2",
+        "winit",
+        "0.30.13",
+        "windows",
+        "windows-sys",
+        "clipboard-win",
+        "error-code",
+        "BSL-1.0",
+        "windows_fossilize",
+        "6522f22aff59a933339404b77c321ff93d752c86",
+    ];
+
+    for term in required_terms {
+        assert!(
+            NOTICE_WINDOWS_MD.contains(term),
+            "licenses/NOTICE-windows.md missing required Windows census term: {term}"
+        );
+        assert!(
+            EMBEDDED_NOTICE.contains(term),
+            "licenses/NOTICE.txt (EMBEDDED_NOTICE) missing required Windows term: {term}"
+        );
+    }
+
+    // Cross-check the three pinned RX_CPM commit SHAs against prepare_cpm.sh.
+    for (repo, sha) in [
+        (
+            "KhronosGroup/Vulkan-Headers",
+            "74d8a6cb930c68ef617b202c3ff3c59d919e086b",
+        ),
+        (
+            "KhronosGroup/SPIRV-Headers",
+            "04f10f650d514df88b76d25e83db360142c7b174",
+        ),
+        (
+            "GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
+            "1d8f600fd424278486eade7ed3e877c99f0846b1",
+        ),
+    ] {
+        assert!(
+            PREPARE_CPM_SH.contains(repo) && PREPARE_CPM_SH.contains(sha),
+            "prepare_cpm.sh missing pin {repo} @ {sha}"
+        );
+        assert!(
+            NOTICE_WINDOWS_MD.contains(sha) && EMBEDDED_NOTICE.contains(sha),
+            "Windows notice files missing RX_CPM SHA {sha} for {repo}"
+        );
+    }
+
+    // Verify exclusion notes documented in the Windows census.
+    for exclusion in [
+        "host/posix/",
+        "rx_nvn.cpp",
+        "rx_present_fx.cpp",
+        "rx_core.cpp",
+        "renderdoc_app.h",
+        "stb_truetype.h",
+        "198",
+    ] {
+        assert!(
+            NOTICE_WINDOWS_MD.contains(exclusion),
+            "licenses/NOTICE-windows.md must document Windows exclusion/count: {exclusion}"
+        );
+    }
+}
+
+#[test]
+fn embedded_notice_contains_verbatim_gpl3_apache2_llvm_exception_and_bsl1_texts() {
+    let notice_lf = EMBEDDED_NOTICE.replace("\r\n", "\n");
+    let root_lf = ROOT_LICENSE.replace("\r\n", "\n");
+    assert!(
+        notice_lf.contains(root_lf.trim()),
+        "EMBEDDED_NOTICE must contain verbatim GNU GPL v3 from root LICENSE"
+    );
+
+    for verbatim_marker in [
+        "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+        "--- LLVM Exceptions to the Apache 2.0 License ----",
+        "may redistribute such embedded portions in such Object form without complying\nwith the conditions of Sections 4(a), 4(b) and 4(d) of the License.",
+        "retroactively and\nprospectively choose to deem waived or otherwise exclude such Section(s) of\nthe License, but only in their entirety and only with respect to the Combined\nSoftware.",
+        "Boost Software License - Version 1.0 - August 17th, 2003",
+        "unless such copies or derivative\nworks are solely in the form of machine-executable object code generated by\na source language processor.",
+        "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007",
+        "Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>",
+    ] {
+        assert!(
+            notice_lf.contains(verbatim_marker),
+            "EMBEDDED_NOTICE missing verbatim licence text marker: {verbatim_marker}"
+        );
+    }
+}
+
+#[test]
+fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
+    let scratch = TempNoticeStageDir::new("stage");
+    let release_dir = scratch.0.join("release");
+    let input = WindowsPackageInput::new("0.1.0", b"MZ-authored-launcher".to_vec())
+        .with_launcher_ui_exe(b"MZ-authored-launcher-ui".to_vec())
+        .with_steam_exe(b"MZ-authored-steam".to_vec())
+        .with_install_exe(b"MZ-authored-install".to_vec());
+
+    stage_windows_release_dir(&input, &release_dir).expect("stage Windows release");
+    let verified = verify_windows_release(&release_dir).expect("verify Windows release");
+
+    let packaged_notice =
+        fs::read_to_string(release_dir.join(NOTICE_MEMBER)).expect("read packaged NOTICE.txt");
+    assert_eq!(packaged_notice, EMBEDDED_NOTICE);
+    assert_eq!(
+        verified.member(NOTICE_MEMBER).expect("NOTICE member").bytes,
+        EMBEDDED_NOTICE.as_bytes()
+    );
+    assert!(packaged_notice.contains("14. Windows Build & Packaged Binary Closure"));
+    assert!(packaged_notice.contains("Boost Software License - Version 1.0 - August 17th, 2003"));
+    assert!(packaged_notice.contains("--- LLVM Exceptions to the Apache 2.0 License ----"));
+}
