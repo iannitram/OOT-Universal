@@ -582,7 +582,19 @@ mod windows_tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&path).unwrap();
-            Self(std::fs::canonicalize(&path).unwrap_or(path))
+            let canon = std::fs::canonicalize(&path).unwrap_or(path);
+            let clean = if let Some(s) = canon.to_str() {
+                if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                    PathBuf::from(format!(r"\\{rest}"))
+                } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                    PathBuf::from(rest)
+                } else {
+                    canon
+                }
+            } else {
+                canon
+            };
+            Self(clean)
         }
     }
     impl Drop for TempDir {

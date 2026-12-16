@@ -351,6 +351,13 @@ fn llvm_mingw_dirs_layout_resolves_llvm_and_python_separately() {
     write_fake_clang(&mingw_bin, "clang++", CLANG_LINE, "x86_64-w64-mingw32");
     write_fake_lld(&mingw_bin, "LLD 22.1.8");
     write_fake_python(&py_dir, &[], 3, true);
+    #[cfg(unix)]
+    write_exec_script(
+        &py_dir,
+        "df",
+        "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho 'fake 999999999 1 83886080 1% /fake'",
+        "",
+    );
 
     let mut spec = fx.spec.clone();
     spec.search_dirs = WindowsToolchainSpec::llvm_mingw_dirs(&mingw_root, &py_dir);
