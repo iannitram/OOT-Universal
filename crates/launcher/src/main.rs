@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oot_contracts::continue_session::State as SessionState;
+use oot_contracts::setup_progress::SetupState;
 #[cfg(unix)]
 use oot_launcher::headless::HeadlessConfig;
 use oot_launcher::headless::{
@@ -145,13 +146,17 @@ fn run() -> Result<bool, HeadlessError> {
         if let Some(steam) = &outcome.steam_summary {
             print!("{}", render_steam_summary(steam));
         }
+        if let Some(saves_summary) = &outcome.saves_action_summary {
+            println!("saves_action={saves_summary}");
+        }
     }
     let session_failed = matches!(outcome.snapshot.session, SessionState::Failed { .. })
         || outcome
             .session_summary
             .as_ref()
             .is_some_and(|s| s.error.is_some());
-    Ok(!session_failed)
+    let setup_failed = matches!(outcome.snapshot.setup, SetupState::Failed { .. });
+    Ok(!session_failed && !setup_failed)
 }
 
 #[cfg(test)]
@@ -217,6 +222,31 @@ mod tests {
             resolve_gui_delegate_target(&default_cfg, None, Some(OsStr::new(":0")), &launcher_exe),
             Some(ui_exe.clone())
         );
+
+        // `--synthetic-setup` alone delegates to sibling `oot-launcher-ui`; `--headless` or `--nup` suppresses delegation.
+        let syn_gui_cfg = parse_args(["--synthetic-setup".to_owned()]).unwrap();
+        assert_eq!(
+            resolve_gui_delegate_target(
+                &syn_gui_cfg,
+                Some(OsStr::new("wayland-0")),
+                None,
+                &launcher_exe
+            ),
+            Some(ui_exe.clone())
+        );
+        let syn_headless_cfg = parse_args(
+            ["--synthetic-setup", "--headless"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(resolve_gui_delegate_target(
+            &syn_headless_cfg,
+            Some(OsStr::new("wayland-0")),
+            None,
+            &launcher_exe
+        )
+        .is_none());
 
         // `--headless` or batch CLI flags suppress GUI delegation.
         let headless_cfg = HeadlessConfig {

@@ -187,8 +187,38 @@ fn narrow(text: &str) -> Vec<u8> {
 }
 
 /// Reads `path` (if present), applies `edits`, and atomically writes the file
-/// only when its bytes actually changed.
+/// only when its bytes actually changed, retrying transient Windows NTFS
+/// `MoveFileExW` / delete-pending sharing contention.
 fn apply_file_with(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const MAX_ATTEMPTS: usize = 32;
+        let mut attempts = 0;
+        loop {
+            match apply_file_once(path, edits, exact) {
+                Err(err)
+                    if matches!(
+                        err.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    ) && attempts < MAX_ATTEMPTS =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        apply_file_once(path, edits, exact)
+    }
+}
+
+/// Performs one atomic read-merge-stage-rename pass over `path`.
+fn apply_file_once(path: &Path, edits: &[IniEdit], exact: bool) -> io::Result<bool> {
     // The runtime reads these files as raw bytes, so a hand-edited file in an
     // ANSI code page is valid input and must survive unchanged.
     let (existing, inherited) = match read_existing(path)? {
