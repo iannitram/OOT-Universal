@@ -363,3 +363,51 @@ fn apple_signing_9120_date_extraction_handles_multibyte_utf8_boundaries() {
     assert_eq!(diag.error_code, Some(9120));
     assert_eq!(diag.detail.as_deref(), Some("2026-12-20"));
 }
+
+#[test]
+fn mobileprovision_cdata_preserves_raw_ampersands_and_entity_literals() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>UUID</key>
+    <string>bbbb2222-cccc-3333-dddd-444455556666</string>
+    <key>Name</key>
+    <string><![CDATA[Dev & QA &amp; <Team>]]> &amp; Co</string>
+    <key>TeamIdentifier</key>
+    <array><string>5566778899</string></array>
+    <key>ApplicationIdentifierPrefix</key>
+    <array><string>5566778899</string></array>
+    <key>CreationDate</key>
+    <date>2026-12-13T08:30:00Z</date>
+    <key>ExpirationDate</key>
+    <date>2026-12-20T08:30:00Z</date>
+    <key>Entitlements</key>
+    <dict>
+        <key>application-identifier</key>
+        <string>5566778899.org.ootuniversal.client</string>
+    </dict>
+</dict>
+</plist>"#;
+    let profile = MobileProvisionProfile::parse_from_bytes(xml.as_bytes()).expect("CDATA plist");
+    assert_eq!(profile.name, "Dev & QA &amp; <Team> & Co");
+}
+
+#[test]
+fn apple_signing_unrelated_9120_pid_does_not_shadow_retryable_bundle_or_profile_errors() {
+    let multiline_pid_log =
+        "2026-12-15 10:00:00.9120 xcodebuild[9120:44112] Preparing provisioning inputs...
+error: The app identifier 'org.ootuniversal.client' cannot be registered to your development team.
+";
+    let diag = classify_apple_signing_error(multiline_pid_log);
+    assert_eq!(
+        diag.kind,
+        AppleSigningFailureKind::BundleIdTakenByAnotherTeam
+    );
+    assert_eq!(diag.error_code, None);
+    assert_eq!(
+        decide_next_signing_step(SigningRetryStep::Step1PrimaryWithMemoryEntitlement, &diag),
+        SigningRetryDecision::RetryWithStep(
+            SigningRetryStep::Step2TeamVariantWithMemoryEntitlement
+        )
+    );
+}

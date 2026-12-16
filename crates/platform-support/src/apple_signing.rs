@@ -297,22 +297,21 @@ pub fn classify_apple_signing_error(log: &str) -> AppleSigningDiagnosis {
             return diag(kind, None, None, Some(line));
         }
     }
-    if is_app_id_limit_9120(log) {
-        let line = last_line_matching(log, is_app_id_limit_9120);
+    if let Some(line) = last_line_matching(log, is_app_id_limit_9120) {
+        let reset_date = extract_iso_reset_date(&line).or_else(|| extract_iso_reset_date(log));
         return diag(
             AppleSigningFailureKind::FreeAccountAppIdLimit,
             Some(APPLE_ERROR_CODE_APP_ID_LIMIT),
-            extract_iso_reset_date(log),
-            line,
+            reset_date,
+            Some(line),
         );
     }
-    if is_free_three_app_limit(log) {
-        let line = last_line_matching(log, is_free_three_app_limit);
+    if let Some(line) = last_line_matching(log, is_free_three_app_limit) {
         return diag(
             AppleSigningFailureKind::FreeAccountThreeAppLimit,
             Some(APPLE_ERROR_CODE_FREE_APP_LIMIT),
             None,
-            line,
+            Some(line),
         );
     }
     for &(kind, phrases) in SECONDARY_RULES {
@@ -391,12 +390,10 @@ fn is_app_id_limit_9120(text: &str) -> bool {
                     "ideprovisioning",
                     "dvtprovisioning",
                     "resultcode",
-                    "app id",
-                    "bundle identifier",
-                    "provisioning",
-                    "development team",
-                    "communication with apple",
-                    "apple developer",
+                    "code=9120",
+                    "code = 9120",
+                    "code 9120",
+                    "error 9120",
                 ],
             ))
 }

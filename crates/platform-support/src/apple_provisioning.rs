@@ -394,7 +394,7 @@ impl<'a> XmlCursor<'a> {
                 self.pos += 7 + end;
             } else if let Some(lt) = rem.find('<') {
                 if lt > 0 {
-                    out.push_str(&rem[..lt]);
+                    out.push_str(&decode_entities(&rem[..lt])?);
                     self.pos += lt;
                     continue;
                 }
@@ -407,7 +407,7 @@ impl<'a> XmlCursor<'a> {
                     .is_some_and(|n| n.trim() == tag)
                 {
                     self.pos += gt + 1;
-                    return decode_entities(&out);
+                    return Ok(out);
                 }
                 return Err(ProvisioningError::MalformedPlistXml(
                     "unexpected nested element",
