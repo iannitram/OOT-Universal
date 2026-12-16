@@ -2191,6 +2191,43 @@ pub fn run_linux_session_push_blocking(
     }
 }
 
+/// Runs the non-blocking Linux `/dev/udmabuf` preflight probe via [`oot_platform_support::linux_udmabuf::probe_udmabuf`].
+#[cfg(target_os = "linux")]
+pub fn probe_linux_udmabuf() -> oot_platform_support::linux_udmabuf::UdmabufStatus {
+    oot_platform_support::linux_udmabuf::probe_udmabuf()
+}
+
+/// Returns a path-free `/dev/udmabuf` remediation hint when a Linux runtime launch fails or crashes
+/// on a host whose preflight [`oot_platform_support::linux_udmabuf::UdmabufStatus`] is not `Ready`.
+#[cfg(target_os = "linux")]
+pub fn udmabuf_remediation_for_session_failure(
+    has_launch_error: bool,
+    exit: Option<oot_session::ExitClass>,
+    udmabuf_status: oot_platform_support::linux_udmabuf::UdmabufStatus,
+) -> Option<&'static str> {
+    let failed_or_crashed =
+        has_launch_error || matches!(exit, Some(e) if !matches!(e, oot_session::ExitClass::Clean));
+    if failed_or_crashed {
+        udmabuf_status.remediation_hint()
+    } else {
+        None
+    }
+}
+
+/// Appends the non-ready `/dev/udmabuf` remediation hint to an existing redacted session error string.
+#[cfg(target_os = "linux")]
+pub fn enrich_session_error_with_udmabuf(
+    base_error: Option<String>,
+    udmabuf_status: oot_platform_support::linux_udmabuf::UdmabufStatus,
+) -> Option<String> {
+    match (base_error, udmabuf_status.remediation_hint()) {
+        (Some(err), Some(hint)) => Some(format!("{err} ({hint})")),
+        (Some(err), None) => Some(err),
+        (None, Some(hint)) => Some(hint.to_owned()),
+        (None, None) => None,
+    }
+}
+
 /// Executes a Linux Continue session via `oot_session::run_continue` and feeds events back into `app`.
 #[cfg(target_os = "linux")]
 fn run_session_effect(
@@ -2209,6 +2246,8 @@ fn run_session_effect(
             "missing XDG data/state layout for Linux session".to_owned(),
         ));
     };
+
+    let udmabuf_status = oot_platform_support::linux_udmabuf::probe_udmabuf();
 
     let invocation = prepare_linux_session_invocation(
         runtime,
@@ -2229,15 +2268,33 @@ fn run_session_effect(
     let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
     app.set_saves_slots_and_backups(slots, backups);
 
+    let base_error = report
+        .error
+        .as_ref()
+        .map(|e| redact_host_paths(&e.to_string()));
+    let error = if udmabuf_remediation_for_session_failure(
+        report.error.is_some(),
+        report.exit,
+        udmabuf_status,
+    )
+    .is_some()
+    {
+        if let Some(hint) = udmabuf_status.remediation_hint() {
+            eprintln!("oot-launcher udmabuf hint: {hint}");
+        }
+        base_error.map(|err| {
+            enrich_session_error_with_udmabuf(Some(err), udmabuf_status).unwrap_or_default()
+        })
+    } else {
+        base_error
+    };
+
     *session_summary = Some(SessionSummary {
         exit: report
             .exit
             .map_or_else(|| "None".to_owned(), |e| format!("{e:?}")),
         sync_status: report.sync_status,
-        error: report
-            .error
-            .as_ref()
-            .map(|e| redact_host_paths(&e.to_string())),
+        error,
     });
     Ok(())
 }

@@ -1720,3 +1720,42 @@ fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn udmabuf_helpers_attach_hint_only_on_non_ready_failures() {
+    use oot_launcher::headless::{
+        enrich_session_error_with_udmabuf, udmabuf_remediation_for_session_failure,
+    };
+    use oot_platform_support::linux_udmabuf::UdmabufStatus;
+    use oot_session::ExitClass;
+
+    assert!(udmabuf_remediation_for_session_failure(
+        false,
+        Some(ExitClass::Clean),
+        UdmabufStatus::DeviceMissing
+    )
+    .is_none());
+
+    assert!(udmabuf_remediation_for_session_failure(
+        true,
+        Some(ExitClass::Code(1)),
+        UdmabufStatus::Ready { size_limit_mb: 64 }
+    )
+    .is_none());
+
+    let hint = udmabuf_remediation_for_session_failure(
+        false,
+        Some(ExitClass::Code(1)),
+        UdmabufStatus::DeviceMissing,
+    )
+    .expect("non-zero exit on non-Ready host yields udmabuf hint");
+    assert!(hint.contains("modprobe udmabuf"));
+
+    let enriched = enrich_session_error_with_udmabuf(
+        Some("runtime launch failed".to_owned()),
+        UdmabufStatus::PermissionDenied,
+    )
+    .unwrap();
+    assert!(enriched.contains("usermod -aG kvm"));
+}
