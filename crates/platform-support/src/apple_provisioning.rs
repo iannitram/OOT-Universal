@@ -460,7 +460,10 @@ impl<'a> XmlCursor<'a> {
                 loop {
                     self.skip_prolog()?;
                     if self.src[self.pos..].starts_with("</array") {
-                        let _ = self.next_tag()?;
+                        let (ctag, cclose, _) = self.next_tag()?;
+                        if !cclose || ctag != "array" {
+                            return Err(ProvisioningError::MalformedPlistXml("expected </array>"));
+                        }
                         return Ok(PlistValue::Arr(items));
                     }
                     items.push(self.parse_val(depth + 1)?);
@@ -472,7 +475,10 @@ impl<'a> XmlCursor<'a> {
                 loop {
                     self.skip_prolog()?;
                     if self.src[self.pos..].starts_with("</dict") {
-                        let _ = self.next_tag()?;
+                        let (ctag, cclose, _) = self.next_tag()?;
+                        if !cclose || ctag != "dict" {
+                            return Err(ProvisioningError::MalformedPlistXml("expected </dict>"));
+                        }
                         return Ok(PlistValue::Dict(map));
                     }
                     let (ktag, kclose, kself) = self.next_tag()?;

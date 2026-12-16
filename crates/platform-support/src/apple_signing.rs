@@ -378,24 +378,37 @@ fn is_app_id_limit_9120(text: &str) -> bool {
             "maximum app id limit",
             "maximumappidlimitreached",
             "more than 10 app ids",
-            "up to 10 app ids",
+            "up to 10 app ids every 7 days",
         ],
     ) || (contains_ci(text, "10 app ids")
         && (contains_ci(text, "7 day") || contains_ci(text, "7-day")))
-        || (has_int_token(text, "9120")
-            && any_ci(
-                text,
-                &[
-                    "dvtportal",
-                    "ideprovisioning",
-                    "dvtprovisioning",
-                    "resultcode",
-                    "code=9120",
-                    "code = 9120",
-                    "code 9120",
-                    "error 9120",
-                ],
-            ))
+        || has_bounded_9120_code(text)
+}
+
+/// Checks for an explicit bounded `9120` error-code association.
+fn has_bounded_9120_code(text: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "code=9120",
+        "code = 9120",
+        "code: 9120",
+        "code 9120",
+        "error 9120",
+        "errorcode=9120",
+        "errorcode = 9120",
+        "resultcode=9120",
+        "resultcode = 9120",
+        "(9120)",
+    ];
+    let tb = text.as_bytes();
+    PATTERNS.iter().any(|&pat| {
+        let pb = pat.as_bytes();
+        pb.len() <= tb.len()
+            && (0..=tb.len() - pb.len()).any(|i| {
+                tb[i..i + pb.len()].eq_ignore_ascii_case(pb)
+                    && (i == 0 || !tb[i - 1].is_ascii_alphanumeric())
+                    && (i + pb.len() == tb.len() || !tb[i + pb.len()].is_ascii_digit())
+            })
+    })
 }
 
 /// Matches free-account 3-active-apps limit (`-36607` / `0xe8008021`).
@@ -413,7 +426,7 @@ fn is_free_three_app_limit(text: &str) -> bool {
         )
 }
 
-/// Extracts an ISO `YYYY-MM-DD` date preceded by reset/expiry keywords.
+/// Extracts an ISO `YYYY-MM-DD` date preceded by reset/expiry keywords on the same line.
 fn extract_iso_reset_date(log: &str) -> Option<String> {
     let b = log.as_bytes();
     if b.len() < 10 {
@@ -421,39 +434,64 @@ fn extract_iso_reset_date(log: &str) -> Option<String> {
     }
     for i in 0..=b.len() - 10 {
         let w = &b[i..i + 10];
-        if w[0..4].iter().all(u8::is_ascii_digit)
+        if !(w[0..4].iter().all(u8::is_ascii_digit)
             && w[4] == b'-'
             && w[5..7].iter().all(u8::is_ascii_digit)
             && w[7] == b'-'
-            && w[8..10].iter().all(u8::is_ascii_digit)
-            && [
-                b"expir".as_slice(),
-                b"free",
-                b"avail",
-                b"reset",
-                b"try again",
-                b"until",
-            ]
-            .iter()
-            .any(|n| {
-                b[i.saturating_sub(48)..i]
-                    .windows(n.len())
-                    .any(|w| w.eq_ignore_ascii_case(n))
-            })
+            && w[8..10].iter().all(u8::is_ascii_digit))
         {
+            continue;
+        }
+        let line_start = b[..i]
+            .iter()
+            .rposition(|&c| c == b'\n' || c == b'\r')
+            .map_or(0, |p| p + 1);
+        let is_leading_timestamp = b[line_start..i].iter().all(u8::is_ascii_whitespace)
+            && b.len() >= i + 19
+            && b[i + 10] == b' '
+            && b[i + 11..i + 13].iter().all(u8::is_ascii_digit)
+            && b[i + 13] == b':'
+            && b[i + 14..i + 16].iter().all(u8::is_ascii_digit)
+            && b[i + 16] == b':'
+            && b[i + 17..i + 19].iter().all(u8::is_ascii_digit);
+        if is_leading_timestamp {
+            continue;
+        }
+        let lookback_start = line_start.max(i.saturating_sub(48));
+        if [
+            b"expir".as_slice(),
+            b"free",
+            b"avail",
+            b"reset",
+            b"try again",
+            b"until",
+        ]
+        .iter()
+        .any(|n| {
+            b[lookback_start..i]
+                .windows(n.len())
+                .any(|win| win.eq_ignore_ascii_case(n))
+        }) {
             return std::str::from_utf8(w).ok().map(str::to_owned);
         }
     }
     None
 }
 
-/// Checks whether integer `tok` appears bounded by non-digits.
+/// Checks whether integer `tok` appears with valid token boundaries.
 fn has_int_token(text: &str, tok: &str) -> bool {
     let (tb, nb) = (text.as_bytes(), tok.as_bytes());
+    let starts_with_minus = nb.first() == Some(&b'-');
     nb.len() <= tb.len()
         && (0..=tb.len() - nb.len()).any(|i| {
             &tb[i..i + nb.len()] == nb
-                && (i == 0 || !tb[i - 1].is_ascii_digit())
+                && (i == 0
+                    || if starts_with_minus {
+                        !tb[i - 1].is_ascii_alphanumeric()
+                            && !matches!(tb[i - 1], b'_' | b'-' | b'/')
+                    } else {
+                        !tb[i - 1].is_ascii_digit()
+                    })
                 && (i + nb.len() == tb.len() || !tb[i + nb.len()].is_ascii_digit())
         })
 }

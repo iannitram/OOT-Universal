@@ -411,3 +411,131 @@ error: The app identifier 'org.ootuniversal.client' cannot be registered to your
         )
     );
 }
+
+#[test]
+fn apple_signing_9120_requires_bounded_error_code_or_limit_phrasing() {
+    let ide_prov = "xcodebuild[9120:44112] [MT] IDEProvisioning: error: No profiles for 'org.ootuniversal.client'.";
+    let d1 = classify_apple_signing_error(ide_prov);
+    assert_eq!(d1.kind, AppleSigningFailureKind::MissingProvisioningProfile);
+    assert_eq!(d1.error_code, None);
+
+    let dvt_9401 = "xcodebuild[44112:9120] [MT] DVTPortal: Error Domain=DVTPortalServiceErrorDomain Code=9401 resultCode=9401";
+    let d2 = classify_apple_signing_error(dvt_9401);
+    assert_eq!(d2.kind, AppleSigningFailureKind::Unknown);
+    assert_eq!(d2.error_code, None);
+
+    let ts_and_91205 =
+        "2026-12-15 10:00:00.9120 xcodebuild[44112:100] [MT] DVTProvisioning: resultCode=91205";
+    let d3 = classify_apple_signing_error(ts_and_91205);
+    assert_eq!(d3.kind, AppleSigningFailureKind::Unknown);
+    assert_eq!(d3.error_code, None);
+
+    for positive in [
+        "xcodebuild: failed with code=9120",
+        "xcodebuild: failed with Code = 9120",
+        "xcodebuild: failed with Code: 9120",
+        "xcodebuild: failed with code 9120",
+        "xcodebuild: error 9120 occurred",
+        "xcodebuild: errorCode=9120",
+        "xcodebuild: errorCode = 9120",
+        "xcodebuild: resultCode=9120",
+        "xcodebuild: resultCode = 9120",
+        "xcodebuild: failed (9120)",
+        "Maximum App ID limit reached for your account.",
+        "You can register up to 10 App IDs every 7 days.",
+    ] {
+        let diag = classify_apple_signing_error(positive);
+        assert_eq!(
+            diag.kind,
+            AppleSigningFailureKind::FreeAccountAppIdLimit,
+            "expected 9120 match for: {positive}"
+        );
+        assert_eq!(diag.error_code, Some(9120));
+    }
+}
+
+#[test]
+fn apple_signing_reset_date_stays_on_current_line_and_skips_log_timestamps() {
+    let cross_line_ts = "free account limit code=9120\n2026-12-15 10:00:00 xcodebuild: failed";
+    let d1 = classify_apple_signing_error(cross_line_ts);
+    assert_eq!(d1.kind, AppleSigningFailureKind::FreeAccountAppIdLimit);
+    assert_eq!(d1.detail, None);
+
+    let cross_line_no_ts = "reset\n  2026-12-15 failed";
+    let combined = format!("code=9120 {cross_line_no_ts}");
+    let d2 = classify_apple_signing_error(&combined);
+    assert_eq!(d2.kind, AppleSigningFailureKind::FreeAccountAppIdLimit);
+    assert_eq!(d2.detail, None);
+
+    let same_line = "DVTPortal (code=9120): next slot available on 2026-12-22.";
+    let d3 = classify_apple_signing_error(same_line);
+    assert_eq!(d3.kind, AppleSigningFailureKind::FreeAccountAppIdLimit);
+    assert_eq!(d3.detail.as_deref(), Some("2026-12-22"));
+}
+
+#[test]
+fn apple_signing_negative_36607_ignores_paths_and_alnum_prefixes() {
+    let path_log = "/tmp/oot-apple-bundle-36607/OOT.app: No space left on device";
+    let d1 = classify_apple_signing_error(path_log);
+    assert_eq!(d1.kind, AppleSigningFailureKind::DiskFull);
+    assert_eq!(d1.error_code, None);
+
+    for non_match in ["foo_-36607", "foo--36607", "foo/-36607", "123-36607"] {
+        let diag = classify_apple_signing_error(non_match);
+        assert_eq!(
+            diag.kind,
+            AppleSigningFailureKind::Unknown,
+            "unexpected -36607 match for: {non_match}"
+        );
+    }
+
+    for valid in [
+        "-36607",
+        "error=-36607",
+        "code:-36607",
+        "[-36607]",
+        "(-36607)",
+        "err,-36607",
+    ] {
+        let diag = classify_apple_signing_error(valid);
+        assert_eq!(
+            diag.kind,
+            AppleSigningFailureKind::FreeAccountThreeAppLimit,
+            "expected -36607 match for: {valid}"
+        );
+        assert_eq!(diag.error_code, Some(-36607));
+    }
+}
+
+#[test]
+fn mobileprovision_rejects_bogus_array_and_dict_closing_tags() {
+    let bogus_array = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>UUID</key><string>aaaa</string>
+    <key>Name</key><string>Test</string>
+    <key>TeamIdentifier</key><array><string>12345</string></array_bogus>
+    <key>ApplicationIdentifierPrefix</key><array><string>12345</string></array>
+    <key>ExpirationDate</key><date>2026-12-20T08:30:00Z</date>
+</dict>
+</plist>"#;
+    assert!(matches!(
+        MobileProvisionProfile::parse_from_bytes(bogus_array.as_bytes()),
+        Err(ProvisioningError::MalformedPlistXml(_))
+    ));
+
+    let bogus_dict = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>UUID</key><string>aaaa</string>
+    <key>Name</key><string>Test</string>
+    <key>TeamIdentifier</key><array><string>12345</string></array>
+    <key>ApplicationIdentifierPrefix</key><array><string>12345</string></array>
+    <key>ExpirationDate</key><date>2026-12-20T08:30:00Z</date>
+</dict_bogus>
+</plist>"#;
+    assert!(matches!(
+        MobileProvisionProfile::parse_from_bytes(bogus_dict.as_bytes()),
+        Err(ProvisioningError::MalformedPlistXml(_))
+    ));
+}
