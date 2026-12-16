@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oot_contracts::continue_session::State as SessionState;
+use oot_contracts::setup_progress::SetupState;
 #[cfg(unix)]
 use oot_launcher::headless::HeadlessConfig;
 use oot_launcher::headless::{
@@ -145,13 +146,17 @@ fn run() -> Result<bool, HeadlessError> {
         if let Some(steam) = &outcome.steam_summary {
             print!("{}", render_steam_summary(steam));
         }
+        if let Some(saves_summary) = &outcome.saves_action_summary {
+            println!("saves_action={saves_summary}");
+        }
     }
     let session_failed = matches!(outcome.snapshot.session, SessionState::Failed { .. })
         || outcome
             .session_summary
             .as_ref()
             .is_some_and(|s| s.error.is_some());
-    Ok(!session_failed)
+    let setup_failed = matches!(outcome.snapshot.setup, SetupState::Failed { .. });
+    Ok(!session_failed && !setup_failed)
 }
 
 #[cfg(test)]
