@@ -44,9 +44,9 @@ mod desktop {
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
-        prepare_linux_session_invocation, read_saves_slots_and_backups,
+        prepare_linux_session_invocation, probe_linux_udmabuf, read_saves_slots_and_backups,
         resolve_linux_layout_for_config, run_linux_session_blocking,
-        run_linux_session_push_blocking,
+        run_linux_session_push_blocking, udmabuf_remediation_for_session_failure,
     };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
@@ -362,11 +362,19 @@ mod desktop {
                         };
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
+                        let udmabuf_status = probe_linux_udmabuf();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
                                 let report =
                                     run_linux_session_blocking(&layout, &invocation, operation);
+                                if let Some(hint) = udmabuf_remediation_for_session_failure(
+                                    report.error.is_some(),
+                                    report.exit,
+                                    udmabuf_status,
+                                ) {
+                                    eprintln!("oot-launcher-ui udmabuf hint: {hint}");
+                                }
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
