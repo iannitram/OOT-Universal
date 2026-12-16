@@ -155,10 +155,10 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
         "i-slint-renderer-software",
         "euclid",
         "fastrand",
-        "grid",
         "tree_magic_mini",
-        "web-time",
-        "zlib-rs",
+        "proc-macro2",
+        "quote",
+        "syn",
         "tiny-skia",
         "icu_collections",
         "Unicode-3.0",
@@ -176,10 +176,31 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
         "Sacrappy/HeyListen",
         "06860a060e4d738fbd4d42b36d11e164472768cd",
         "linux_udmabuf.rs",
+        "android_saf_copy.rs",
+        "android_pad.rs",
+        "android_thread_name.rs",
+        "bf88eb129dc87d83700d59c93a8dd2c598ce8b91",
+        "windows_fossilize.rs",
+        "6522f22aff59a933339404b77c321ff93d752c86",
+        "Simonas Kazlauskas",
+        "The Fuchsia Authors",
+        "RAD Game Tools and Valve Software",
+        "Rich Geldreich",
+        "Frommi",
+        "BSD-3-Clause OR Apache-2.0",
+        "CC0-1.0 OR Apache-2.0",
+        "(MIT OR Apache-2.0) AND Unicode-3.0",
+        "Apache-2.0 AND MIT",
     ] {
         assert!(
             NOTICE_TXT.contains(required),
-            "licenses/NOTICE.txt missing oot-launcher-ui / HeyListen closure entry: {required}"
+            "licenses/NOTICE.txt missing oot-launcher-ui / peer closure entry: {required}"
+        );
+    }
+    for excluded in ["`grid`", "`web-time`", "`zlib-rs`"] {
+        assert!(
+            !NOTICE_TXT.contains(excluded),
+            "licenses/NOTICE.txt must not list wasm32/host-only crate: {excluded}"
         );
     }
 }

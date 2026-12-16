@@ -74,7 +74,7 @@ your programs, too.
   When we speak of free software, we are referring to freedom, not
 price.  Our General Public Licenses are designed to make sure that you
 have the freedom to distribute copies of free software (and charge for
-them if you wish), that you receive source code or can get it if you
+them if you wish), that you receive source code or can get if you
 want it, that you can change the software or use pieces of it in new
 free programs, and that you know you can do these things.
 
@@ -880,8 +880,8 @@ Inc., and Parrot.
 
   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
   ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+  PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
   OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
   EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
   PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
@@ -1245,8 +1245,8 @@ loaded via `dlopen` (MIT License).
   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
   INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
   DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-  OTHER DEALINGS IN THE FONT SOFTWARE.
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
 
 - Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
   `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
@@ -1405,7 +1405,7 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   `calloop-wayland-source` (`0.3.0`), `x11rb` (`0.13.2`), `x11rb-protocol` (`0.13.2`),
   `x11-dl` (`2.21.0`), `tiny-xlib` (`0.2.5`), `xcursor` (`0.3.12`), `xkbcommon-dl` (`0.4.2`),
   `xkeysym` (`0.2.1`), `as-raw-xcb-connection` (`1.0.1`), `raw-window-handle` (`0.6.2`),
-  `cursor-icon` (`1.2.0`), `dpi` (`0.1.2`), `softbuffer` (`0.4.8`), `arboard` (`3.7.0`),
+  `cursor-icon` (`1.2.0`), `softbuffer` (`0.4.8`), `arboard` (`3.7.0`),
   `wl-clipboard-rs` (`0.9.5`), `webbrowser` (`1.2.8`), `zbus` (`5.19.0`), `zbus_names` (`4.3.5`),
   `zvariant` (`5.15.1`), `zvariant_utils` (`4.2.0`), `ordered-stream` (`0.2.0`), `endi` (`1.1.1`),
   `parley` (`0.11.1`), `parley_data` (`0.11.1`), `harfrust` (`0.12.0`), `swash` (`0.2.11`),
@@ -1418,8 +1418,8 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   `zeno` (`0.3.3`), `yazi` (`0.2.2`), `taffy` (`0.10.1`), `image` (`0.25.10`), `image-webp` (`0.2.5`),
   `imagesize` (`0.15.0`), `png` (`0.18.1`), `gif` (`0.14.2`), `weezl` (`0.1.12`), `color_quant` (`1.1.0`),
   `fdeflate` (`0.3.7`), `flate2` (`1.1.11`), `crc32fast` (`1.5.6`), `adler2` (`2.0.1`),
-  `simd-adler32` (`0.3.10`), `zune-core` (`0.5.4`), `zune-jpeg` (`0.5.15`), `moxcms` (`0.8.2`),
-  `pxfm` (`0.2.2`), `imgref` (`1.12.3`), `rgb` (`0.8.53`), `rustix` (`0.38.44`, `1.1.6`),
+  `simd-adler32` (`0.3.10`), `zune-core` (`0.5.4`), `zune-jpeg` (`0.5.15`),
+  `rgb` (`0.8.53`), `rustix` (`0.38.44`, `1.1.6`),
   `linux-raw-sys` (`0.4.15`, `0.12.1`), `nix` (`0.31.4`), `errno` (`0.3.15`), `libudev-sys` (`0.1.4`),
   `polling` (`3.12.0`), `signal-hook-registry` (`1.4.9`), `os_pipe` (`1.2.4`), `memmap2` (`0.9.12`),
   `gethostname` (`1.1.0`), `getrandom` (`0.4.4`), `sys-locale` (`0.3.2`), `iana-time-zone` (`0.1.65`),
@@ -1447,10 +1447,20 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   `float-cmp` (`0.9.0`), `strict-num` (`0.1.1`), `polycool` (`0.4.0`), `nom` (`8.0.0`),
   `winnow` (`1.0.5`), `pico-args` (`0.5.0`), `pulldown-cmark` (`0.13.6`), `htmlparser` (`0.2.1`),
   `smol_str` (`0.2.2`), `zcheapstr` (`1.4.0`), `parlance` (`0.1.2`), `unicase` (`2.10.0`),
-  `unicode-bidi` (`0.3.18`), `unicode-ident` (`1.0.27`), `unicode-linebreak` (`0.1.5`),
+  `unicode-bidi` (`0.3.18`), `unicode-linebreak` (`0.1.5`),
   `unicode-script` (`0.5.9`), `unicode-segmentation` (`1.14.0`), `unicode-vo` (`0.1.0`),
   `utf8_iter` (`1.1.0`), `utf_types` (`1.0.0`), `stable_deref_trait` (`1.2.1`),
-  `euclid` (`0.22.14`), `fastrand` (`2.5.0`), `grid` (`1.0.1`), `tree_magic_mini` (`3.2.2`), `web-time` (`1.1.0`), and `zlib-rs` (`0.6.9`, Zlib).
+  `euclid` (`0.22.14`), `fastrand` (`2.5.0`), `tree_magic_mini` (`3.2.2`),
+  `proc-macro2` (`1.0.107`), `quote` (`1.0.47`), and `syn` (`3.0.10`).
+- `moxcms` (`0.8.2`) and `pxfm` (`0.2.2`):
+  Licence: BSD-3-Clause OR Apache-2.0 (BSD-3-Clause text below; Apache-2.0 text in Section 7)
+  Copyright (c) Radzivon Bartoshyk. All rights reserved.
+- `imgref` (`1.12.3`):
+  Licence: CC0-1.0 OR Apache-2.0 (distributed under Apache-2.0, full text in Section 7; CC0-1.0 Public Domain Dedication also offered)
+- `unicode-ident` (`1.0.27`):
+  Licence: (MIT OR Apache-2.0) AND Unicode-3.0 (MIT and Unicode-3.0 texts below; Apache-2.0 text in Section 7)
+- `dpi` (`0.1.2`):
+  Licence: Apache-2.0 AND MIT (Apache-2.0 text in Section 7; MIT text below for bundled libm components)
 - `tiny-skia` (`0.11.4`, `0.12.0`) and `tiny-skia-path` (`0.11.4`, `0.12.0`):
   Licence: BSD-3-Clause (Copyright (c) 2011 Google Inc.; Copyright (c) 2020 Yevhenii Reizner)
 - `icu_collections` (`2.4.0`), `icu_decimal` (`2.4.0`), `icu_decimal_data` (`2.4.0`),
@@ -1474,6 +1484,19 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   Copyright (c) 2026 seedds
   Copyright (c) 2026 Swap2-Native contributors
   Copyright (c) 2026 EddizEge
+- BananaNative adapted SAF copy, gamepad arbiter, and thread-name helpers
+  (`crates/platform-support/src/android_saf_copy.rs`,
+  `crates/platform-support/src/android_pad.rs`, and
+  `crates/platform-support/src/android_thread_name.rs` from commit
+  `bf88eb129dc87d83700d59c93a8dd2c598ce8b91`; see `licenses/banananative-MIT.txt`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 Swap2-Native / BananaNative contributors
+- ProjectReLink adapted Steam Fossilize / shader-precache environment sanitizer
+  (`crates/platform-support/src/windows_fossilize.rs` from `pixl27/ProjectReLink`
+  `host/steam_shader_env.h` commit `6522f22aff59a933339404b77c321ff93d752c86`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (c) ProjectReLink contributors
 - nxnative and NX2Apple adapted target/Mach-O helpers
   (`crates/platform-support/src/apple_cpu.rs` from `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`
   and `crates/platform-support/src/macos_links.rs` from `8aad909bb5d0bfee39583dabf1d15d924b9f156c`):
@@ -1520,8 +1543,8 @@ met:
     notice, this list of conditions and the following disclaimer.
 
   * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the
     distribution.
 
   * Neither the name of the copyright holder nor the names of its
@@ -1530,8 +1553,8 @@ met:
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
 OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
 SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
 LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
@@ -1556,9 +1579,9 @@ DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
-Data Files or Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, and/or sell
+software and any associated documentation (the "Software") to deal in
+Data Files or Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Data Files or Software, and to permit persons to whom the
 Data Files or Software are furnished to do so, provided that either (a)
 this copyright and permission notice appear with all copies of the Data
@@ -1592,6 +1615,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 Verbatim BSD-2-Clause Licence (`arrayref` / `zerocopy`):
 
 Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+Copyright 2019 The Fuchsia Authors.
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -1608,8 +1632,8 @@ met:
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
 HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
 SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
 LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
@@ -1621,6 +1645,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Verbatim ISC Licence (`inotify` / `inotify-sys` / `libloading`):
 
 Copyright (c) Hanno Braun and contributors
+Copyright (c) 2015, Simonas Kazlauskas
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
@@ -1637,6 +1662,10 @@ THIS SOFTWARE.
 Verbatim Zlib Licence (`slotmap` / `foldhash` / `miniz_oxide`):
 
 Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2020 Frommi
+Copyright (c) 2017-2024 oyvindln
 
 This software is provided 'as-is', without any express or implied warranty. In
 no event will the authors be held liable for any damages arising from the use of
