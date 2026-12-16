@@ -1,9 +1,11 @@
-//! Generic contained long-running worker runner (Linux).
+//! Generic contained long-running worker runner (Unix and Windows).
 //!
-//! Runs one program in its own process group, feeds each stdout/stderr line to an observer,
-//! keeps diagnostics in a bounded log file (never an unbounded in-memory buffer), and enforces
-//! a deadline and cancellation. Both end by killing the whole process group and waiting until
-//! no member is left, so descendants cannot outlive the run.
+//! Runs one program in an isolated OS process container (a private process group on Linux,
+//! a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object on Windows, or a direct child fallback
+//! on other Unix targets), feeds each stdout/stderr line to an observer, keeps diagnostics
+//! in a bounded log file (never an unbounded in-memory buffer), and enforces a deadline and
+//! cancellation. Both end by terminating and draining the worker container so descendants
+//! cannot outlive the run or keep staging files locked.
 //!
 //! The runner knows nothing about what the worker builds; callers decide the program, the
 //! arguments, the environment, the deadline and what a non-zero exit means.
@@ -196,8 +198,8 @@ fn read_back(sink: &Sink) -> Result<String, BuildError> {
     Ok(text)
 }
 
-// Terminate and drain `child`'s process group after a setup error, escalating
-// to `SharedLibraryWorkerDrain` if the group cannot be confirmed dead.
+// Terminate and drain `child`'s process group or Job Object after a setup error,
+// escalating to `SharedLibraryWorkerDrain` if the container cannot be confirmed dead.
 fn terminate_then(child: &mut RunningChild, error: BuildError) -> BuildError {
     match child.terminate() {
         Ok(()) => error,
@@ -207,9 +209,10 @@ fn terminate_then(child: &mut RunningChild, error: BuildError) -> BuildError {
 
 /// Run `spec` to completion, deadline or cancellation.
 ///
-/// `Err(BuildError::SharedLibraryWorkerDrain)` means the process group could not be confirmed
-/// dead: the caller must not remove anything the worker may still be using. Every other error
-/// is returned only after the group is gone. A non-zero exit is not an error here.
+/// `Err(BuildError::SharedLibraryWorkerDrain)` means the process group or Windows Job Object
+/// could not be confirmed dead: the caller must not remove anything the worker may still be
+/// using. Every other error is returned only after the container is gone. A non-zero exit is
+/// not an error here.
 pub(crate) fn run_worker<F>(
     spec: &WorkerSpec,
     cancelled: &mut F,
@@ -234,7 +237,7 @@ where
         }),
         observer: spec.observer.clone(),
     });
-    // 2. Launch the worker in an isolated process group with piped stdout/stderr.
+    // 2. Launch the worker in an isolated process group / Job Object with piped stdout/stderr.
     let mut command = Command::new(&spec.program);
     command.args(&spec.args).current_dir(&spec.current_dir);
     if spec.clear_env {
@@ -245,15 +248,15 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = super::spawn_linux_worker_contained(command)
-        .map_err(BuildError::SharedLibraryWorkerLaunch)?;
+    let mut child =
+        super::spawn_worker_contained(command).map_err(BuildError::SharedLibraryWorkerLaunch)?;
     let stdout = child
-        .child
+        .child_mut()
         .stdout
         .take()
         .expect("piped worker stdout is present");
     let stderr = child
-        .child
+        .child_mut()
         .stderr
         .take()
         .expect("piped worker stderr is present");
@@ -266,7 +269,7 @@ where
         Ok(capture) => capture,
         Err(error) => return Err(terminate_then(&mut child, error)),
     };
-    // 4. Wait with deadline/cancellation; only join reader threads once the group is dead.
+    // 4. Wait with deadline/cancellation; only join reader threads once the container is dead.
     let wait_result = super::wait_cancellable_with_timeout(&mut child, cancelled, spec.deadline);
     if matches!(&wait_result, Err(BuildError::SharedLibraryWorkerDrain(_))) {
         // Readers may still be blocked on a pipe a live descendant holds: do not join them.
@@ -281,7 +284,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -558,5 +561,94 @@ mod tests {
         let report = run_worker(&spec, &mut || false).unwrap();
         assert!(report.status.success());
         assert_gone(&pid_file);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "oot-worker-win-unit-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(std::fs::canonicalize(&path).unwrap_or(path))
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cmd_spec(temp: &TempDir, script_name: &str, body: &str) -> WorkerSpec {
+        let script = temp.0.join(script_name);
+        std::fs::write(&script, body).unwrap();
+        let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| OsString::from("cmd.exe"));
+        let mut env = vec![("COMSPEC".into(), comspec.clone())];
+        if let Some(sysroot) =
+            std::env::var_os("SystemRoot").or_else(|| std::env::var_os("SYSTEMROOT"))
+        {
+            env.push(("SystemRoot".into(), sysroot.clone()));
+            env.push(("SYSTEMROOT".into(), sysroot));
+        }
+        WorkerSpec {
+            program: PathBuf::from(comspec),
+            args: vec!["/D".into(), "/C".into(), script.into_os_string()],
+            current_dir: temp.0.clone(),
+            clear_env: true,
+            env,
+            deadline: Duration::from_secs(20),
+            log_path: temp.0.join(format!("{script_name}.log")),
+            max_log_bytes: 64 * 1024,
+            observer: None,
+        }
+    }
+
+    #[test]
+    fn windows_worker_captures_streams_and_enforces_timeout_and_cancellation() {
+        let temp = TempDir::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let mut ok_spec = cmd_spec(
+            &temp,
+            "ok.cmd",
+            "@echo off\r\necho out-line\r\necho err-line 1>&2\r\nexit /b 0\r\n",
+        );
+        ok_spec.observer = Some(Arc::new(move |stream, line| {
+            sink.lock().unwrap().push((stream, line.trim().to_owned()));
+        }));
+        let report = run_worker(&ok_spec, &mut || false).unwrap();
+        assert!(report.status.success());
+        assert!(report.diagnostics.contains("out-line"));
+        assert!(report.diagnostics.contains("err-line"));
+
+        let mut hang_spec = cmd_spec(&temp, "hang.cmd", "@echo off\r\n:hang\r\ngoto hang\r\n");
+        hang_spec.deadline = Duration::from_millis(200);
+        let err = run_worker(&hang_spec, &mut || false).err().unwrap();
+        assert!(matches!(err, BuildError::SharedLibraryWorkerTimeout));
+
+        let cancel_spec = cmd_spec(&temp, "cancel.cmd", "@echo off\r\n:hang\r\ngoto hang\r\n");
+        let flag = AtomicBool::new(false);
+        let started = Instant::now();
+        let err = run_worker(&cancel_spec, &mut || {
+            if started.elapsed() > Duration::from_millis(200) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            flag.load(Ordering::SeqCst)
+        })
+        .err()
+        .unwrap();
+        assert!(matches!(err, BuildError::Cancelled));
     }
 }
