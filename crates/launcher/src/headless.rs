@@ -24,7 +24,7 @@ use oot_contracts::{
 };
 
 use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::services::RuntimeShaderPrepHook;
 use crate::services::{
     ProductionSetupConfig, ProductionSetupService, SettingsService, SettingsServiceError,
@@ -34,6 +34,151 @@ use crate::services::{
 use crate::{
     read_latest_save_mtime_unix_secs, App, AppEffect, AppEvent, Nav, Snapshot, SteamSnapshot,
 };
+
+#[cfg(any(target_os = "linux", windows))]
+pub use oot_platform_support::windows_paths::resolve_windows_game_executable;
+
+/// Resolves the on-device compiled Windows ProjectReLink game executable inside `generation_dir`
+/// in pinned ProjectReLink priority order (`relink-game.exe`, `bin/relink-game.exe`, `relink.exe`),
+/// rejecting empty, NUL, `..`, symlink, or non-regular candidates with [`io::ErrorKind::InvalidInput`].
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn resolve_windows_game_executable(generation_dir: &Path) -> Result<PathBuf, io::Error> {
+    let raw = generation_dir.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || raw.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not be empty or contain NUL bytes",
+        ));
+    }
+    if raw
+        .split(|&b| b == b'/' || b == b'\\')
+        .any(|seg| seg == b"..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not contain `..` traversal",
+        ));
+    }
+
+    let mut cursor = PathBuf::new();
+    for component in generation_dir.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                cursor.push(prefix.as_os_str());
+                continue;
+            }
+            Component::RootDir | Component::CurDir => {
+                cursor.push(component.as_os_str());
+                continue;
+            }
+            Component::ParentDir => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation directory path must not contain `..` traversal",
+                ));
+            }
+            Component::Normal(seg) => {
+                if seg == ".." {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "generation directory path must not contain `..` traversal",
+                    ));
+                }
+                cursor.push(seg);
+            }
+        }
+        let meta = std::fs::symlink_metadata(&cursor)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "generation directory and its ancestors must be real non-symlink directories",
+            ));
+        }
+    }
+
+    let root_meta = std::fs::symlink_metadata(generation_dir)?;
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory must be a real non-symlink directory",
+        ));
+    }
+
+    let probe = |candidate: &Path| -> Result<bool, io::Error> {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Windows game executable candidate must be a real non-symlink regular file",
+                    ))
+                } else {
+                    Ok(true)
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    };
+
+    let direct = generation_dir.join("relink-game.exe");
+    if probe(&direct)? {
+        return Ok(direct);
+    }
+
+    let bin_dir = generation_dir.join("bin");
+    match std::fs::symlink_metadata(&bin_dir) {
+        Ok(bin_meta) => {
+            if bin_meta.file_type().is_symlink() || !bin_meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation `bin` entry must be a real non-symlink directory",
+                ));
+            }
+            let in_bin = bin_dir.join("relink-game.exe");
+            if probe(&in_bin)? {
+                return Ok(in_bin);
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    let legacy = generation_dir.join("relink.exe");
+    if probe(&legacy)? {
+        return Ok(legacy);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no Windows game executable (relink-game.exe, bin/relink-game.exe, or relink.exe) found in generation directory",
+    ))
+}
+
+/// Resolves the Windows runtime executable path inside a verified generation directory `gen_dir`.
+///
+/// Probes [`resolve_windows_game_executable`] (`relink-game.exe`, `bin/relink-game.exe`,
+/// `relink.exe`) and defaults back to `gen_dir.join("relink-game.exe")` when missing or rejected
+/// (for example, on a poisoned symlink or Win32 reparse point) so downstream launch validation
+/// fails closed rather than silently falling back to an unverified binary.
+pub fn resolve_windows_generation_runtime_executable(gen_dir: &Path) -> PathBuf {
+    resolve_windows_game_executable(gen_dir).unwrap_or_else(|_| gen_dir.join("relink-game.exe"))
+}
+
+/// Resolves the platform runtime executable path inside a verified generation directory `gen_dir`.
+///
+/// Delegates to [`resolve_windows_generation_runtime_executable`] on Windows targets and returns
+/// `gen_dir.join("relink")` on non-Windows targets.
+pub fn resolve_generation_runtime_executable(gen_dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        resolve_windows_generation_runtime_executable(gen_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        gen_dir.join("relink")
+    }
+}
 
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -936,12 +1081,8 @@ fn dispatch_effect(
                         Ok(outcome) => {
                             if outcome.generation_verified && state.active_runtime.is_none() {
                                 if let Some(gen_dir) = svc.last_generation() {
-                                    let exe_name = if cfg!(windows) {
-                                        "relink.exe"
-                                    } else {
-                                        "relink"
-                                    };
-                                    state.active_runtime = Some(gen_dir.join(exe_name));
+                                    state.active_runtime =
+                                        Some(resolve_generation_runtime_executable(&gen_dir));
                                 }
                             }
                             outcome
@@ -2176,8 +2317,8 @@ pub fn execute_saves_effect(
     }
 }
 
-/// Builds a [`ProductionSetupService`] on Linux, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
-#[cfg(target_os = "linux")]
+/// Builds a [`ProductionSetupService`] on Linux and Windows, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
+#[cfg(any(target_os = "linux", windows))]
 pub fn build_production_setup_service(
     config: &HeadlessConfig,
     explicit: Option<ProductionSetupConfig>,
@@ -2196,14 +2337,214 @@ pub fn build_production_setup_service(
     }
 }
 
-/// Returns [`SetupServiceError::UnsupportedOnHost`] on non-Linux targets.
-#[cfg(not(target_os = "linux"))]
+/// Returns [`SetupServiceError::UnsupportedOnHost`] on targets other than Linux and Windows.
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn build_production_setup_service(
     _config: &HeadlessConfig,
     explicit: Option<ProductionSetupConfig>,
 ) -> Result<ProductionSetupService, HeadlessError> {
     let _ = explicit;
     Err(HeadlessError::Setup(SetupServiceError::UnsupportedOnHost))
+}
+
+/// Opens and reads `--patch-manifest` up to 1 MiB on Windows after verifying non-symlink/non-reparse metadata.
+#[cfg(windows)]
+fn read_verified_patch_manifest_text_windows(
+    manifest_path: &Path,
+) -> Result<String, HeadlessError> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let mut cursor = PathBuf::new();
+    if let Some(parent) = manifest_path.parent() {
+        for component in parent.components() {
+            cursor.push(component.as_os_str());
+            if matches!(component, Component::Prefix(_)) {
+                continue;
+            }
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink()
+                        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                        || !meta.is_dir()
+                    {
+                        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                            "patch manifest parent directories must not be symlinks or reparse points",
+                        )));
+                    }
+                }
+                Err(_) => {
+                    return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                        "patch manifest parent directory does not exist",
+                    )));
+                }
+            }
+        }
+    }
+
+    let sym_meta = std::fs::symlink_metadata(manifest_path).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be an existing regular non-symlink file",
+        ))
+    })?;
+    if sym_meta.file_type().is_symlink()
+        || (sym_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || !sym_meta.file_type().is_file()
+    {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be an existing regular non-symlink file",
+        )));
+    }
+
+    let file = std::fs::File::open(manifest_path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.file_type().is_file()
+        || (open_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest changed or resolved through a reparse point during open",
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest exceeds 1 MiB limit",
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest must be UTF-8",
+        ))
+    })
+}
+
+/// Discovers a non-Linux Windows FFmpeg prefix under `<rx_cpm>/ffmpeg/<entry>` matching `nx2/build.py`.
+#[cfg(windows)]
+fn discover_windows_ffmpeg_prefix(rx_cpm: &Path) -> PathBuf {
+    let ffmpeg_root = rx_cpm.join("ffmpeg");
+    if let Ok(entries) = std::fs::read_dir(&ffmpeg_root) {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| !s.to_ascii_lowercase().contains("linux"))
+                    .unwrap_or(false)
+                    && p.join("lib").is_dir()
+            })
+            .collect();
+        candidates.sort();
+        if let Some(first) = candidates.into_iter().next() {
+            return first;
+        }
+    }
+    ffmpeg_root.join("win64")
+}
+
+/// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Windows.
+#[cfg(windows)]
+fn build_cli_production_setup_config(
+    config: &HeadlessConfig,
+) -> Result<ProductionSetupConfig, HeadlessError> {
+    use crate::services::WindowsCpmProvisionConfig;
+    use oot_build_probe::prepare_cpm::PREPARE_CPM_HEADERS_LOG_NAME;
+    use oot_build_probe::relink_source::PatchManifest;
+    use oot_build_probe::windows_toolchain::WindowsToolchainSpec;
+
+    let extracted_dir = config.extracted_dir.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --extracted-dir for production setup"),
+    ))?;
+    let git_dir =
+        config
+            .git_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --git-dir for production setup",
+            )))?;
+    let patch_dir =
+        config
+            .patch_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --patch-dir for production setup",
+            )))?;
+    let manifest_path = config.patch_manifest.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --patch-manifest for production setup"),
+    ))?;
+    let source_staging_root = config
+        .source_staging_root
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --source-staging-root for production setup",
+        )))?;
+    let output_root = config.output_root.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --output-root for production setup"),
+    ))?;
+    let rx_cpm =
+        config
+            .rx_cpm
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --rx-cpm for production setup",
+            )))?;
+    let work_dir = config
+        .toolchain_work_dir
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --toolchain-work-dir for production setup",
+        )))?;
+    if config.tool_search_dirs.is_empty() {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --tool-search-dir for production setup",
+        )));
+    }
+
+    let text = read_verified_patch_manifest_text_windows(&manifest_path)?;
+    let patch_manifest = PatchManifest::parse(&text).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
+    })?;
+
+    let ffmpeg_prefix = discover_windows_ffmpeg_prefix(&rx_cpm);
+    let mut toolchain = WindowsToolchainSpec::new(
+        config.tool_search_dirs.clone(),
+        rx_cpm.clone(),
+        ffmpeg_prefix,
+        work_dir.clone(),
+    );
+    if let Some(cpuinfo) = &config.cpuinfo_path {
+        toolchain.cpuinfo_path = Some(cpuinfo.clone());
+    }
+
+    let mut prod_cfg = ProductionSetupConfig::new(
+        extracted_dir,
+        toolchain,
+        git_dir,
+        patch_manifest,
+        patch_dir,
+        source_staging_root,
+        output_root,
+    );
+    prod_cfg.nup_path = config.setup_nup.clone();
+
+    if config.provision_toolchains || config.cpm_base_url.is_some() {
+        let log_path = work_dir
+            .join("provision-logs")
+            .join(PREPARE_CPM_HEADERS_LOG_NAME);
+        let mut cpm_cfg = WindowsCpmProvisionConfig::new(rx_cpm, config.tool_search_dirs.clone())
+            .with_log_path(log_path);
+        if let Some(base_url) = &config.cpm_base_url {
+            cpm_cfg = cpm_cfg.with_base_url(base_url.clone());
+        }
+        prod_cfg.cpm_provision = Some(cpm_cfg);
+    }
+
+    Ok(prod_cfg)
 }
 
 /// Opens and reads `--patch-manifest` up to 1 MiB after verifying regular non-symlink file metadata and `(dev, ino)` identity.
