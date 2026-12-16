@@ -49,6 +49,12 @@ mod desktop {
         resolve_linux_layout_for_config, run_linux_session_blocking,
         run_linux_session_push_blocking, udmabuf_remediation_for_session_failure,
     };
+    #[cfg(windows)]
+    use oot_launcher::headless::{
+        prepare_windows_session_invocation, read_saves_slots_and_backups,
+        resolve_windows_layout_for_config, run_windows_session_blocking,
+        run_windows_session_push_blocking,
+    };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
     };
@@ -60,6 +66,7 @@ mod desktop {
     };
     use slint::{ComponentHandle, Timer, TimerMode};
 
+    /// Batch of session events and refreshed save state delivered from the background runner thread.
     struct SessionCompletion {
         events: Vec<SessionEvent>,
         sync_status: SaveSyncStatus,
@@ -70,7 +77,7 @@ mod desktop {
     }
 
     /// Runs production setup for `nup_path`, projects progress/completion onto `controller`,
-    /// and returns `<generation>/relink` when setup completes with a verified generation.
+    /// and returns `<generation>/relink[.exe]` when setup completes with a verified generation.
     fn execute_production_setup(
         config: &HeadlessConfig,
         attempt: AttemptId,
@@ -117,9 +124,14 @@ mod desktop {
             }
         };
         let verified_relink = if outcome.generation_verified {
+            let exe_name = if cfg!(windows) {
+                "relink.exe"
+            } else {
+                "relink"
+            };
             prod_svc
                 .last_generation()
-                .map(|gen_dir| gen_dir.join("relink"))
+                .map(|gen_dir| gen_dir.join(exe_name))
         } else {
             None
         };
@@ -154,13 +166,20 @@ mod desktop {
         }
     }
 
-    /// Resolves the initial directory opened by `FilePicker` from `--browse-root` or `HOME`.
+    /// Resolves the initial directory opened by `FilePicker` from `--browse-root`, `HOME`, or `USERPROFILE`.
     fn default_browse_root(config: &HeadlessConfig) -> Option<PathBuf> {
-        config.browse_root.clone().or_else(|| {
+        let root = config.browse_root.clone().or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
-        })
+        });
+        #[cfg(windows)]
+        let root = root.or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+        root
     }
 
     /// Updates `picker_slot`, `selected_nup`, and Slint modal state after a [`FilePickerEffect`].
@@ -192,16 +211,23 @@ mod desktop {
 
     /// Parses CLI arguments, initializes services and the Slint window, polls gamepads, and runs the UI loop.
     pub fn run() -> Result<(), String> {
-        let mut config = parse_args(std::env::args().skip(1)).map_err(|e| e.to_string())?;
+        let mut config =
+            parse_args(std::env::args().skip(1)).map_err(|e| redact_host_paths(&e.to_string()))?;
         resolve_env_defaults(&mut config);
 
         #[cfg(target_os = "linux")]
-        let linux_layout = resolve_linux_layout_for_config(&config).map_err(|e| e.to_string())?;
+        let linux_layout = resolve_linux_layout_for_config(&config)
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
+        #[cfg(windows)]
+        let windows_layout = resolve_windows_layout_for_config(&config)
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
 
         let effective_user_dir = resolve_user_dir_for_config(
             &config,
             #[cfg(target_os = "linux")]
             linux_layout.as_ref(),
+            #[cfg(windows)]
+            windows_layout.as_ref(),
         );
 
         if config.import_legacy_saves {
@@ -209,11 +235,11 @@ mod desktop {
                 #[cfg(target_os = "linux")]
                 linux_layout.as_ref(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
         }
 
         let settings_service = init_settings_service(&config, effective_user_dir.as_deref())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
 
         let initial_settings = settings_service
             .as_ref()
@@ -223,6 +249,8 @@ mod desktop {
             effective_user_dir.as_deref(),
             #[cfg(target_os = "linux")]
             linux_layout.as_ref(),
+            #[cfg(windows)]
+            windows_layout.as_ref(),
         );
 
         let mut app =
@@ -237,7 +265,7 @@ mod desktop {
             }
         }
 
-        let window = MainWindow::new().map_err(|e| e.to_string())?;
+        let window = MainWindow::new().map_err(|e| redact_host_paths(&e.to_string()))?;
         let _ = slint::set_xdg_app_id("oot-universal");
         if config.launch_mode() == LaunchMode::GameMode {
             window.window().set_fullscreen(true);
@@ -258,6 +286,8 @@ mod desktop {
 
         #[cfg(target_os = "linux")]
         let layout_rc = Rc::new(linux_layout);
+        #[cfg(windows)]
+        let layout_rc = Rc::new(windows_layout);
 
         let settings_for_fx = Rc::clone(&settings_cell);
         let setup_for_fx = Rc::clone(&setup_cell);
@@ -268,7 +298,7 @@ mod desktop {
         let config_for_fx = Rc::clone(&config_rc);
         let paused_for_fx = Arc::clone(&gamepad_paused);
         let session_tx_for_fx = session_tx.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let layout_for_fx = Rc::clone(&layout_rc);
 
         let controller = Rc::new(LauncherUiController::bind(window, app, move |effect| {
@@ -279,7 +309,10 @@ mod desktop {
                 AppEffect::ApplySettings(settings) => {
                     if let Some(svc) = settings_for_fx.borrow_mut().as_mut() {
                         if let Err(err) = svc.apply(settings) {
-                            eprintln!("oot-launcher-ui settings error: {err}");
+                            eprintln!(
+                                "oot-launcher-ui settings error: {}",
+                                redact_host_paths(&err.to_string())
+                            );
                         }
                     }
                 }
@@ -299,9 +332,13 @@ mod desktop {
                             *picker_for_fx.borrow_mut() = Some(picker);
                         }
                         Err(err) => {
-                            eprintln!("oot-launcher-ui file picker error: {err}");
+                            let redacted = redact_host_paths(&err.to_string());
+                            eprintln!("oot-launcher-ui file picker error: {redacted}");
                             ctrl.with_app(|a| {
-                                a.set_setup_progress(0, format!("Cannot browse directory: {err}"));
+                                a.set_setup_progress(
+                                    0,
+                                    format!("Cannot browse directory: {redacted}"),
+                                );
                             });
                         }
                     }
@@ -366,7 +403,10 @@ mod desktop {
                             ) {
                                 Ok(inv) => inv,
                                 Err(err) => {
-                                    eprintln!("oot-launcher-ui session invocation error: {err}");
+                                    eprintln!(
+                                        "oot-launcher-ui session invocation error: {}",
+                                        redact_host_paths(&err.to_string())
+                                    );
                                     ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
                                         operation,
                                     }));
@@ -413,7 +453,74 @@ mod desktop {
                             }));
                         }
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(windows)]
+                    {
+                        let Some(runtime) = active_runtime_for_fx.borrow().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let Some(layout) = layout_for_fx.as_ref().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let invocation = {
+                            let settings_ref = settings_for_fx.borrow();
+                            let snap = ctrl.snapshot();
+                            match prepare_windows_session_invocation(
+                                &runtime,
+                                &layout,
+                                settings_ref.as_ref(),
+                                &snap.settings,
+                            ) {
+                                Ok(inv) => inv,
+                                Err(err) => {
+                                    eprintln!(
+                                        "oot-launcher-ui session invocation error: {}",
+                                        redact_host_paths(&err.to_string())
+                                    );
+                                    ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                        operation,
+                                    }));
+                                    return;
+                                }
+                            }
+                        };
+                        paused_for_fx.store(true, Ordering::Release);
+                        let tx = session_tx_for_fx.clone();
+                        if std::thread::Builder::new()
+                            .name("oot-session".to_owned())
+                            .spawn(move || {
+                                let report =
+                                    run_windows_session_blocking(&layout, &invocation, operation);
+                                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+                                    .ok()
+                                    .flatten();
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
+                                let _ = tx.send(SessionCompletion {
+                                    events: report.events,
+                                    sync_status: report.sync_status,
+                                    mtime,
+                                    slots,
+                                    backups,
+                                    resume_gamepad: true,
+                                });
+                            })
+                            .is_err()
+                        {
+                            paused_for_fx.store(false, Ordering::Release);
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                        }
+                    }
+                    #[cfg(not(any(target_os = "linux", windows)))]
                     {
                         let _ = (&paused_for_fx, &session_tx_for_fx);
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed { operation }));
@@ -453,7 +560,40 @@ mod desktop {
                             }));
                         }
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(windows)]
+                    {
+                        let Some(layout) = layout_for_fx.as_ref().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let tx = session_tx_for_fx.clone();
+                        if std::thread::Builder::new()
+                            .name("oot-session-push".to_owned())
+                            .spawn(move || {
+                                let outcome = run_windows_session_push_blocking(&layout, operation);
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
+                                let _ = tx.send(SessionCompletion {
+                                    events: vec![outcome.event],
+                                    sync_status: outcome.sync_status,
+                                    mtime: outcome.mtime,
+                                    slots,
+                                    backups,
+                                    resume_gamepad: false,
+                                });
+                            })
+                            .is_err()
+                        {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed {
+                                operation,
+                            }));
+                        }
+                    }
+                    #[cfg(not(any(target_os = "linux", windows)))]
                     {
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed { operation }));
                     }
@@ -471,7 +611,10 @@ mod desktop {
                             ctrl.apply_event(AppEvent::Steam(snap));
                         }
                         Err(err) => {
-                            eprintln!("oot-launcher-ui Steam error: {err}");
+                            eprintln!(
+                                "oot-launcher-ui Steam error: {}",
+                                redact_host_paths(&err.to_string())
+                            );
                         }
                     }
                 }
@@ -482,6 +625,8 @@ mod desktop {
                         current_status,
                         #[cfg(target_os = "linux")]
                         layout_for_fx.as_ref().as_ref(),
+                        #[cfg(windows)]
+                        layout_for_fx.as_ref().as_ref(),
                     ) {
                         Ok(res) => {
                             ctrl.with_app(|a| {
@@ -491,7 +636,10 @@ mod desktop {
                             ctrl.apply_event(AppEvent::SaveMtime(res.latest_mtime));
                         }
                         Err(err) => {
-                            eprintln!("oot-launcher-ui saves error: {err}");
+                            eprintln!(
+                                "oot-launcher-ui saves error: {}",
+                                redact_host_paths(&err.to_string())
+                            );
                         }
                     }
                 }
@@ -617,7 +765,10 @@ mod desktop {
             }
         });
 
-        controller.window().run().map_err(|e| e.to_string())?;
+        controller
+            .window()
+            .run()
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
         drop(poll_timer);
         Ok(())
     }
