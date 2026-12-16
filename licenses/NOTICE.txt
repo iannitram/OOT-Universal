@@ -270,8 +270,8 @@ and you may offer support or warranty protection for a fee.
   5. Conveying Modified Source Versions.
 
   You may convey a work based on the Program, or the modifications to
-produce it from the Program, in the form of source code under the
-terms of section 4, provided that you also meet all of these conditions:
+produce it from the Program, in the form of source code under the terms
+of section 4, provided that you also meet all of these conditions:
 
     a) The work must carry prominent notices stating that you modified
     it, and giving a relevant date.
@@ -322,8 +322,8 @@ in one of these ways:
     long as you offer spare parts or customer support for that product
     model, to give anyone who possesses the object code either (1) a
     copy of the Corresponding Source for all the software in the
-    product that is covered by this License, on a durable physical medium
-    customarily used for software interchange, for a price no
+    product that is covered by this License, on a durable physical
+    medium customarily used for software interchange, for a price no
     more than your reasonable cost of physically performing this
     conveying of source, or (2) access to copy the
     Corresponding Source from a network server at no charge.
@@ -380,8 +380,8 @@ modification has been made.
   If you convey an object code work under this section in, or with, or
 specifically for use in, a User Product, and the conveying occurs as
 part of a transaction in which the right of possession and use of the
-User Product is transferred to the recipient in perpetuity or for a fixed
-term (regardless of how the transaction is characterized), the
+User Product is transferred to the recipient in perpetuity or for a
+fixed term (regardless of how the transaction is characterized), the
 Corresponding Source conveyed under this section must be accompanied
 by the Installation Information.  But this requirement does not apply
 if neither you nor any third party retains the ability to install
@@ -540,8 +540,8 @@ work thus licensed is called the contributor's "contributor version".
 owned or controlled by the contributor, whether already acquired or
 hereafter acquired, that would be infringed by some manner, permitted
 by this License, of making, using, or selling its contributor version,
-but do not include claims that would be infringed only as a consequence
-of further modification of the contributor version.  For
+but do not include claims that would be infringed only as a
+consequence of further modification of the contributor version.  For
 purposes of this definition, "control" includes the right to grant
 patent sublicenses in a manner consistent with the requirements of
 this License.
@@ -555,8 +555,7 @@ propagate the contents of its contributor version.
 agreement or commitment, however denominated, not to enforce a patent
 (such as an express permission to practice a patent or covenant not to
 sue for patent infringement).  To "grant" such a patent license to a
-party means to make such an agreement or commitment not to enforce a
-patent against the party.
+party means to make such an agreement or commitment not to enforce a patent against the party.
 
   If you convey a covered work, knowingly relying on a patent license,
 and the Corresponding Source of the work is not available for anyone
@@ -1213,8 +1212,8 @@ loaded via `dlopen` (MIT License).
   PERMISSION & CONDITIONS
   Permission is hereby granted, free of charge, to any person obtaining
   a copy of the Font Software, to use, study, copy, merge, embed, modify,
-  redistribute, and sell modified and unmodified copies of the Font
-  Software, subject to the following conditions:
+  redistribute, and sell modified and unmodified copies of the Font Software,
+  subject to the following conditions:
 
   1) Neither the Font Software nor any of its individual components,
   in Original or Modified Versions, may be sold by itself.
@@ -1250,13 +1249,13 @@ loaded via `dlopen` (MIT License).
   DISCLAIMER
   THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
   OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
   INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
   DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-  OTHER DEALINGS IN THE FONT SOFTWARE.
+  FROM, OUT OF THE USE OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+  OTHER DEALINGS IN THE SOFTWARE.
 
 - Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
   `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
@@ -1476,7 +1475,7 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   crates under `MIT` or `MIT OR Apache-2.0` (Apache-2.0 text in Section 7; MIT text below):
   `wayland-backend` (`0.3.17`), `wayland-client` (`0.31.15`),
   `wayland-csd-frame` (`0.3.0`), `wayland-cursor` (`0.31.14`), `wayland-protocols` (`0.32.13`),
-  `wayland-protocols-plasma` (`0.3.12`), `wayland-protocols-wlr` (`0.32.12`), `wayland-sys` (`0.31.11`),
+  `wayland-protocols-plasma` (`0.3.12`), `wayland-protocols-wlr` (`0.3.12`), `wayland-sys` (`0.31.11`),
   `smithay-client-toolkit` (`0.19.2`), `sctk-adwaita` (`0.10.1`), `calloop` (`0.13.0`),
   `calloop-wayland-source` (`0.3.0`), `x11rb` (`0.13.2`), `x11rb-protocol` (`0.13.2`),
   `x11-dl` (`2.21.0`), `xcursor` (`0.3.12`), `xkbcommon-dl` (`0.4.2`),
@@ -1638,7 +1637,7 @@ DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of data files and any associated documentation (the "Data Files") or
 software and any associated documentation (the "Software") to deal in
-Data Files or Software without restriction, including without limitation
+the Data Files or Software without restriction, including without limitation
 the rights to use, copy, modify, merge, publish, distribute, and/or sell
 copies of the Data Files or Software, and to permit persons to whom the
 Data Files or Software are furnished to do so, provided that either (a)
@@ -1886,7 +1885,7 @@ Permission is hereby granted, free of charge, to any person or organization
 obtaining a copy of the software and accompanying documentation covered by
 this license (the "Software") to use, reproduce, display, distribute,
 execute, and transmit the Software, and to prepare derivative works of the
-Software, and to permit third-parties to whom the Software is furnished to
+Software, and to prepare derivative works of the Software, and to permit third-parties to whom the Software is furnished to
 do so, all subject to the following:
 
 The copyright notices in the Software and this entire statement, including
@@ -1898,8 +1897,8 @@ a source language processor.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT SHALL
-THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE FOR
-ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
