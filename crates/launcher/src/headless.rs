@@ -2,10 +2,10 @@
 //!
 //! Supports `--continue`, `--print-state`, `--game-mode`, Steam shortcut
 //! management (`--add-to-steam`, `--remove-from-steam`, `--steam-status`), and
-//! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`),
-//! wires Continue execution to [`oot_session::run_continue`] and
-//! [`oot_saves::LocalOnlyBackend`], and Steam integration to
-//! [`crate::services::SteamService`].
+//! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`)
+//! and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
+//! and [`oot_saves::LocalOnlyBackend`]; on Linux, also wires Steam integration
+//! to [`crate::services::SteamService`].
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -235,7 +235,7 @@ impl fmt::Display for HeadlessError {
             Self::Io(err) => write!(f, "I/O error: {}", err.kind()),
             Self::Layout(msg) => write!(f, "save layout error: {}", redact_host_paths(msg)),
             Self::SessionUnsupportedOnHost => {
-                f.write_str("live session execution is only wired on Linux")
+                f.write_str("live session execution is only wired on Linux and Windows")
             }
         }
     }
@@ -612,6 +612,8 @@ struct DriverState<'a> {
     saves_action_summary: Option<String>,
     #[cfg(target_os = "linux")]
     linux_layout: Option<oot_platform_support::linux_paths::LinuxSaveLayout>,
+    #[cfg(windows)]
+    windows_layout: Option<oot_session::windows_lifecycle::WindowsSessionLayout>,
 }
 
 /// Executes the core headless launcher workflow against an optional explicit [`ProductionSetupConfig`].
@@ -622,11 +624,15 @@ fn run_headless_inner(
 ) -> Result<HeadlessOutcome, HeadlessError> {
     #[cfg(target_os = "linux")]
     let linux_layout = resolve_linux_layout_for_config(config)?;
+    #[cfg(windows)]
+    let windows_layout = resolve_windows_layout_for_config(config)?;
 
     let effective_user_dir = resolve_user_dir_for_config(
         config,
         #[cfg(target_os = "linux")]
         linux_layout.as_ref(),
+        #[cfg(windows)]
+        windows_layout.as_ref(),
     );
 
     let legacy_import_summary = if config.import_legacy_saves {
@@ -647,6 +653,8 @@ fn run_headless_inner(
         effective_user_dir.as_deref(),
         #[cfg(target_os = "linux")]
         linux_layout.as_ref(),
+        #[cfg(windows)]
+        windows_layout.as_ref(),
     );
 
     let mut app = App::with_launch_mode(
@@ -707,6 +715,8 @@ fn run_headless_inner(
         saves_action_summary: None,
         #[cfg(target_os = "linux")]
         linux_layout,
+        #[cfg(windows)]
+        windows_layout,
     };
 
     if config.auto_setup {
@@ -926,7 +936,12 @@ fn dispatch_effect(
                         Ok(outcome) => {
                             if outcome.generation_verified && state.active_runtime.is_none() {
                                 if let Some(gen_dir) = svc.last_generation() {
-                                    state.active_runtime = Some(gen_dir.join("relink"));
+                                    let exe_name = if cfg!(windows) {
+                                        "relink.exe"
+                                    } else {
+                                        "relink"
+                                    };
+                                    state.active_runtime = Some(gen_dir.join(exe_name));
                                 }
                             }
                             outcome
@@ -955,6 +970,8 @@ fn dispatch_effect(
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
+            #[cfg(windows)]
+            state.windows_layout.as_ref(),
         ),
         AppEffect::Session(SessionEffect::Push { operation }) => run_session_push_effect(
             app,
@@ -962,6 +979,8 @@ fn dispatch_effect(
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
+            #[cfg(windows)]
+            state.windows_layout.as_ref(),
         ),
         AppEffect::Steam(action) => {
             let (snap, _) = execute_steam_effect(state.config, action)?;
@@ -974,6 +993,8 @@ fn dispatch_effect(
                 app.snapshot().saves.sync_status,
                 #[cfg(target_os = "linux")]
                 state.linux_layout.as_ref(),
+                #[cfg(windows)]
+                state.windows_layout.as_ref(),
             )?;
             app.set_saves_slots_and_backups(result.slots, result.backups);
             app.apply(AppEvent::SyncStatus(result.sync_status));
@@ -1172,53 +1193,108 @@ fn describe_linux_layout_error(
     }
 }
 
-/// Validates a programmatic or CLI `--user-dir` override (absolute, no `..` or control bytes, non-root, non-symlink).
-#[cfg(target_os = "linux")]
-fn validate_user_dir_override(user_dir: &Path) -> Result<(), HeadlessError> {
-    let bytes = user_dir.as_os_str().as_encoded_bytes();
-    if bytes.is_empty()
-        || !user_dir.is_absolute()
-        || user_dir.file_name().is_none()
-        || user_dir
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .is_none()
+/// Returns `true` when `meta` is a symlink or carries Win32 `FILE_ATTRIBUTE_REPARSE_POINT`.
+#[cfg(any(target_os = "linux", windows))]
+fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
     {
-        return Err(HeadlessError::Layout(
-            "--user-dir must be a non-root absolute path".to_owned(),
-        ));
+        use oot_platform_support::windows_paths::has_win32_reparse_attribute;
+        use std::os::windows::fs::MetadataExt;
+        if has_win32_reparse_attribute(meta.file_attributes()) {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Formats a [`WindowsSessionLayoutError`](oot_session::windows_lifecycle::WindowsSessionLayoutError)
+/// without leaking host filesystem paths.
+#[cfg(windows)]
+fn describe_windows_layout_error(
+    err: &oot_session::windows_lifecycle::WindowsSessionLayoutError,
+) -> String {
+    use oot_session::windows_lifecycle::WindowsSessionLayoutError;
+    match err {
+        WindowsSessionLayoutError::SymlinkOrReparse(_) => {
+            "refused symlink or reparse point in save layout".to_owned()
+        }
+        WindowsSessionLayoutError::NotDirectory(_) => {
+            "save layout entry is not a directory".to_owned()
+        }
+        WindowsSessionLayoutError::NotRegularFile(_) => {
+            "save layout state entry is not a regular file".to_owned()
+        }
+        WindowsSessionLayoutError::Io { kind, .. } => format!("save layout I/O error ({kind})"),
+        other => redact_host_paths(&other.to_string()),
+    }
+}
+
+/// Validates a programmatic or CLI directory override (`--user-dir`, `--data-home`, `--state-home`):
+/// non-empty, non-root, absolute, free of `..` or control bytes, and free of symlinks or reparse points.
+#[cfg(any(target_os = "linux", windows))]
+fn validate_dir_override(dir: &Path, flag: &'static str) -> Result<(), HeadlessError> {
+    let bytes = dir.as_os_str().as_encoded_bytes();
+    if bytes.is_empty()
+        || !dir.is_absolute()
+        || dir.file_name().is_none()
+        || dir.parent().filter(|p| !p.as_os_str().is_empty()).is_none()
+    {
+        return Err(HeadlessError::Layout(format!(
+            "{flag} must be a non-root absolute path"
+        )));
     }
     if bytes.iter().any(|b| matches!(b, 0 | b'\n' | b'\r'))
-        || user_dir.components().any(|c| {
+        || dir.components().any(|c| {
             matches!(c, Component::ParentDir) || matches!(c, Component::Normal(s) if s == "..")
         })
     {
-        return Err(HeadlessError::Layout(
-            "--user-dir must not contain `..` traversal or control bytes".to_owned(),
-        ));
+        return Err(HeadlessError::Layout(format!(
+            "{flag} must not contain `..` traversal or control bytes"
+        )));
     }
     let mut cursor = PathBuf::new();
-    for component in user_dir.components() {
-        cursor.push(component.as_os_str());
+    for component in dir.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                cursor.push(prefix.as_os_str());
+                continue;
+            }
+            Component::RootDir => {
+                cursor.push(component.as_os_str());
+                continue;
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                return Err(HeadlessError::Layout(format!(
+                    "{flag} must not contain `..` traversal or control bytes"
+                )));
+            }
+            Component::Normal(seg) => cursor.push(seg),
+        }
         match std::fs::symlink_metadata(&cursor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(HeadlessError::Layout(
-                        "--user-dir and its parent directories must be real non-symlink directories"
-                            .to_owned(),
-                    ));
+                if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
+                    return Err(HeadlessError::Layout(format!(
+                        "{flag} and its parent directories must be real non-symlink directories"
+                    )));
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => break,
             Err(err) => {
                 return Err(HeadlessError::Layout(format!(
-                    "--user-dir metadata check failed ({})",
+                    "{flag} metadata check failed ({})",
                     err.kind()
                 )));
             }
         }
     }
     Ok(())
+}
+
+/// Validates a programmatic or CLI `--user-dir` override (absolute, no `..` or control bytes, non-root, non-symlink).
+#[cfg(any(target_os = "linux", windows))]
+fn validate_user_dir_override(user_dir: &Path) -> Result<(), HeadlessError> {
+    validate_dir_override(user_dir, "--user-dir")
 }
 
 /// Validates XDG data/state/user overrides and resolves the Linux save layout when configured.
@@ -1280,18 +1356,93 @@ pub fn resolve_linux_layout_for_config(
     Ok(layout)
 }
 
-/// Resolves the effective saves directory from `--user-dir` or the Linux XDG save layout.
+/// Validates Windows `--data-home`, `--state-home`, and `--user-dir` overrides and resolves
+/// the [`oot_session::windows_lifecycle::WindowsSessionLayout`] when configured or available in env.
+#[cfg(windows)]
+pub fn resolve_windows_layout_for_config(
+    config: &HeadlessConfig,
+) -> Result<Option<oot_session::windows_lifecycle::WindowsSessionLayout>, HeadlessError> {
+    use oot_session::windows_lifecycle::WindowsSessionLayout;
+
+    if let Some(data_home) = config.data_home.as_deref() {
+        validate_dir_override(data_home, "--data-home")?;
+    }
+    if let Some(state_home) = config.state_home.as_deref() {
+        validate_dir_override(state_home, "--state-home")?;
+    }
+    if let Some(user_dir) = config.user_dir.as_deref() {
+        validate_user_dir_override(user_dir)?;
+    }
+
+    if let Some(data_home) = config.data_home.as_deref() {
+        let saves = config
+            .user_dir
+            .clone()
+            .unwrap_or_else(|| data_home.join(r"OOT-Universal\saves"));
+        let backups = data_home.join(r"OOT-Universal\save-backups");
+        let state_base = config.state_home.as_deref().unwrap_or(data_home);
+        let state_dir = state_base.join(r"OOT-Universal\state");
+        let layout = WindowsSessionLayout::from_roots(saves, backups, state_dir)
+            .map_err(|e| HeadlessError::Layout(describe_windows_layout_error(&e)))?;
+        return Ok(Some(layout));
+    }
+
+    if let Some(state_home) = config.state_home.as_deref() {
+        return match WindowsSessionLayout::resolve_from_env() {
+            Ok(base) => {
+                let saves = config.user_dir.clone().unwrap_or(base.saves);
+                let state_dir = state_home.join(r"OOT-Universal\state");
+                let layout = WindowsSessionLayout::from_roots(saves, base.backups, state_dir)
+                    .map_err(|e| HeadlessError::Layout(describe_windows_layout_error(&e)))?;
+                Ok(Some(layout))
+            }
+            Err(err) => {
+                if config.steam_action.is_some()
+                    && !config.trigger_continue
+                    && !config.import_legacy_saves
+                {
+                    Ok(None)
+                } else {
+                    Err(HeadlessError::Layout(describe_windows_layout_error(&err)))
+                }
+            }
+        };
+    }
+
+    match WindowsSessionLayout::resolve_from_env().ok() {
+        Some(base) => match &config.user_dir {
+            Some(user_dir) => {
+                let layout = WindowsSessionLayout::from_roots(
+                    user_dir.clone(),
+                    base.backups,
+                    base.state_dir,
+                )
+                .map_err(|e| HeadlessError::Layout(describe_windows_layout_error(&e)))?;
+                Ok(Some(layout))
+            }
+            None => Ok(Some(base)),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Resolves the effective saves directory from `--user-dir` or the active platform save layout.
 pub fn resolve_user_dir_for_config(
     config: &HeadlessConfig,
     #[cfg(target_os = "linux")] linux_layout: Option<
         &oot_platform_support::linux_paths::LinuxSaveLayout,
     >,
+    #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Option<PathBuf> {
     if let Some(dir) = &config.user_dir {
         return Some(dir.clone());
     }
     #[cfg(target_os = "linux")]
     if let Some(layout) = linux_layout {
+        return Some(layout.saves.clone());
+    }
+    #[cfg(windows)]
+    if let Some(layout) = windows_layout {
         return Some(layout.saves.clone());
     }
     None
@@ -1313,10 +1464,11 @@ pub fn read_saves_slots_and_backups(
     #[cfg(target_os = "linux")] linux_layout: Option<
         &oot_platform_support::linux_paths::LinuxSaveLayout,
     >,
+    #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> (Vec<SaveSlotSummary>, Vec<SaveBackupSummary>) {
     #[cfg(target_os = "linux")]
     {
-        let backups = linux_layout.map_or_else(Vec::new, read_backup_summaries);
+        let backups = linux_layout.map_or_else(Vec::new, |l| read_backup_summaries_at(&l.backups));
         let has_backup = !backups.is_empty();
         let mut slots = Vec::new();
         let saves_dir = user_dir.or_else(|| linux_layout.map(|l| l.saves.as_path()));
@@ -1334,7 +1486,28 @@ pub fn read_saves_slots_and_backups(
         }
         (slots, backups)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let backups =
+            windows_layout.map_or_else(Vec::new, |l| read_backup_summaries_at(&l.backups));
+        let has_backup = !backups.is_empty();
+        let mut slots = Vec::new();
+        let saves_dir = user_dir.or_else(|| windows_layout.map(|l| l.saves.as_path()));
+        if let Some(dir) = saves_dir {
+            if dir_has_regular_file(dir) {
+                slots.push(SaveSlotSummary {
+                    slot_id: "local".to_owned(),
+                    display_name: "Local Save".to_owned(),
+                    progress_summary: String::new(),
+                    last_device: String::new(),
+                    updated_at_utc: String::new(),
+                    has_backup,
+                });
+            }
+        }
+        (slots, backups)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = user_dir;
         (Vec::new(), Vec::new())
@@ -1347,6 +1520,7 @@ pub fn build_saves_view_model(
     #[cfg(target_os = "linux")] linux_layout: Option<
         &oot_platform_support::linux_paths::LinuxSaveLayout,
     >,
+    #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> SavesViewModel {
     #[cfg(target_os = "linux")]
     {
@@ -1357,7 +1531,16 @@ pub fn build_saves_view_model(
             .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
         SavesViewModel::new(slots, backups, sync_status)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let (slots, backups) = read_saves_slots_and_backups(user_dir, windows_layout);
+        let sync_status = windows_layout
+            .and_then(|l| oot_saves::read_session_state(&l.session_state).ok())
+            .filter(|s| s.pending_push)
+            .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
+        SavesViewModel::new(slots, backups, sync_status)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = user_dir;
         SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced)
@@ -1365,8 +1548,8 @@ pub fn build_saves_view_model(
 }
 
 /// Traverses up to 16 directory levels and 1,024 entries in `dir` without following symlinks
-/// and returns `true` if any regular non-symlink file exists.
-#[cfg(target_os = "linux")]
+/// or Win32 reparse points and returns `true` if any regular file exists.
+#[cfg(any(target_os = "linux", windows))]
 fn dir_has_regular_file(dir: &Path) -> bool {
     const MAX_SCAN_DEPTH: usize = 16;
     const MAX_SCAN_ENTRIES: usize = 1024;
@@ -1374,7 +1557,7 @@ fn dir_has_regular_file(dir: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return false;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
         return false;
     }
     let mut visited = 0usize;
@@ -1391,19 +1574,15 @@ fn dir_has_regular_file(dir: &Path) -> bool {
             let Ok(entry) = entry else {
                 continue;
             };
-            let Ok(ft) = entry.file_type() else {
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if ft.is_symlink() {
+            if is_symlink_or_reparse_meta(&meta) {
                 continue;
             }
-            if ft.is_file() {
-                if std::fs::symlink_metadata(entry.path())
-                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
-                {
-                    return true;
-                }
-            } else if ft.is_dir() && depth < MAX_SCAN_DEPTH {
+            if meta.is_file() {
+                return true;
+            } else if meta.is_dir() && depth < MAX_SCAN_DEPTH {
                 stack.push((entry.path(), depth + 1));
             }
         }
@@ -1411,12 +1590,10 @@ fn dir_has_regular_file(dir: &Path) -> bool {
     false
 }
 
-/// Reads verified backup receipt metadata from `layout.backups` into [`SaveBackupSummary`] entries.
-#[cfg(target_os = "linux")]
-fn read_backup_summaries(
-    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
-) -> Vec<SaveBackupSummary> {
-    let Ok(receipt) = oot_saves::read_receipt(&layout.backups, &oot_saves::BackupLimits::default())
+/// Reads verified backup receipt metadata from `backups_dir` into [`SaveBackupSummary`] entries.
+#[cfg(any(target_os = "linux", windows))]
+fn read_backup_summaries_at(backups_dir: &Path) -> Vec<SaveBackupSummary> {
+    let Ok(receipt) = oot_saves::read_receipt(backups_dir, &oot_saves::BackupLimits::default())
     else {
         return Vec::new();
     };
@@ -1456,13 +1633,14 @@ pub fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
     ))
 }
 
-/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, or `RetrySync`) cleanly.
+/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, `RetrySync`, or `ExitToContinue`) cleanly.
 pub fn execute_saves_effect(
     effect: SavesEffect,
     current_status: SaveSyncStatus,
     #[cfg(target_os = "linux")] linux_layout: Option<
         &oot_platform_support::linux_paths::LinuxSaveLayout,
     >,
+    #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<SavesActionResult, HeadlessError> {
     #[cfg(target_os = "linux")]
     {
@@ -1747,11 +1925,253 @@ pub fn execute_saves_effect(
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        use oot_saves::{
+            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
+            RetryOutcome, SaveRootLock,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        /// Removes a stale staging or rollback entry without entering symlinks or Win32 reparse points.
+        fn remove_stale_windows_restore_entry(path: &Path) -> Result<(), HeadlessError> {
+            match std::fs::symlink_metadata(path) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(HeadlessError::Io(err)),
+                Ok(meta) if is_symlink_or_reparse_meta(&meta) => std::fs::remove_dir(path)
+                    .or_else(|_| std::fs::remove_file(path))
+                    .map_err(HeadlessError::Io),
+                Ok(meta) if meta.is_dir() => {
+                    std::fs::remove_dir_all(path).map_err(HeadlessError::Io)
+                }
+                Ok(_) => std::fs::remove_file(path).map_err(HeadlessError::Io),
+            }
+        }
+
+        /// Verifies `path` is a real non-symlink, non-reparse directory on Windows.
+        fn verify_windows_real_dir(
+            path: &Path,
+            err_msg: &'static str,
+        ) -> Result<(), HeadlessError> {
+            let meta = std::fs::symlink_metadata(path).map_err(HeadlessError::Io)?;
+            if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
+                return Err(HeadlessError::Layout(err_msg.to_owned()));
+            }
+            Ok(())
+        }
+
+        static WIN_RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+        let Some(layout) = windows_layout else {
+            return Err(HeadlessError::Layout(
+                "missing Windows AppData layout for save action".to_owned(),
+            ));
+        };
+        validate_user_dir_override(&layout.saves)?;
+        layout
+            .ensure_layout()
+            .map_err(|e| HeadlessError::Layout(describe_windows_layout_error(&e)))?;
+        let limits = BackupLimits::default();
+
+        match effect {
+            SavesEffect::BackupSlot { .. } => {
+                let _lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let receipt = back_up(&layout.saves, &layout.backups, &limits)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let files = receipt
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
+                    .count();
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: mtime,
+                    slots,
+                    backups,
+                    summary: format!("backup:{files}"),
+                })
+            }
+            SavesEffect::RestoreBackup { .. } => {
+                let _lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let saves_parent = layout
+                    .saves
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .ok_or_else(|| {
+                        HeadlessError::Layout(
+                            "saves directory must have a non-empty parent directory".to_owned(),
+                        )
+                    })?;
+                verify_windows_real_dir(
+                    saves_parent,
+                    "saves parent must be a real non-symlink directory",
+                )?;
+
+                let seq = WIN_RESTORE_SEQ.fetch_add(1, Ordering::Relaxed);
+                let pid = std::process::id();
+                let staging = saves_parent.join(format!(".restore-staging-{pid}-{seq}"));
+                let prev = saves_parent.join(format!(".restore-prev-{pid}-{seq}"));
+                remove_stale_windows_restore_entry(&staging)?;
+                remove_stale_windows_restore_entry(&prev)?;
+
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(false);
+                builder.create(&staging)?;
+                if let Err(err) = verify_windows_real_dir(
+                    &staging,
+                    "restore staging path must be a real non-symlink directory",
+                ) {
+                    let _ = remove_stale_windows_restore_entry(&staging);
+                    return Err(err);
+                }
+
+                let receipt = match restore(&layout.backups, &staging, &limits) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let _ = remove_stale_windows_restore_entry(&staging);
+                        return Err(HeadlessError::Saves(redact_host_paths(&err.to_string())));
+                    }
+                };
+                if let Err(err) = verify_windows_real_dir(
+                    &staging,
+                    "restore staging path must be a real non-symlink directory",
+                ) {
+                    let _ = remove_stale_windows_restore_entry(&staging);
+                    return Err(err);
+                }
+
+                let had_saves = match std::fs::symlink_metadata(&layout.saves) {
+                    Ok(meta) => {
+                        if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
+                            let _ = remove_stale_windows_restore_entry(&staging);
+                            return Err(HeadlessError::Layout(
+                                "saves target must be a real non-symlink directory".to_owned(),
+                            ));
+                        }
+                        true
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                    Err(err) => {
+                        let _ = remove_stale_windows_restore_entry(&staging);
+                        return Err(HeadlessError::Io(err));
+                    }
+                };
+                if had_saves {
+                    match std::fs::symlink_metadata(&prev) {
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            let _ = remove_stale_windows_restore_entry(&staging);
+                            return Err(HeadlessError::Layout(
+                                "restore backup staging target already exists".to_owned(),
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = remove_stale_windows_restore_entry(&staging);
+                            return Err(HeadlessError::Io(err));
+                        }
+                    }
+                    if let Err(err) = std::fs::rename(&layout.saves, &prev) {
+                        let _ = remove_stale_windows_restore_entry(&staging);
+                        return Err(HeadlessError::Io(err));
+                    }
+                }
+                if let Err(err) = verify_windows_real_dir(
+                    &staging,
+                    "restore staging path must be a real non-symlink directory",
+                ) {
+                    if had_saves {
+                        let _ = std::fs::rename(&prev, &layout.saves);
+                    }
+                    let _ = remove_stale_windows_restore_entry(&staging);
+                    return Err(err);
+                }
+                if let Err(err) = std::fs::rename(&staging, &layout.saves) {
+                    if had_saves {
+                        let _ = std::fs::rename(&prev, &layout.saves);
+                    }
+                    let _ = remove_stale_windows_restore_entry(&staging);
+                    return Err(HeadlessError::Io(err));
+                }
+                if had_saves {
+                    let _ = remove_stale_windows_restore_entry(&prev);
+                }
+
+                let files = receipt
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
+                    .count();
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: mtime,
+                    slots,
+                    backups,
+                    summary: format!("restore:{files}"),
+                })
+            }
+            SavesEffect::RetrySync => {
+                let lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let mut sess = PersistedSaveRelaySession::open_locked(
+                    lock,
+                    layout.saves.clone(),
+                    layout.backups.clone(),
+                    layout.session_state.clone(),
+                    limits,
+                )
+                .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let mut backend = LocalOnlyBackend::new(limits);
+                let outcome = sess
+                    .retry_pending_push(&mut backend)
+                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
+                let next_status = match outcome {
+                    RetryOutcome::NothingPending
+                    | RetryOutcome::AlreadySynced { .. }
+                    | RetryOutcome::Pushed { .. } => SaveSyncStatus::Synced,
+                    RetryOutcome::DeferredDirtySession => SaveSyncStatus::PendingPush,
+                    RetryOutcome::StillOffline => SaveSyncStatus::OfflineDeferred,
+                    RetryOutcome::PushFailedDeferred => {
+                        SaveSyncStatus::Failed(oot_contracts::SaveSyncFailure::RelayUnavailable)
+                    }
+                    RetryOutcome::Conflict { .. } => SaveSyncStatus::Conflict,
+                };
+                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+                Ok(SavesActionResult {
+                    sync_status: next_status,
+                    latest_mtime: mtime,
+                    slots,
+                    backups,
+                    summary: format!("retry:{next_status:?}"),
+                })
+            }
+            SavesEffect::ExitToContinue => {
+                let (slots, backups) =
+                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+                Ok(SavesActionResult {
+                    sync_status: current_status,
+                    latest_mtime: read_latest_save_mtime_unix_secs(&layout.saves)?,
+                    slots,
+                    backups,
+                    summary: "exit".to_owned(),
+                })
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (effect, current_status);
         Err(HeadlessError::Saves(
-            "save actions are only wired on Linux".to_owned(),
+            "save actions are only wired on Linux and Windows".to_owned(),
         ))
     }
 }
@@ -1997,7 +2417,11 @@ pub fn init_settings_service(
                 home: None,
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            SettingsStore::WindowsLocalAppData(Some(cfg_home.as_os_str().to_owned()))
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             SettingsStore::File(cfg_home.join("oot-universal/settings.json"))
         }
@@ -2326,8 +2750,252 @@ fn run_session_effect(
     Ok(())
 }
 
-/// Rejects live Continue session execution on non-Linux hosts with [`HeadlessError::SessionUnsupportedOnHost`].
-#[cfg(not(target_os = "linux"))]
+/// Prepares the [`oot_contracts::relink_invocation::RuntimeInvocation`] for a Windows session.
+#[cfg(windows)]
+pub fn prepare_windows_session_invocation(
+    runtime: &Path,
+    layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
+    settings_service: Option<&SettingsService>,
+    settings: &Settings,
+) -> Result<oot_contracts::relink_invocation::RuntimeInvocation, HeadlessError> {
+    use oot_contracts::relink_invocation::RuntimeInvocation;
+    use oot_contracts::RuntimeLaunchConfig;
+
+    layout
+        .ensure_layout()
+        .map_err(|e| HeadlessError::Layout(describe_windows_layout_error(&e)))?;
+
+    let invocation = match settings_service {
+        Some(svc)
+            if svc.invocation().executable == runtime
+                && svc.invocation().args.windows(2).any(|pair| {
+                    pair[0] == "--user" && Path::new(&pair[1]) == layout.saves.as_path()
+                }) =>
+        {
+            svc.invocation().clone()
+        }
+        _ => {
+            let launch_cfg =
+                RuntimeLaunchConfig::from_settings(settings).map_err(SettingsServiceError::from)?;
+            RuntimeInvocation::new(&launch_cfg, runtime, &layout.saves)
+                .map_err(SettingsServiceError::from)?
+        }
+    };
+    Ok(invocation)
+}
+
+/// Executes one blocking Windows Continue session via [`oot_session::windows_lifecycle::run_windows_continue`].
+#[cfg(windows)]
+pub fn run_windows_session_blocking(
+    layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+) -> oot_session::windows_lifecycle::WindowsSessionReport {
+    use oot_contracts::continue_session::ContinueSession;
+    use oot_platform_support::windows_fossilize::{FossilizeCallerPolicy, NvidiaCacheObservation};
+    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_session::windows_lifecycle::{run_windows_continue, WindowsSessionRequest};
+    use std::sync::atomic::AtomicBool;
+
+    let cancel = AtomicBool::new(false);
+    let mut backend = LocalOnlyBackend::new(BackupLimits::default());
+    let mut flow = ContinueSession::idle_starting_at(pull_operation);
+    run_windows_continue(
+        &WindowsSessionRequest {
+            layout,
+            invocation,
+            limits: BackupLimits::default(),
+            fossilize_policy: FossilizeCallerPolicy::default(),
+            nvidia_cache: NvidiaCacheObservation::default(),
+            cancel: &cancel,
+        },
+        &mut backend,
+        &mut flow,
+    )
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Windows under [`oot_saves::SaveRootLock`].
+#[cfg(windows)]
+pub fn run_windows_session_push_blocking(
+    layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
+    push_operation: OperationId,
+) -> SessionPushOutcome {
+    use oot_contracts::SaveSyncFailure;
+    use oot_saves::{
+        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
+        SaveRootLock,
+    };
+
+    if let Err(err) = layout.ensure_layout() {
+        return SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            mtime: None,
+            error: Some(describe_windows_layout_error(&err)),
+        };
+    }
+
+    let limits = BackupLimits::default();
+    let lock = match SaveRootLock::acquire(&layout.lock, &layout.saves) {
+        Ok(lock) => lock,
+        Err(err) => {
+            let sync_status = match err {
+                LockError::Busy => SaveSyncStatus::HeldElsewhere,
+                _ => SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            };
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status,
+                mtime: read_latest_save_mtime_unix_secs(&layout.saves)
+                    .ok()
+                    .flatten(),
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
+
+    let mut sess = match PersistedSaveRelaySession::open_locked(
+        lock,
+        layout.saves.clone(),
+        layout.backups.clone(),
+        layout.session_state.clone(),
+        limits,
+    ) {
+        Ok(sess) => sess,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+                mtime: read_latest_save_mtime_unix_secs(&layout.saves)
+                    .ok()
+                    .flatten(),
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
+
+    let mut backend = LocalOnlyBackend::new(limits);
+    let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+        .ok()
+        .flatten();
+    match sess.retry_pending_push(&mut backend) {
+        Ok(
+            RetryOutcome::NothingPending
+            | RetryOutcome::AlreadySynced { .. }
+            | RetryOutcome::Pushed { .. },
+        ) => SessionPushOutcome {
+            event: SessionEvent::PushCompleted {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Synced,
+            mtime,
+            error: None,
+        },
+        Ok(RetryOutcome::StillOffline) => SessionPushOutcome {
+            event: SessionEvent::PushCompleted {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::OfflineDeferred,
+            mtime,
+            error: None,
+        },
+        Ok(RetryOutcome::DeferredDirtySession) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::PendingPush,
+            mtime,
+            error: Some("save session remained dirty during push retry".to_owned()),
+        },
+        Ok(RetryOutcome::PushFailedDeferred) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+            mtime,
+            error: Some("relay push failed during retry".to_owned()),
+        },
+        Ok(RetryOutcome::Conflict { .. }) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Conflict,
+            mtime,
+            error: Some("relay conflict detected during push retry".to_owned()),
+        },
+        Err(err) => SessionPushOutcome {
+            event: SessionEvent::PushFailed {
+                operation: push_operation,
+            },
+            sync_status: SaveSyncStatus::Failed(SaveSyncFailure::StorageError),
+            mtime,
+            error: Some(redact_host_paths(&err.to_string())),
+        },
+    }
+}
+
+/// Executes a Windows Continue session via [`oot_session::windows_lifecycle::run_windows_continue`]
+/// and feeds completion events and save status back into `app`.
+#[cfg(windows)]
+fn run_session_effect(
+    app: &mut App,
+    pull_operation: OperationId,
+    runtime_override: Option<&Path>,
+    settings_service: Option<&SettingsService>,
+    session_summary: &mut Option<SessionSummary>,
+    windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
+) -> Result<(), HeadlessError> {
+    let Some(runtime) = runtime_override else {
+        return Err(HeadlessError::MissingRuntimePath);
+    };
+    let Some(layout) = windows_layout else {
+        return Err(HeadlessError::Layout(
+            "missing Windows AppData layout for session".to_owned(),
+        ));
+    };
+
+    let invocation = prepare_windows_session_invocation(
+        runtime,
+        layout,
+        settings_service,
+        &app.snapshot().settings,
+    )?;
+    let report = run_windows_session_blocking(layout, &invocation, pull_operation);
+
+    for ev in report.events {
+        app.apply(AppEvent::Session(ev));
+    }
+    app.apply(AppEvent::SyncStatus(report.sync_status));
+    let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+        .ok()
+        .flatten();
+    app.apply(AppEvent::SaveMtime(mtime));
+    let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+    app.set_saves_slots_and_backups(slots, backups);
+
+    let error = report
+        .error
+        .as_ref()
+        .map(|e| redact_host_paths(&e.to_string()));
+
+    *session_summary = Some(SessionSummary {
+        exit: report
+            .exit
+            .map_or_else(|| "None".to_owned(), |e| format!("{e:?}")),
+        sync_status: report.sync_status,
+        error,
+    });
+    Ok(())
+}
+
+/// Rejects live Continue session execution on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
+#[cfg(not(any(target_os = "linux", windows)))]
 fn run_session_effect(
     _app: &mut App,
     _pull_operation: OperationId,
@@ -2366,8 +3034,35 @@ fn run_session_push_effect(
     Ok(())
 }
 
-/// Rejects live session push retries on non-Linux hosts with [`HeadlessError::SessionUnsupportedOnHost`].
-#[cfg(not(target_os = "linux"))]
+/// Executes a Windows `SessionEffect::Push` retry and feeds the completion back into `app`.
+#[cfg(windows)]
+fn run_session_push_effect(
+    app: &mut App,
+    push_operation: OperationId,
+    session_summary: &mut Option<SessionSummary>,
+    windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
+) -> Result<(), HeadlessError> {
+    let Some(layout) = windows_layout else {
+        return Err(HeadlessError::Layout(
+            "missing Windows AppData layout for session push retry".to_owned(),
+        ));
+    };
+    let outcome = run_windows_session_push_blocking(layout, push_operation);
+    app.apply(AppEvent::Session(outcome.event));
+    app.apply(AppEvent::SyncStatus(outcome.sync_status));
+    app.apply(AppEvent::SaveMtime(outcome.mtime));
+    let (slots, backups) = read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
+    app.set_saves_slots_and_backups(slots, backups);
+    *session_summary = Some(SessionSummary {
+        exit: "RetryPush".to_owned(),
+        sync_status: outcome.sync_status,
+        error: outcome.error,
+    });
+    Ok(())
+}
+
+/// Rejects live session push retries on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
+#[cfg(not(any(target_os = "linux", windows)))]
 fn run_session_push_effect(
     _app: &mut App,
     _push_operation: OperationId,

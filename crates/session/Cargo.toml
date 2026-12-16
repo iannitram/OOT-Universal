@@ -3,9 +3,13 @@ name = "oot-session"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "Linux session runner: save lock, pre-launch sync, runtime lifetime and exit handling"
+description = "Linux and Windows session runner: save lock, pre-launch sync, runtime lifetime and exit handling"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[[test]]
+name = "windows_lifecycle"
+harness = false
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 oot-contracts = { path = "../contracts" }
 oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }

@@ -19,6 +19,9 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(prefix: &str) -> Self {
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let base = std::env::temp_dir();
+        #[cfg(not(windows))]
         let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
         let dir = base.join(format!(
             "oot-headless-{prefix}-{}-{}-{seq}",
@@ -2337,4 +2340,235 @@ fn linux_production_setup_with_prepare_shaders_runs_hook_and_fails_closed() {
         1,
         "failed generation must be cleaned up: {remaining:?}"
     );
+}
+
+#[test]
+fn cross_platform_continue_without_runtime_and_windows_path_redaction_behave_consistently() {
+    use oot_launcher::headless::redact_host_paths;
+
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        use oot_launcher::headless::run_headless;
+
+        let dir = TempDir::new("xplat-missing-runtime");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
+        let err = run_headless(
+            &HeadlessConfig {
+                verified: true,
+                trigger_continue: true,
+                data_home: Some(data),
+                state_home: Some(state),
+                runtime: None,
+                ..HeadlessConfig::default()
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, HeadlessError::MissingRuntimePath));
+    }
+
+    for sample in [
+        r"save step failed: C:\Users\ExamplePlayer\AppData\Roaming\OOT-Universal\saves\slot1.sav",
+        r"I/O error: \\fileserver\share\OOT-Universal\state\save.lock",
+    ] {
+        let redacted = redact_host_paths(sample);
+        assert!(!redacted.contains("ExamplePlayer"), "{redacted}");
+        assert!(!redacted.contains("fileserver"), "{redacted}");
+        assert!(!redacted.contains('\\'), "{redacted}");
+    }
+}
+
+#[cfg(windows)]
+mod windows_e2e {
+    use super::*;
+    use oot_contracts::continue_session::{
+        ContinueSession, Effect as SessionEffect, Event as SessionEvent,
+    };
+    use oot_contracts::SaveSyncStatus;
+    use oot_launcher::headless::{
+        build_saves_view_model, execute_saves_effect, init_settings_service,
+        prepare_windows_session_invocation, resolve_user_dir_for_config,
+        resolve_windows_layout_for_config, run_windows_session_push_blocking,
+    };
+    use oot_launcher::services::SettingsStore;
+
+    /// Writes a minimal `.cmd` fake runtime script on Windows for CLI Continue tests.
+    fn write_windows_fake_runtime(path: &std::path::Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("@echo off\r\n{body}\r\n")).unwrap();
+    }
+
+    #[test]
+    fn windows_layout_settings_store_saves_effects_and_push_retry_round_trip() {
+        let dir = TempDir::new("win-layout-saves");
+        let data = dir.0.join("LocalData");
+        let cfg_home = dir.0.join("LocalCfg");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&cfg_home).unwrap();
+
+        // 1. `--data-home` without `--state-home` defaults state_dir to `<data_home>\OOT-Universal\state`.
+        let cfg = HeadlessConfig {
+            config_home: Some(cfg_home.clone()),
+            data_home: Some(data.clone()),
+            ..HeadlessConfig::default()
+        };
+        let layout = resolve_windows_layout_for_config(&cfg)
+            .expect("resolve windows layout")
+            .expect("layout present");
+        assert_eq!(layout.saves, data.join(r"OOT-Universal\saves"));
+        assert_eq!(layout.backups, data.join(r"OOT-Universal\save-backups"));
+        assert_eq!(layout.state_dir, data.join(r"OOT-Universal\state"));
+
+        let user_dir = resolve_user_dir_for_config(&cfg, Some(&layout));
+        assert_eq!(user_dir.as_deref(), Some(layout.saves.as_path()));
+
+        // 2. `init_settings_service` uses `SettingsStore::WindowsLocalAppData(Some(cfg_home))`.
+        let mut settings_svc = init_settings_service(&cfg, user_dir.as_deref())
+            .expect("init settings")
+            .expect("settings service active");
+        assert!(matches!(
+            settings_svc.store(),
+            SettingsStore::WindowsLocalAppData(Some(_))
+        ));
+        settings_svc
+            .apply(oot_contracts::Settings::default())
+            .expect("persist settings");
+        assert!(cfg_home.join(r"OOT-Universal\settings.json").is_file());
+
+        // 3. Nested save backup, non-reparse directory restore, RetrySync, and push retry.
+        layout.ensure_layout().unwrap();
+        let nested = layout.saves.join(r"nand\user\save\slot1.sav");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, b"ocarina-win-v1").unwrap();
+
+        let vm_before = build_saves_view_model(Some(&layout.saves), Some(&layout));
+        assert_eq!(vm_before.slots().len(), 1);
+        assert!(!vm_before.slots()[0].has_backup);
+
+        let backup_res = execute_saves_effect(
+            oot_contracts::SavesEffect::BackupSlot { slot_index: 0 },
+            SaveSyncStatus::Synced,
+            Some(&layout),
+        )
+        .unwrap();
+        assert_eq!(backup_res.summary, "backup:1");
+        assert_eq!(backup_res.backups.len(), 1);
+
+        fs::write(&nested, b"corrupted-win-v2").unwrap();
+        let restore_res = execute_saves_effect(
+            oot_contracts::SavesEffect::RestoreBackup { backup_index: 0 },
+            SaveSyncStatus::Synced,
+            Some(&layout),
+        )
+        .unwrap();
+        assert_eq!(restore_res.summary, "restore:1");
+        assert_eq!(fs::read(&nested).unwrap(), b"ocarina-win-v1");
+
+        oot_saves::write_session_state_atomic(
+            &layout.session_state,
+            &oot_saves::RelaySessionState {
+                pending_push: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let retry_res = execute_saves_effect(
+            oot_contracts::SavesEffect::RetrySync,
+            SaveSyncStatus::PendingPush,
+            Some(&layout),
+        )
+        .unwrap();
+        assert_eq!(retry_res.sync_status, SaveSyncStatus::OfflineDeferred);
+
+        let Some(SessionEffect::Pull { operation: op }) = ContinueSession::new().start().ok()
+        else {
+            panic!("expected Pull operation id");
+        };
+        let push_out = run_windows_session_push_blocking(&layout, op);
+        assert_eq!(
+            push_out.event,
+            SessionEvent::PushCompleted { operation: op }
+        );
+        assert_eq!(push_out.sync_status, SaveSyncStatus::OfflineDeferred);
+
+        let fake_exe = dir.0.join(r"game\relink.exe");
+        let inv = prepare_windows_session_invocation(
+            &fake_exe,
+            &layout,
+            Some(&settings_svc),
+            &oot_contracts::Settings::default(),
+        )
+        .unwrap();
+        assert_eq!(inv.executable, fake_exe);
+    }
+
+    #[test]
+    fn windows_cli_continue_sanitizes_fossilize_env_and_delivers_settings() {
+        let dir = TempDir::new("win-cli-continue");
+        let data = dir.0.join("DataHome");
+        let state = dir.0.join("StateHome");
+        let cfg_home = dir.0.join("ConfigHome");
+        let game = dir.0.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&cfg_home).unwrap();
+        fs::create_dir_all(game.join("romfs")).unwrap();
+
+        let runtime = game.join("fake-runtime.cmd");
+        write_windows_fake_runtime(
+            &runtime,
+            ">env_seen.txt echo %ENABLE_VK_LAYER_VALVE_steam_fossilize_1%:%STEAM_DISABLE_SHADER_PRECACHE%:%HOS_FPS_CAP%:%RELINK_NO_UPDATE_CHECK%\r\nexit /b 0",
+        );
+
+        let script = "Menu\nDown\nDown\nDown\nDown\nConfirm\nDown\nDown\nConfirm\n";
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+            .env("SteamAppId", "12345")
+            .env("ENABLE_VK_LAYER_VALVE_steam_fossilize_1", "1")
+            .arg("--verified")
+            .arg("--stdin")
+            .arg("--continue")
+            .arg("--print-state")
+            .arg("--config-home")
+            .arg(&cfg_home)
+            .arg("--data-home")
+            .arg(&data)
+            .arg("--state-home")
+            .arg(&state)
+            .arg("--runtime")
+            .arg(&runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("session_report.exit=Clean"), "{stdout}");
+        assert!(
+            stdout.contains("continue_card.sync_status=OfflineDeferred"),
+            "{stdout}"
+        );
+        assert_eq!(
+            fs::read_to_string(game.join("env_seen.txt"))
+                .unwrap()
+                .trim(),
+            "0:1:30:1"
+        );
+        assert!(cfg_home.join(r"OOT-Universal\settings.json").is_file());
+    }
 }
