@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `oot-install`: deterministic Linux application package builder, verifier,
-//! and per-user install/update/rollback/uninstall CLI.
+#![forbid(unsafe_code)]
+//! `oot-install`: deterministic Linux and Windows application package builder,
+//! verifier, and per-user install/update/rollback/uninstall CLI.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use oot_package::windows::{
+    install_windows, rollback_windows, stage_windows_release_dir, status_windows,
+    uninstall_windows, verify_windows_release, WindowsInstallPaths, WindowsPackageInput,
+    WINDOWS_PNG_ICON_SIZES,
+};
 use oot_package::{
     verify_package_file, write_package_file, PackageInput, MAX_HELPER_BIN_BYTES, MAX_ICON_BYTES,
     MAX_LAUNCHER_BYTES,
 };
 use oot_platform_support::linux_install::LinuxInstallLayout;
+#[cfg(windows)]
+use oot_platform_support::windows_paths::WindowsAppLayout;
 use oot_steam::AUTHORED_HICOLOR_ICONS;
 
 /// CLI usage text printed on `--help` or argument errors.
@@ -22,7 +30,13 @@ usage:
   oot-install install --archive FILE [--xdg-data-home DIR] [--home DIR]
   oot-install rollback [--xdg-data-home DIR] [--home DIR]
   oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running] [--purge-builds]
-  oot-install status [--xdg-data-home DIR] [--home DIR]";
+  oot-install status [--xdg-data-home DIR] [--home DIR]
+  oot-install package-windows --version VER --launcher FILE --output DIR [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--ico FILE] [--icon SIZE=FILE]...
+  oot-install verify-windows --release-dir DIR
+  oot-install install-windows --release-dir DIR [--local-appdata DIR] [--appdata DIR]
+  oot-install rollback-windows [--local-appdata DIR] [--appdata DIR]
+  oot-install uninstall-windows [--local-appdata DIR] [--appdata DIR] [--purge-builds]
+  oot-install status-windows [--local-appdata DIR] [--appdata DIR]";
 
 /// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -89,11 +103,78 @@ enum Command {
         /// Optional user home directory override.
         home: Option<PathBuf>,
     },
+    /// Stage and strictly verify a deterministic Windows release directory.
+    PackageWindows {
+        /// Validated package version label.
+        version: String,
+        /// Path to `oot-universal.exe` binary input.
+        launcher: PathBuf,
+        /// Path to optional `oot-launcher-ui.exe` binary input.
+        launcher_ui_bin: Option<PathBuf>,
+        /// Output release directory path.
+        output: PathBuf,
+        /// Path to optional `oot-steam.exe` binary input.
+        steam_bin: Option<PathBuf>,
+        /// Path to optional `oot-install.exe` binary input.
+        install_bin: Option<PathBuf>,
+        /// Path to optional `icons/oot-universal.ico` input.
+        ico: Option<PathBuf>,
+        /// Custom `(size, png_path)` icon overrides.
+        icons: Vec<(u32, PathBuf)>,
+    },
+    /// Strictly verify a staged Windows release directory against allowlist and manifest rules.
+    VerifyWindows {
+        /// Path to the Windows release directory to verify.
+        release_dir: PathBuf,
+    },
+    /// Atomically install or upgrade a Windows release directory into `%LOCALAPPDATA%`.
+    InstallWindows {
+        /// Path to the Windows release directory to install.
+        release_dir: PathBuf,
+        /// Optional `%LOCALAPPDATA%` base directory override.
+        local_appdata: Option<PathBuf>,
+        /// Optional `%APPDATA%` base directory override.
+        appdata: Option<PathBuf>,
+    },
+    /// Atomically roll a Windows installation back to the retained `previous` release slot.
+    RollbackWindows {
+        /// Optional `%LOCALAPPDATA%` base directory override.
+        local_appdata: Option<PathBuf>,
+        /// Optional `%APPDATA%` base directory override.
+        appdata: Option<PathBuf>,
+    },
+    /// Remove installed Windows application files and optional build cache while preserving saves.
+    UninstallWindows {
+        /// Optional `%LOCALAPPDATA%` base directory override.
+        local_appdata: Option<PathBuf>,
+        /// Optional `%APPDATA%` base directory override.
+        appdata: Option<PathBuf>,
+        /// Also purge cached build artifacts while preserving user saves and settings.
+        purge_builds: bool,
+    },
+    /// Print active/previous Windows installation versions and active verification state.
+    StatusWindows {
+        /// Optional `%LOCALAPPDATA%` base directory override.
+        local_appdata: Option<PathBuf>,
+        /// Optional `%APPDATA%` base directory override.
+        appdata: Option<PathBuf>,
+    },
 }
 
 /// Consumes the next CLI argument for `flag`, returning a user-facing error if missing.
 fn take_val(raw: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     raw.next().ok_or_else(|| format!("{flag} requires a value"))
+}
+
+/// Parses a `SIZE=FILE` `--icon` argument into `(size, path)`.
+fn parse_icon_spec(spec: &str) -> Result<(u32, PathBuf), String> {
+    let (size_s, path_s) = spec
+        .split_once('=')
+        .ok_or("--icon must be formatted as SIZE=FILE")?;
+    let size: u32 = size_s
+        .parse()
+        .map_err(|_| format!("invalid icon size `{size_s}`"))?;
+    Ok((size, PathBuf::from(path_s)))
 }
 
 /// Parses `oot-install` subcommand and flag arguments into a typed `Command`.
@@ -123,13 +204,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                     }
                     "--icon" => {
                         let spec = take_val(&mut raw, "--icon")?;
-                        let (size_s, path_s) = spec
-                            .split_once('=')
-                            .ok_or("--icon must be formatted as SIZE=FILE")?;
-                        let size: u32 = size_s
-                            .parse()
-                            .map_err(|_| format!("invalid icon size `{size_s}`"))?;
-                        icons.push((size, PathBuf::from(path_s)));
+                        icons.push(parse_icon_spec(&spec)?);
                     }
                     other => return Err(format!("unknown option `{other}`")),
                 }
@@ -236,15 +311,148 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 purge_builds,
             })
         }
+        "package-windows" => {
+            let (mut version, mut launcher, mut output) = (None, None, None);
+            let (mut launcher_ui_bin, mut steam_bin, mut install_bin, mut ico) =
+                (None, None, None, None);
+            let mut icons = Vec::new();
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--version" => version = Some(take_val(&mut raw, "--version")?),
+                    "--launcher" | "--launcher-exe" => {
+                        launcher = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--launcher-ui-bin" | "--launcher-ui-exe" => {
+                        launcher_ui_bin = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--output" | "--output-dir" => {
+                        output = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--steam-bin" | "--steam-exe" => {
+                        steam_bin = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--install-bin" | "--install-exe" => {
+                        install_bin = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--ico" => ico = Some(PathBuf::from(take_val(&mut raw, "--ico")?)),
+                    "--icon" => {
+                        let spec = take_val(&mut raw, "--icon")?;
+                        icons.push(parse_icon_spec(&spec)?);
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::PackageWindows {
+                version: version.ok_or("--version is required")?,
+                launcher: launcher.ok_or("--launcher is required")?,
+                launcher_ui_bin,
+                output: output.ok_or("--output is required")?,
+                steam_bin,
+                install_bin,
+                ico,
+                icons,
+            })
+        }
+        "verify-windows" => {
+            let mut release_dir = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--release-dir" | "--dir" => {
+                        release_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    other if !other.starts_with('-') && release_dir.is_none() => {
+                        release_dir = Some(PathBuf::from(other))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::VerifyWindows {
+                release_dir: release_dir.ok_or("--release-dir is required")?,
+            })
+        }
+        "install-windows" => {
+            let (mut release_dir, mut local_appdata, mut appdata) = (None, None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--release-dir" | "--dir" => {
+                        release_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--local-appdata" => {
+                        local_appdata = Some(PathBuf::from(take_val(&mut raw, "--local-appdata")?))
+                    }
+                    "--appdata" => appdata = Some(PathBuf::from(take_val(&mut raw, "--appdata")?)),
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::InstallWindows {
+                release_dir: release_dir.ok_or("--release-dir is required")?,
+                local_appdata,
+                appdata,
+            })
+        }
+        "rollback-windows" | "status-windows" => {
+            let (mut local_appdata, mut appdata) = (None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--local-appdata" => {
+                        local_appdata = Some(PathBuf::from(take_val(&mut raw, "--local-appdata")?))
+                    }
+                    "--appdata" => appdata = Some(PathBuf::from(take_val(&mut raw, "--appdata")?)),
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            if sub == "rollback-windows" {
+                Ok(Command::RollbackWindows {
+                    local_appdata,
+                    appdata,
+                })
+            } else {
+                Ok(Command::StatusWindows {
+                    local_appdata,
+                    appdata,
+                })
+            }
+        }
+        "uninstall-windows" => {
+            let (mut local_appdata, mut appdata) = (None, None);
+            let mut purge_builds = false;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--local-appdata" => {
+                        local_appdata = Some(PathBuf::from(take_val(&mut raw, "--local-appdata")?))
+                    }
+                    "--appdata" => appdata = Some(PathBuf::from(take_val(&mut raw, "--appdata")?)),
+                    "--purge-builds" => purge_builds = true,
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::UninstallWindows {
+                local_appdata,
+                appdata,
+                purge_builds,
+            })
+        }
         other => Err(format!("unknown subcommand `{other}`")),
     }
+}
+
+/// Checks whether `meta` represents a symlink or Win32 reparse point (`0x0400`).
+fn is_input_link_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if oot_package::windows::is_win32_reparse_attribute(meta.file_attributes()) {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
 }
 
 /// Reads a regular input file up to `limit` bytes, rejecting symlinks and oversized payloads.
 fn read_input_file(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_input_link_or_reparse(&meta) || !meta.is_file() {
         return Err(format!("{} must be a regular file", path.display()));
     }
     if meta.len() > limit as u64 {
@@ -273,6 +481,41 @@ fn resolve_layout(
     let xdg_ref: Option<&OsStr> = xdg_data_home.map(|p| p.as_os_str()).or(xdg_env.as_deref());
     let home_ref: Option<&OsStr> = home.map(|p| p.as_os_str()).or(home_env.as_deref());
     LinuxInstallLayout::resolve(xdg_ref, home_ref).map_err(|e| e.to_string())
+}
+
+/// Resolves per-user Windows installation paths from `--local-appdata` and `--appdata` overrides,
+/// falling back on Windows hosts to `WindowsAppLayout::resolve_from_env()` when omitted.
+fn resolve_windows_paths(
+    local_appdata: Option<&PathBuf>,
+    appdata: Option<&PathBuf>,
+) -> Result<WindowsInstallPaths, String> {
+    match (local_appdata, appdata) {
+        (Some(local), Some(roaming)) => {
+            WindowsInstallPaths::from_roots(local, roaming).map_err(|e| e.to_string())
+        }
+        #[cfg(windows)]
+        (None, None) => WindowsAppLayout::resolve_from_env()
+            .map(|layout| WindowsInstallPaths::from_layout(&layout))
+            .map_err(|e| e.to_string()),
+        #[cfg(windows)]
+        (Some(local), None) => {
+            let env_roaming = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .ok_or_else(|| "APPDATA is not set and --appdata was not provided".to_owned())?;
+            WindowsInstallPaths::from_roots(local, &env_roaming).map_err(|e| e.to_string())
+        }
+        #[cfg(windows)]
+        (None, Some(roaming)) => {
+            let env_local = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    "LOCALAPPDATA is not set and --local-appdata was not provided".to_owned()
+                })?;
+            WindowsInstallPaths::from_roots(&env_local, roaming).map_err(|e| e.to_string())
+        }
+        #[cfg(not(windows))]
+        _ => Err("--local-appdata and --appdata are required on non-Windows hosts".to_owned()),
+    }
 }
 
 /// Executes the parsed `oot-install` subcommand and prints key-value summary output.
@@ -368,9 +611,6 @@ fn run(cmd: Command) -> Result<(), String> {
             purge_builds,
         } => {
             let layout = resolve_layout(xdg_data_home.as_ref(), home.as_ref())?;
-            // Propagate CLI `--home` and ambient `XDG_CONFIG_HOME` directly into
-            // `UninstallOptions` so overlap checks and reported preserved paths use the exact
-            // same home directory without mismatching `$HOME`.
             let options = oot_package::uninstall::UninstallOptions {
                 purge_builds,
                 xdg_config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
@@ -444,6 +684,128 @@ fn run(cmd: Command) -> Result<(), String> {
         | Command::Status { .. } => Err(
             "per-user Linux install/rollback/uninstall is only supported on Unix hosts".to_owned(),
         ),
+        Command::PackageWindows {
+            version,
+            launcher,
+            launcher_ui_bin,
+            output,
+            steam_bin,
+            install_bin,
+            ico,
+            icons,
+        } => {
+            let launcher_bytes = read_input_file(&launcher, MAX_LAUNCHER_BYTES)?;
+            let mut input = WindowsPackageInput::new(version, launcher_bytes);
+            if let Some(p) = launcher_ui_bin {
+                input.launcher_ui_exe = Some(read_input_file(&p, MAX_LAUNCHER_BYTES)?);
+            }
+            if let Some(p) = steam_bin {
+                input.steam_exe = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = install_bin {
+                input.install_exe = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = ico {
+                input.ico_bytes = Some(read_input_file(&p, MAX_ICON_BYTES)?);
+            }
+            if !icons.is_empty() {
+                let mut custom = Vec::with_capacity(icons.len());
+                for (size, p) in icons {
+                    custom.push((size, read_input_file(&p, MAX_ICON_BYTES)?));
+                }
+                input.png_icons = custom;
+            } else {
+                input.png_icons = AUTHORED_HICOLOR_ICONS
+                    .iter()
+                    .filter(|(size, _)| WINDOWS_PNG_ICON_SIZES.contains(size))
+                    .map(|(size, bytes)| (*size, bytes.to_vec()))
+                    .collect();
+            }
+            let verified = stage_windows_release_dir(&input, &output).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("output: {}", output.display());
+            Ok(())
+        }
+        Command::VerifyWindows { release_dir } => {
+            let verified = verify_windows_release(&release_dir).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("verified: ok");
+            Ok(())
+        }
+        Command::InstallWindows {
+            release_dir,
+            local_appdata,
+            appdata,
+        } => {
+            let paths = resolve_windows_paths(local_appdata.as_ref(), appdata.as_ref())?;
+            let outcome = install_windows(&paths, &release_dir).map_err(|e| e.to_string())?;
+            println!("installed_version: {}", outcome.installed_version);
+            if let Some(prev) = outcome.previous_version {
+                println!("previous_version: {prev}");
+            }
+            println!("exec_path: {}", outcome.active_launcher_exe.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::RollbackWindows {
+            local_appdata,
+            appdata,
+        } => {
+            let paths = resolve_windows_paths(local_appdata.as_ref(), appdata.as_ref())?;
+            let outcome = rollback_windows(&paths).map_err(|e| e.to_string())?;
+            println!("active_version: {}", outcome.active_version);
+            println!("rolled_back_from: {}", outcome.rolled_back_from);
+            println!("exec_path: {}", outcome.active_launcher_exe.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::UninstallWindows {
+            local_appdata,
+            appdata,
+            purge_builds,
+        } => {
+            let paths = resolve_windows_paths(local_appdata.as_ref(), appdata.as_ref())?;
+            let outcome = uninstall_windows(&paths, purge_builds).map_err(|e| e.to_string())?;
+            println!("removed_versions: {}", outcome.removed_versions.len());
+            println!("removed_current_dir: {}", outcome.removed_current_dir);
+            println!("removed_builds: {}", outcome.removed_builds.len());
+            println!("saves_preserved: {}", outcome.saves_dir.display());
+            println!("backups_preserved: {}", outcome.backups_dir.display());
+            println!("settings_preserved: {}", outcome.settings_path.display());
+            Ok(())
+        }
+        Command::StatusWindows {
+            local_appdata,
+            appdata,
+        } => {
+            let paths = resolve_windows_paths(local_appdata.as_ref(), appdata.as_ref())?;
+            let status = status_windows(&paths).map_err(|e| e.to_string())?;
+            println!(
+                "active_version: {}",
+                status.active_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "previous_version: {}",
+                status.previous_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "installed_versions: {}",
+                status.installed_versions.join(",")
+            );
+            println!("exec_path: {}", status.active_launcher_exe.display());
+            println!("active_verified: {}", status.active_verified);
+            Ok(())
+        }
     }
 }
 
