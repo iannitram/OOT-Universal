@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Deterministic Linux application package builder, strict verifier, and
-//! per-user install/update/rollback/uninstall engine.
+//! Deterministic Linux and Windows application package builder, strict verifier,
+//! and per-user install/update/rollback/uninstall engine.
 //!
-//! Provisional ruling R28: `relink_vk.so` is compiled on the owner's device
-//! and is never shipped prebuilt inside an application package.
+//! Provisional ruling R28: `relink_vk.so`, `relink_vk.dll`, and `oot_game.dll`
+//! are compiled on the owner's device and are never shipped prebuilt inside an
+//! application package.
 
 pub mod archive;
 mod fs_util;
@@ -12,6 +13,7 @@ pub mod install;
 pub mod manifest;
 #[cfg(unix)]
 pub mod uninstall;
+pub mod windows;
 
 use std::collections::BTreeMap;
 use std::fmt;
