@@ -49,10 +49,10 @@ pub struct HeadlessConfig {
     pub read_stdin: bool,
     pub verified: bool,
     pub auto_setup: bool,
-    pub synthetic_setup: bool,
     pub game_mode: bool,
     pub import_legacy_saves: bool,
     pub production_setup: bool,
+    pub synthetic_setup: bool,
     pub setup_nup: Option<PathBuf>,
     pub grant_toolchain_consent: bool,
     pub prepare_shaders: bool,
@@ -104,6 +104,7 @@ impl HeadlessConfig {
             && self.steam_action.is_none()
             && !self.import_legacy_saves
             && !self.production_setup
+            && self.setup_nup.is_none()
     }
 }
 
@@ -328,14 +329,17 @@ where
             "--stdin" => cfg.read_stdin = true,
             "--verified" => cfg.verified = true,
             "--auto-setup" => cfg.auto_setup = true,
-            "--synthetic-setup" => cfg.synthetic_setup = true,
             "--game-mode" => cfg.game_mode = true,
             "--import-legacy-saves" => cfg.import_legacy_saves = true,
             "--production-setup" => cfg.production_setup = true,
+            "--synthetic-setup" => cfg.synthetic_setup = true,
             "--grant-toolchain-consent" => cfg.grant_toolchain_consent = true,
             "--prepare-shaders" => cfg.prepare_shaders = true,
             "--setup-nup" => {
                 cfg.setup_nup = Some(next_path_value(&mut iter, "--setup-nup", false)?);
+            }
+            "--nup" => {
+                cfg.setup_nup = Some(next_path_value(&mut iter, "--nup", false)?);
             }
             "--browse-root" => {
                 cfg.browse_root = Some(next_path_value(&mut iter, "--browse-root", false)?);
@@ -356,8 +360,14 @@ where
                 cfg.source_staging_root =
                     Some(next_path_value(&mut iter, "--source-staging-root", false)?);
             }
+            "--source" => {
+                cfg.source_staging_root = Some(next_path_value(&mut iter, "--source", false)?);
+            }
             "--output-root" => {
                 cfg.output_root = Some(next_path_value(&mut iter, "--output-root", false)?);
+            }
+            "--build-root" => {
+                cfg.output_root = Some(next_path_value(&mut iter, "--build-root", false)?);
             }
             "--rx-cpm" => {
                 cfg.rx_cpm = Some(next_path_value(&mut iter, "--rx-cpm", false)?);
@@ -429,6 +439,11 @@ where
                 )));
             }
         }
+    }
+    if cfg.synthetic_setup && cfg.production_setup {
+        return Err(HeadlessError::Usage(
+            "only one of --production-setup or --synthetic-setup may be specified".to_owned(),
+        ));
     }
     Ok(cfg)
 }
@@ -560,7 +575,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--synthetic-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -642,8 +657,15 @@ fn run_headless_inner(
         config.launch_mode(),
     );
 
-    let use_production =
-        explicit_prod_config.is_some() || config.production_setup || config.setup_nup.is_some();
+    if config.synthetic_setup && (config.production_setup || explicit_prod_config.is_some()) {
+        return Err(HeadlessError::Usage(
+            "only one of --production-setup or --synthetic-setup may be specified".to_owned(),
+        ));
+    }
+    let use_production = !config.synthetic_setup
+        && (explicit_prod_config.is_some()
+            || config.production_setup
+            || config.setup_nup.is_some());
     if use_production && config.grant_toolchain_consent {
         app.set_toolchain_consent(ToolchainConsent::Granted);
     }
@@ -816,6 +838,9 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
         "continue_card.sync_status={:?}\n",
         snap.continue_card.sync_status
     ));
+    out.push_str(&format!("saves.slot_count={}\n", snap.saves.slot_count));
+    out.push_str(&format!("saves.backup_count={}\n", snap.saves.backup_count));
+    out.push_str(&format!("saves.sync_status={:?}\n", snap.saves.sync_status));
     if let Some(summary) = &outcome.session_summary {
         out.push_str(&format!("session_report.exit={}\n", summary.exit));
         out.push_str(&format!(
