@@ -1478,6 +1478,11 @@ mod linux_pr295_regressions {
         else {
             panic!("expected Pull");
         };
+        let Some(AppEffect::Session(SessionEvent::PullCompleted { .. })) =
+            None::<AppEffect>
+        else {
+            ()
+        };
         let Some(AppEffect::Session(SessionEffect::Launch {
             operation: launch_op,
         })) = app.apply(AppEvent::Session(SessionEvent::PullCompleted {
@@ -2495,15 +2500,20 @@ mod windows_e2e {
         );
         assert_eq!(push_out.sync_status, SaveSyncStatus::OfflineDeferred);
 
-        let fake_exe = dir.0.join(r"game\relink.exe");
+        let game_gen = dir.0.join("game");
+        fs::create_dir_all(game_gen.join("bin")).unwrap();
+        let binned_exe = game_gen.join(r"bin\relink-game.exe");
+        fs::write(&binned_exe, b"MZ-fake-relink-game").unwrap();
+        let resolved_exe = oot_launcher::headless::resolve_generation_runtime_executable(&game_gen);
+        assert_eq!(resolved_exe, binned_exe);
         let inv = prepare_windows_session_invocation(
-            &fake_exe,
+            &resolved_exe,
             &layout,
             Some(&settings_svc),
             &oot_contracts::Settings::default(),
         )
         .unwrap();
-        assert_eq!(inv.executable, fake_exe);
+        assert_eq!(inv.executable, binned_exe);
     }
 
     #[test]
@@ -2570,5 +2580,87 @@ mod windows_e2e {
             "0:1:30:1"
         );
         assert!(cfg_home.join(r"OOT-Universal\settings.json").is_file());
+    }
+}
+
+#[test]
+fn cross_platform_windows_generation_runtime_resolver_prioritizes_relink_game_exe_and_fails_closed()
+{
+    use oot_launcher::headless::{
+        resolve_generation_runtime_executable, resolve_windows_game_executable,
+        resolve_windows_generation_runtime_executable,
+    };
+    use std::io::ErrorKind;
+
+    let dir = TempDir::new("win-gen-exe");
+    let gen_dir = dir.0.join("generation-01");
+    fs::create_dir_all(gen_dir.join("bin")).unwrap();
+
+    // Missing all candidates: raw resolver returns NotFound; runtime helper defaults to `relink-game.exe`.
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        resolve_windows_generation_runtime_executable(&gen_dir),
+        gen_dir.join("relink-game.exe")
+    );
+
+    let direct = gen_dir.join("relink-game.exe");
+    let in_bin = gen_dir.join("bin").join("relink-game.exe");
+    let legacy = gen_dir.join("relink.exe");
+    fs::write(&direct, b"MZ-direct").unwrap();
+    fs::write(&in_bin, b"MZ-in-bin").unwrap();
+    fs::write(&legacy, b"MZ-legacy").unwrap();
+
+    // 1. `<gen>/relink-game.exe` has top priority.
+    assert_eq!(
+        resolve_windows_generation_runtime_executable(&gen_dir),
+        direct
+    );
+
+    // 2. `<gen>/bin/relink-game.exe` is second priority.
+    fs::remove_file(&direct).unwrap();
+    assert_eq!(
+        resolve_windows_generation_runtime_executable(&gen_dir),
+        in_bin
+    );
+
+    // 3. `<gen>/relink.exe` is third priority.
+    fs::remove_file(&in_bin).unwrap();
+    assert_eq!(
+        resolve_windows_generation_runtime_executable(&gen_dir),
+        legacy
+    );
+
+    // 4. Platform-dispatched `resolve_generation_runtime_executable` returns `relink` on non-Windows
+    // and the resolved Windows executable on Windows.
+    #[cfg(not(windows))]
+    assert_eq!(
+        resolve_generation_runtime_executable(&gen_dir),
+        gen_dir.join("relink")
+    );
+    #[cfg(windows)]
+    assert_eq!(resolve_generation_runtime_executable(&gen_dir), legacy);
+
+    // 5. Poisoned symlink in `bin/relink-game.exe` must NOT fall through to `relink.exe`;
+    // `resolve_windows_generation_runtime_executable` defaults back to `<gen>/relink-game.exe`.
+    #[cfg(unix)]
+    {
+        let outside = dir.0.join("outside.exe");
+        fs::write(&outside, b"MZ-outside").unwrap();
+        std::os::unix::fs::symlink(&outside, &in_bin).unwrap();
+        assert_eq!(
+            resolve_windows_game_executable(&gen_dir)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            resolve_windows_generation_runtime_executable(&gen_dir),
+            direct
+        );
     }
 }
