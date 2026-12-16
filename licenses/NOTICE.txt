@@ -1,31 +1,41 @@
-OOT-Universal — Linux Build Third-Party Notices and Attribution Bundle
+OOT-Universal — Linux and Windows Build Third-Party Notices and Attribution Bundle
 =========================================================================
 
 Audit basis: pinned ProjectReLink v0.7.9.2 (commit 16cba0845075868d211c63674156fa37401d852e)
-with scoped Linux portability patch series (tools/probes/steamos/patches.manifest).
+with scoped Linux portability patch series (tools/probes/steamos/patches.manifest)
+and Windows build/packaging census (licenses/NOTICE-windows.md).
 Licence sign-off: provisional, owner to confirm (R30).
 
 Combined distribution licence
 -----------------------------
 The compiled Linux build outputs (`relink` PIE executable and `relink_vk.so`
-Vulkan renderer shared object) are distributed as a combined work under the
-GNU General Public License, version 3 or later (GPL-3.0-or-later; see root
-`LICENSE`). Each bundled, compiled, header-included, SDK-linked, or runtime-loaded
-component retains its copyright notices and licence terms below.
+Vulkan renderer shared object), on-device compiled Windows game outputs
+(`relink-game.exe` and `relink_vk.dll`; never shipped prebuilt under R28), and
+packaged Linux and Windows OOT-Universal application binaries are distributed
+as a combined work under the GNU General Public License, version 3 or later
+(GPL-3.0-or-later; see root `LICENSE`, with workspace Rust application binaries
+under GPL-3.0-only). Each bundled, compiled, header-included, SDK-linked, or
+runtime-loaded component retains its copyright notices and licence terms below.
 
-Configuration exclusions confirmed for Linux builds
--------------------------------------------------
-- `RELINK_NGX_SDK` stays unset (NGX / NVIDIA DLSS SDK is NOT compiled, linked,
+Configuration exclusions confirmed for Linux and Windows builds
+---------------------------------------------------------------
+- `RELINK_NGX_SDK` stays unset (NGX / NVIDIA DLSS SDK, `libnvsdk_ngx.a`,
+  `nvsdk_ngx_s.lib`, and `vk_ngx_msvc_rt.cpp` are NOT compiled, linked,
   or shipped; `crates/build/src/relink_renderer.rs` runs with a cleared
   environment and omits `RELINK_NGX_SDK`).
-- `third_party/wgpu-native`, `host/rx_nowgpu.c`, and
+- `RELINK_VK_PREBUILT_OFF=1` (with `RELINK_VK_PREBUILT` unset) guarantees
+  `relink-game.exe` and `relink_vk.dll` are compiled on the owner's device and
+  are never shipped prebuilt (`R28`).
+- `third_party/wgpu-native`, `WGPU_NATIVE`, and
   `gpu/render/{rx_nvn.cpp,rx_present_fx.cpp,rx_core.cpp,renderdoc_app.h}` are
-  excluded on Linux (`nx2/build.py` disables `wgpu` on Linux), while
-  `gpu/render/{rx_nvn.h,nvn_api.h}` are header-included (see Section 3).
+  excluded (`nx2/build.py` disables `wgpu` on Linux and leaves `WGPU_NATIVE`
+  unset on Windows, where `host/rx_nowgpu.c` supplies stub `wgr_*` symbols while
+  `host/rx_nowgpu.c` is excluded on Linux); `gpu/render/{rx_nvn.h,nvn_api.h}`
+  are header-included (see Sections 3 and 14).
 - `third_party/zstd` (`zstddeclib.c`) is absent at the selected pin (`host/zstd_native.c`
   is a ReLink-authored native transcription of the lifted sequence loop);
   `third_party/zbic` (GPL-2.0) is an offline unpack tool only and is not linked
-  or shipped in `relink` or `relink_vk.so`.
+  or shipped in `relink`, `relink_vk.so`, `relink-game.exe`, or `relink_vk.dll`.
 
 =========================================================================
 1. ProjectReLink / Longshot / Hookshot / Orchid
@@ -312,8 +322,8 @@ in one of these ways:
     long as you offer spare parts or customer support for that product
     model, to give anyone who possesses the object code either (1) a
     copy of the Corresponding Source for all the software in the
-    product that is covered by this License, on a durable physical
-    medium customarily used for software interchange, for a price no
+    product that is covered by this License, on a durable physical medium
+    customarily used for software interchange, for a price no
     more than your reasonable cost of physically performing this
     conveying of source, or (2) access to copy the
     Corresponding Source from a network server at no charge.
@@ -370,8 +380,8 @@ modification has been made.
   If you convey an object code work under this section in, or with, or
 specifically for use in, a User Product, and the conveying occurs as
 part of a transaction in which the right of possession and use of the
-User Product is transferred to the recipient in perpetuity or for a
-fixed term (regardless of how the transaction is characterized), the
+User Product is transferred to the recipient in perpetuity or for a fixed
+term (regardless of how the transaction is characterized), the
 Corresponding Source conveyed under this section must be accompanied
 by the Installation Information.  But this requirement does not apply
 if neither you nor any third party retains the ability to install
@@ -530,8 +540,8 @@ work thus licensed is called the contributor's "contributor version".
 owned or controlled by the contributor, whether already acquired or
 hereafter acquired, that would be infringed by some manner, permitted
 by this License, of making, using, or selling its contributor version,
-but do not include claims that would be infringed only as a
-consequence of further modification of the contributor version.  For
+but do not include claims that would be infringed only as a consequence
+of further modification of the contributor version.  For
 purposes of this definition, "control" includes the right to grant
 patent sublicenses in a manner consistent with the requirements of
 this License.
@@ -1239,8 +1249,8 @@ loaded via `dlopen` (MIT License).
 
   DISCLAIMER
   THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
   OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
   INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
@@ -1466,7 +1476,7 @@ Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
   crates under `MIT` or `MIT OR Apache-2.0` (Apache-2.0 text in Section 7; MIT text below):
   `wayland-backend` (`0.3.17`), `wayland-client` (`0.31.15`),
   `wayland-csd-frame` (`0.3.0`), `wayland-cursor` (`0.31.14`), `wayland-protocols` (`0.32.13`),
-  `wayland-protocols-plasma` (`0.3.12`), `wayland-protocols-wlr` (`0.3.12`), `wayland-sys` (`0.31.11`),
+  `wayland-protocols-plasma` (`0.3.12`), `wayland-protocols-wlr` (`0.32.12`), `wayland-sys` (`0.31.11`),
   `smithay-client-toolkit` (`0.19.2`), `sctk-adwaita` (`0.10.1`), `calloop` (`0.13.0`),
   `calloop-wayland-source` (`0.3.0`), `x11rb` (`0.13.2`), `x11rb-protocol` (`0.13.2`),
   `x11-dl` (`2.21.0`), `xcursor` (`0.3.12`), `xkbcommon-dl` (`0.4.2`),
@@ -1627,7 +1637,7 @@ DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
+software and any associated documentation (the "Software") to deal in
 Data Files or Software without restriction, including without limitation
 the rights to use, copy, modify, merge, publish, distribute, and/or sell
 copies of the Data Files or Software, and to permit persons to whom the
@@ -1680,8 +1690,8 @@ met:
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
-PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
 HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
 SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
 LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
@@ -1733,3 +1743,163 @@ the following restrictions:
     misrepresented as being the original software.
 
  3. This notice may not be removed or altered from any source distribution.
+
+=========================================================================
+14. Windows Build & Packaged Binary Closure (`relink-game.exe`, `relink_vk.dll`, `oot-universal.exe`, `oot-launcher-ui.exe`, `oot-steam.exe`, `oot-install.exe`)
+=========================================================================
+Full file-level Windows census: `licenses/NOTICE-windows.md` (pinned ProjectReLink
+`16cba0845075868d211c63674156fa37401d852e`, `v0.7.9.2`; provisional sign-off under `R30`).
+
+On-device Windows game compilation (`relink-game.exe` and `relink_vk.dll` — `R28`):
+- Under provisional ruling `R28` and `SPEC M10`, `relink-game.exe` (and legacy
+  `relink.exe`), `relink_vk.dll`, `oot_game.dll`, and `image.bin` are compiled
+  or generated on the owner's device and are NEVER shipped prebuilt in Windows
+  release packages (`RELINK_VK_PREBUILT_OFF=1`, `RELINK_NGX_SDK` unset so
+  `vk_ngx_msvc_rt.cpp` / NVIDIA NGX are excluded, and `WGPU_NATIVE` unset so
+  `gpu/render/{rx_nvn.cpp,rx_present_fx.cpp,rx_core.cpp,renderdoc_app.h}` are
+  excluded).
+- `host_srcs` (`41` `.c` files + `8` `host/*.h` headers compiled into
+  `relink-game.exe`): comprises the 38 shared `host/*.c` files in Section 3
+  (including `mingw_msvc_shims.c` for `llvm-mingw` `/GS` stack-cookie shims and
+  `msvc_oldnames.c` for MSVC `/alternatename` CRT aliases) plus the 3
+  Windows-only files `host/display.c` (Win32 window/surface, `GPL-3.0-or-later`),
+  `host/mf_av1.c` (Windows Media Foundation AV1 MFT decoder, `GPL-3.0-or-later`),
+  and `host/rx_nowgpu.c` (Vulkan-only `wgr_*` stubs when `WGPU_NATIVE` is unset,
+  `GPL-3.0-or-later`), header-included `gpu/render/rx_nvn.h` and
+  `gpu/render/nvn_api.h` (`Copyright (c) 2020 h1k421`, `MIT` / `zlib`, Section 3),
+  and the UTF-8 Win32 manifest resource generated by `nx2/win_manifest.py`
+  (`relink_manifest.res`, `GPL-3.0-or-later`). All `host/posix/*.c` and
+  `host/posix/*.h` files are excluded on Windows.
+- `a64-kit rt` & lifted runtime (`relink-game.exe`): same provenance as Section 2
+  (`GPL-2.0-or-later` / `GPL-3.0-or-later`, plus `nx2/oot_wide.py` `NX2navi`
+  widescreen sites `Copyright (c) 2026 Ivan0xFF`, `MIT`).
+- `third_party/opus` (`libopus 1.5.2`, `137` `.c` files, `64` `.h` headers in
+  `relink-game.exe`): `BSD-3-Clause` (Section 5).
+- Windows `vk_jobs` (`212` C/C++ translation units compiled into `relink_vk.dll`):
+  `143` `.cpp` in `gpu/vk/eden/` (`198` C/C++ files total, `GPL-2.0-or-later` /
+  `GPL-3.0-or-later`), `20` `.cpp` in `gpu/vk/sirit/` (`BSD-3-Clause` source
+  headers; `gpu/vk/sirit/LICENSE` `AGPL-3.0` and `LICENSE.txt` `GPL-3.0`
+  discrepancy flagged for `R30`, Section 7), `2` `.cpp` in
+  `gpu/third_party/suyu/video_core/textures/` (`decoders.cpp`, `astc.cpp`),
+  `22` `.cpp` in `gpu/third_party/astcenc/` (`v5.7.0`, `Apache-2.0`, Section 8),
+  and `25` `.cpp` in `gpu/vk/*.cpp` (`vk_ngx_msvc_rt.cpp` excluded), together
+  with `gpu/vk/third_party/ffx_api/` (`MIT`, Section 9; optional runtime
+  `amd_fidelityfx_vk.dll` is never bundled in OOT-Universal Windows packages),
+  `gpu/vk/compat/` & `gpu/compat/` (23 headers, including `BSL-1.0` in
+  `container_hash.h`), `gpu/third_party/stb_dxt/stb_dxt.h` (`MIT OR Unlicense`,
+  Section 6; `stb_truetype.h` is not compiled on Windows because `vk_menu.cpp`
+  uses Win32 GDI32 directly), embedded Rubik fonts (`SIL Open Font License 1.1`,
+  Section 10) and `assets/relink.png` (`GPL-3.0-or-later`), and the three
+  SHA-pinned `RX_CPM` header packages in Section 11
+  (`74d8a6cb930c68ef617b202c3ff3c59d919e086b`,
+  `04f10f650d514df88b76d25e83db360142c7b174`,
+  `1d8f600fd424278486eade7ed3e877c99f0846b1`).
+
+Windows runtime DLLs, CPM `FFmpeg`, `llvm-mingw` toolchain & Win32 system rules:
+- `SDL2.dll` (`sdl2-compat 2.32.74`, `github.com/libsdl-org/sdl2-compat`
+  `release-2.32.74`, `win32-x64`) and `SDL3.dll` (`SDL 3.4.20`,
+  `github.com/libsdl-org/SDL` `release-3.4.20`, `win32-x64`):
+  Licence: `zlib` (`third_party/sdl2/LICENSE.txt`, `third_party/sdl2/VERSION.txt`;
+  full verbatim `zlib` licence text in Section 12 above).
+- CPM `FFmpeg` (`avcodec.lib`, `swscale.lib`, `swresample.lib`, `avutil.lib`, or
+  shared `<lib>-*.dll` under `bin/` on LGPL cross-builds): linked into on-device
+  `relink-game.exe` for `host/nn_video.c` (while AV1 movies use Windows Media
+  Foundation `host/mf_av1.c`). Licence: `LGPL-2.1-or-later` or
+  `GPL-2.0-or-later` / `GPL-3.0-or-later` depending on FFmpeg build options.
+- `llvm-mingw-20261104-ucrt-x86_64`
+  (`https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/llvm-mingw-20261104-ucrt-x86_64.zip`,
+  SHA-256 `552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f`):
+  Default on-device Windows compiler toolchain (`RELINK_MINGW`), statically
+  linking `libc++`, `libunwind`, and `compiler-rt` (`Apache-2.0 WITH LLVM-exception`;
+  Apache-2.0 text in Section 8 and verbatim LLVM Exceptions text below) plus
+  `mingw-w64` UCRT import stubs and `winpthreads` (`ZPL-2.1` / `MIT` / `BSD` /
+  public domain) so no toolchain DLLs ship beside `relink-game.exe` or
+  `relink_vk.dll`.
+- MSVC / Windows SDK / Universal CRT (`UCRT`) & Win32 OS libraries
+  (`ucrtbase.dll`, `kernel32.dll`, `user32.dll`, `gdi32.dll`, `winhttp.dll`,
+  `winmm.dll`, `advapi32.dll`, `ole32.dll`, `shell32.dll`, `dbghelp.dll`,
+  `bcrypt.dll`, `mfplat.dll`, `vulkan-1.dll`, `vcruntime140*.dll`, `msvcp140.dll`):
+  Provided by the host Windows operating system or locally installed Visual
+  Studio / Windows 11 SDK (`RELINK_MSVC=1`); never bundled or redistributed in
+  OOT-Universal release packages (GNU GPL v3 Section 1 System Libraries).
+
+Packaged Windows Rust application binaries (`oot-universal.windows-app.v1`):
+- `oot-universal.exe`, `oot-launcher-ui.exe`, `oot-steam.exe`, and
+  `oot-install.exe` are distributed under `GPL-3.0-only` (Section 1 full GNU
+  GPL v3 text above).
+- Non-GUI Windows Rust closure (`oot-universal.exe`, `oot-steam.exe`,
+  `oot-install.exe` on `x86_64-pc-windows-msvc`): uses the cross-platform crates
+  in Section 13 (`ruzstd 0.9.1`, `twox-hash 2.1.5`, `sha2 0.10.9`, `digest 0.10.7`,
+  `block-buffer 0.10.4`, `crypto-common 0.1.7`, `cpufeatures 0.2.17`,
+  `generic-array 0.14.7`, `typenum 1.20.1`, `cfg-if 1.0.5`, `serde 1.0.229`,
+  `serde_core 1.0.229`, `serde_json 1.0.154`, `itoa 1.0.19`, `zmij 1.0.23`,
+  `memchr 2.8.3`, without Unix-only `libc`) and `oot-platform-support` peer
+  adaptations including `windows_fossilize.rs` (`pixl27/ProjectReLink`
+  `host/steam_shader_env.h` @ `6522f22aff59a933339404b77c321ff93d752c86`,
+  `GPL-3.0-or-later`).
+- Windows GUI closure (`oot-launcher-ui.exe` on `x86_64-pc-windows-msvc`):
+  combines `slint 1.18.1` (`GPL-3.0-only`), `gilrs 0.11.2` / `gilrs-core 0.6.8`
+  (`Apache-2.0 OR MIT`), `winit 0.30.13` (`Apache-2.0`), and the cross-platform
+  font/SVG/image/ICU4X crates in Section 13 with the following Windows-target
+  crates:
+  - `windows` (`0.62.2`), `windows-collections` (`0.3.2`), `windows-core` (`0.62.2`),
+    `windows-future` (`0.3.2`), `windows-link` (`0.2.1`), `windows-numerics` (`0.3.1`),
+    `windows-result` (`0.4.1`), `windows-strings` (`0.5.1`),
+    `windows-sys` (`0.52.0`, `0.61.2`), `windows-targets` (`0.52.6`),
+    `windows-threading` (`0.2.1`), and `windows_x86_64_msvc` (`0.52.6`):
+    Licence: `MIT OR Apache-2.0` (Copyright (c) Microsoft Corporation)
+  - `clipboard-win` (`5.5.0`) and `error-code` (`3.4.0`):
+    Licence: `BSL-1.0` (Boost Software License 1.0, Copyright (c) Douman; full
+    verbatim text below)
+  - `muda` (`0.19.3`, `Apache-2.0 OR MIT`, Copyright (c) 2020-2022 The Tauri
+    Programme within The Commons Conservancy), `crossbeam-channel` (`0.5.17`,
+    `MIT OR Apache-2.0`, Copyright (c) 2019 The Crossbeam Project Developers),
+    and `keyboard-types` (`0.7.0`, `MIT OR Apache-2.0`, Copyright (c) 2017 Pyfisch).
+
+Verbatim LLVM Exceptions to the Apache 2.0 License (governing `llvm-mingw`
+`libc++` / `libunwind` / `compiler-rt` and `rustix` / `linux-raw-sys`, together
+with the Apache License, Version 2.0 text in Section 8):
+
+--- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
+Verbatim Boost Software License, Version 1.0 (`BSL-1.0`, governing
+`clipboard-win` `5.5.0`, `error-code` `3.4.0`, and
+`gpu/vk/compat/common/container_hash.h`):
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT SHALL
+THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE FOR
+ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
