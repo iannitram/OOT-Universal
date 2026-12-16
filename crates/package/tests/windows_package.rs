@@ -41,8 +41,12 @@ impl WinScratch {
     /// Creates an isolated scratch directory pair for Windows package/install tests.
     fn new(tag: &str) -> Self {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("oot-win-pkg-{tag}-{}-{seq}", std::process::id()));
+        #[cfg(windows)]
+        let temp_base = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp_base =
+            fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let root = temp_base.join(format!("oot-win-pkg-{tag}-{}-{seq}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let local_appdata = root.join("LocalAppData");
         let appdata = root.join("AppDataRoaming");
@@ -306,13 +310,18 @@ fn verify_rejects_contraband_strays_tampering_collisions_and_symlinks() {
     {
         let case_dir = scratch.root.join("case-collision-disk");
         stage_windows_release_dir(&base_input, &case_dir).unwrap();
-        fs::create_dir(case_dir.join("Icons")).unwrap();
-        assert!(matches!(
-            verify_windows_release(&case_dir),
-            Err(WindowsPackageError::Allowlist(
-                WindowsReleaseVerifyError::CaseCollision { .. }
-            ))
-        ));
+        match fs::create_dir(case_dir.join("Icons")) {
+            Ok(()) => assert!(matches!(
+                verify_windows_release(&case_dir),
+                Err(WindowsPackageError::Allowlist(
+                    WindowsReleaseVerifyError::CaseCollision { .. }
+                ))
+            )),
+            // Case-insensitive Unix filesystems (for example default macOS APFS) reject creating
+            // `Icons` alongside existing `icons` with `AlreadyExists` at the OS layer.
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => panic!("unexpected create_dir error: {err}"),
+        }
     }
 
     // 7. Symlinks inside release directory rejected.
