@@ -993,3 +993,76 @@ fn apply_completed_session_batch_skips_duplicate_push_refreshes_slots_and_drains
         });
     assert!(post_exit_navs.is_empty());
 }
+
+#[test]
+fn steam_ui_controls_emit_remove_and_refresh_effects_and_track_state_transitions() {
+    let (ctrl, effects) = make_controller(true, SaveSyncStatus::Synced);
+    let win = ctrl.window();
+
+    win.invoke_select_page(4); // About
+    assert_eq!(win.get_steam_state().as_str(), "Unknown");
+
+    // 1. Refresh Status emits RefreshStatus and transitions to Registered.
+    let refresh_btn = ElementHandle::find_by_element_id(win, "AboutPage::refresh_steam_btn")
+        .next()
+        .expect("refresh_steam_btn exists on AboutPage");
+    refresh_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        effects.borrow().last().copied(),
+        Some(AppEffect::Steam(SteamAction::RefreshStatus))
+    );
+    ctrl.apply_event(AppEvent::Steam(SteamSnapshot {
+        state: SteamShortcutState::Registered,
+        artwork_complete: true,
+        restart_required: false,
+    }));
+    assert_eq!(win.get_steam_state().as_str(), "Registered");
+    assert!(win.get_steam_artwork_complete());
+    assert!(!win.get_steam_restart_required());
+
+    // 2. Remove from Steam emits RemoveFromSteam and transitions to Absent.
+    let remove_btn = ElementHandle::find_by_element_id(win, "AboutPage::remove_from_steam_btn")
+        .next()
+        .expect("remove_from_steam_btn exists on AboutPage");
+    remove_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        effects.borrow().last().copied(),
+        Some(AppEffect::Steam(SteamAction::RemoveFromSteam))
+    );
+    ctrl.apply_event(AppEvent::Steam(SteamSnapshot {
+        state: SteamShortcutState::Absent,
+        artwork_complete: false,
+        restart_required: false,
+    }));
+    assert_eq!(win.get_steam_state().as_str(), "Absent");
+    assert!(!win.get_steam_artwork_complete());
+    assert!(!win.get_steam_restart_required());
+}
+
+#[test]
+fn synthetic_setup_flag_parses_and_builds_setup_app_emitting_start_setup() {
+    init_headless_slint();
+    let mut cfg = parse_args(["--synthetic-setup".to_owned()]).unwrap();
+    resolve_env_defaults_from(&mut cfg, None, None);
+    assert!(cfg.synthetic_setup);
+    assert!(cfg.should_delegate_to_gui());
+
+    let win = MainWindow::new().unwrap();
+    let app = build_app_from_config(
+        &cfg,
+        Settings::default(),
+        sample_saves(SaveSyncStatus::Synced),
+        sample_about(),
+    );
+    let effects = Rc::new(RefCell::new(Vec::new()));
+    let effects_sink = Rc::clone(&effects);
+    let ctrl = LauncherUiController::bind(win, app, move |fx| {
+        effects_sink.borrow_mut().push(fx);
+    });
+    assert_eq!(ctrl.window().get_active_page(), 1); // Setup
+    ctrl.window().invoke_nav(4); // Confirm -> StartSetup
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(AppEffect::StartSetup { .. })
+    ));
+}
