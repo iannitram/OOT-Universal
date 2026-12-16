@@ -3,14 +3,12 @@ name = "oot-package"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "Deterministic Linux application package builder, verifier, and per-user installer"
+description = "Deterministic Linux and Windows application package builder, verifier, and per-user installer"
 
 [dependencies]
 oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }
 oot-steam = { path = "../steam" }
-sha2 = "0.10.9"
-
-[target.'cfg(unix)'.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10.9"
