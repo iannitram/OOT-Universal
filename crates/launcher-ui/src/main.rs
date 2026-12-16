@@ -308,10 +308,7 @@ mod desktop {
                 }
                 AppEffect::StartSetup { attempt } => {
                     let nup_opt = selected_nup_for_fx.borrow().clone();
-                    if config_for_fx.synthetic_setup
-                        && !config_for_fx.production_setup
-                        && nup_opt.is_none()
-                    {
+                    if config_for_fx.synthetic_setup && !config_for_fx.production_setup {
                         execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
                     } else if config_for_fx.production_setup || nup_opt.is_some() {
                         let Some(nup_path) = nup_opt else {
@@ -560,7 +557,9 @@ mod desktop {
 
         if config_rc.auto_setup {
             if let Some(AppEffect::StartSetup { attempt }) = controller.with_app(|a| a.start()) {
-                if config_rc.production_setup || selected_nup_cell.borrow().is_some() {
+                if !config_rc.synthetic_setup
+                    && (config_rc.production_setup || selected_nup_cell.borrow().is_some())
+                {
                     if let Some(nup_path) = selected_nup_cell.borrow().clone() {
                         if let Some(built_relink) =
                             execute_production_setup(&config_rc, attempt, nup_path, &controller)
