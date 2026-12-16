@@ -104,7 +104,6 @@ impl HeadlessConfig {
             && self.steam_action.is_none()
             && !self.import_legacy_saves
             && !self.production_setup
-            && !self.synthetic_setup
             && self.setup_nup.is_none()
     }
 }
@@ -1431,7 +1430,7 @@ fn read_backup_summaries(
 
 /// Runs the one-time legacy ProjectReLink save import on Linux and returns a path-free summary.
 #[cfg(target_os = "linux")]
-fn run_legacy_save_import(
+pub fn run_legacy_save_import(
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<LegacyImportSummary, HeadlessError> {
     let Some(layout) = linux_layout else {
@@ -1451,7 +1450,7 @@ fn run_legacy_save_import(
 
 /// Rejects legacy save import on non-Linux hosts with [`HeadlessError::Layout`].
 #[cfg(not(target_os = "linux"))]
-fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
+pub fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
     Err(HeadlessError::Layout(
         "legacy save import is only supported on Linux".to_owned(),
     ))

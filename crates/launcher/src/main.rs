@@ -223,6 +223,31 @@ mod tests {
             Some(ui_exe.clone())
         );
 
+        // `--synthetic-setup` alone delegates to sibling `oot-launcher-ui`; `--headless` or `--nup` suppresses delegation.
+        let syn_gui_cfg = parse_args(["--synthetic-setup".to_owned()]).unwrap();
+        assert_eq!(
+            resolve_gui_delegate_target(
+                &syn_gui_cfg,
+                Some(OsStr::new("wayland-0")),
+                None,
+                &launcher_exe
+            ),
+            Some(ui_exe.clone())
+        );
+        let syn_headless_cfg = parse_args(
+            ["--synthetic-setup", "--headless"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(resolve_gui_delegate_target(
+            &syn_headless_cfg,
+            Some(OsStr::new("wayland-0")),
+            None,
+            &launcher_exe
+        )
+        .is_none());
+
         // `--headless` or batch CLI flags suppress GUI delegation.
         let headless_cfg = HeadlessConfig {
             headless: true,
