@@ -2344,16 +2344,18 @@ fn linux_production_setup_with_prepare_shaders_runs_hook_and_fails_closed() {
 
 #[test]
 fn cross_platform_continue_without_runtime_and_windows_path_redaction_behave_consistently() {
-    use oot_launcher::headless::{redact_host_paths, run_headless};
-
-    let dir = TempDir::new("xplat-missing-runtime");
-    let data = dir.0.join("data");
-    let state = dir.0.join("state");
-    fs::create_dir_all(&data).unwrap();
-    fs::create_dir_all(&state).unwrap();
+    use oot_launcher::headless::redact_host_paths;
 
     #[cfg(any(target_os = "linux", windows))]
     {
+        use oot_launcher::headless::run_headless;
+
+        let dir = TempDir::new("xplat-missing-runtime");
+        let data = dir.0.join("data");
+        let state = dir.0.join("state");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
         let err = run_headless(
             &HeadlessConfig {
                 verified: true,
