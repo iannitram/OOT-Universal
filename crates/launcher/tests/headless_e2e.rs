@@ -1478,11 +1478,6 @@ mod linux_pr295_regressions {
         else {
             panic!("expected Pull");
         };
-        let Some(AppEffect::Session(SessionEvent::PullCompleted { .. })) =
-            None::<AppEffect>
-        else {
-            ()
-        };
         let Some(AppEffect::Session(SessionEffect::Launch {
             operation: launch_op,
         })) = app.apply(AppEvent::Session(SessionEvent::PullCompleted {
