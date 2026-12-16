@@ -40,7 +40,8 @@ mod desktop {
     use oot_launcher::headless::{
         build_production_setup_service, build_saves_view_model, execute_saves_effect,
         execute_steam_effect, init_settings_service, parse_args, redact_host_paths,
-        resolve_env_defaults, resolve_user_dir_for_config, HeadlessConfig, HeadlessError,
+        resolve_env_defaults, resolve_user_dir_for_config, run_legacy_save_import, HeadlessConfig,
+        HeadlessError,
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
@@ -203,6 +204,14 @@ mod desktop {
             linux_layout.as_ref(),
         );
 
+        if config.import_legacy_saves {
+            run_legacy_save_import(
+                #[cfg(target_os = "linux")]
+                linux_layout.as_ref(),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
         let settings_service = init_settings_service(&config, effective_user_dir.as_deref())
             .map_err(|e| e.to_string())?;
 
@@ -299,7 +308,12 @@ mod desktop {
                 }
                 AppEffect::StartSetup { attempt } => {
                     let nup_opt = selected_nup_for_fx.borrow().clone();
-                    if config_for_fx.production_setup || nup_opt.is_some() {
+                    if config_for_fx.synthetic_setup
+                        && !config_for_fx.production_setup
+                        && nup_opt.is_none()
+                    {
+                        execute_synthetic_setup(&mut setup_for_fx.borrow_mut(), attempt, &ctrl);
+                    } else if config_for_fx.production_setup || nup_opt.is_some() {
                         let Some(nup_path) = nup_opt else {
                             ctrl.with_app(|a| {
                                 a.mark_setup_unstarted();
@@ -322,7 +336,10 @@ mod desktop {
                     } else {
                         ctrl.with_app(|a| {
                             a.mark_setup_unstarted();
-                            a.set_setup_progress(0, "Select a game copy or run with --auto-setup.");
+                            a.set_setup_progress(
+                                0,
+                                "Select a game copy or run with --auto-setup / --synthetic-setup.",
+                            );
                         });
                     }
                 }
