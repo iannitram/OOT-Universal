@@ -49,6 +49,7 @@ pub struct HeadlessConfig {
     pub read_stdin: bool,
     pub verified: bool,
     pub auto_setup: bool,
+    pub synthetic_setup: bool,
     pub game_mode: bool,
     pub import_legacy_saves: bool,
     pub production_setup: bool,
@@ -327,6 +328,7 @@ where
             "--stdin" => cfg.read_stdin = true,
             "--verified" => cfg.verified = true,
             "--auto-setup" => cfg.auto_setup = true,
+            "--synthetic-setup" => cfg.synthetic_setup = true,
             "--game-mode" => cfg.game_mode = true,
             "--import-legacy-saves" => cfg.import_legacy_saves = true,
             "--production-setup" => cfg.production_setup = true,
@@ -558,7 +560,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--synthetic-setup] [--production-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--setup-nup <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -1403,7 +1405,7 @@ fn read_backup_summaries(
 
 /// Runs the one-time legacy ProjectReLink save import on Linux and returns a path-free summary.
 #[cfg(target_os = "linux")]
-fn run_legacy_save_import(
+pub fn run_legacy_save_import(
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<LegacyImportSummary, HeadlessError> {
     let Some(layout) = linux_layout else {
@@ -1423,7 +1425,7 @@ fn run_legacy_save_import(
 
 /// Rejects legacy save import on non-Linux hosts with [`HeadlessError::Layout`].
 #[cfg(not(target_os = "linux"))]
-fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
+pub fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
     Err(HeadlessError::Layout(
         "legacy save import is only supported on Linux".to_owned(),
     ))
