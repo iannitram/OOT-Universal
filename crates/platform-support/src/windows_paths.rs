@@ -6,7 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 /// Canonical application folder name below `%LOCALAPPDATA%` and `%APPDATA%`.
 pub const WINDOWS_APP_DIR_NAME: &str = "OOT-Universal";
@@ -44,16 +45,19 @@ const FORBIDDEN_EXTS: [&str; 14] = [
     "sav",
 ];
 
-/// Forbidden exact lowercase basenames barred from Windows release packages.
-const FORBIDDEN_NAMES: [&str; 9] = [
+/// Forbidden exact lowercase basenames barred from Windows release packages (`R28`, `M10`).
+const FORBIDDEN_NAMES: [&str; 12] = [
     "prod.keys",
     "title.keys",
     "dev.keys",
     "console.keys",
     "romfs.img",
     "romfs.bin",
+    "image.bin",
     "relink_vk.dll",
     "relink_vk.so",
+    "relink-game.exe",
+    "relink.exe",
     "oot_game.dll",
 ];
 
@@ -704,4 +708,137 @@ fn is_contraband(lower: &str) -> bool {
         || base
             .rsplit_once('.')
             .is_some_and(|(_, ext)| FORBIDDEN_EXTS.contains(&ext))
+}
+
+/// Resolves the on-device compiled Windows ProjectReLink game executable inside `generation_dir`
+/// in pinned ProjectReLink priority order:
+///
+/// 1. `generation_dir.join("relink-game.exe")` (source/standalone build layout)
+/// 2. `generation_dir.join("bin").join("relink-game.exe")` (packaged `bin\` sublayout; verifies
+///    `bin` is a real non-symlink, non-reparse directory)
+/// 3. `generation_dir.join("relink.exe")` (legacy fallback)
+///
+/// Rejects empty, NUL-containing, `..`-traversing, non-directory, or symlink/Win32-reparse
+/// `generation_dir` paths with [`io::ErrorKind::InvalidInput`]. If any candidate executable (or
+/// `generation_dir.join("bin")`) exists as a symlink, Win32 reparse point (`0x0400`), or
+/// non-regular entry, fails closed immediately with [`io::ErrorKind::InvalidInput`] without
+/// falling through to lower-priority candidates. Returns [`io::ErrorKind::NotFound`] when none
+/// of the three candidates exist.
+pub fn resolve_windows_game_executable(generation_dir: &Path) -> Result<PathBuf, io::Error> {
+    let raw = generation_dir.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || raw.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not be empty or contain NUL bytes",
+        ));
+    }
+    if raw
+        .split(|&b| b == b'/' || b == b'\\')
+        .any(|seg| seg == b"..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not contain `..` traversal",
+        ));
+    }
+
+    let mut cursor = PathBuf::new();
+    for component in generation_dir.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                cursor.push(prefix.as_os_str());
+                continue;
+            }
+            Component::RootDir | Component::CurDir => {
+                cursor.push(component.as_os_str());
+                continue;
+            }
+            Component::ParentDir => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation directory path must not contain `..` traversal",
+                ));
+            }
+            Component::Normal(seg) => {
+                if seg == ".." {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "generation directory path must not contain `..` traversal",
+                    ));
+                }
+                cursor.push(seg);
+            }
+        }
+        let meta = std::fs::symlink_metadata(&cursor)?;
+        if is_symlink_or_reparse_meta(&meta) || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "generation directory and its ancestors must be real non-symlink directories",
+            ));
+        }
+    }
+
+    let root_meta = std::fs::symlink_metadata(generation_dir)?;
+    if is_symlink_or_reparse_meta(&root_meta) || !root_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory must be a real non-symlink, non-reparse directory",
+        ));
+    }
+
+    // 1. Direct `<generation_dir>/relink-game.exe`
+    let direct = generation_dir.join("relink-game.exe");
+    if probe_regular_windows_exe_candidate(&direct)? {
+        return Ok(direct);
+    }
+
+    // 2. Subdirectory `<generation_dir>/bin/relink-game.exe`
+    let bin_dir = generation_dir.join("bin");
+    match std::fs::symlink_metadata(&bin_dir) {
+        Ok(bin_meta) => {
+            if is_symlink_or_reparse_meta(&bin_meta) || !bin_meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation `bin` entry must be a real non-symlink, non-reparse directory",
+                ));
+            }
+            let in_bin = bin_dir.join("relink-game.exe");
+            if probe_regular_windows_exe_candidate(&in_bin)? {
+                return Ok(in_bin);
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    // 3. Legacy `<generation_dir>/relink.exe`
+    let legacy = generation_dir.join("relink.exe");
+    if probe_regular_windows_exe_candidate(&legacy)? {
+        return Ok(legacy);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no Windows game executable (relink-game.exe, bin/relink-game.exe, or relink.exe) found in generation directory",
+    ))
+}
+
+/// Probes one candidate game executable path without following symlinks, returning `Ok(true)` for
+/// a real regular file, `Ok(false)` when absent, and `Err(InvalidInput)` for symlinks, Win32
+/// reparse points, directories, or special filesystem entries.
+fn probe_regular_windows_exe_candidate(candidate: &Path) -> Result<bool, io::Error> {
+    match std::fs::symlink_metadata(candidate) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_meta(&meta) || !meta.file_type().is_file() {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Windows game executable candidate must be a real non-symlink regular file",
+                ))
+            } else {
+                Ok(true)
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }

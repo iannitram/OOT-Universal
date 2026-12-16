@@ -40,8 +40,8 @@ mod desktop {
     use oot_launcher::headless::{
         build_production_setup_service, build_saves_view_model, execute_saves_effect,
         execute_steam_effect, init_settings_service, parse_args, redact_host_paths,
-        resolve_env_defaults, resolve_user_dir_for_config, run_legacy_save_import, HeadlessConfig,
-        HeadlessError,
+        resolve_env_defaults, resolve_generation_runtime_executable, resolve_user_dir_for_config,
+        run_legacy_save_import, HeadlessConfig, HeadlessError,
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
@@ -77,7 +77,7 @@ mod desktop {
     }
 
     /// Runs production setup for `nup_path`, projects progress/completion onto `controller`,
-    /// and returns `<generation>/relink[.exe]` when setup completes with a verified generation.
+    /// and returns the resolved generation runtime executable path when setup verifies.
     fn execute_production_setup(
         config: &HeadlessConfig,
         attempt: AttemptId,
@@ -124,14 +124,9 @@ mod desktop {
             }
         };
         let verified_relink = if outcome.generation_verified {
-            let exe_name = if cfg!(windows) {
-                "relink.exe"
-            } else {
-                "relink"
-            };
             prod_svc
                 .last_generation()
-                .map(|gen_dir| gen_dir.join(exe_name))
+                .map(|gen_dir| resolve_generation_runtime_executable(&gen_dir))
         } else {
             None
         };
