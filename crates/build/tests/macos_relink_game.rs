@@ -54,7 +54,11 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
+        #[cfg(unix)]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let dir = base.join(format!(
             "oot-macos-build-{prefix}-{}-{stamp}-{id}",
             std::process::id()
         ));
@@ -369,6 +373,11 @@ fn populate_fake_macos_tools(bin_dir: &Path, target_triple: &str, include_metal:
             "python3",
             "printf 'python 3 12\nok capstone\nok lz4\nok numpy\nok zstandard\n'",
         );
+        write_executable(
+            bin_dir,
+            "df",
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100000000 10000000 90000000 10%% /\n'",
+        );
         if include_metal {
             write_executable(bin_dir, "metal", "echo 'Apple metal version 32023.335'");
             write_executable(
@@ -385,22 +394,22 @@ fn populate_fake_macos_tools(bin_dir: &Path, target_triple: &str, include_metal:
             bin_dir,
             "clang",
             &format!(
-                "if \"%~1\"==\"--version\" (\r\n\
-                   echo Apple clang version 16.0.0 (clang-1600.0.26.4)\r\n\
-                   echo Target: {target_triple}\r\n\
-                   exit /b 0\r\n\
-                 )\r\n\
-                 if \"%~1\"==\"-dumpmachine\" (\r\n\
-                   echo {target_triple}\r\n\
-                   exit /b 0\r\n\
-                 )\r\n\
-                 if \"%~1\"==\"-dM\" (\r\n\
-                   echo #define __APPLE__ 1\r\n\
-                   echo #define __aarch64__ 1\r\n\
-                   echo #define __ARM_FEATURE_ATOMICS 1\r\n\
-                   exit /b 0\r\n\
-                 )\r\n\
+                "if \"%~1\"==\"--version\" goto do_ver\r\n\
+                 if \"%~1\"==\"-dumpmachine\" goto do_dump\r\n\
+                 if \"%~1\"==\"-dM\" goto do_dm\r\n\
                  echo Apple clang version 16.0.0\r\n\
+                 exit /b 0\r\n\
+                 :do_ver\r\n\
+                 echo Apple clang version 16.0.0 (clang-1600.0.26.4)\r\n\
+                 echo Target: {target_triple}\r\n\
+                 exit /b 0\r\n\
+                 :do_dump\r\n\
+                 echo {target_triple}\r\n\
+                 exit /b 0\r\n\
+                 :do_dm\r\n\
+                 echo #define __APPLE__ 1\r\n\
+                 echo #define __aarch64__ 1\r\n\
+                 echo #define __ARM_FEATURE_ATOMICS 1\r\n\
                  exit /b 0"
             ),
         );
@@ -420,6 +429,11 @@ fn populate_fake_macos_tools(bin_dir: &Path, target_triple: &str, include_metal:
             bin_dir,
             "python3",
             "echo python 3 12\r\n             echo ok capstone\r\n             echo ok lz4\r\n             echo ok numpy\r\n             echo ok zstandard\r\n             exit /b 0",
+        );
+        write_executable(
+            bin_dir,
+            "df",
+            "echo Filesystem 1024-blocks Used Available Capacity Mounted on\r\necho /dev/disk3s1 100000000 10000000 90000000 10%% /\r\nexit /b 0",
         );
         if include_metal {
             write_executable(
@@ -711,7 +725,7 @@ fn write_fake_python_builder(bin_dir: &Path, env_log: &Path) -> PathBuf {
              goto parse_args\r\n\
              :done_args\r\n\
              mkdir \"%OUT_DIR%\" 2>nul\r\n\
-             powershell -NoProfile -Command \"$out=$env:OUT_DIR; $b=[byte[]]::new(64); $hex='{exe_hex}'; for($i=0;$i -lt 64;$i++){{$b[$i]=[Convert]::ToByte($hex.Substring($i*2,2),16)}}; [IO.File]::WriteAllBytes((Join-Path $out '{MACOS_GAME_EXECUTABLE_NAME}'),$b); $d=[byte[]]::new(64); $dhex='{dylib_hex}'; for($i=0;$i -lt 64;$i++){{$d[$i]=[Convert]::ToByte($dhex.Substring($i*2,2),16)}}; [IO.File]::WriteAllBytes((Join-Path $out '{MACOS_GAME_DYLIB_NAME}'),$d); [IO.File]::WriteAllText((Join-Path $out '{MACOS_IMAGE_BIN_NAME}'),'relink-macos-image')\"\r\n\
+             \"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command \"$out=$env:OUT_DIR; $b=[byte[]]::new(64); $hex='{exe_hex}'; for($i=0;$i -lt 64;$i++){{$b[$i]=[Convert]::ToByte($hex.Substring($i*2,2),16)}}; [IO.File]::WriteAllBytes((Join-Path $out '{MACOS_GAME_EXECUTABLE_NAME}'),$b); $d=[byte[]]::new(64); $dhex='{dylib_hex}'; for($i=0;$i -lt 64;$i++){{$d[$i]=[Convert]::ToByte($dhex.Substring($i*2,2),16)}}; [IO.File]::WriteAllBytes((Join-Path $out '{MACOS_GAME_DYLIB_NAME}'),$d); [IO.File]::WriteAllText((Join-Path $out '{MACOS_IMAGE_BIN_NAME}'),'relink-macos-image')\"\r\n\
              exit /b 0",
             env_log.display(),
         );
