@@ -5,8 +5,23 @@ pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod setup_production;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod setup_production_macos;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod setup_production_windows;
 pub mod steam;
+
+#[cfg(target_os = "macos")]
+pub mod setup_production {
+    //! macOS Apple Silicon (`arm64`) binding for [`ProductionSetupService`] backed by
+    //! [`super::setup_production_macos`]. Physical Apple Silicon hardware acceptance remains gated on `M16`.
+
+    pub use super::setup_production_macos::{
+        MacosProductionSetupConfig as ProductionSetupConfig,
+        MacosProductionSetupReport as ProductionSetupReport,
+        MacosProductionSetupService as ProductionSetupService,
+        MacosRuntimeShaderPrepHook as RuntimeShaderPrepHook,
+    };
+}
 
 #[cfg(windows)]
 pub mod setup_production {
@@ -20,25 +35,22 @@ pub mod setup_production {
     };
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub mod setup_production {
     //! Unsupported-host stub for [`ProductionSetupService`].
     //!
     //! ## Remaining / Implementation Guide
     //!
-    //! - **Implemented today**: Linux (`setup_production.rs`) and Windows
-    //!   (`setup_production_windows.rs`) wire `ProductionSetupService` and
-    //!   `RuntimeShaderPrepHook`. All other targets hit this stub returning
-    //!   `SetupServiceError::UnsupportedOnHost` and export no `RuntimeShaderPrepHook`.
-    //! - **Missing (`U04` / `M16` / `M17` / `M18` / `U11` / `U12` / `#198`)**:
-    //!   1. **macOS (`M16` / `U11`)**: Add `setup_production_macos.rs` exporting
-    //!      `MacosProductionSetupService` and `MacosRuntimeShaderPrepHook` (native
-    //!      Apple Silicon arm64 build without Rosetta, Mach-O verification, Metal
-    //!      shader cache warmup via `OOT_METAL_CACHE_DIR`, `U07`).
-    //!   2. **iOS / iPadOS (`M17` / `U11`)**: On-device C++ compilation is not used;
+    //! - **Implemented today**: Linux (`setup_production.rs`), Windows
+    //!   (`setup_production_windows.rs`), and macOS Apple Silicon (`setup_production_macos.rs`;
+    //!   physical Apple Silicon hardware acceptance remains gated on `M16`) wire
+    //!   `ProductionSetupService` and `RuntimeShaderPrepHook`. All other targets hit this stub
+    //!   returning `SetupServiceError::UnsupportedOnHost` and export no `RuntimeShaderPrepHook`.
+    //! - **Missing (`U04` / `M17` / `M18` / `U11` / `U12` / `#198`)**:
+    //!   1. **iOS / iPadOS (`M17` / `U11`)**: On-device C++ compilation is not used;
     //!      wire Mac-built / cable-provisioned artifact verification and `.mobileprovision`
     //!      7-day renewal/re-sign flow (`#325` helpers) instead of a local compiler step.
-    //!   3. **Android (`M18` / `U12` / `#198`)**: Add `setup_production_android.rs`
+    //!   2. **Android (`M18` / `U12` / `#198`)**: Add `setup_production_android.rs`
     //!      exporting `AndroidProductionSetupService` and `AndroidRuntimeShaderPrepHook`
     //!      invoking the app-local compiler (`:compiler` / NDK sandboxed pipeline) to
     //!      produce `librelink_game.so`, verified via `validate_android_elf_aarch64`.
@@ -100,12 +112,17 @@ pub use setup::{
     ShaderPrepContext, ShaderPrepError, ShaderPrepHook, ShaderPrepReport, SyntheticScenario,
     SyntheticSetupService,
 };
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use setup_production::{
     ProductionSetupConfig, ProductionSetupReport, ProductionSetupService, RuntimeShaderPrepHook,
 };
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub use setup_production::{ProductionSetupConfig, ProductionSetupService};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub use setup_production_macos::{
+    MacosCpmProvisionConfig, MacosProductionSetupConfig, MacosProductionSetupReport,
+    MacosProductionSetupService, MacosRuntimeShaderPrepHook,
+};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use setup_production_windows::{
     WindowsCpmProvisionConfig, WindowsProductionSetupConfig, WindowsProductionSetupReport,
@@ -117,7 +134,7 @@ pub use steam::{
     SteamUserRemoveOutcome, SteamUserStatus,
 };
 
-#[cfg(all(test, not(any(target_os = "linux", windows))))]
+#[cfg(all(test, not(any(target_os = "linux", target_os = "macos", windows))))]
 mod tests {
     use super::*;
     use oot_contracts::setup_progress::SetupProgress;
