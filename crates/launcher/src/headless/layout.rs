@@ -428,6 +428,11 @@ pub fn resolve_android_layout_for_config(
 }
 
 /// Resolves the effective saves directory from `--user-dir` or the active platform save layout.
+// TODO(remaining: M17 / U11): Add `resolve_ios_layout_for_config` (mapping `<AppContainer>/
+// Library/Application Support/OOT-Universal` and `Library/Caches/OOT-Universal/metal-shader-cache`
+// via `oot_session::ios_lifecycle::IosSessionLayout`) and thread `#[cfg(target_os = "ios")]
+// ios_layout: Option<&IosSessionLayout>` through `resolve_user_dir_for_config`. Preserve `M10`
+// path redaction and symlink-safe directory validation.
 pub fn resolve_user_dir_for_config(
     config: &HeadlessConfig,
     #[cfg(target_os = "linux")] linux_layout: Option<
