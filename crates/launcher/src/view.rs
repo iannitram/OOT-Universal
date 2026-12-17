@@ -9,8 +9,9 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::{AttemptId, CopyRefusalReason, SetupState};
 use oot_contracts::{
-    AboutFocus, LaunchMode, LauncherPage, SaveSyncStatus, SavesFocus, Settings, SettingsFocus,
-    SetupFocus, SteamShortcutState, ToolchainConsent,
+    AboutFocus, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage, SaveSyncStatus,
+    SavesFocus, Settings, SettingsFocus, SetupFocus, SteamShortcutState, TargetProfile,
+    ToolchainConsent, UpscalerMode, UpscalerQuality,
 };
 
 /// Provisional (R15): Continue card metadata derived strictly from relay
@@ -40,7 +41,21 @@ pub struct SetupSnapshot {
     pub focus: SetupFocus,
 }
 
-/// Settings page editor state (provisional R10).
+/// Platform-aware U13 upscaling and frame-pacing summary for front ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpscalingSnapshot {
+    pub graphics_backend: Option<GraphicsBackend>,
+    pub mode: UpscalerMode,
+    pub quality: UpscalerQuality,
+    pub sharpness: u8,
+    pub frame_pacing: FramePacingMode,
+    pub mode_label: &'static str,
+    pub quality_label: &'static str,
+    pub frame_pacing_label: &'static str,
+    pub compatible_with_target: bool,
+}
+
+/// Settings page editor state (provisional R10 + U13 upscaling projection).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SettingsSnapshot {
     pub focus: SettingsFocus,
@@ -49,6 +64,50 @@ pub struct SettingsSnapshot {
     pub hos_fps_cap: u32,
     pub extras_enabled: bool,
     pub dirty: bool,
+}
+
+impl SettingsSnapshot {
+    /// Projects U13 upscaling and frame-pacing details from `settings` for `target`.
+    pub fn upscaling_snapshot(
+        &self,
+        settings: &Settings,
+        target: Option<TargetProfile>,
+    ) -> UpscalingSnapshot {
+        let cfg = settings.upscaling_config();
+        let mode_label = match cfg.mode() {
+            UpscalerMode::Auto => match self.upscaling_filter {
+                0 => "Off",
+                1 => "Platform Default",
+                _ => "High",
+            },
+            UpscalerMode::FsrVulkan => "FSR (Vulkan)",
+            UpscalerMode::MetalFxSpatial => "MetalFX Spatial",
+            UpscalerMode::MetalFxTemporal => "MetalFX Temporal",
+        };
+        let quality_label = match cfg.quality() {
+            UpscalerQuality::UltraQuality => "Ultra Quality",
+            UpscalerQuality::Quality => "Quality",
+            UpscalerQuality::Balanced => "Balanced",
+            UpscalerQuality::Performance => "Performance",
+        };
+        let frame_pacing_label = match cfg.frame_pacing() {
+            FramePacingMode::Auto => "Auto",
+            FramePacingMode::LowLatency => "Low Latency",
+            FramePacingMode::Smooth => "Smooth",
+        };
+        let compatible_with_target = target.is_none_or(|t| settings.validate_for_target(t).is_ok());
+        UpscalingSnapshot {
+            graphics_backend: target.map(|t| t.graphics_backend()),
+            mode: cfg.mode(),
+            quality: cfg.quality(),
+            sharpness: cfg.sharpness(),
+            frame_pacing: cfg.frame_pacing(),
+            mode_label,
+            quality_label,
+            frame_pacing_label,
+            compatible_with_target,
+        }
+    }
 }
 
 /// Saves page state.
@@ -99,6 +158,22 @@ pub struct Snapshot {
     pub saves: SavesSnapshot,
     pub about: AboutSnapshot,
     pub steam: SteamSnapshot,
+}
+
+impl Snapshot {
+    /// Returns the active draft [`Settings`] when editing, or the persisted [`Settings`].
+    pub const fn effective_settings(&self) -> Settings {
+        match self.draft_settings {
+            Some(draft) => draft,
+            None => self.settings,
+        }
+    }
+
+    /// Projects the U13 upscaling and frame-pacing summary for the effective settings and `target`.
+    pub fn upscaling_snapshot(&self, target: Option<TargetProfile>) -> UpscalingSnapshot {
+        let effective = self.effective_settings();
+        self.settings_view.upscaling_snapshot(&effective, target)
+    }
 }
 
 /// Provisional (R15): inspects a save directory tree via filesystem
