@@ -3,7 +3,7 @@
 //! Supports `--continue`, `--print-state`, `--game-mode`, Steam shortcut
 //! management (`--add-to-steam`, `--remove-from-steam`, `--steam-status`), and
 //! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`),
-//! macOS (`#[cfg(target_os = "macos")]`), and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
+//! macOS (`#[cfg(target_os = "macos")]`), Android (`#[cfg(target_os = "android")]`), and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
 //! and [`oot_saves::LocalOnlyBackend`]; on Linux, also wires Steam integration
 //! to [`crate::services::SteamService`].
 
@@ -246,9 +246,9 @@ impl fmt::Display for HeadlessError {
             }
             Self::Io(err) => write!(f, "I/O error: {}", err.kind()),
             Self::Layout(msg) => write!(f, "save layout error: {}", redact_host_paths(msg)),
-            Self::SessionUnsupportedOnHost => {
-                f.write_str("live session execution is only wired on Linux, macOS, and Windows")
-            }
+            Self::SessionUnsupportedOnHost => f.write_str(
+                "live session execution is only wired on Linux, macOS, Android, and Windows",
+            ),
         }
     }
 }
@@ -626,6 +626,8 @@ struct DriverState<'a> {
     linux_layout: Option<oot_platform_support::linux_paths::LinuxSaveLayout>,
     #[cfg(target_os = "macos")]
     macos_layout: Option<oot_session::macos_lifecycle::MacosSessionLayout>,
+    #[cfg(target_os = "android")]
+    android_layout: Option<oot_session::android_lifecycle::AndroidSessionLayout>,
     #[cfg(windows)]
     windows_layout: Option<oot_session::windows_lifecycle::WindowsSessionLayout>,
 }
@@ -640,6 +642,8 @@ fn run_headless_inner(
     let linux_layout = resolve_linux_layout_for_config(config)?;
     #[cfg(target_os = "macos")]
     let macos_layout = resolve_macos_layout_for_config(config)?;
+    #[cfg(target_os = "android")]
+    let android_layout = resolve_android_layout_for_config(config)?;
     #[cfg(windows)]
     let windows_layout = resolve_windows_layout_for_config(config)?;
 
@@ -649,6 +653,8 @@ fn run_headless_inner(
         linux_layout.as_ref(),
         #[cfg(target_os = "macos")]
         macos_layout.as_ref(),
+        #[cfg(target_os = "android")]
+        android_layout.as_ref(),
         #[cfg(windows)]
         windows_layout.as_ref(),
     );
@@ -673,6 +679,8 @@ fn run_headless_inner(
         linux_layout.as_ref(),
         #[cfg(target_os = "macos")]
         macos_layout.as_ref(),
+        #[cfg(target_os = "android")]
+        android_layout.as_ref(),
         #[cfg(windows)]
         windows_layout.as_ref(),
     );
@@ -737,6 +745,8 @@ fn run_headless_inner(
         linux_layout,
         #[cfg(target_os = "macos")]
         macos_layout,
+        #[cfg(target_os = "android")]
+        android_layout,
         #[cfg(windows)]
         windows_layout,
     };
@@ -990,6 +1000,8 @@ fn dispatch_effect(
             state.linux_layout.as_ref(),
             #[cfg(target_os = "macos")]
             state.macos_layout.as_ref(),
+            #[cfg(target_os = "android")]
+            state.android_layout.as_ref(),
             #[cfg(windows)]
             state.windows_layout.as_ref(),
         ),
@@ -1001,6 +1013,8 @@ fn dispatch_effect(
             state.linux_layout.as_ref(),
             #[cfg(target_os = "macos")]
             state.macos_layout.as_ref(),
+            #[cfg(target_os = "android")]
+            state.android_layout.as_ref(),
             #[cfg(windows)]
             state.windows_layout.as_ref(),
         ),
@@ -1017,6 +1031,8 @@ fn dispatch_effect(
                 state.linux_layout.as_ref(),
                 #[cfg(target_os = "macos")]
                 state.macos_layout.as_ref(),
+                #[cfg(target_os = "android")]
+                state.android_layout.as_ref(),
                 #[cfg(windows)]
                 state.windows_layout.as_ref(),
             )?;
