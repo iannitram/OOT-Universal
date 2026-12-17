@@ -1,4 +1,4 @@
-//! Session runner for the Linux/SteamOS, macOS, and Windows x86_64 legs: owns the save
+//! Session runner for the Linux/SteamOS, macOS, Android, and Windows legs: owns the save
 //! lock, the sync steps around a launch, and the runtime's lifetime.
 
 #[cfg(target_os = "linux")]
@@ -17,6 +17,16 @@ pub use macos_lifecycle::{
     classify_macos_exit, redact_host_paths, run_macos_continue, run_macos_continue_with_env,
     MacosContinueConfig, MacosContinueOutcome, MacosRunError, MacosRuntimeExit, MacosSessionLayout,
     MacosSessionLayoutError,
+};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod android_lifecycle;
+
+#[cfg(target_os = "android")]
+pub use android_lifecycle::{
+    classify_android_exit, redact_host_paths, run_android_continue, run_android_continue_with_env,
+    AndroidContinueConfig, AndroidContinueOutcome, AndroidRunError, AndroidRuntimeExit,
+    AndroidSessionLayout, AndroidSessionLayoutError,
 };
 
 #[cfg(any(target_os = "linux", windows))]
