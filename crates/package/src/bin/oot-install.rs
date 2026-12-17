@@ -14,8 +14,10 @@ use oot_package::android::{
     AndroidUninstallOptions,
 };
 use oot_package::macos::{
-    install_macos, rollback_macos, stage_macos_app_bundle, status_macos, uninstall_macos,
-    verify_macos_app_bundle, MacosInstallOptions, MacosPackageInputs, MacosUninstallOptions,
+    install_macos, plan_ios_sideload_signing, rollback_macos, stage_macos_app_bundle, status_macos,
+    uninstall_macos, verify_ios_ipa_file, verify_macos_app_bundle, write_ios_ipa_file, IosIpaInput,
+    IosSideloadAction, IosSideloadPreflightInput, MacosInstallOptions, MacosPackageInputs,
+    MacosUninstallOptions, MAX_IOS_MOBILEPROVISION_BYTES,
 };
 use oot_package::windows::{
     install_windows, rollback_windows, stage_windows_release_dir, status_windows,
@@ -57,7 +59,10 @@ usage:
   oot-install install-android --bundle-dir DIR [--files-dir DIR]
   oot-install rollback-android [--files-dir DIR]
   oot-install uninstall-android [--files-dir DIR] [--purge-builds]
-  oot-install status-android [--files-dir DIR]";
+  oot-install status-android [--files-dir DIR]
+  oot-install package-ios --version VER --launcher FILE --output FILE [--bundle-id ID] [--min-ios VER] [--mobileprovision FILE] [--icon-iphone FILE] [--icon-ipad FILE]
+  oot-install verify-ios --ipa FILE
+  oot-install plan-ios-signing --bundle-id ID --team-id TEAM [--now UNIX_SECS] [--mobileprovision FILE] [--prior-log FILE]";
 
 /// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -277,6 +282,43 @@ enum Command {
     StatusAndroid {
         /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
         files_dir: Option<PathBuf>,
+    },
+    /// Build and strictly verify a deterministic iOS `.ipa` archive.
+    PackageIos {
+        /// Validated application version label.
+        version: String,
+        /// Path to `OOT-Universal` iOS binary input.
+        launcher: PathBuf,
+        /// Optional `CFBundleIdentifier` override.
+        bundle_id: Option<String>,
+        /// Optional `MinimumOSVersion` override.
+        min_ios: Option<String>,
+        /// Optional `embedded.mobileprovision` input file.
+        mobileprovision: Option<PathBuf>,
+        /// Optional `AppIcon60x60@2x.png` input file.
+        icon_iphone: Option<PathBuf>,
+        /// Optional `AppIcon76x76@2x~ipad.png` input file.
+        icon_ipad: Option<PathBuf>,
+        /// Output `.ipa` file path.
+        output: PathBuf,
+    },
+    /// Strictly verify a deterministic iOS `.ipa` archive.
+    VerifyIos {
+        /// Path to the `.ipa` file to verify.
+        ipa: PathBuf,
+    },
+    /// Plan iOS 7-day `.mobileprovision` renewal and 3-step signing retry progression.
+    PlanIosSigning {
+        /// Reverse-DNS `CFBundleIdentifier`.
+        bundle_id: String,
+        /// Apple `DEVELOPMENT_TEAM` identifier.
+        team_id: String,
+        /// Optional current UTC Unix timestamp override (defaults to system clock).
+        now_unix_secs: Option<i64>,
+        /// Optional `.mobileprovision` file to inspect.
+        mobileprovision: Option<PathBuf>,
+        /// Optional prior signing failure log file to classify.
+        prior_log: Option<PathBuf>,
     },
 }
 
@@ -778,6 +820,88 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
             Ok(Command::UninstallAndroid {
                 files_dir,
                 purge_builds,
+            })
+        }
+        "package-ios" => {
+            let (mut version, mut launcher, mut output) = (None, None, None);
+            let (mut bundle_id, mut min_ios, mut mobileprovision) = (None, None, None);
+            let (mut icon_iphone, mut icon_ipad) = (None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--version" => version = Some(take_val(&mut raw, "--version")?),
+                    "--launcher" => {
+                        launcher = Some(PathBuf::from(take_val(&mut raw, "--launcher")?))
+                    }
+                    "--output" => output = Some(PathBuf::from(take_val(&mut raw, "--output")?)),
+                    "--bundle-id" => bundle_id = Some(take_val(&mut raw, "--bundle-id")?),
+                    "--min-ios" => min_ios = Some(take_val(&mut raw, "--min-ios")?),
+                    "--mobileprovision" => {
+                        mobileprovision =
+                            Some(PathBuf::from(take_val(&mut raw, "--mobileprovision")?))
+                    }
+                    "--icon-iphone" => {
+                        icon_iphone = Some(PathBuf::from(take_val(&mut raw, "--icon-iphone")?))
+                    }
+                    "--icon-ipad" => {
+                        icon_ipad = Some(PathBuf::from(take_val(&mut raw, "--icon-ipad")?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::PackageIos {
+                version: version.ok_or("--version is required")?,
+                launcher: launcher.ok_or("--launcher is required")?,
+                bundle_id,
+                min_ios,
+                mobileprovision,
+                icon_iphone,
+                icon_ipad,
+                output: output.ok_or("--output is required")?,
+            })
+        }
+        "verify-ios" => {
+            let mut ipa = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--ipa" => ipa = Some(PathBuf::from(take_val(&mut raw, "--ipa")?)),
+                    other if !other.starts_with('-') && ipa.is_none() => {
+                        ipa = Some(PathBuf::from(other))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::VerifyIos {
+                ipa: ipa.ok_or("--ipa is required")?,
+            })
+        }
+        "plan-ios-signing" => {
+            let (mut bundle_id, mut team_id) = (None, None);
+            let (mut now_unix_secs, mut mobileprovision, mut prior_log) = (None, None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--bundle-id" => bundle_id = Some(take_val(&mut raw, "--bundle-id")?),
+                    "--team-id" => team_id = Some(take_val(&mut raw, "--team-id")?),
+                    "--now" => {
+                        let val = take_val(&mut raw, "--now")?;
+                        now_unix_secs =
+                            Some(val.parse().map_err(|_| format!("bad --now `{val}`"))?);
+                    }
+                    "--mobileprovision" => {
+                        mobileprovision =
+                            Some(PathBuf::from(take_val(&mut raw, "--mobileprovision")?))
+                    }
+                    "--prior-log" => {
+                        prior_log = Some(PathBuf::from(take_val(&mut raw, "--prior-log")?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::PlanIosSigning {
+                bundle_id: bundle_id.ok_or("--bundle-id is required")?,
+                team_id: team_id.ok_or("--team-id is required")?,
+                now_unix_secs,
+                mobileprovision,
+                prior_log,
             })
         }
         other => Err(format!("unknown subcommand `{other}`")),
@@ -1389,6 +1513,93 @@ fn run(cmd: Command) -> Result<(), String> {
             println!("active_bundle: {}", status.active_bundle.display());
             println!("launcher_lib: {}", status.active_launcher_lib.display());
             println!("active_verified: {}", status.active_verified);
+            Ok(())
+        }
+        Command::PackageIos {
+            version,
+            launcher,
+            bundle_id,
+            min_ios,
+            mobileprovision,
+            icon_iphone,
+            icon_ipad,
+            output,
+        } => {
+            let launcher_bytes = read_input_file(&launcher, MAX_LAUNCHER_BYTES)?;
+            let mut input = IosIpaInput::new(version, launcher_bytes);
+            if let Some(id) = bundle_id {
+                input = input.with_bundle_identifier(id);
+            }
+            if let Some(ver) = min_ios {
+                input = input.with_minimum_os_version(ver);
+            }
+            if let Some(p) = mobileprovision {
+                input =
+                    input.with_mobileprovision(read_input_file(&p, MAX_IOS_MOBILEPROVISION_BYTES)?);
+            }
+            if let Some(p) = icon_iphone {
+                input = input.with_icon_iphone(read_input_file(&p, MAX_ICON_BYTES)?);
+            }
+            if let Some(p) = icon_ipad {
+                input = input.with_icon_ipad(read_input_file(&p, MAX_ICON_BYTES)?);
+            }
+            let verified = write_ios_ipa_file(&input, &output).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("output: {}", output.display());
+            Ok(())
+        }
+        Command::VerifyIos { ipa } => {
+            let verified = verify_ios_ipa_file(&ipa).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("verified: ok");
+            Ok(())
+        }
+        Command::PlanIosSigning {
+            bundle_id,
+            team_id,
+            now_unix_secs,
+            mobileprovision,
+            prior_log,
+        } => {
+            let now = now_unix_secs.unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+            });
+            let mut input = IosSideloadPreflightInput::new(bundle_id, team_id, now);
+            if let Some(p) = mobileprovision {
+                input = input.with_mobileprovision_bytes(read_input_file(
+                    &p,
+                    MAX_IOS_MOBILEPROVISION_BYTES,
+                )?);
+            }
+            if let Some(p) = prior_log {
+                let bytes = read_input_file(&p, 256 * 1024)?;
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                input = input.with_prior_failure(
+                    oot_platform_support::apple_signing::SigningRetryStep::Step1PrimaryWithMemoryEntitlement,
+                    text,
+                );
+            }
+            let plan = plan_ios_sideload_signing(&input).map_err(|e| e.to_string())?;
+            println!("needs_profile_renewal: {}", plan.needs_profile_renewal);
+            println!("step1_bundle_id: {}", plan.retry_plan[0].bundle_identifier);
+            println!("step2_bundle_id: {}", plan.retry_plan[1].bundle_identifier);
+            println!("step3_bundle_id: {}", plan.retry_plan[2].bundle_identifier);
+            let action = match &plan.recommended_action {
+                IosSideloadAction::ReadyToInstall => "ready_to_install",
+                IosSideloadAction::RenewProfileAndInstall => "renew_profile_and_install",
+                IosSideloadAction::RetrySigning { .. } => "retry_signing",
+                IosSideloadAction::AbortAndRollback { .. } => "abort_and_rollback",
+            };
+            println!("recommended_action: {action}");
             Ok(())
         }
     }
