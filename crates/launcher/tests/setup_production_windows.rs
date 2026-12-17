@@ -404,7 +404,7 @@ fn populate_fake_windows_tools(tool_dir: &Path) {
             "case \"$1\" in\n--version) echo '{version}'; echo 'Target: {target}';;\n-dumpmachine) echo '{target}';;\n*) exit 3;;\nesac"
         );
         let win = format!(
-            "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo {version}\r\n  echo Target: {target}\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"-dumpmachine\" (\r\n  echo {target}\r\n  exit /b 0\r\n)\r\nexit /b 3\r\n"
+            "@echo off\r\nif \"%~1\"==\"--version\" goto version\r\nif \"%~1\"==\"-dumpmachine\" goto target\r\nexit /b 3\r\n:version\r\necho {version}\r\necho Target: {target}\r\nexit /b 0\r\n:target\r\necho {target}\r\nexit /b 0\r\n"
         );
         write_tool_script(tool_dir, name, &unix, &win);
     }
