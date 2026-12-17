@@ -15,6 +15,7 @@ use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
 use oot_contracts::{LaunchConfigError, RuntimeLaunchConfig, Settings};
 use oot_settings_codec::android_store;
 use oot_settings_codec::file::{self, FileError};
+use oot_settings_codec::macos_store;
 #[cfg(windows)]
 use oot_settings_codec::windows_store;
 #[cfg(target_os = "linux")]
@@ -29,6 +30,9 @@ pub enum SettingsStore {
     File(PathBuf),
     /// Android `Context.getFilesDir()` root persisted via `oot_settings_codec::android_store`.
     AndroidFilesDir(PathBuf),
+    /// macOS `HOME` root persisted at `<home>/Library/Application Support/OOT-Universal/settings.json`
+    /// via `oot_settings_codec::macos_store`.
+    MacosAppSupport(PathBuf),
     /// Linux XDG config directory persisted via `oot_settings_codec::xdg_store`.
     #[cfg(target_os = "linux")]
     XdgConfig {
@@ -46,11 +50,38 @@ pub enum SettingsStore {
     WindowsCurrentUser,
 }
 
+impl SettingsStore {
+    /// Returns the default host [`SettingsStore`] when the platform environment is configured.
+    ///
+    /// On macOS, defaults to [`SettingsStore::MacosAppSupport`] when `HOME` is set.
+    pub fn default_for_host() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| Self::MacosAppSupport(PathBuf::from(home)))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Some(Self::LinuxCurrentUser)
+        }
+        #[cfg(windows)]
+        {
+            Some(Self::WindowsCurrentUser)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            None
+        }
+    }
+}
+
 /// Errors returned by [`SettingsService`].
 #[derive(Debug)]
 pub enum SettingsServiceError {
     File(FileError),
     Android(android_store::StoreError),
+    Macos(macos_store::StoreError),
     #[cfg(target_os = "linux")]
     Xdg(xdg_store::StoreError),
     #[cfg(windows)]
@@ -66,6 +97,7 @@ impl fmt::Display for SettingsServiceError {
         match self {
             Self::File(error) => error.fmt(f),
             Self::Android(error) => error.fmt(f),
+            Self::Macos(error) => error.fmt(f),
             #[cfg(target_os = "linux")]
             Self::Xdg(error) => error.fmt(f),
             #[cfg(windows)]
@@ -83,6 +115,7 @@ impl std::error::Error for SettingsServiceError {
         match self {
             Self::File(error) => Some(error),
             Self::Android(error) => Some(error),
+            Self::Macos(error) => Some(error),
             #[cfg(target_os = "linux")]
             Self::Xdg(error) => Some(error),
             #[cfg(windows)]
@@ -105,6 +138,13 @@ impl From<android_store::StoreError> for SettingsServiceError {
     /// Wraps an Android settings-store error into [`SettingsServiceError::Android`].
     fn from(error: android_store::StoreError) -> Self {
         Self::Android(error)
+    }
+}
+
+impl From<macos_store::StoreError> for SettingsServiceError {
+    /// Wraps a macOS Application Support settings-store error into [`SettingsServiceError::Macos`].
+    fn from(error: macos_store::StoreError) -> Self {
+        Self::Macos(error)
     }
 }
 
@@ -236,6 +276,7 @@ fn load_from_store(store: &SettingsStore) -> Result<Settings, SettingsServiceErr
     match store {
         SettingsStore::File(path) => load_file_or_default(path),
         SettingsStore::AndroidFilesDir(dir) => Ok(android_store::load_from_files_dir(dir)?),
+        SettingsStore::MacosAppSupport(home) => Ok(macos_store::load_from_home(home)?),
         #[cfg(target_os = "linux")]
         SettingsStore::XdgConfig {
             xdg_config_home,
@@ -266,6 +307,7 @@ fn save_to_store(store: &SettingsStore, settings: &Settings) -> Result<(), Setti
             Ok(file::write_atomic(path, settings)?)
         }
         SettingsStore::AndroidFilesDir(dir) => Ok(android_store::save_to_files_dir(dir, settings)?),
+        SettingsStore::MacosAppSupport(home) => Ok(macos_store::save_to_home(home, settings)?),
         #[cfg(target_os = "linux")]
         SettingsStore::XdgConfig {
             xdg_config_home,
