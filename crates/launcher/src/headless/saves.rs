@@ -303,7 +303,8 @@ pub fn run_legacy_save_import() -> Result<LegacyImportSummary, HeadlessError> {
     ))
 }
 
-/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, `RetrySync`, or `ExitToContinue`) cleanly.
+/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, `RetrySync`, or `ExitToContinue`) cleanly
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 pub fn execute_saves_effect(
     effect: SavesEffect,
     current_status: SaveSyncStatus,
@@ -318,11 +319,43 @@ pub fn execute_saves_effect(
     >,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<SavesActionResult, HeadlessError> {
+    execute_saves_effect_with_relay(
+        effect,
+        current_status,
+        None,
+        #[cfg(target_os = "linux")]
+        linux_layout,
+        #[cfg(target_os = "macos")]
+        macos_layout,
+        #[cfg(target_os = "android")]
+        android_layout,
+        #[cfg(windows)]
+        windows_layout,
+    )
+}
+
+/// Executes a [`SavesEffect`] (`BackupSlot`, `RestoreBackup`, `RetrySync`, or `ExitToContinue`) cleanly
+/// using [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+pub fn execute_saves_effect_with_relay(
+    effect: SavesEffect,
+    current_status: SaveSyncStatus,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+    #[cfg(target_os = "linux")] linux_layout: Option<
+        &oot_platform_support::linux_paths::LinuxSaveLayout,
+    >,
+    #[cfg(target_os = "macos")] macos_layout: Option<
+        &oot_session::macos_lifecycle::MacosSessionLayout,
+    >,
+    #[cfg(target_os = "android")] android_layout: Option<
+        &oot_session::android_lifecycle::AndroidSessionLayout,
+    >,
+    #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
+) -> Result<SavesActionResult, HeadlessError> {
     #[cfg(target_os = "linux")]
     {
         use oot_saves::{
-            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
-            RetryOutcome, SaveRootLock,
+            back_up, restore, BackupLimits, EntryKind, PersistedSaveRelaySession, RetryOutcome,
+            SaveRootLock, SelectedRelayBackend,
         };
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         use std::os::unix::io::AsRawFd;
@@ -562,7 +595,9 @@ pub fn execute_saves_effect(
                     limits,
                 )
                 .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut backend = LocalOnlyBackend::new(limits);
+                let mut backend =
+                    SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+                        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
                 let outcome = sess
                     .retry_pending_push(&mut backend)
                     .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
@@ -604,8 +639,8 @@ pub fn execute_saves_effect(
     #[cfg(windows)]
     {
         use oot_saves::{
-            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
-            RetryOutcome, SaveRootLock,
+            back_up, restore, BackupLimits, EntryKind, PersistedSaveRelaySession, RetryOutcome,
+            SaveRootLock, SelectedRelayBackend,
         };
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -804,7 +839,9 @@ pub fn execute_saves_effect(
                     limits,
                 )
                 .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut backend = LocalOnlyBackend::new(limits);
+                let mut backend =
+                    SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+                        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
                 let outcome = sess
                     .retry_pending_push(&mut backend)
                     .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
@@ -846,8 +883,8 @@ pub fn execute_saves_effect(
     #[cfg(target_os = "macos")]
     {
         use oot_saves::{
-            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
-            RetryOutcome, SaveRootLock,
+            back_up, restore, BackupLimits, EntryKind, PersistedSaveRelaySession, RetryOutcome,
+            SaveRootLock, SelectedRelayBackend,
         };
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1044,7 +1081,9 @@ pub fn execute_saves_effect(
                     limits,
                 )
                 .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut backend = LocalOnlyBackend::new(limits);
+                let mut backend =
+                    SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+                        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
                 let outcome = sess
                     .retry_pending_push(&mut backend)
                     .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
@@ -1086,8 +1125,8 @@ pub fn execute_saves_effect(
     #[cfg(target_os = "android")]
     {
         use oot_saves::{
-            back_up, restore, BackupLimits, EntryKind, LocalOnlyBackend, PersistedSaveRelaySession,
-            RetryOutcome, SaveRootLock,
+            back_up, restore, BackupLimits, EntryKind, PersistedSaveRelaySession, RetryOutcome,
+            SaveRootLock, SelectedRelayBackend,
         };
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1287,7 +1326,9 @@ pub fn execute_saves_effect(
                     limits,
                 )
                 .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut backend = LocalOnlyBackend::new(limits);
+                let mut backend =
+                    SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+                        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
                 let outcome = sess
                     .retry_pending_push(&mut backend)
                     .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
@@ -1336,12 +1377,7 @@ pub fn execute_saves_effect(
         // TODO(remaining: M17): Wire `#[cfg(target_os = "ios")]` `execute_saves_effect`
         // using `IosSessionLayout` under `SaveRootLock` with `R14` backup pruning and `M10`
         // redaction.
-        // TODO(remaining: D12 / D13 / M2 / U08): Across all platform arms in
-        // `execute_saves_effect`, `SavesEffect::RetrySync` currently constructs
-        // `LocalOnlyBackend::new(limits)`. Wire live `SaveRelayCli` backend selection when
-        // `save-relay` is configured/signed-in, falling back to `LocalOnlyBackend` when
-        // offline or unprovisioned while preserving `SaveRootLock` and `R14` pruning.
-        let _ = (effect, current_status);
+        let _ = (effect, current_status, save_relay);
         Err(HeadlessError::Saves(
             "save actions are only wired on Linux, macOS, Android, and Windows".to_owned(),
         ))
