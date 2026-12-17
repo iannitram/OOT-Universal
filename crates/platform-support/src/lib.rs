@@ -1,3 +1,5 @@
+//! Platform-specific paths, packaging helpers, and runtime support modules.
+
 pub mod adreno_layer_scratch;
 pub mod android_cpu;
 pub mod android_pack;
@@ -17,6 +19,7 @@ pub mod linux_launch;
 pub mod linux_paths;
 pub mod linux_udmabuf;
 pub mod macos_links;
+pub mod macos_paths;
 pub mod spirv_shuffle_xor;
 pub mod windows_fossilize;
 pub mod windows_paths;

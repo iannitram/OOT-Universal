@@ -8,6 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use oot_package::macos::{
+    install_macos, rollback_macos, stage_macos_app_bundle, status_macos, uninstall_macos,
+    verify_macos_app_bundle, MacosInstallOptions, MacosPackageInputs, MacosUninstallOptions,
+};
 use oot_package::windows::{
     install_windows, rollback_windows, stage_windows_release_dir, status_windows,
     uninstall_windows, verify_windows_release, WindowsInstallPaths, WindowsPackageInput,
@@ -36,7 +40,13 @@ usage:
   oot-install install-windows --release-dir DIR [--local-appdata DIR] [--appdata DIR]
   oot-install rollback-windows [--local-appdata DIR] [--appdata DIR]
   oot-install uninstall-windows [--local-appdata DIR] [--appdata DIR] [--purge-builds]
-  oot-install status-windows [--local-appdata DIR] [--appdata DIR]";
+  oot-install status-windows [--local-appdata DIR] [--appdata DIR]
+  oot-install package-macos --version VER --launcher FILE --output DIR [--bundle-id ID] [--min-macos VER] [--launcher-ui-bin FILE] [--install-bin FILE] [--icns FILE]
+  oot-install verify-macos --bundle-dir DIR
+  oot-install install-macos --bundle-dir DIR [--home DIR] [--sync-applications]
+  oot-install rollback-macos [--home DIR]
+  oot-install uninstall-macos [--home DIR] [--purge-builds]
+  oot-install status-macos [--home DIR]";
 
 /// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -158,6 +168,56 @@ enum Command {
         local_appdata: Option<PathBuf>,
         /// Optional `%APPDATA%` base directory override.
         appdata: Option<PathBuf>,
+    },
+    /// Stage and strictly verify a deterministic macOS `.app` bundle directory.
+    PackageMacos {
+        /// Validated package version label.
+        version: String,
+        /// Path to `Contents/MacOS/oot-universal` binary input.
+        launcher: PathBuf,
+        /// Optional `CFBundleIdentifier` override.
+        bundle_id: Option<String>,
+        /// Optional `LSMinimumSystemVersion` override.
+        min_macos: Option<String>,
+        /// Path to optional `Contents/MacOS/oot-launcher-ui` binary input.
+        launcher_ui_bin: Option<PathBuf>,
+        /// Path to optional `Contents/MacOS/oot-install` binary input.
+        install_bin: Option<PathBuf>,
+        /// Path to optional `Contents/Resources/AppIcon.icns` input.
+        icns: Option<PathBuf>,
+        /// Output `.app` bundle directory path.
+        output: PathBuf,
+    },
+    /// Strictly verify a staged macOS `.app` bundle directory against allowlist and manifest rules.
+    VerifyMacos {
+        /// Path to the macOS `.app` bundle directory to verify.
+        bundle_dir: PathBuf,
+    },
+    /// Atomically install or upgrade a macOS `.app` bundle into per-user Application Support.
+    InstallMacos {
+        /// Path to the macOS `.app` bundle directory to install.
+        bundle_dir: PathBuf,
+        /// Optional user home directory override.
+        home: Option<PathBuf>,
+        /// Also mirror the active bundle to `~/Applications/OOT-Universal.app`.
+        sync_applications: bool,
+    },
+    /// Atomically roll a macOS installation back to the retained `previous` version.
+    RollbackMacos {
+        /// Optional user home directory override.
+        home: Option<PathBuf>,
+    },
+    /// Remove installed macOS application files and optional build cache while preserving saves.
+    UninstallMacos {
+        /// Optional user home directory override.
+        home: Option<PathBuf>,
+        /// Also purge `<app_support_dir>/builds` while preserving user saves and settings.
+        purge_builds: bool,
+    },
+    /// Print active/previous macOS installation versions and active verification state.
+    StatusMacos {
+        /// Optional user home directory override.
+        home: Option<PathBuf>,
     },
 }
 
@@ -432,6 +492,105 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 purge_builds,
             })
         }
+        "package-macos" => {
+            let (mut version, mut launcher, mut output) = (None, None, None);
+            let (mut bundle_id, mut min_macos) = (None, None);
+            let (mut launcher_ui_bin, mut install_bin, mut icns) = (None, None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--version" => version = Some(take_val(&mut raw, "--version")?),
+                    "--launcher" => {
+                        launcher = Some(PathBuf::from(take_val(&mut raw, "--launcher")?))
+                    }
+                    "--bundle-id" => bundle_id = Some(take_val(&mut raw, "--bundle-id")?),
+                    "--min-macos" => min_macos = Some(take_val(&mut raw, "--min-macos")?),
+                    "--launcher-ui-bin" => {
+                        launcher_ui_bin =
+                            Some(PathBuf::from(take_val(&mut raw, "--launcher-ui-bin")?))
+                    }
+                    "--install-bin" => {
+                        install_bin = Some(PathBuf::from(take_val(&mut raw, "--install-bin")?))
+                    }
+                    "--icns" => icns = Some(PathBuf::from(take_val(&mut raw, "--icns")?)),
+                    "--output" | "--output-dir" => {
+                        output = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::PackageMacos {
+                version: version.ok_or("--version is required")?,
+                launcher: launcher.ok_or("--launcher is required")?,
+                bundle_id,
+                min_macos,
+                launcher_ui_bin,
+                install_bin,
+                icns,
+                output: output.ok_or("--output is required")?,
+            })
+        }
+        "verify-macos" => {
+            let mut bundle_dir = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--bundle-dir" | "--dir" => {
+                        bundle_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    other if !other.starts_with('-') && bundle_dir.is_none() => {
+                        bundle_dir = Some(PathBuf::from(other))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::VerifyMacos {
+                bundle_dir: bundle_dir.ok_or("--bundle-dir is required")?,
+            })
+        }
+        "install-macos" => {
+            let (mut bundle_dir, mut home) = (None, None);
+            let mut sync_applications = false;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--bundle-dir" | "--dir" => {
+                        bundle_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--home" => home = Some(PathBuf::from(take_val(&mut raw, "--home")?)),
+                    "--sync-applications" => sync_applications = true,
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::InstallMacos {
+                bundle_dir: bundle_dir.ok_or("--bundle-dir is required")?,
+                home,
+                sync_applications,
+            })
+        }
+        "rollback-macos" | "status-macos" => {
+            let mut home = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--home" => home = Some(PathBuf::from(take_val(&mut raw, "--home")?)),
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            if sub == "rollback-macos" {
+                Ok(Command::RollbackMacos { home })
+            } else {
+                Ok(Command::StatusMacos { home })
+            }
+        }
+        "uninstall-macos" => {
+            let mut home = None;
+            let mut purge_builds = false;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--home" => home = Some(PathBuf::from(take_val(&mut raw, "--home")?)),
+                    "--purge-builds" => purge_builds = true,
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::UninstallMacos { home, purge_builds })
+        }
         other => Err(format!("unknown subcommand `{other}`")),
     }
 }
@@ -516,6 +675,16 @@ fn resolve_windows_paths(
         #[cfg(not(windows))]
         _ => Err("--local-appdata and --appdata are required on non-Windows hosts".to_owned()),
     }
+}
+
+/// Resolves the macOS home directory from `--home` or the `HOME` environment variable.
+fn resolve_macos_home(home: Option<&PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = home {
+        return Ok(dir.clone());
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set and --home was not provided".to_owned())
 }
 
 /// Executes the parsed `oot-install` subcommand and prints key-value summary output.
@@ -803,6 +972,114 @@ fn run(cmd: Command) -> Result<(), String> {
                 status.installed_versions.join(",")
             );
             println!("exec_path: {}", status.active_launcher_exe.display());
+            println!("active_verified: {}", status.active_verified);
+            Ok(())
+        }
+        Command::PackageMacos {
+            version,
+            launcher,
+            bundle_id,
+            min_macos,
+            launcher_ui_bin,
+            install_bin,
+            icns,
+            output,
+        } => {
+            let launcher_bytes = read_input_file(&launcher, MAX_LAUNCHER_BYTES)?;
+            let mut input = MacosPackageInputs::new(version, launcher_bytes);
+            if let Some(id) = bundle_id {
+                input = input.with_bundle_identifier(id);
+            }
+            if let Some(ver) = min_macos {
+                input = input.with_minimum_system_version(ver);
+            }
+            if let Some(p) = launcher_ui_bin {
+                input = input.with_launcher_ui_bin(read_input_file(&p, MAX_LAUNCHER_BYTES)?);
+            }
+            if let Some(p) = install_bin {
+                input = input.with_install_bin(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = icns {
+                input = input.with_app_icon_icns(read_input_file(&p, MAX_ICON_BYTES)?);
+            }
+            let verified = stage_macos_app_bundle(&input, &output).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("output: {}", output.display());
+            Ok(())
+        }
+        Command::VerifyMacos { bundle_dir } => {
+            let verified = verify_macos_app_bundle(&bundle_dir).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("verified: ok");
+            Ok(())
+        }
+        Command::InstallMacos {
+            bundle_dir,
+            home,
+            sync_applications,
+        } => {
+            let home_dir = resolve_macos_home(home.as_ref())?;
+            let opts =
+                MacosInstallOptions::new(home_dir).with_sync_applications_bundle(sync_applications);
+            let outcome = install_macos(&opts, &bundle_dir).map_err(|e| e.to_string())?;
+            println!("installed_version: {}", outcome.installed_version);
+            if let Some(prev) = outcome.previous_version {
+                println!("previous_version: {prev}");
+            }
+            println!("active_bundle: {}", outcome.active_bundle.display());
+            println!("exec_path: {}", outcome.active_launcher_bin.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::RollbackMacos { home } => {
+            let home_dir = resolve_macos_home(home.as_ref())?;
+            let outcome = rollback_macos(&home_dir).map_err(|e| e.to_string())?;
+            println!("active_version: {}", outcome.active_version);
+            println!("rolled_back_from: {}", outcome.rolled_back_from);
+            println!("active_bundle: {}", outcome.active_bundle.display());
+            println!("exec_path: {}", outcome.active_launcher_bin.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::UninstallMacos { home, purge_builds } => {
+            let home_dir = resolve_macos_home(home.as_ref())?;
+            let opts = MacosUninstallOptions::new(home_dir).with_purge_builds(purge_builds);
+            let outcome = uninstall_macos(&opts).map_err(|e| e.to_string())?;
+            println!("removed_versions: {}", outcome.removed_versions.len());
+            println!("removed_current_dir: {}", outcome.removed_current_dir);
+            println!("removed_builds: {}", outcome.removed_builds.len());
+            println!("saves_preserved: {}", outcome.saves_dir.display());
+            println!("backups_preserved: {}", outcome.save_backups_dir.display());
+            println!("settings_preserved: {}", outcome.settings_file.display());
+            Ok(())
+        }
+        Command::StatusMacos { home } => {
+            let home_dir = resolve_macos_home(home.as_ref())?;
+            let status = status_macos(&home_dir).map_err(|e| e.to_string())?;
+            println!(
+                "active_version: {}",
+                status.active_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "previous_version: {}",
+                status.previous_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "installed_versions: {}",
+                status.installed_versions.join(",")
+            );
+            println!("active_bundle: {}", status.active_bundle.display());
+            println!("exec_path: {}", status.active_launcher_bin.display());
             println!("active_verified: {}", status.active_verified);
             Ok(())
         }
