@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! SHA-pinned `RX_CPM` C/C++ header provisioning (`Vulkan-Headers`, `SPIRV-Headers`,
-//! and `VulkanMemoryAllocator`) for on-device Linux builds.
+//! and `VulkanMemoryAllocator`) for on-device Linux and Windows builds.
 //!
 //! Mirrors the pinned layout and commit verification of `tools/probes/steamos/prepare_cpm.sh`
-//! while supporting incremental per-package marker skipping, strict `symlink_metadata`
-//! rejection, isolated environment execution, cancellation, step deadlines, bounded logging,
-//! and atomic sibling `.partial-*` staging without leaving `.git` metadata behind.
+//! while supporting incremental per-package marker skipping, strict symlink and Win32
+//! reparse-point rejection, isolated environment execution, cancellation, step deadlines,
+//! bounded logging, and atomic sibling `.partial-*` staging without leaving `.git` metadata behind.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -36,7 +37,7 @@ pub const MAX_CPM_ARCHIVE_ENTRIES: usize = 16_384;
 static NEXT_PARTIAL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Pinned `RX_CPM` header package descriptor matching `tools/probes/steamos/prepare_cpm.sh`
-/// and `crates/build/src/toolchain.rs`.
+/// and toolchain preflight markers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpmPackagePin {
     /// Relative destination subdirectory under `RX_CPM` (for example, `"vulkanheaders/v1.4.345"`).
@@ -100,7 +101,7 @@ pub const VULKAN_MEMORY_ALLOCATOR_PIN: CpmPackagePin = CpmPackagePin::new_static
     "include/vk_mem_alloc.h",
 );
 
-/// Default table of all three SHA-pinned `RX_CPM` header packages required on Linux.
+/// Default table of all three SHA-pinned `RX_CPM` header packages required by ProjectReLink.
 pub const DEFAULT_CPM_PINS: [CpmPackagePin; 3] = [
     VULKAN_HEADERS_PIN,
     SPIRV_HEADERS_PIN,
@@ -154,9 +155,13 @@ pub struct CpmProvisionOptions {
 impl Default for CpmProvisionOptions {
     /// Returns conservative defaults (`clear_env: true`, 30-minute deadline, 64 KiB log cap).
     fn default() -> Self {
+        #[cfg(unix)]
+        let tool_path = vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+        #[cfg(windows)]
+        let tool_path = default_windows_git_tool_path();
         Self {
             git_program: None,
-            tool_path: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+            tool_path,
             home: None,
             clear_env: true,
             step_deadline: Duration::from_secs(1800),
@@ -164,6 +169,34 @@ impl Default for CpmProvisionOptions {
             log_path: None,
         }
     }
+}
+
+#[cfg(windows)]
+fn default_windows_git_tool_path() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for key in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(root) = std::env::var_os(key) {
+            let cmd = PathBuf::from(&root).join("Git").join("cmd");
+            if validate_plain_abs_path(&cmd, "invalid ProgramFiles git path").is_ok()
+                && !dirs.contains(&cmd)
+            {
+                dirs.push(cmd);
+            }
+        }
+    }
+    if let Some(sysroot) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("SYSTEMROOT"))
+    {
+        let sys32 = PathBuf::from(sysroot).join("System32");
+        if validate_plain_abs_path(&sys32, "invalid System32 path").is_ok()
+            && !dirs.contains(&sys32)
+        {
+            dirs.push(sys32);
+        }
+    }
+    if dirs.is_empty() {
+        dirs.push(PathBuf::from(r"C:\Program Files\Git\cmd"));
+    }
+    dirs
 }
 
 /// Summary report returned after `RX_CPM` header provisioning completes.
@@ -182,7 +215,7 @@ pub struct CpmProvisionReport {
 pub enum CpmProvisionError {
     /// Input specification, base URL, or pin metadata failed validation.
     InvalidSpec(&'static str),
-    /// A target, ancestor, child, or archive entry was a symlink or unexpected file type.
+    /// A target, ancestor, child, or archive entry was a symlink, reparse point, or unexpected file type.
     UnsafePath(&'static str),
     /// Provisioning was cancelled via the caller's cancellation predicate.
     Cancelled,
@@ -190,7 +223,7 @@ pub enum CpmProvisionError {
     Timeout,
     /// `git` could not be found or spawned.
     Launch(String),
-    /// Failed to terminate or drain the `git` worker process group.
+    /// Failed to terminate or drain the `git` worker process container.
     Drain(String),
     /// A `git` command exited non-zero, fetched a mismatched commit SHA, or produced an invalid archive.
     StepFailed {
@@ -269,20 +302,34 @@ pub fn validate_cpm_pins(pins: &[CpmPackagePin]) -> Result<(), CpmProvisionError
     Ok(())
 }
 
-/// Resolves an executable `git` binary across `tool_path`, rejecting symlinked search directories.
+/// Resolves an executable `git` or `git.exe` binary across `tool_path`, rejecting symlinked
+/// or reparse-point search directories and binaries.
 pub fn resolve_git_in_tool_path(tool_path: &[PathBuf]) -> Option<PathBuf> {
+    #[cfg(windows)]
+    const CANDIDATES: [&str; 2] = ["git.exe", "git"];
+    #[cfg(not(windows))]
+    const CANDIDATES: [&str; 2] = ["git", "git.exe"];
+
     for dir in tool_path {
         let Ok(dir_meta) = fs::symlink_metadata(dir) else {
             continue;
         };
-        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        if crate::metadata_is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
             continue;
         }
-        let candidate = dir.join("git");
-        if let Ok(meta) = fs::metadata(&candidate) {
-            if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
-                return Some(candidate);
+        for name in CANDIDATES {
+            let candidate = dir.join(name);
+            let Ok(sym_meta) = fs::symlink_metadata(&candidate) else {
+                continue;
+            };
+            if crate::metadata_is_symlink_or_reparse(&sym_meta) || !sym_meta.is_file() {
+                continue;
             }
+            #[cfg(unix)]
+            if sym_meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+            return Some(candidate);
         }
     }
     None
@@ -422,7 +469,7 @@ impl Drop for PartialDirGuard {
     }
 }
 
-/// Fetches, SHA-verifies, tar-extracts (rejecting symlinks), and atomically renames one pinned package.
+/// Fetches, SHA-verifies, tar-extracts (rejecting symlinks/reparse points), and atomically renames one pinned package.
 #[allow(clippy::too_many_arguments)]
 fn stage_single_package(
     git: &Path,
@@ -443,7 +490,7 @@ fn stage_single_package(
 
     // Inspect any pre-existing incomplete directory at `target_dir` (marker was absent).
     if let Ok(meta) = fs::symlink_metadata(&target_dir) {
-        if meta.file_type().is_symlink() {
+        if crate::metadata_is_symlink_or_reparse(&meta) {
             return Err(CpmProvisionError::UnsafePath(
                 "existing CPM package path must not be a symlink",
             ));
@@ -580,7 +627,7 @@ fn stage_single_package(
     // Re-check `target_dir` is still absent and `target_parent` is not a symlink right before rename.
     let parent_meta = fs::symlink_metadata(target_parent)
         .map_err(|_| CpmProvisionError::Io("inspecting CPM target parent failed".to_owned()))?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+    if crate::metadata_is_symlink_or_reparse(&parent_meta) || !parent_meta.is_dir() {
         return Err(CpmProvisionError::UnsafePath(
             "CPM target parent must be a real non-symlink directory",
         ));
@@ -613,19 +660,47 @@ fn build_git_env(
     let path_list = std::env::join_paths(&options.tool_path).map_err(|_| {
         CpmProvisionError::InvalidSpec("tool_path contains an unjoinable PATH entry")
     })?;
+    #[cfg(windows)]
+    let null_device = "NUL";
+    #[cfg(not(windows))]
+    let null_device = "/dev/null";
     let mut env = vec![
         (OsString::from("PATH"), path_list),
         (OsString::from("LC_ALL"), OsString::from("C")),
         (OsString::from("GIT_CONFIG_NOSYSTEM"), OsString::from("1")),
         (
             OsString::from("GIT_CONFIG_GLOBAL"),
-            OsString::from("/dev/null"),
+            OsString::from(null_device),
         ),
         (OsString::from("GIT_TERMINAL_PROMPT"), OsString::from("0")),
     ];
     if let Some(home) = &options.home {
         validate_plain_abs_path(home, "home must be an absolute path without '..'")?;
         env.push((OsString::from("HOME"), home.clone().into_os_string()));
+    }
+    #[cfg(windows)]
+    if options.clear_env {
+        if let Some(sysroot) =
+            std::env::var_os("SystemRoot").or_else(|| std::env::var_os("SYSTEMROOT"))
+        {
+            if !sysroot
+                .as_encoded_bytes()
+                .iter()
+                .any(|b| matches!(b, 0 | b'\r' | b'\n'))
+            {
+                env.push((OsString::from("SystemRoot"), sysroot.clone()));
+                env.push((OsString::from("SYSTEMROOT"), sysroot));
+            }
+        }
+        if let Some(comspec) = std::env::var_os("COMSPEC").or_else(|| std::env::var_os("ComSpec")) {
+            if !comspec
+                .as_encoded_bytes()
+                .iter()
+                .any(|b| matches!(b, 0 | b'\r' | b'\n'))
+            {
+                env.push((OsString::from("COMSPEC"), comspec));
+            }
+        }
     }
     Ok(env)
 }
@@ -946,18 +1021,29 @@ fn unpack_tar_stream_strict<R: Read>(
                         "duplicate or pre-existing file in CPM archive extraction",
                     ));
                 }
-                let file_mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-                let mut out_file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(file_mode)
-                    .open(&out_path)
-                    .map_err(|_| {
-                        CpmProvisionError::Io(
-                            "creating extracted CPM header file failed".to_owned(),
-                        )
-                    })?;
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    let file_mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+                    opts.mode(file_mode);
+                }
+                #[cfg(not(unix))]
+                let _ = mode;
+                let mut out_file = opts.open(&out_path).map_err(|_| {
+                    CpmProvisionError::Io("creating extracted CPM header file failed".to_owned())
+                })?;
                 copy_exact_tar_payload(reader, &mut out_file, size, deadline, cancelled)?;
+                let created_meta = fs::symlink_metadata(&out_path).map_err(|_| {
+                    CpmProvisionError::Io("verifying extracted CPM header file failed".to_owned())
+                })?;
+                if crate::metadata_is_symlink_or_reparse(&created_meta)
+                    || !created_meta.file_type().is_file()
+                {
+                    return Err(CpmProvisionError::UnsafePath(
+                        "extracted CPM header file is not a regular file",
+                    ));
+                }
             }
             _ => {
                 return Err(CpmProvisionError::UnsafePath(
@@ -1205,86 +1291,44 @@ fn validate_archive_entry_rel_path(path: &str) -> Result<(), CpmProvisionError> 
     Ok(())
 }
 
-/// Contained subprocess wrapper using Linux process-group isolation and `ETXTBSY` spawn retry.
+/// Cross-platform contained subprocess wrapper delegating to [`crate::spawn_worker_contained`].
 struct ContainedGitChild {
-    /// Spawned `git` child handle.
-    child: std::process::Child,
-    /// Linux process group ID (`pgid == pid`) used for group kill and `/proc` drain.
-    #[cfg(target_os = "linux")]
-    pgid: Option<i32>,
+    inner: crate::RunningChild,
 }
 
 impl ContainedGitChild {
     /// Borrows the underlying `Child` mutably.
     fn child_mut(&mut self) -> &mut std::process::Child {
-        &mut self.child
+        self.inner.child_mut()
     }
 
     /// Polls child exit status without blocking.
     fn try_wait(&mut self) -> Result<Option<ExitStatus>, CpmProvisionError> {
-        self.child.try_wait().map_err(|err| {
+        self.inner.try_wait().map_err(|err| {
             CpmProvisionError::Io(format!("polling git child failed ({})", err.kind()))
         })
     }
 
-    /// Kills and drains the entire `git` process group on timeout, cancellation, or error.
+    /// Kills and drains the entire `git` process group or Windows Job Object.
     fn terminate(&mut self) -> Result<(), CpmProvisionError> {
-        #[cfg(target_os = "linux")]
-        if let Some(pgid) = self.pgid {
-            crate::linux_process::kill_group(pgid)
-                .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))?;
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        #[cfg(target_os = "linux")]
-        if let Some(pgid) = self.pgid.take() {
-            crate::linux_process::drain_group(pgid)
-                .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))?;
-        }
-        Ok(())
+        self.inner
+            .terminate()
+            .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))
     }
 
-    /// Kills and drains any leftover background descendants in `pgid` after the leader exits.
+    /// Kills and drains any leftover background descendants after the leader exits.
     fn drain_after_exit(&mut self) -> Result<(), CpmProvisionError> {
-        #[cfg(target_os = "linux")]
-        if let Some(pgid) = self.pgid.take() {
-            crate::linux_process::kill_group(pgid)
-                .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))?;
-            crate::linux_process::drain_group(pgid)
-                .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))?;
-        }
-        Ok(())
+        self.inner
+            .drain_after_exit()
+            .map_err(|e| CpmProvisionError::Drain(e.kind().to_string()))
     }
 }
 
-impl Drop for ContainedGitChild {
-    /// Best-effort kills and reaps `child` (and its Linux process group) if dropped early.
-    fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
-        if let Some(pgid) = self.pgid.take() {
-            let _ = crate::linux_process::kill_group(pgid);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Spawns `cmd` in an isolated Linux process group, retrying transient `ETXTBSY` (`errno == 26`) up to 20 times (5 ms backoff).
-fn spawn_contained_git(mut cmd: Command) -> Result<ContainedGitChild, CpmProvisionError> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let child = crate::spawn_retrying(&mut cmd)
+/// Spawns `cmd` in a contained worker (Linux process group, Windows Job Object, or Unix fallback).
+fn spawn_contained_git(cmd: Command) -> Result<ContainedGitChild, CpmProvisionError> {
+    let inner = crate::spawn_worker_contained(cmd)
         .map_err(|err| CpmProvisionError::Launch(err.kind().to_string()))?;
-    #[cfg(target_os = "linux")]
-    let pgid = Some(child.id() as i32);
-    Ok(ContainedGitChild {
-        child,
-        #[cfg(target_os = "linux")]
-        pgid,
-    })
+    Ok(ContainedGitChild { inner })
 }
 
 /// Reads lines up to 512 bytes each from `stream` into `tx`, then drains remaining output to `io::sink()`.
@@ -1329,12 +1373,12 @@ struct BoundedLogBuffer {
     truncated: bool,
     /// Retained UTF-8 diagnostic buffer.
     memory: Arc<Mutex<String>>,
-    /// Optional `0600` regular non-symlink log file (`05-prepare-cpm-headers.log`).
+    /// Optional regular non-symlink log file (`05-prepare-cpm-headers.log`).
     file: Option<File>,
 }
 
 impl BoundedLogBuffer {
-    /// Initializes the bounded diagnostic buffer and creates/truncates `log_path` safely via `O_NOFOLLOW`.
+    /// Initializes the bounded diagnostic buffer and creates/replaces `log_path` safely.
     fn new(max_bytes: u64, log_path: Option<&Path>) -> Result<Self, CpmProvisionError> {
         let file = match log_path {
             Some(path) => {
@@ -1343,7 +1387,7 @@ impl BoundedLogBuffer {
                     ensure_real_dir_hierarchy(parent)?;
                 }
                 if let Ok(meta) = fs::symlink_metadata(path) {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                         return Err(CpmProvisionError::UnsafePath(
                             "log_path must not be a symlink or non-regular file",
                         ));
@@ -1352,16 +1396,13 @@ impl BoundedLogBuffer {
                         CpmProvisionError::Io("removing previous CPM log file failed".to_owned())
                     })?;
                 }
-                let f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(|_| {
-                        CpmProvisionError::Io(
-                            "creating 05-prepare-cpm-headers.log failed".to_owned(),
-                        )
-                    })?;
+                let mut opts = OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                opts.mode(0o600);
+                let f = opts.open(path).map_err(|_| {
+                    CpmProvisionError::Io("creating 05-prepare-cpm-headers.log failed".to_owned())
+                })?;
                 Some(f)
             }
             None => None,
@@ -1529,14 +1570,17 @@ fn is_lower_hex_40(sha: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Walks every component of `dir` via `symlink_metadata`, rejecting symlinks/non-dirs and creating missing dirs with `0700`.
+/// Walks every component of `dir` via `symlink_metadata`, rejecting symlinks/reparse points and creating missing dirs.
 fn ensure_real_dir_hierarchy(dir: &Path) -> Result<(), CpmProvisionError> {
     let mut cursor = PathBuf::new();
     for component in dir.components() {
         cursor.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&cursor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if crate::metadata_is_symlink_or_reparse(&meta) {
                     return Err(CpmProvisionError::UnsafePath(
                         "rx_cpm_dir or ancestor must not be a symlink",
                     ));
@@ -1549,7 +1593,9 @@ fn ensure_real_dir_hierarchy(dir: &Path) -> Result<(), CpmProvisionError> {
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 let mut builder = DirBuilder::new();
-                builder.recursive(false).mode(0o700);
+                builder.recursive(false);
+                #[cfg(unix)]
+                builder.mode(0o700);
                 match builder.create(&cursor) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -1562,7 +1608,7 @@ fn ensure_real_dir_hierarchy(dir: &Path) -> Result<(), CpmProvisionError> {
                 let meta = fs::symlink_metadata(&cursor).map_err(|_| {
                     CpmProvisionError::Io("verifying created rx_cpm_dir failed".to_owned())
                 })?;
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(CpmProvisionError::UnsafePath(
                         "created rx_cpm_dir component is not a real directory",
                     ));
@@ -1578,7 +1624,7 @@ fn ensure_real_dir_hierarchy(dir: &Path) -> Result<(), CpmProvisionError> {
     Ok(())
 }
 
-/// Creates real `0700` child directories from verified `base` down to `target`, rejecting symlinks at every step.
+/// Creates real child directories from verified `base` down to `target`, rejecting symlinks/reparse points at every step.
 fn ensure_real_child_dirs(base: &Path, target: &Path) -> Result<(), CpmProvisionError> {
     let rel = target.strip_prefix(base).map_err(|_| {
         CpmProvisionError::InvalidSpec("child directory does not reside under base directory")
@@ -1588,7 +1634,7 @@ fn ensure_real_child_dirs(base: &Path, target: &Path) -> Result<(), CpmProvision
         cursor.push(comp.as_os_str());
         match fs::symlink_metadata(&cursor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(CpmProvisionError::UnsafePath(
                         "CPM subdirectory component must be a real non-symlink directory",
                     ));
@@ -1596,10 +1642,20 @@ fn ensure_real_child_dirs(base: &Path, target: &Path) -> Result<(), CpmProvision
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 let mut builder = DirBuilder::new();
-                builder.recursive(false).mode(0o700);
+                builder.recursive(false);
+                #[cfg(unix)]
+                builder.mode(0o700);
                 builder.create(&cursor).map_err(|_| {
                     CpmProvisionError::Io("creating CPM child directory failed".to_owned())
                 })?;
+                let meta = fs::symlink_metadata(&cursor).map_err(|_| {
+                    CpmProvisionError::Io("verifying CPM child directory failed".to_owned())
+                })?;
+                if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                    return Err(CpmProvisionError::UnsafePath(
+                        "created CPM subdirectory component is not a real directory",
+                    ));
+                }
             }
             Err(_) => {
                 return Err(CpmProvisionError::Io(
@@ -1611,21 +1667,24 @@ fn ensure_real_child_dirs(base: &Path, target: &Path) -> Result<(), CpmProvision
     Ok(())
 }
 
-/// Atomically creates a brand-new `0700` directory, failing closed if any entry or symlink already exists.
+/// Atomically creates a brand-new private directory, failing closed if any entry or symlink already exists.
 fn create_private_dir_new(path: &Path) -> Result<(), CpmProvisionError> {
     let mut builder = DirBuilder::new();
-    builder.recursive(false).mode(0o700);
+    builder.recursive(false);
+    #[cfg(unix)]
+    builder.mode(0o700);
     builder.create(path).map_err(|_| {
         CpmProvisionError::Io("creating private staging directory failed".to_owned())
     })?;
     let meta = fs::symlink_metadata(path).map_err(|_| {
         CpmProvisionError::Io("verifying private staging directory failed".to_owned())
     })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(CpmProvisionError::UnsafePath(
             "private staging directory must not be a symlink",
         ));
     }
+    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|_| {
         CpmProvisionError::Io("setting 0700 on staging directory failed".to_owned())
     })?;
@@ -1642,7 +1701,8 @@ fn package_marker_present(
     relative_regular_file_no_symlinks(rx_cpm_dir, &combined)
 }
 
-/// Walks `rel_file` under `root` via `symlink_metadata`, rejecting any symlink along the path and returning `Ok(true)` iff the leaf is a regular file.
+/// Walks `rel_file` under `root` via `symlink_metadata`, rejecting any symlink/reparse point along the path
+/// and returning `Ok(true)` iff the leaf is a regular file.
 fn relative_regular_file_no_symlinks(
     root: &Path,
     rel_file: &str,
@@ -1654,7 +1714,7 @@ fn relative_regular_file_no_symlinks(
         let is_last = idx + 1 == segments.len();
         match fs::symlink_metadata(&cursor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if crate::metadata_is_symlink_or_reparse(&meta) {
                     return Err(CpmProvisionError::UnsafePath(
                         "symlink detected inside RX_CPM package tree",
                     ));
@@ -1683,12 +1743,12 @@ fn relative_regular_file_no_symlinks(
     Ok(false)
 }
 
-/// Recursively deletes an unverified/incomplete real directory tree, refusing to traverse or unlink symlinks.
+/// Recursively deletes an unverified/incomplete real directory tree, refusing to traverse or unlink symlinks/reparse points.
 fn remove_real_dir_tree(root: &Path) -> Result<(), CpmProvisionError> {
     let meta = fs::symlink_metadata(root).map_err(|_| {
         CpmProvisionError::Io("inspecting incomplete CPM directory failed".to_owned())
     })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if crate::metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(CpmProvisionError::UnsafePath(
             "refusing to remove symlinked or non-directory CPM tree",
         ));
@@ -1707,7 +1767,7 @@ fn remove_real_dir_tree(root: &Path) -> Result<(), CpmProvisionError> {
             let path = entry.path();
             let emeta = fs::symlink_metadata(&path)
                 .map_err(|_| CpmProvisionError::Io("inspecting CPM entry failed".to_owned()))?;
-            if emeta.file_type().is_symlink() {
+            if crate::metadata_is_symlink_or_reparse(&emeta) {
                 return Err(CpmProvisionError::UnsafePath(
                     "symlink found inside incomplete CPM directory",
                 ));
@@ -1749,7 +1809,8 @@ mod tests {
                     .as_nanos()
             ));
             fs::create_dir_all(&path).unwrap();
-            Self(path.canonicalize().unwrap())
+            let canon = path.canonicalize().unwrap_or(path);
+            Self(strip_verbatim_for_test(&canon))
         }
     }
 
@@ -1759,7 +1820,36 @@ mod tests {
         }
     }
 
+    fn strip_verbatim_for_test(path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(s) = path.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+        path.to_path_buf()
+    }
+
+    fn file_url(path: &Path) -> String {
+        #[cfg(windows)]
+        {
+            let normalized = path.to_string_lossy().replace('\\', "/");
+            format!("file:///{}", normalized.trim_start_matches('/'))
+        }
+        #[cfg(not(windows))]
+        {
+            format!("file://{}", path.display())
+        }
+    }
+
     fn git_cmd(dir: &Path, args: &[&str]) -> String {
+        #[cfg(windows)]
+        let null_cfg = "NUL";
+        #[cfg(not(windows))]
+        let null_cfg = "/dev/null";
         let out = Command::new("git")
             .current_dir(dir)
             .args(args)
@@ -1767,8 +1857,8 @@ mod tests {
             .env("GIT_AUTHOR_EMAIL", "fixture@users.noreply.github.com")
             .env("GIT_COMMITTER_NAME", "Fixture")
             .env("GIT_COMMITTER_EMAIL", "fixture@users.noreply.github.com")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", null_cfg)
+            .env("GIT_CONFIG_SYSTEM", null_cfg)
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?} failed: {out:?}");
@@ -1814,6 +1904,21 @@ mod tests {
     }
 
     #[test]
+    fn resolve_git_finds_git_exe_as_well_as_git() {
+        let tmp = TempDir::new("resolve-git");
+        let bin = tmp.0.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let fake_git_exe = bin.join("git.exe");
+        fs::write(&fake_git_exe, b"fake").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&fake_git_exe, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_git_in_tool_path(std::slice::from_ref(&bin)),
+            Some(fake_git_exe)
+        );
+    }
+
+    #[test]
     fn stages_bare_git_packages_skips_present_markers_and_rejects_symlinks() {
         let tmp = TempDir::new("stage");
         let remotes = tmp.0.join("remotes");
@@ -1843,8 +1948,8 @@ mod tests {
         ];
         let rx_cpm = tmp.0.join("rx_cpm");
         let log_path = tmp.0.join("logs").join(PREPARE_CPM_HEADERS_LOG_NAME);
-        let spec = CpmProvisionSpec::new(rx_cpm.clone())
-            .with_base_url(format!("file://{}", remotes.join("bare").display()));
+        let spec =
+            CpmProvisionSpec::new(rx_cpm.clone()).with_base_url(file_url(&remotes.join("bare")));
         let opts = CpmProvisionOptions {
             log_path: Some(log_path.clone()),
             ..Default::default()
@@ -1871,11 +1976,23 @@ mod tests {
 
         // Symlinked `rx_cpm_dir` is rejected via `symlink_metadata`.
         let sym_cpm = tmp.0.join("sym_cpm");
-        std::os::unix::fs::symlink(&rx_cpm, &sym_cpm).unwrap();
-        let sym_spec = CpmProvisionSpec::new(sym_cpm).with_base_url(spec.base_url.clone());
-        let err = prepare_cpm_headers_with_options(&sym_spec, &pins, &opts, None, &mut never)
-            .unwrap_err();
-        assert!(matches!(err, CpmProvisionError::UnsafePath(_)));
+        #[cfg(unix)]
+        let linked = {
+            std::os::unix::fs::symlink(&rx_cpm, &sym_cpm).unwrap();
+            true
+        };
+        #[cfg(windows)]
+        let linked = match std::os::windows::fs::symlink_dir(&rx_cpm, &sym_cpm) {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(1314) => false,
+            Err(err) => panic!("symlink_dir failed: {err}"),
+        };
+        if linked {
+            let sym_spec = CpmProvisionSpec::new(sym_cpm).with_base_url(spec.base_url.clone());
+            let err = prepare_cpm_headers_with_options(&sym_spec, &pins, &opts, None, &mut never)
+                .unwrap_err();
+            assert!(matches!(err, CpmProvisionError::UnsafePath(_)));
+        }
     }
 
     #[test]
