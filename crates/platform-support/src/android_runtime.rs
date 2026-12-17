@@ -26,9 +26,12 @@
 //!      `AndroidVulkanRuntimePlan::apply_spirv_workarounds` before `vkCreateShaderModule` on
 //!      Qualcomm drivers, wire `layer_scratch_slots` into multi-layer MRT render passes on
 //!      Adreno 830, connect `ANativeWindow` swapchain presentation, and integrate Vulkan FSR.
-//!   3. **On-device compiler handoff (`#198`, `M18`):** Complete the physical SM-X840 rerun
-//!      of the hardened `:compiler` APK and connect the app-local build output to
-//!      `resolve_android_game_library`.
+//!   3. **On-device compiler handoff (`#198`, `M15`, `M18`):** [`prepare_android_native_library_handoff`]
+//!      now enforces the `MainApp` vs. `CompilerSandbox` boundary (`#198`), validates
+//!      `librelink_game.so` inside the verified app-local builds root, and builds the
+//!      scrubbed [`AndroidDlopenPlan`] for the JNI / `NativeActivity` `dlopen` shell.
+//!      Physical SM-X840 `:compiler` APK proof (`#198`) and physical Android device runtime
+//!      acceptance (`M15`, `M18`) remain gated on owner hardware.
 //! - **Invariants to preserve:** Keep this module `#![forbid(unsafe_code)]` and pure-Rust;
 //!   isolate JNI/Vulkan FFI in the Android runtime shell. Preserve `R28`/`M10` (no prebuilt
 //!   game libraries, symlink-refusing path resolution, host-path-redacted diagnostics).
@@ -74,6 +77,15 @@ pub const EM_AARCH64: u16 = 183;
 
 /// Default render thread name used when constructing [`AndroidVulkanRuntimeInput`].
 pub const DEFAULT_ANDROID_RENDER_THREAD_NAME: &str = "oot-vk-render";
+
+/// Primary on-device compiled Android ARM64 game shared-library filename (`U12`).
+pub const ANDROID_GAME_SO_NAME: &str = "librelink_game.so";
+
+/// Default JNI / `NativeActivity` entrypoint symbol resolved via `dlsym` after `dlopen`.
+pub const DEFAULT_ANDROID_GAME_ENTRYPOINT: &str = "relink_android_main";
+
+/// Ambient environment variables scrubbed before `dlopen("librelink_game.so")` (`R11`, `R28`).
+pub const ANDROID_SCRUBBED_ENV_KEYS: [&str; 2] = ["LD_PRELOAD", "RELINK_NGX_SDK"];
 
 /// Caller-supplied snapshot for planning the Android ARM64 Vulkan runtime configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +542,320 @@ pub fn resolve_android_game_library(generation_dir: &Path) -> io::Result<PathBuf
         io::ErrorKind::NotFound,
         "no Android game library (librelink_game.so, lib/arm64-v8a/librelink_game.so, or librelink.so) found in generation directory",
     ))
+}
+
+// ---------------------------------------------------------------------------
+// JNI / NativeActivity `dlopen("librelink_game.so")` handoff seam (`#198`, `U12`)
+// ---------------------------------------------------------------------------
+
+/// Android process role enforcing the `#198` `:compiler` sandbox isolation boundary.
+///
+/// The game shared library (`librelink_game.so`) may only be loaded inside [`Self::MainApp`].
+/// Attempting to prepare a game `dlopen` handoff inside [`Self::CompilerSandbox`] fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidProcessRole {
+    /// Primary interactive `NativeActivity` / game runtime process.
+    MainApp,
+    /// Isolated `:compiler` build service process (`#198` — never permitted to launch the game).
+    CompilerSandbox,
+}
+
+/// Verified, scrubbed JNI / `NativeActivity` `dlopen` handoff plan for `librelink_game.so`.
+///
+/// The pure-Rust core constructs and validates this plan; the Android JNI shell applies `env`
+/// (after unsetting [`ANDROID_SCRUBBED_ENV_KEYS`]), invokes `dlopen(library_path)`, and resolves
+/// `dlsym(handle, symbol_entrypoint)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidDlopenPlan {
+    /// Verified non-symlink path to `librelink_game.so` inside the app-local builds root.
+    pub library_path: PathBuf,
+    /// Validated C symbol entrypoint to resolve via `dlsym`.
+    pub symbol_entrypoint: String,
+    /// Verified app-local saves directory (`OOT_ANDROID_SAVES_DIR`).
+    pub saves_dir: PathBuf,
+    /// Verified app-local Vulkan/Adreno shader cache directory.
+    pub shader_cache_dir: PathBuf,
+    /// Deterministic runtime environment variables (`RELINK_NO_UPDATE_CHECK=1`,
+    /// `RELINK_VK_PREBUILT_OFF=1`, Adreno shader cache and workaround flags).
+    /// Never includes `LD_PRELOAD` or `RELINK_NGX_SDK`.
+    pub env: Vec<(String, String)>,
+    /// Verified process role (always [`AndroidProcessRole::MainApp`]).
+    pub process_role: AndroidProcessRole,
+}
+
+/// Strictly host-path-free failure returned by [`prepare_android_native_library_handoff`] (`M10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidHandoffError {
+    /// Refused launching `librelink_game.so` from the isolated `:compiler` process (`#198`).
+    CompilerSandboxForbidden,
+    /// A supplied directory path was empty, relative, contained `..`, or contained control/NUL bytes.
+    InvalidPath(&'static str),
+    /// `generation_dir` is not strictly contained inside `builds_root`.
+    GenerationOutsideBuildsRoot,
+    /// Entrypoint symbol name was empty, too long, or not a valid ASCII C identifier.
+    InvalidEntrypointSymbol(&'static str),
+    /// `librelink_game.so` could not be located inside `generation_dir`.
+    LibraryNotFound,
+    /// Encountered a symbolic link or Win32 reparse point along a verified path or library.
+    SymlinkOrReparseRefused(&'static str),
+    /// `librelink_game.so` failed 64-bit little-endian `aarch64` `ET_DYN` ELF header validation.
+    InvalidElf(AndroidElfError),
+    /// Underlying filesystem I/O failure (path-free [`io::ErrorKind`] only, `M10`).
+    Io(io::ErrorKind),
+}
+
+impl fmt::Display for AndroidHandoffError {
+    /// Formats a strictly host-path-free diagnostic (`M10`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CompilerSandboxForbidden => f.write_str(
+                "refused loading librelink_game.so inside isolated :compiler sandbox process (#198)",
+            ),
+            Self::InvalidPath(reason) => write!(f, "invalid Android handoff path: {reason}"),
+            Self::GenerationOutsideBuildsRoot => f.write_str(
+                "Android generation directory must reside strictly inside the verified app-local builds root",
+            ),
+            Self::InvalidEntrypointSymbol(reason) => {
+                write!(f, "invalid Android native entrypoint symbol: {reason}")
+            }
+            Self::LibraryNotFound => {
+                f.write_str("librelink_game.so was not found in the verified Android generation")
+            }
+            Self::SymlinkOrReparseRefused(what) => {
+                write!(f, "refused symlink or reparse point for {what}")
+            }
+            Self::InvalidElf(err) => write!(f, "Android game library failed ELF64 aarch64 check: {err}"),
+            Self::Io(kind) => write!(f, "Android handoff I/O failed: {kind:?}"),
+        }
+    }
+}
+
+impl std::error::Error for AndroidHandoffError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidElf(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+fn validate_handoff_symbol(symbol: &str) -> Result<(), AndroidHandoffError> {
+    if symbol.is_empty() {
+        return Err(AndroidHandoffError::InvalidEntrypointSymbol(
+            "symbol must not be empty",
+        ));
+    }
+    if symbol.len() > 128 {
+        return Err(AndroidHandoffError::InvalidEntrypointSymbol(
+            "symbol exceeds 128-byte bound",
+        ));
+    }
+    let bytes = symbol.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return Err(AndroidHandoffError::InvalidEntrypointSymbol(
+            "symbol must begin with an ASCII letter or underscore",
+        ));
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return Err(AndroidHandoffError::InvalidEntrypointSymbol(
+            "symbol must contain only ASCII alphanumeric characters or underscores",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_handoff_dir_path(
+    path: &Path,
+    must_exist: bool,
+    what: &'static str,
+) -> Result<(), AndroidHandoffError> {
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || !path.is_absolute() {
+        return Err(AndroidHandoffError::InvalidPath(what));
+    }
+    if raw.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
+        return Err(AndroidHandoffError::InvalidPath(what));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(AndroidHandoffError::InvalidPath(what));
+    }
+
+    let mut cursor = PathBuf::new();
+    for component in path.components() {
+        cursor.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if is_symlink_or_reparse_meta(&meta) {
+                    return Err(AndroidHandoffError::SymlinkOrReparseRefused(what));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(AndroidHandoffError::InvalidPath(what));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if must_exist {
+                    return Err(AndroidHandoffError::InvalidPath(what));
+                }
+                break;
+            }
+            Err(err) => return Err(AndroidHandoffError::Io(err.kind())),
+        }
+    }
+    Ok(())
+}
+
+/// Validates and prepares a JNI / `NativeActivity` `dlopen("librelink_game.so")` handoff plan.
+///
+/// Enforces:
+/// - `#198` process isolation: refuses [`AndroidProcessRole::CompilerSandbox`].
+/// - Strict containment of `generation_dir` inside `builds_root` without `..` or symlink ancestors.
+/// - Regular non-symlink `librelink_game.so` verified as 64-bit little-endian `aarch64` `ET_DYN` ELF.
+/// - `R11`/`R28` runtime environment hygiene (`RELINK_NO_UPDATE_CHECK=1`,
+///   `RELINK_VK_PREBUILT_OFF=1`, Adreno shader cache env, and scrubbed `LD_PRELOAD`/`RELINK_NGX_SDK`).
+///
+/// Physical Android `NativeActivity` `dlopen` execution remains gated on `M15`, `M18`, and `#198`.
+pub fn prepare_android_native_library_handoff(
+    process_role: AndroidProcessRole,
+    builds_root: &Path,
+    generation_dir: &Path,
+    saves_dir: &Path,
+    shader_cache_dir: &Path,
+    symbol_entrypoint: &str,
+    runtime_plan: Option<&AndroidVulkanRuntimePlan<'_>>,
+) -> Result<AndroidDlopenPlan, AndroidHandoffError> {
+    if process_role == AndroidProcessRole::CompilerSandbox {
+        return Err(AndroidHandoffError::CompilerSandboxForbidden);
+    }
+    validate_handoff_symbol(symbol_entrypoint)?;
+    validate_handoff_dir_path(builds_root, true, "app-local builds root")?;
+    validate_handoff_dir_path(generation_dir, true, "generation directory")?;
+    validate_handoff_dir_path(saves_dir, false, "saves directory")?;
+    validate_handoff_dir_path(shader_cache_dir, false, "shader cache directory")?;
+
+    let canon_builds =
+        std::fs::canonicalize(builds_root).map_err(|e| AndroidHandoffError::Io(e.kind()))?;
+    let canon_gen =
+        std::fs::canonicalize(generation_dir).map_err(|e| AndroidHandoffError::Io(e.kind()))?;
+    if !canon_gen.starts_with(&canon_builds) || canon_gen == canon_builds {
+        return Err(AndroidHandoffError::GenerationOutsideBuildsRoot);
+    }
+
+    let library_path = match resolve_android_game_library(generation_dir) {
+        Ok(path) => path,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(AndroidHandoffError::LibraryNotFound);
+        }
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            return Err(AndroidHandoffError::SymlinkOrReparseRefused(
+                ANDROID_GAME_SO_NAME,
+            ));
+        }
+        Err(err) => return Err(AndroidHandoffError::Io(err.kind())),
+    };
+
+    // Require `librelink_game.so` (direct or `lib/arm64-v8a/librelink_game.so`), not legacy fallback.
+    if library_path.file_name().and_then(|n| n.to_str()) != Some(ANDROID_GAME_SO_NAME) {
+        return Err(AndroidHandoffError::LibraryNotFound);
+    }
+
+    let lib_meta =
+        std::fs::symlink_metadata(&library_path).map_err(|e| AndroidHandoffError::Io(e.kind()))?;
+    if is_symlink_or_reparse_meta(&lib_meta) || !lib_meta.file_type().is_file() {
+        return Err(AndroidHandoffError::SymlinkOrReparseRefused(
+            ANDROID_GAME_SO_NAME,
+        ));
+    }
+
+    let mut header = [0u8; ELF64_EHDR_SIZE];
+    {
+        use std::io::Read;
+        let mut file =
+            std::fs::File::open(&library_path).map_err(|e| AndroidHandoffError::Io(e.kind()))?;
+        let mut filled = 0usize;
+        while filled < header.len() {
+            let n = file
+                .read(&mut header[filled..])
+                .map_err(|e| AndroidHandoffError::Io(e.kind()))?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        validate_android_elf_aarch64(&header[..filled]).map_err(AndroidHandoffError::InvalidElf)?;
+    }
+
+    let saves_str = saves_dir.to_str().ok_or(AndroidHandoffError::InvalidPath(
+        "saves directory must be UTF-8",
+    ))?;
+    let shader_cache_str = shader_cache_dir
+        .to_str()
+        .ok_or(AndroidHandoffError::InvalidPath(
+            "shader cache directory must be UTF-8",
+        ))?;
+
+    let mut env = vec![
+        ("RELINK_NO_UPDATE_CHECK".to_owned(), "1".to_owned()),
+        ("RELINK_VK_PREBUILT_OFF".to_owned(), "1".to_owned()),
+        ("OOT_ANDROID_SAVES_DIR".to_owned(), saves_str.to_owned()),
+        (
+            "OOT_ANDROID_SHADER_CACHE_DIR".to_owned(),
+            shader_cache_str.to_owned(),
+        ),
+        (
+            "OOT_ADRENO_SHADER_CACHE_DIR".to_owned(),
+            shader_cache_str.to_owned(),
+        ),
+        (
+            "MESA_SHADER_CACHE_DIR".to_owned(),
+            shader_cache_str.to_owned(),
+        ),
+    ];
+
+    if let Some(plan) = runtime_plan {
+        env.push((
+            "OOT_ADRENO_LAYER_SCRATCH".to_owned(),
+            if plan.enable_adreno_layer_scratch {
+                "1".to_owned()
+            } else {
+                "0".to_owned()
+            },
+        ));
+        env.push((
+            "OOT_SPIRV_SHUFFLE_XOR".to_owned(),
+            if plan.enable_spirv_shuffle_xor {
+                "1".to_owned()
+            } else {
+                "0".to_owned()
+            },
+        ));
+        env.push((
+            "OOT_ANDROID_CPU_WORKERS".to_owned(),
+            plan.recommended_workers.to_string(),
+        ));
+        env.push((
+            "OOT_ANDROID_RENDER_THREAD".to_owned(),
+            plan.render_thread_name.as_str().to_owned(),
+        ));
+    }
+
+    debug_assert!(!env
+        .iter()
+        .any(|(k, _)| ANDROID_SCRUBBED_ENV_KEYS.contains(&k.as_str())));
+
+    Ok(AndroidDlopenPlan {
+        library_path,
+        symbol_entrypoint: symbol_entrypoint.to_owned(),
+        saves_dir: saves_dir.to_path_buf(),
+        shader_cache_dir: shader_cache_dir.to_path_buf(),
+        env,
+        process_role,
+    })
 }
 
 #[cfg(test)]
