@@ -9,9 +9,10 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupFailure, SetupStage, SetupState};
 use oot_contracts::{
-    AboutFocus, AboutSummary, LaunchMode, LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus,
-    SavesViewModel, Settings, SettingsFocus, SetupFocus, SteamAction, SteamShortcutState,
-    ToolchainConsent,
+    AboutFocus, AboutSummary, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage,
+    LicenseInfo, SaveSyncStatus, SavesFocus, SavesViewModel, Settings, SettingsFocus, SetupFocus,
+    SteamAction, SteamShortcutState, TargetProfile, ToolchainConsent, UpscalerCapability,
+    UpscalerMode, UpscalerQuality,
 };
 use oot_launcher::file_picker::{FilePicker, PickerEntryKind};
 use oot_launcher::headless::{redact_host_paths, HeadlessConfig, HeadlessError};
@@ -303,6 +304,85 @@ const fn format_steam_state(state: SteamShortcutState) -> &'static str {
     }
 }
 
+/// Formats [`GraphicsBackend`] into a user-facing platform graphics label.
+pub const fn format_graphics_backend(backend: GraphicsBackend) -> &'static str {
+    match backend {
+        GraphicsBackend::Vulkan => "Vulkan",
+        GraphicsBackend::Metal => "Metal",
+    }
+}
+
+/// Formats [`UpscalerMode`] into a user-facing upscaler label (`U13`).
+pub const fn format_upscaler_mode(mode: UpscalerMode) -> &'static str {
+    match mode {
+        UpscalerMode::Auto => "Auto",
+        UpscalerMode::FsrVulkan => "FSR (Vulkan)",
+        UpscalerMode::MetalFxSpatial => "MetalFX Spatial",
+        UpscalerMode::MetalFxTemporal => "MetalFX Temporal",
+    }
+}
+
+/// Formats [`UpscalerQuality`] into a user-facing preset label (`U13`).
+pub const fn format_upscaler_quality(quality: UpscalerQuality) -> &'static str {
+    match quality {
+        UpscalerQuality::UltraQuality => "Ultra Quality",
+        UpscalerQuality::Quality => "Quality",
+        UpscalerQuality::Balanced => "Balanced",
+        UpscalerQuality::Performance => "Performance",
+    }
+}
+
+/// Formats [`FramePacingMode`] into a user-facing frame-pacing label (`U13`).
+pub const fn format_frame_pacing(mode: FramePacingMode) -> &'static str {
+    match mode {
+        FramePacingMode::Auto => "Auto",
+        FramePacingMode::LowLatency => "Low Latency",
+        FramePacingMode::Smooth => "Smooth",
+    }
+}
+
+/// Returns the platform-native upscaler labels supported by `target` (`U13`).
+pub fn supported_upscaler_labels(target: TargetProfile) -> Vec<&'static str> {
+    target
+        .supported_upscalers()
+        .iter()
+        .map(|cap| match cap {
+            UpscalerCapability::FsrVulkan => "FSR (Vulkan)",
+            UpscalerCapability::MetalFxSpatial => "MetalFX Spatial",
+            UpscalerCapability::MetalFxTemporal => "MetalFX Temporal",
+        })
+        .collect()
+}
+
+/// Projects a concise, platform-aware U13 upscaling summary from [`Snapshot`] for `target`.
+pub fn format_upscaling_summary(snapshot: &Snapshot, target: Option<TargetProfile>) -> String {
+    let summary = snapshot.upscaling_snapshot(target);
+    let backend_prefix = match summary.graphics_backend {
+        Some(backend) => format!("{} / ", format_graphics_backend(backend)),
+        None => String::new(),
+    };
+    if summary.mode == UpscalerMode::Auto {
+        format!(
+            "{}{} (Pacing: {})",
+            backend_prefix, summary.mode_label, summary.frame_pacing_label
+        )
+    } else if !summary.compatible_with_target {
+        format!(
+            "{}{} [Unsupported on target]",
+            backend_prefix, summary.mode_label
+        )
+    } else {
+        format!(
+            "{}{} - {} (Sharpness {}%, Pacing: {})",
+            backend_prefix,
+            summary.mode_label,
+            summary.quality_label,
+            summary.sharpness,
+            summary.frame_pacing_label
+        )
+    }
+}
+
 /// Projects one [`Snapshot`] onto all properties of [`MainWindow`].
 pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_fullscreen(snapshot.launch_mode == LaunchMode::GameMode);
@@ -339,10 +419,9 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_setup_focus(index_from_setup_focus(setup.focus));
 
     // Settings page
-    // TODO(remaining: U13 / M13): Project platform-aware upscaling controls (Vulkan FSR
-    // quality/sharpness on Linux/Windows/Android; MetalFX spatial/temporal mode on
-    // macOS/iOS) and frame-pacing options to `MainWindow` (and `ui/pages.slint`) once
-    // `SettingsView` exposes `U13` fields beyond base `upscaling_filter` (`0..=2`).
+    // Platform-aware U13 upscaling summary/labels are projected via
+    // `format_upscaling_summary` and `supported_upscaler_labels` once `ui/pages.slint`
+    // exposes dedicated U13 property bindings on `MainWindow`.
     // TODO(remaining: M17): Project iOS 7-day `.mobileprovision` signing expiry status
     // banner and 1-step re-sign action (`#325` helpers) when mobile UI support lands.
     let settings = &snapshot.settings_view;

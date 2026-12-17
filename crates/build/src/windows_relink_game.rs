@@ -32,6 +32,7 @@
 //! - **Invariants to preserve:** `R28`/`M10` (no game files/keys or host paths in keys or
 //!   diagnostics), C10 receipt binding, and C11 Win32 reparse-point refusal.
 
+pub use super::cache_key::UpscalingBuildOption;
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{
     check_cancelled, create_staging_dir, decode_hex_32, encode_hex, is_active_staging,
@@ -598,6 +599,7 @@ fn build_windows_worker_env(
     mingw_root: Option<&Path>,
     ffmpeg_prefix: Option<&Path>,
     vk_only: bool,
+    upscaling: Option<oot_contracts::UpscalerCapability>,
 ) -> Result<Vec<(OsString, OsString)>, BuildError> {
     let mut cleaned_tools = Vec::with_capacity(tool_path.len());
     for dir in tool_path {
@@ -646,6 +648,20 @@ fn build_windows_worker_env(
     if let Some(ffmpeg) = ffmpeg_prefix {
         let ffmpeg_clean = strip_windows_verbatim_prefix(ffmpeg);
         env.push(("RELINK_FFMPEG".into(), ffmpeg_clean.into_os_string()));
+    }
+    match upscaling {
+        None => {}
+        Some(oot_contracts::UpscalerCapability::FsrVulkan) => {
+            env.push(("RX_VK_FSR_ENABLE".into(), "1".into()));
+        }
+        Some(
+            oot_contracts::UpscalerCapability::MetalFxSpatial
+            | oot_contracts::UpscalerCapability::MetalFxTemporal,
+        ) => {
+            return Err(invalid(
+                "Windows Vulkan build does not support MetalFX upscaling",
+            ));
+        }
     }
 
     #[cfg(windows)]
@@ -722,6 +738,8 @@ pub struct WindowsRendererBuildSpec {
     pub jobs: u32,
     /// Maximum wall-clock duration permitted for the renderer build.
     pub deadline: Duration,
+    /// Optional U13 upscaler build hook (`Some(UpscalerCapability::FsrVulkan)` on Windows).
+    pub upscaling: Option<oot_contracts::UpscalerCapability>,
 }
 
 impl WindowsRendererBuildSpec {
@@ -735,12 +753,19 @@ impl WindowsRendererBuildSpec {
             mingw_root: None,
             jobs: 2,
             deadline: Duration::from_secs(3600),
+            upscaling: None,
         }
     }
 
     /// Sets an explicit `llvm-mingw` root directory (`RELINK_MINGW`).
     pub fn with_mingw_root(mut self, mingw_root: PathBuf) -> Self {
         self.mingw_root = Some(mingw_root);
+        self
+    }
+
+    /// Enables or disables an optional U13 upscaler build hook on this Windows renderer spec.
+    pub fn with_upscaling(mut self, upscaling: Option<oot_contracts::UpscalerCapability>) -> Self {
+        self.upscaling = upscaling;
         self
     }
 }
@@ -918,6 +943,7 @@ where
             mingw.as_deref(),
             None,
             true,
+            spec.upscaling,
         )?;
         let args: Vec<OsString> = vec![
             "-I".into(),
@@ -1062,6 +1088,8 @@ pub struct WindowsGameBuildSpec {
     pub cpu_baseline: CpuBaseline,
     /// Build option tokens recorded in [`ProductionCacheKey`].
     pub build_options: Vec<String>,
+    /// Optional U13 upscaler build hook (`Some(UpscalerCapability::FsrVulkan)` on Windows).
+    pub upscaling: Option<oot_contracts::UpscalerCapability>,
 }
 
 impl WindowsGameBuildSpec {
@@ -1100,6 +1128,7 @@ impl WindowsGameBuildSpec {
                 "RELINK_VK_PREBUILT_OFF=1".to_owned(),
                 format!("RELINK_VERSION={WINDOWS_RELINK_VERSION}"),
             ],
+            upscaling: None,
         }
     }
 
@@ -1115,18 +1144,27 @@ impl WindowsGameBuildSpec {
         self
     }
 
+    /// Enables or disables an optional U13 upscaler build hook on this Windows game spec.
+    pub fn with_upscaling(mut self, upscaling: Option<oot_contracts::UpscalerCapability>) -> Self {
+        self.upscaling = upscaling;
+        self
+    }
+
     /// Computes the deterministic C10 [`ProductionCacheKey`] for this spec and `accepted`.
     pub fn cache_key(&self, accepted: &AcceptedCopy) -> Result<ProductionCacheKey, CacheKeyError> {
         let options: Vec<&str> = self.build_options.iter().map(String::as_str).collect();
-        ProductionCacheKey::compute(&ProductionCacheKeyInputs {
-            accepted_copy_digest: accepted.accepted_digest(),
-            relink_pin: &self.relink_pin,
-            patch_series_digest: &self.patch_series_digest,
-            compiler: &self.compiler,
-            target: &self.target,
-            cpu_baseline: &self.cpu_baseline,
-            build_options: &options,
-        })
+        ProductionCacheKey::compute_with_upscaling(
+            &ProductionCacheKeyInputs {
+                accepted_copy_digest: accepted.accepted_digest(),
+                relink_pin: &self.relink_pin,
+                patch_series_digest: &self.patch_series_digest,
+                compiler: &self.compiler,
+                target: &self.target,
+                cpu_baseline: &self.cpu_baseline,
+                build_options: &options,
+            },
+            self.upscaling,
+        )
     }
 }
 
@@ -1230,6 +1268,7 @@ where
             mingw.as_deref(),
             ffmpeg.as_deref(),
             false,
+            spec.upscaling,
         )?;
         let extracted_clean = strip_windows_verbatim_prefix(&extracted);
         let scratch_clean = strip_windows_verbatim_prefix(&scratch);

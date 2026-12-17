@@ -37,9 +37,10 @@ mod ui_bridge;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use ui_bridge::{
     apply_completed_session_batch, apply_production_setup_error, build_app_from_config,
-    code_from_nav, code_from_steam_action, index_from_page, nav_from_code, page_from_index,
-    steam_action_from_code, sync_picker_to_window, sync_snapshot_to_window, LauncherUiController,
-    MainWindow,
+    code_from_nav, code_from_steam_action, format_frame_pacing, format_graphics_backend,
+    format_upscaler_mode, format_upscaler_quality, format_upscaling_summary, index_from_page,
+    nav_from_code, page_from_index, steam_action_from_code, supported_upscaler_labels,
+    sync_picker_to_window, sync_snapshot_to_window, LauncherUiController, MainWindow,
 };
 
 /// Whether the desktop Slint + `gilrs` UI is enabled for the active target.

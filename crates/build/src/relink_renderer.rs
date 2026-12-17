@@ -116,6 +116,8 @@ pub struct RendererBuildSpec {
     pub deadline: Duration,
     /// Sonames the finished library may need; see [`DEFAULT_ALLOWED_NEEDED`].
     pub allowed_needed: Vec<String>,
+    /// Optional U13 upscaler build hook (`Some(UpscalerCapability::FsrVulkan)` on Linux).
+    pub upscaling: Option<oot_contracts::UpscalerCapability>,
 }
 
 impl RendererBuildSpec {
@@ -135,7 +137,14 @@ impl RendererBuildSpec {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
+            upscaling: None,
         }
+    }
+
+    /// Enables or disables an optional U13 upscaler build hook on this renderer spec.
+    pub fn with_upscaling(mut self, upscaling: Option<oot_contracts::UpscalerCapability>) -> Self {
+        self.upscaling = upscaling;
+        self
     }
 }
 
@@ -327,6 +336,21 @@ fn build_env(
         "OOT_WORK".to_owned(),
         plain_text(&scratch.join("work"))?.to_owned(),
     ));
+    match spec.upscaling {
+        None => {}
+        Some(oot_contracts::UpscalerCapability::FsrVulkan) => {
+            env.push(("RX_VK_FSR_ENABLE".to_owned(), "1".to_owned()));
+        }
+        Some(
+            oot_contracts::UpscalerCapability::MetalFxSpatial
+            | oot_contracts::UpscalerCapability::MetalFxTemporal,
+        ) => {
+            return Err(invalid(
+                "Linux Vulkan renderer build does not support MetalFX upscaling",
+            ));
+        }
+    }
+    debug_assert!(!env.iter().any(|(k, _)| k == "RELINK_NGX_SDK"));
     Ok(env)
 }
 

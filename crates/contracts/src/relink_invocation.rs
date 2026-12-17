@@ -9,19 +9,29 @@
 //! without it (`host/nn_fs.c`).
 //!
 //! Mapping (provisional, owner to confirm: R10 settings mapping, R11 update
-//! check):
+//! check, U13 upscaling & frame pacing):
 //! - Native resolution: render scale `resolution=1` (100%). Explicit sizes also
 //!   set `HOS_WINDOW_SIZE=<w>x<h>` (the runtime ignores sizes under 64; sizes over 16384 are not emitted).
 //! - Inherited `HOS_ENV_FILE` (and `HOS_WINDOW_SIZE` when unwanted) are listed in
 //!   `env_remove` so the spawner clears them; `relink_env.txt` stays authoritative.
-//! - Upscaler off: `upscaling=0`; platform default: `upscaling=1` (Catmull-Rom).
+//! - Upscaler off: `upscaling=0`; platform default: `upscaling=1` (Catmull-Rom);
+//!   high: `upscaling=2`.
+//! - U13 FSR-Vulkan (`UpscalerMode::FsrVulkan` when upscaler != `Off`): sets
+//!   `RX_VK_UPSCALE=fsr1`, `RX_VK_FSR_QUALITY`, and `RX_VK_FSR_SHARPNESS`, while
+//!   removing MetalFX env vars.
+//! - U13 MetalFX (`MetalFxSpatial` / `MetalFxTemporal` when upscaler != `Off`): sets
+//!   `OOT_METALFX_MODE=spatial|temporal`, `OOT_METALFX_QUALITY`, and
+//!   `OOT_METALFX_SHARPNESS`, while removing `RX_VK_UPSCALE` and FSR-Vulkan vars.
+//! - When upscaler is `Off` or mode is `Auto`, all native upscaler env vars
+//!   (`RX_VK_UPSCALE`, `RX_VK_FSR_*`, `OOT_METALFX_*`) are removed from both
+//!   `relink_env.txt` and the process environment (`env_remove`) so stale lines
+//!   never override `relink_options.ini`.
+//! - Frame pacing: `RX_VK_FRAME_PACING=low_latency|smooth` when explicitly set,
+//!   or removed when `FramePacingMode::Auto`.
 //! - 60 FPS: `HOS_FPS_CAP=0`, 30 FPS: `HOS_FPS_CAP=30`; `HOS_FPS_UNLOCKED=0`.
 //! - Extras off forces `frame_generation=0` and drops `RX_VK_FRAMEGEN_MULT`;
-//!   extras on leaves both alone. `RX_VK_UPSCALE` and `HOS_DYNRES` are always
-//!   dropped: the runtime applies those after the ini, so left set they would
-//!   override the keys written here. They are removed from the process
-//!   environment and from `relink_env.txt` (the runtime sets that file's lines
-//!   itself, after the spawner's `env_remove`).
+//!   extras on leaves both alone. `HOS_DYNRES` is always dropped so it never
+//!   overrides `relink_options.ini`.
 //! - Renderer diagnostics (`RX_VK_WAIT_GPU`, `RX_VK_FAST_SYNC`, `RX_VK_FRAME_LOG`)
 //!   are hidden and off: [`RuntimeInvocation::new`] never touches them, and no
 //!   [`RuntimeLaunchConfig`] or settings field reaches them. Only
@@ -33,18 +43,16 @@
 //! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`, `M18`)
 //! - **Implemented today:** Deterministic translation of `RuntimeLaunchConfig` into pinned
 //!   ProjectReLink `relink_options.ini` (`upscaling=0|1|2`, `resolution`, `frame_generation`),
-//!   `relink_env.txt`, argv, and scrubbed env for Vulkan desktop/handheld hosts.
+//!   `relink_env.txt` (including U13 FSR-Vulkan, MetalFX, and frame-pacing env bindings),
+//!   argv, and scrubbed env.
 //! - **Missing:**
-//!   1. **Upscaling runtime hooks (`U13`, `M13`):** Map `U13` FSR-Vulkan and MetalFX
-//!      settings into runtime env/ini keys once the native upscaler paths land, replacing
-//!      the provisional `R10` 0..=2 mapping only after owner confirmation.
-//!   2. **Apple Metal (`U07`, `M12`, `M16`, `M17`) & Android (`M18`) invocation contract:**
+//!   1. **Apple Metal (`U07`, `M12`, `M16`, `M17`) & Android (`M18`) invocation contract:**
 //!      Add renderer-backend selection and shader/Metal cache path wiring for non-Vulkan
 //!      Apple hosts and mobile in-process runtime entrypoints (where argv/env files are
 //!      passed structurally rather than spawned via CLI).
 //! - **Invariants to preserve:** `RELINK_NO_UPDATE_CHECK=1` always set, `HOS_ENV_FILE`
-//!   always scrubbed, `frame_generation=0` when `base_extras` is `false`, and `M10` path
-//!   bounds/traversal checks.
+//!   always scrubbed, `frame_generation=0` when `base_extras` is `false`, stale U13 upscaler
+//!   env vars scrubbed whenever inactive, and `M10` path bounds/traversal checks.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -214,9 +222,18 @@ impl RuntimeInvocation {
             }
             _ => env_file.push(IniEdit::remove("HOS_WINDOW_SIZE")),
         }
-        // The runtime applies these after the ini, so a stale one would win.
+        // The runtime applies HOS_DYNRES after the ini, so a stale one would win.
         env_file.push(IniEdit::remove("HOS_DYNRES"));
-        env_file.push(IniEdit::remove("RX_VK_UPSCALE"));
+
+        // Propagate U13 FSR-Vulkan / MetalFX and frame-pacing env vars, scrubbing all inactive keys.
+        let (upscaling_set, upscaling_remove) = config.upscaling_env_bindings();
+        for (key, value) in upscaling_set {
+            env_file.push(IniEdit::set(key, &value));
+        }
+        for key in upscaling_remove {
+            env_file.push(IniEdit::remove(key));
+        }
+
         if !config.base_extras() {
             env_file.push(IniEdit::remove("RX_VK_FRAMEGEN_MULT"));
         }

@@ -12,7 +12,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oot_contracts::relink_invocation::{InvocationError, RuntimeInvocation};
-use oot_contracts::{LaunchConfigError, RuntimeLaunchConfig, Settings};
+use oot_contracts::{
+    LaunchConfigError, RuntimeLaunchConfig, Settings, SettingsError, TargetProfile,
+};
 use oot_settings_codec::android_store;
 use oot_settings_codec::file::{self, FileError};
 use oot_settings_codec::macos_store;
@@ -103,6 +105,7 @@ pub enum SettingsServiceError {
     Xdg(xdg_store::StoreError),
     #[cfg(windows)]
     Windows(windows_store::StoreError),
+    Settings(SettingsError),
     LaunchConfig(LaunchConfigError),
     Invocation(InvocationError),
     Io(io::Error),
@@ -119,6 +122,7 @@ impl fmt::Display for SettingsServiceError {
             Self::Xdg(error) => error.fmt(f),
             #[cfg(windows)]
             Self::Windows(error) => error.fmt(f),
+            Self::Settings(error) => error.fmt(f),
             Self::LaunchConfig(error) => error.fmt(f),
             Self::Invocation(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
@@ -137,6 +141,7 @@ impl std::error::Error for SettingsServiceError {
             Self::Xdg(error) => Some(error),
             #[cfg(windows)]
             Self::Windows(error) => Some(error),
+            Self::Settings(error) => Some(error),
             Self::LaunchConfig(error) => Some(error),
             Self::Invocation(error) => Some(error),
             Self::Io(error) => Some(error),
@@ -178,6 +183,13 @@ impl From<windows_store::StoreError> for SettingsServiceError {
     /// Wraps a Windows Local AppData settings-store error into [`SettingsServiceError::Windows`].
     fn from(error: windows_store::StoreError) -> Self {
         Self::Windows(error)
+    }
+}
+
+impl From<SettingsError> for SettingsServiceError {
+    /// Wraps a settings contract validation error into [`SettingsServiceError::Settings`].
+    fn from(error: SettingsError) -> Self {
+        Self::Settings(error)
     }
 }
 
@@ -255,8 +267,14 @@ impl SettingsService {
         Ok(self.current)
     }
 
+    /// Returns the typed [`RuntimeLaunchConfig`] derived from [`Self::current`].
+    pub fn launch_config(&self) -> Result<RuntimeLaunchConfig, SettingsServiceError> {
+        Ok(RuntimeLaunchConfig::from_settings(&self.current)?)
+    }
+
     /// Atomically persists `settings` via `oot-settings-codec` and regenerates
-    /// [`RuntimeInvocation`] with `RELINK_NO_UPDATE_CHECK=1` (provisional R11).
+    /// [`RuntimeInvocation`] with `RELINK_NO_UPDATE_CHECK=1` (provisional R11)
+    /// and U13 upscaling / frame-pacing environment bindings.
     pub fn apply(&mut self, settings: Settings) -> Result<RuntimeInvocation, SettingsServiceError> {
         // Validate invocation before mutating persistence or in-memory state.
         let invocation = build_invocation(&settings, &self.executable, &self.user_dir)?;
@@ -264,6 +282,17 @@ impl SettingsService {
         self.current = settings;
         self.invocation = invocation.clone();
         Ok(invocation)
+    }
+
+    /// Validates `settings` against `target` (rejecting incompatible platform upscalers),
+    /// then atomically persists and regenerates [`RuntimeInvocation`].
+    pub fn apply_for_target(
+        &mut self,
+        settings: Settings,
+        target: TargetProfile,
+    ) -> Result<RuntimeInvocation, SettingsServiceError> {
+        settings.validate_for_target(target)?;
+        self.apply(settings)
     }
 
     /// Executes [`AppEffect::ApplySettings`] when emitted by [`crate::App`].
@@ -284,11 +313,8 @@ fn build_invocation(
     executable: &Path,
     user_dir: &Path,
 ) -> Result<RuntimeInvocation, SettingsServiceError> {
-    // TODO(remaining: U13 / M13): Today `RuntimeLaunchConfig::from_settings` only forwards
-    // base `upscaling_filter` (`0..=2`), `resolution_scale` (`0..=4`), and `hos_fps_cap`.
-    // When `U13` upscaling contracts land, propagate platform-specific Vulkan FSR
-    // (Linux/Windows/Android) or MetalFX (macOS/iOS) quality/sharpness and frame-pacing
-    // flags here while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) and `M10` redaction intact.
+    // Propagates base R10 settings plus U13 FSR-Vulkan / MetalFX and frame-pacing bindings
+    // while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) and `M10` path validation intact.
     let config = RuntimeLaunchConfig::from_settings(settings)?;
     Ok(RuntimeInvocation::new(&config, executable, user_dir)?)
 }
