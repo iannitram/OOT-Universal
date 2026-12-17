@@ -12,6 +12,23 @@
 //!
 //! Provisional: the real compile is an ignored, compiler-gated test, and the Flatpak argument
 //! list follows the earlier hand run but has not been run from this code on a device.
+//!
+//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`)
+//! - **Implemented today:** Linux standalone Vulkan renderer build (`relink_vk.so`) via
+//!   `RX_VK_ONLY=1 RX_RELEASE=1`, ELF64 x86-64 `ET_DYN` + `DT_NEEDED` allowlist verification,
+//!   and Flatpak/direct worker containment.
+//! - **Missing:**
+//!   1. **Metal backend build flags (`U07`, `M12`):** Add an Apple Metal renderer build path
+//!      (macOS `aarch64-apple-darwin` and iOS `aarch64-apple-ios`) that invokes `metal -c` /
+//!      `metallib` using `oot_platform_support::apple_metal::AppleMetalTarget::compile_flags`,
+//!      validates scratch volume capacity via `assess_scratch_volume` (2 GiB floor, APFS
+//!      redirect), and keys shader libraries with `canonicalize_metal_cache_key`.
+//!   2. **Upscaling build hooks (`U13`, `M13`):** Wire native FSR-Vulkan build flags/shaders
+//!      on Vulkan targets and MetalFX linkage/flags on Apple targets while keeping
+//!      `RELINK_NGX_SDK` unset and folding the upscaler backend/version token into cache keys.
+//! - **Invariants to preserve:** `R28` (renderer builds stay 100% game-free and never ship
+//!   prebuilt in releases), `M10` (scrub `InstalledDir:`/`Target:` and host paths from cache
+//!   keys and logs), and bounded worker timeouts/output capture.
 
 use super::worker::{run_worker, WorkerSpec};
 use super::{
