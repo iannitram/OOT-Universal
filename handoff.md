@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-17  
-**Baseline `main` (prior to this handoff update):** `4ff40f9b1c61678e46656c117b60ff2e5aac491f`
+**Baseline `main` (prior to this handoff update):** `962952b78e82c882f14c385c5cd31f11d4cb100a`
 
 ## 1. Completed & Merged on `main`
 
@@ -29,8 +29,12 @@
 - **PR #347** (`0962553d46a21e3ad6d5a0d4ca4321f685f23fd8`, closes `#345`): Wave 4A (`U11`, `M16`, `M19`): `oot_platform_support::macos_paths` (`resolve_macos_layout`, `resolve_macos_game_executable`, release verifier), `oot_package::macos` deterministic `.app` bundle packager (`oot-universal.macos-app.v1`), strict allowlist/manifest/R28 contraband verifier, per-user save-backup-gated installer/rollback/uninstaller (`M19`), iOS `.mobileprovision` 7-day renewal & 3-step signing retry planner (`ios.rs`), and `oot-install` `*-macos` CLI subcommands. **7/7 CI green** (including `test (macos-latest)`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`).
 - **PR #348** (`4ff40f9b1c61678e46656c117b60ff2e5aac491f`, closes `#346`): Wave 4B (`U08`, `U09`, `U11`, `M17`): `oot_settings_codec::{macos_path,macos_store}` (`~/Library/Application Support/OOT-Universal/settings.json` with symlink-safe ancestor checks & atomic writes), `oot_session::macos_lifecycle` (`MacosSessionLayout`, `run_macos_continue`, `classify_macos_exit`, `M10` path redaction), modularized `oot-launcher` `headless/` (`mod.rs`, `layout.rs`, `runtime.rs`, `saves.rs`, `session.rs`, `setup.rs`) with macOS `Continue`/`Saves`/`SettingsStore::MacosAppSupport` wiring, `oot-launcher-ui` macOS session/saves/settings wiring, and split `headless_e2e.rs` / `headless_e2e_platform.rs` tests. Linux, Windows, Android, and Linux package CI green (macOS arm64 queue per R24).
 
+### Wave 5 — Android ARM64 Runtime Planner, Packaging, Session & Launcher Wiring (2/2 Merged)
+- **PR #351** (`5975a72f809b0566f2ca94a0180f7b3e3a60ff8a`, closes `#349`): Wave 5A (`U04`, `U06`, `U12`, `M18`, `M19`): `oot_platform_support::android_runtime` (`AndroidVulkanRuntimePlan` / `plan_android_vulkan_runtime` integrating `android_cpu`, `adreno_layer_scratch`, `spirv_shuffle_xor`, `android_pad`, `android_thread_name`; `validate_android_elf_aarch64`; `resolve_android_game_library`), `oot_package::android` deterministic `oot-universal.android-apk.v1` packager/verifier (strict allowlist, `R28` contraband rejection, `..` traversal rejection, `M10` path redaction), `M19` save-backup-gated per-app-sandbox installer/rollback/uninstaller (`install.rs`, `--purge-builds`), `oot-install` `*-android` CLI subcommands, and 6 integration tests (`tests/android_package.rs`). Linux, Windows, Android, Linux package, and `aarch64-apple-ios` CI green (remaining macOS arm64 queue per R24).
+- **PR #352** (`962952b78e82c882f14c385c5cd31f11d4cb100a`, closes `#350`): Wave 5B (`U08`, `U09`, `U12`, `M18`): `oot_session::android_lifecycle` (`AndroidSessionLayout`, `run_android_continue` / `run_android_continue_with_env` with `LD_*`/`DYLD_*` scrubbing, `RELINK_NO_UPDATE_CHECK=1`, `SaveRootLock`, `R14` backup pruning, `M10` path redaction), `SettingsStore::AndroidFilesDir` host default via `OOT_ANDROID_FILES_DIR`, `oot-launcher` headless Android wiring across `layout`/`runtime`/`saves`/`session`/`setup`/`mod.rs`, and 8 new integration tests (`crates/session/tests/android_lifecycle.rs`, `crates/launcher/tests/headless_e2e_android.rs`). Linux, Windows, Android, Linux package, and `aarch64-apple-ios-sim` CI green (remaining macOS arm64 queue per R24).
+
 ## 2. Open PRs
-- **None** (`0` open PRs; Waves 2, 3, and 4 are all merged cleanly onto `main`).
+- **None** (`0` open PRs; Waves 2, 3, 4, and 5 are all merged cleanly onto `main`).
 
 ## 3. Remaining Open Issues (5)
 - `#292` — `chore(ci,session,package): close Completeness Critic Round 1 CI, backup retention, installer, and NOTICE gaps`
@@ -42,11 +46,10 @@
 - `#109` — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`)
 
 ## 4. Next Dev Round — Where to Pick Up
-1. **Wave 5 — Android ARM64 (`U04`, `U06`, `U12` / `#198`, `M18`):**
-   - Wire merged `#327` (`BananaNative` SAF planner, 5-tier controller ordering, thread names) and `#330` (`droidplay-core` Qualcomm SPIR-V shuffle-XOR & Adreno 830 layer-scratch workarounds) into Android local build orchestration, APK packaging, and Vulkan runtime pipeline, plus `#198` physical SM-X840 verification (`needs-owner-device`).
-2. **Wave 4 Apple Silicon / iOS Owner-Device & Metal Backend Gates (`U07`, `M16`, `M17`, `needs-owner-device`):**
-   - Implement/wire Metal backend (`U07`), validate Apple Silicon `.app` install/build/Metal presentation/controller play (`M16`), and prove physical iPhone/iPad free-Apple-ID sideload + 7-day re-sign (`M17`).
-3. **Wave 3 — Windows x86_64 Owner-Device Gate (`M15`, `needs-owner-device`):**
-   - Physical Windows 11 / RTX 3090 Ti owner-copy NUP import/extraction, real `relink-game.exe`/`relink_vk.dll` compile via `ProductionSetupService`, Steam Fossilize coexistence check, installed-app update/rollback verification, and 1-hour controller play session.
-4. **Wave 6 — Shared 1.0 Polish & Final Dossier (`U00`, `U01`, `U03`, `U05`, `U06`, `U08`, `U13`, `U14`):**
-   - Close `#292` workflow items 1 & 4 with a `workflow`-scoped token, provision live `save-relay` (`D12`/`D13`), integrate upscaling hooks (`U13`), obtain owner `R30` sign-off on `licenses/NOTICE.txt`, and assemble the **1.0 Release & Physical-Device Sign-Off Dossier**.
+1. **Wave 6 — Shared 1.0 Polish, Upscaling Hooks, Docs & Final Dossier (`U00`, `U01`, `U03`, `U05`, `U06`, `U08`, `U13`, `U14`):**
+   - Wire upscaling hooks (`U13`) and update `ROADMAP.md` / `docs/code-map.md` for Waves 4 & 5 (`macos_paths`, `oot_package::macos`, `macos_lifecycle`, `android_runtime`, `oot_package::android`, `android_lifecycle`).
+   - Close `#292` workflow items 1 & 4 with a `workflow`-scoped token, provision live `save-relay` (`D12`/`D13`), obtain owner `R30` sign-off on `licenses/NOTICE.txt`, and assemble the **1.0 Release & Physical-Device Sign-Off Dossier**.
+2. **Owner-Device Physical Hardware Acceptance Gates (`needs-owner-device`):**
+   - **Windows x86_64 (`M15`)**: Physical Windows 11 / RTX 3090 Ti owner-copy NUP import/extraction, real `relink-game.exe`/`relink_vk.dll` compile via `ProductionSetupService`, Steam Fossilize coexistence check, installed-app update/rollback verification, and 1-hour controller play session.
+   - **macOS & iOS/iPadOS ARM64 (`U07`, `M16`, `M17`)**: Metal backend (`U07`), Apple Silicon `.app` install/build/Metal presentation/controller play (`M16`), and physical iPhone/iPad free-Apple-ID sideload + 7-day re-sign (`M17`).
+   - **Android ARM64 (`M18`, `#198`)**: Physical SM-X840 rerun of hardened `:compiler` APK inside the application sandbox, on-device Vulkan + Adreno/Qualcomm workaround verification, and controller play session.
