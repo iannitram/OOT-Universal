@@ -10,25 +10,35 @@
 //! prebuilt inside an Android application package.
 //!
 //! ## Remaining / Implementation Guide (`U12`, `M18`, `M10`)
-//! - **Implemented today:** Deterministic unpacked Android ARM64 APK directory staging and
-//!   verification (`oot-universal.android-apk.v1`), strict allowlist, `R28` contraband
-//!   rejection, `..` traversal refusal, and `M10` host-path redaction.
-//! - **Missing:**
-//!   1. **Installable `.apk` ZIP assembly (`U12`, `M18`):** Compile `AndroidManifest.xml` to
-//!      binary AXML via `aapt2`, package the verified staged tree into a deterministic `.apk`
-//!      ZIP with 4 KiB page-aligned uncompressed `lib/arm64-v8a/*.so` entries
-//!      (`android:extractNativeLibs="false"`), and verify the resulting ZIP against the same
-//!      allowlist and `R28` contraband checks.
-//!   2. **APK Signature Scheme v2/v3 signing (`U12`, `M18`):** Integrate `apksigner` (once
-//!      the owner finalizes the Android signing strategy in `SPEC.md` Platforms) without
-//!      storing signing keystores or passwords in the repository (`M10`).
-//!   3. **Android binary licence census (`U00`, `M10`, `R30`):** Record Android NDK/APK
-//!      runtime binary notices in `licenses/NOTICE.txt` before shipping a release APK.
+//! - **Implemented today:**
+//!   - Deterministic unpacked Android ARM64 APK directory staging and verification
+//!     (`oot-universal.android-apk.v1`), strict allowlist, `R28` contraband rejection,
+//!     `..` traversal refusal, and `M10` host-path redaction.
+//!   - Pure-Rust deterministic stored `.apk` ZIP packager/verifier (`apk` submodule) with
+//!     4 KiB native `.so` page alignment, `R28`/`M10` contraband & signing-key blocklist,
+//!     `aapt2`/`zipalign`/`apksigner` tool runner hooks with secret/path scrubbing, and
+//!     `M19`/`R14` verified-backup-gated `adb install -r` upgrade orchestration.
+//! - **Remaining Physical Device Gate (`M18`) & Release Prerequisites (`U00`, `R30`):**
+//!   1. Physical Android ARM64 device sideloading, live `aapt2`/`zipalign`/`apksigner`/`adb`
+//!      verification against Android SDK build-tools, and Vulkan runtime launch (`M18`).
+//!   2. Android NDK/APK runtime binary licence census in `licenses/NOTICE.txt` (`U00`, `R30`).
 //! - **Invariants to preserve:** `R28` (never ship prebuilt `librelink_game.so`,
-//!   `librelink.so`, `librelink_vk.so`, or `image.bin`), `M10` (`redact_host_path` on all
-//!   errors), and zero symlink/reparse traversal.
+//!   `librelink.so`, `librelink_vk.so`, or `image.bin`), `M10` (`redact_host_path` and
+//!   secret scrubbing on all errors), `M19`/`R14` verified save backup before upgrade, and
+//!   zero symlink/reparse traversal.
 
+pub mod apk;
 mod install;
+
+pub use apk::{
+    align_and_sign_android_apk, build_unsigned_android_apk_bytes, scrub_apk_tool_diagnostics,
+    upgrade_android_apk_with_verified_backup, verify_android_apk_bytes, verify_android_apk_file,
+    write_unsigned_android_apk_file, AndroidApkError, AndroidApkInput, AndroidApkManifest,
+    AndroidApkSignReport, AndroidApkSignRequest, AndroidApkUpgradeReport, AndroidApkUpgradeRequest,
+    ApkToolKind, ApkToolOutput, ApkToolRequest, ApkToolRunner, SystemApkToolRunner,
+    VerifiedAndroidApk, ANDROID_APK_DEX_MEMBER, ANDROID_APK_FORMAT_ID, ANDROID_APK_MANIFEST_MEMBER,
+    ANDROID_APK_NOTICE_MEMBER, APK_KEYSTORE_PASS_ENV, APK_KEY_PASS_ENV, APK_NATIVE_LIB_ALIGNMENT,
+};
 
 pub use install::{
     install_android, install_verified_android_bundle, resolve_android_layout, rollback_android,
@@ -709,7 +719,10 @@ pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 /// Checks whether a filename matches any R28 prebuilt renderer/game binary or ROM/key contraband rule.
-fn check_contraband_filename(rel_path: &str, file_name: &str) -> Result<(), AndroidPackageError> {
+pub(super) fn check_contraband_filename(
+    rel_path: &str,
+    file_name: &str,
+) -> Result<(), AndroidPackageError> {
     let lower = file_name.to_ascii_lowercase();
     if FORBIDDEN_CONTRABAND_NAMES.contains(&lower.as_str()) {
         return Err(AndroidPackageError::ForbiddenContraband {
