@@ -5,6 +5,7 @@ pub mod android_cpu;
 pub mod android_pack;
 pub mod android_pad;
 pub mod android_paths;
+pub mod android_runtime;
 pub mod android_saf_copy;
 pub mod android_thread_name;
 pub mod apple_cpu;

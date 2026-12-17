@@ -1,0 +1,864 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+//! Pure-Rust Android ARM64 Vulkan runtime preflight planner, ELF64 aarch64
+//! shared-library validator, and fail-closed game library resolver.
+//!
+//! Integrates:
+//! - `android_cpu` ARM64 worker topology budgeting;
+//! - `adreno_layer_scratch` Qualcomm Adreno 830 multi-layer MRT workaround (`#330`);
+//! - `spirv_shuffle_xor` Qualcomm `libllvm-qgl.so` SPIR-V shuffle-XOR rewrite (`#330`);
+//! - `android_pad` 5-tier Player-1 controller priority arbitration (`#327`); and
+//! - `android_thread_name` 15-byte printable-ASCII `TASK_COMM_LEN` sanitization (`#327`).
+
+use std::borrow::Cow;
+use std::fmt;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use crate::adreno_layer_scratch::{
+    is_adreno_830_proprietary, is_layer_scratch_enabled, layer_scratch_slot_count,
+    ColorAttachmentSlot, LayerScratchPolicy, VulkanDeviceObservation,
+};
+use crate::android_cpu::{cpu_worker_limit, CpuClock, CpuTopologyError};
+use crate::android_pad::{
+    select_player_one, AndroidPadCandidate, PadArbiterError, PadLayoutOverride, PlayerOneSelection,
+};
+use crate::android_thread_name::{sanitize_thread_name, SanitizedThreadName, ThreadNameError};
+use crate::spirv_shuffle_xor::{
+    qualcomm_driver_needs_shuffle_xor, rewrite_spirv_shuffles_to_xor, SpirvShuffleRewrite,
+};
+
+/// Minimum byte length of an ELF64 header (`sizeof(Elf64_Ehdr)`).
+pub const ELF64_EHDR_SIZE: usize = 64;
+
+/// 4-byte ELF magic signature (`\x7fELF`).
+pub const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
+
+/// ELF `EI_CLASS` value for 64-bit objects (`ELFCLASS64`).
+pub const ELFCLASS64: u8 = 2;
+
+/// ELF `EI_DATA` value for 2's complement little-endian objects (`ELFDATA2LSB`).
+pub const ELFDATA2LSB: u8 = 1;
+
+/// ELF `EI_VERSION` / `e_version` value for current ELF format (`EV_CURRENT`).
+pub const EV_CURRENT: u8 = 1;
+
+/// ELF `e_type` value for shared object / PIE binaries (`ET_DYN`).
+pub const ET_DYN: u16 = 3;
+
+/// ELF `e_machine` value for 64-bit ARM (`EM_AARCH64`).
+pub const EM_AARCH64: u16 = 183;
+
+/// Default render thread name used when constructing [`AndroidVulkanRuntimeInput`].
+pub const DEFAULT_ANDROID_RENDER_THREAD_NAME: &str = "oot-vk-render";
+
+/// Caller-supplied snapshot for planning the Android ARM64 Vulkan runtime configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidVulkanRuntimeInput<'a> {
+    /// Vulkan physical device and driver observation.
+    pub device: VulkanDeviceObservation<'a>,
+    /// Policy governing the Adreno 830 layer-scratch workaround.
+    pub layer_scratch_policy: LayerScratchPolicy,
+    /// Total available logical CPU cores reported by Android.
+    pub available_cores: usize,
+    /// Per-core maximum frequency readings for big-core worker budgeting.
+    pub cpu_clocks: &'a [CpuClock],
+    /// Caller-requested worker count (clamped to the ARM64 topology floor/ceiling).
+    pub requested_workers: usize,
+    /// Connected Android `InputDevice` gamepad candidates for Player-1 arbitration.
+    pub pad_candidates: &'a [AndroidPadCandidate<'a>],
+    /// Optional user-selected controller descriptor for Tier-0 (`Chosen`) priority.
+    pub chosen_pad_descriptor: Option<&'a str>,
+    /// Face-button layout override for the winning Player-1 controller.
+    pub pad_layout_override: PadLayoutOverride,
+    /// Raw render thread name to sanitize into a 15-byte printable-ASCII `TASK_COMM_LEN` name.
+    pub render_thread_name: &'a str,
+}
+
+/// Errors returned while constructing an [`AndroidVulkanRuntimePlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidRuntimePlanError {
+    /// Caller-supplied CPU topology readings failed validation.
+    CpuTopology(CpuTopologyError),
+    /// Caller-supplied gamepad candidate list failed arbitration validation.
+    PadArbiter(PadArbiterError),
+    /// Caller-supplied thread name was invalid (empty).
+    ThreadName(ThreadNameError),
+}
+
+impl fmt::Display for AndroidRuntimePlanError {
+    /// Formats a plain-language diagnostic for an Android runtime planning failure.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CpuTopology(e) => write!(f, "Android CPU topology error: {e}"),
+            Self::PadArbiter(e) => write!(f, "Android gamepad arbitration error: {e}"),
+            Self::ThreadName(e) => write!(f, "Android thread name error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for AndroidRuntimePlanError {
+    /// Returns the wrapped sub-module error.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CpuTopology(e) => Some(e),
+            Self::PadArbiter(e) => Some(e),
+            Self::ThreadName(e) => Some(e),
+        }
+    }
+}
+
+impl From<CpuTopologyError> for AndroidRuntimePlanError {
+    /// Wraps a [`CpuTopologyError`] into [`AndroidRuntimePlanError::CpuTopology`].
+    fn from(error: CpuTopologyError) -> Self {
+        Self::CpuTopology(error)
+    }
+}
+
+impl From<PadArbiterError> for AndroidRuntimePlanError {
+    /// Wraps a [`PadArbiterError`] into [`AndroidRuntimePlanError::PadArbiter`].
+    fn from(error: PadArbiterError) -> Self {
+        Self::PadArbiter(error)
+    }
+}
+
+impl From<ThreadNameError> for AndroidRuntimePlanError {
+    /// Wraps a [`ThreadNameError`] into [`AndroidRuntimePlanError::ThreadName`].
+    fn from(error: ThreadNameError) -> Self {
+        Self::ThreadName(error)
+    }
+}
+
+/// Deterministic, pure-Rust Android ARM64 Vulkan runtime preflight configuration plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidVulkanRuntimePlan<'a> {
+    /// Whether the observed Vulkan device matches Qualcomm Adreno 830 proprietary drivers.
+    pub is_adreno_830_proprietary: bool,
+    /// Whether the Adreno 830 multi-layer MRT scratch redirection workaround is enabled.
+    pub enable_adreno_layer_scratch: bool,
+    /// Whether the Qualcomm `libllvm-qgl.so` SPIR-V `OpGroupNonUniformShuffle` -> `ShuffleXor`
+    /// rewrite pass is enabled.
+    pub enable_spirv_shuffle_xor: bool,
+    /// Maximum worker count permitted by `android_cpu::cpu_worker_limit`.
+    pub cpu_worker_limit: usize,
+    /// Recommended worker count (`requested_workers.max(1).min(cpu_worker_limit)`).
+    pub recommended_workers: usize,
+    /// Selected Player-1 gamepad and resolved face-button layout, if any candidate qualified.
+    pub player_one: Option<PlayerOneSelection<'a>>,
+    /// Sanitized 15-byte printable-ASCII render thread name safe for Bionic `pthread_setname_np`.
+    pub render_thread_name: SanitizedThreadName,
+}
+
+impl AndroidVulkanRuntimePlan<'_> {
+    /// Applies active SPIR-V workarounds to `words`.
+    ///
+    /// When [`Self::enable_spirv_shuffle_xor`] is `true`, delegates to
+    /// [`crate::spirv_shuffle_xor::rewrite_spirv_shuffles_to_xor`]. When `false`,
+    /// borrows `words` unchanged with zero allocations and `rewritten_sites == 0`.
+    pub fn apply_spirv_workarounds<'s>(&self, words: &'s [u32]) -> SpirvShuffleRewrite<'s> {
+        if self.enable_spirv_shuffle_xor {
+            rewrite_spirv_shuffles_to_xor(words)
+        } else {
+            SpirvShuffleRewrite {
+                words: Cow::Borrowed(words),
+                rewritten_sites: 0,
+                entrypoint_interfaces_added: 0,
+            }
+        }
+    }
+
+    /// Evaluates how many color-attachment slots require single-layer scratch redirection
+    /// for a render pass under this runtime plan (`0` when disabled or unaffected).
+    pub fn layer_scratch_slots(
+        &self,
+        slots: &[ColorAttachmentSlot],
+        framebuffer_layers: u32,
+        pass_samples: u32,
+    ) -> usize {
+        if !self.enable_adreno_layer_scratch {
+            return 0;
+        }
+        layer_scratch_slot_count(slots, framebuffer_layers, pass_samples)
+    }
+}
+
+/// Computes a deterministic [`AndroidVulkanRuntimePlan`] from hardware, topology,
+/// gamepad, and thread-name observations without touching system files or Vulkan FFI.
+pub fn plan_android_vulkan_runtime<'a>(
+    input: &AndroidVulkanRuntimeInput<'a>,
+) -> Result<AndroidVulkanRuntimePlan<'a>, AndroidRuntimePlanError> {
+    let worker_limit = cpu_worker_limit(input.available_cores, input.cpu_clocks)?;
+    let recommended_workers = input.requested_workers.max(1).min(worker_limit);
+
+    let adreno_830 = is_adreno_830_proprietary(&input.device);
+    let enable_adreno_layer_scratch =
+        is_layer_scratch_enabled(&input.device, input.layer_scratch_policy);
+    let enable_spirv_shuffle_xor =
+        qualcomm_driver_needs_shuffle_xor(input.device.vendor_id, input.device.driver_name);
+
+    let player_one = select_player_one(
+        input.pad_candidates,
+        input.chosen_pad_descriptor,
+        input.pad_layout_override,
+    )?;
+
+    let render_thread_name = sanitize_thread_name(input.render_thread_name)?;
+
+    Ok(AndroidVulkanRuntimePlan {
+        is_adreno_830_proprietary: adreno_830,
+        enable_adreno_layer_scratch,
+        enable_spirv_shuffle_xor,
+        cpu_worker_limit: worker_limit,
+        recommended_workers,
+        player_one,
+        render_thread_name,
+    })
+}
+
+/// Validated metadata extracted from an Android ARM64 (`aarch64`) ELF64 shared library header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidElf64Header {
+    /// ELF object type (`ET_DYN == 3`).
+    pub object_type: u16,
+    /// ELF target machine (`EM_AARCH64 == 183`).
+    pub machine: u16,
+    /// ELF format version (`EV_CURRENT == 1`).
+    pub elf_version: u32,
+    /// Entry-point virtual address (`e_entry`).
+    pub entry_point: u64,
+    /// Program header table file offset (`e_phoff`).
+    pub program_header_offset: u64,
+    /// Program header entry count (`e_phnum`).
+    pub program_header_count: u16,
+}
+
+/// Validation failure returned by [`validate_android_elf_aarch64`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidElfError {
+    /// Input buffer was shorter than the 64-byte ELF64 header.
+    Truncated {
+        /// Observed byte length.
+        actual_bytes: usize,
+        /// Minimum required byte length (`64`).
+        required_bytes: usize,
+    },
+    /// First four bytes were not `\x7fELF`.
+    InvalidMagic([u8; 4]),
+    /// `e_ident[EI_CLASS]` was not `ELFCLASS64` (`2`).
+    UnsupportedClass(u8),
+    /// `e_ident[EI_DATA]` was not `ELFDATA2LSB` (`1`, little-endian).
+    UnsupportedEndianness(u8),
+    /// `e_ident[EI_VERSION]` was not `EV_CURRENT` (`1`).
+    UnsupportedIdentVersion(u8),
+    /// `e_type` was not `ET_DYN` (`3`, shared object).
+    UnsupportedObjectType(u16),
+    /// `e_machine` was not `EM_AARCH64` (`183`).
+    UnsupportedMachine(u16),
+    /// `e_version` was not `EV_CURRENT` (`1`).
+    UnsupportedElfVersion(u32),
+}
+
+impl fmt::Display for AndroidElfError {
+    /// Formats a plain-language diagnostic for an invalid Android ARM64 ELF shared library.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated {
+                actual_bytes,
+                required_bytes,
+            } => write!(
+                f,
+                "ELF64 header truncated: got {actual_bytes} bytes, need at least {required_bytes}"
+            ),
+            Self::InvalidMagic(magic) => write!(
+                f,
+                "invalid ELF magic bytes: {:02x} {:02x} {:02x} {:02x}",
+                magic[0], magic[1], magic[2], magic[3]
+            ),
+            Self::UnsupportedClass(class) => write!(
+                f,
+                "unsupported ELF class {class} (expected ELFCLASS64 = {ELFCLASS64})"
+            ),
+            Self::UnsupportedEndianness(data) => write!(
+                f,
+                "unsupported ELF endianness {data} (expected ELFDATA2LSB = {ELFDATA2LSB})"
+            ),
+            Self::UnsupportedIdentVersion(ver) => write!(
+                f,
+                "unsupported ELF ident version {ver} (expected EV_CURRENT = {EV_CURRENT})"
+            ),
+            Self::UnsupportedObjectType(ty) => write!(
+                f,
+                "unsupported ELF object type {ty} (expected ET_DYN = {ET_DYN})"
+            ),
+            Self::UnsupportedMachine(mach) => write!(
+                f,
+                "unsupported ELF machine {mach} (expected EM_AARCH64 = {EM_AARCH64})"
+            ),
+            Self::UnsupportedElfVersion(ver) => write!(
+                f,
+                "unsupported ELF header version {ver} (expected EV_CURRENT = {EV_CURRENT})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AndroidElfError {}
+
+/// Pure-Rust ELF64 little-endian `ET_DYN` (`3`) `EM_AARCH64` (`183`) shared-library
+/// validator for on-device compiled `librelink_game.so` / `librelink_vk.so`.
+pub fn validate_android_elf_aarch64(bytes: &[u8]) -> Result<AndroidElf64Header, AndroidElfError> {
+    if bytes.len() < ELF64_EHDR_SIZE {
+        return Err(AndroidElfError::Truncated {
+            actual_bytes: bytes.len(),
+            required_bytes: ELF64_EHDR_SIZE,
+        });
+    }
+
+    let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    if magic != ELF_MAGIC {
+        return Err(AndroidElfError::InvalidMagic(magic));
+    }
+    if bytes[4] != ELFCLASS64 {
+        return Err(AndroidElfError::UnsupportedClass(bytes[4]));
+    }
+    if bytes[5] != ELFDATA2LSB {
+        return Err(AndroidElfError::UnsupportedEndianness(bytes[5]));
+    }
+    if bytes[6] != EV_CURRENT {
+        return Err(AndroidElfError::UnsupportedIdentVersion(bytes[6]));
+    }
+
+    let object_type = u16::from_le_bytes([bytes[16], bytes[17]]);
+    if object_type != ET_DYN {
+        return Err(AndroidElfError::UnsupportedObjectType(object_type));
+    }
+
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    if machine != EM_AARCH64 {
+        return Err(AndroidElfError::UnsupportedMachine(machine));
+    }
+
+    let elf_version = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if elf_version != u32::from(EV_CURRENT) {
+        return Err(AndroidElfError::UnsupportedElfVersion(elf_version));
+    }
+
+    let entry_point = u64::from_le_bytes([
+        bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
+    ]);
+    let program_header_offset = u64::from_le_bytes([
+        bytes[32], bytes[33], bytes[34], bytes[35], bytes[36], bytes[37], bytes[38], bytes[39],
+    ]);
+    let program_header_count = u16::from_le_bytes([bytes[56], bytes[57]]);
+
+    Ok(AndroidElf64Header {
+        object_type,
+        machine,
+        elf_version,
+        entry_point,
+        program_header_offset,
+        program_header_count,
+    })
+}
+
+/// Returns `true` when `meta` describes a symbolic link or Win32 reparse point (`0x0400`).
+fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if crate::windows_paths::has_win32_reparse_attribute(meta.file_attributes()) {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Probes one candidate Android game shared-library path without following symlinks, returning
+/// `Ok(true)` for a real regular file, `Ok(false)` when absent, and `Err(InvalidInput)` for
+/// symlinks, reparse points, directories, or special filesystem entries.
+fn probe_regular_android_lib_candidate(candidate: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(candidate) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_meta(&meta) || !meta.file_type().is_file() {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Android game library candidate must be a real non-symlink regular file",
+                ))
+            } else {
+                Ok(true)
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Resolves the on-device compiled Android game shared library inside `generation_dir` in
+/// fail-closed priority order:
+/// 1. `<generation_dir>/librelink_game.so`
+/// 2. `<generation_dir>/lib/arm64-v8a/librelink_game.so`
+/// 3. `<generation_dir>/librelink.so`
+///
+/// Rejects empty paths, embedded NUL bytes, `..` traversal segments, symlink or reparse-point
+/// ancestors, and non-regular or symlinked candidate files with [`io::ErrorKind::InvalidInput`].
+pub fn resolve_android_game_library(generation_dir: &Path) -> io::Result<PathBuf> {
+    if generation_dir.as_os_str().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not be empty",
+        ));
+    }
+    if generation_dir.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory path must not contain NUL bytes",
+        ));
+    }
+
+    let mut cursor = PathBuf::new();
+    for component in generation_dir.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                cursor.push(prefix.as_os_str());
+                continue;
+            }
+            Component::RootDir | Component::CurDir => {
+                cursor.push(component.as_os_str());
+                continue;
+            }
+            Component::ParentDir => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation directory path must not contain `..` traversal",
+                ));
+            }
+            Component::Normal(seg) => {
+                if seg == ".." {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "generation directory path must not contain `..` traversal",
+                    ));
+                }
+                cursor.push(seg);
+            }
+        }
+        let meta = std::fs::symlink_metadata(&cursor)?;
+        if is_symlink_or_reparse_meta(&meta) || !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "generation directory and its ancestors must be real non-symlink directories",
+            ));
+        }
+    }
+
+    let root_meta = std::fs::symlink_metadata(generation_dir)?;
+    if is_symlink_or_reparse_meta(&root_meta) || !root_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "generation directory must be a real non-symlink directory",
+        ));
+    }
+
+    // 1. Direct `<generation_dir>/librelink_game.so`
+    let direct = generation_dir.join("librelink_game.so");
+    if probe_regular_android_lib_candidate(&direct)? {
+        return Ok(direct);
+    }
+
+    // 2. ABI subdirectory `<generation_dir>/lib/arm64-v8a/librelink_game.so`
+    let lib_dir = generation_dir.join("lib");
+    match std::fs::symlink_metadata(&lib_dir) {
+        Ok(lib_meta) => {
+            if is_symlink_or_reparse_meta(&lib_meta) || !lib_meta.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "generation `lib` entry must be a real non-symlink directory",
+                ));
+            }
+            let abi_dir = lib_dir.join("arm64-v8a");
+            match std::fs::symlink_metadata(&abi_dir) {
+                Ok(abi_meta) => {
+                    if is_symlink_or_reparse_meta(&abi_meta) || !abi_meta.file_type().is_dir() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "generation `lib/arm64-v8a` entry must be a real non-symlink directory",
+                        ));
+                    }
+                    let in_abi = abi_dir.join("librelink_game.so");
+                    if probe_regular_android_lib_candidate(&in_abi)? {
+                        return Ok(in_abi);
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    // 3. Legacy `<generation_dir>/librelink.so`
+    let legacy = generation_dir.join("librelink.so");
+    if probe_regular_android_lib_candidate(&legacy)? {
+        return Ok(legacy);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no Android game library (librelink_game.so, lib/arm64-v8a/librelink_game.so, or librelink.so) found in generation directory",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adreno_layer_scratch::{ADRENO_830_DEVICE_ID, QUALCOMM_VENDOR_ID};
+    use crate::android_pad::{FaceButtonPreset, PadTier, USB_VENDOR_NINTENDO, USB_VENDOR_SONY};
+    use crate::spirv_shuffle_xor::{
+        BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID, DECORATION_BUILTIN, OP_DECORATE, OP_ENTRY_POINT,
+        OP_FUNCTION, OP_FUNCTION_END, OP_GROUP_NON_UNIFORM_SHUFFLE, OP_TYPE_INT, OP_VARIABLE,
+        SPIRV_MAGIC_NUMBER, SPIRV_VERSION_1_4, STORAGE_CLASS_INPUT,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn make_valid_elf64_aarch64() -> Vec<u8> {
+        let mut buf = vec![0u8; ELF64_EHDR_SIZE + 16];
+        buf[0..4].copy_from_slice(&ELF_MAGIC);
+        buf[4] = ELFCLASS64;
+        buf[5] = ELFDATA2LSB;
+        buf[6] = EV_CURRENT;
+        buf[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        buf[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        buf[20..24].copy_from_slice(&u32::from(EV_CURRENT).to_le_bytes());
+        buf[24..32].copy_from_slice(&0x1000u64.to_le_bytes());
+        buf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        buf[56..58].copy_from_slice(&4u16.to_le_bytes());
+        buf
+    }
+
+    fn make_spirv_shuffle_module() -> Vec<u32> {
+        let mut words = vec![
+            SPIRV_MAGIC_NUMBER,
+            SPIRV_VERSION_1_4,
+            0,  // generator
+            20, // bound
+            0,  // schema
+        ];
+        // OpEntryPoint GLCompute %10 "main"
+        words.extend_from_slice(&[
+            (5u32 << 16) | u32::from(OP_ENTRY_POINT),
+            5, // GLCompute
+            10,
+            u32::from_le_bytes(*b"main"),
+            0,
+        ]);
+        // OpDecorate %3 BuiltIn SubgroupLocalInvocationId
+        words.extend_from_slice(&[
+            (4u32 << 16) | u32::from(OP_DECORATE),
+            3,
+            DECORATION_BUILTIN,
+            BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID,
+        ]);
+        // OpTypeInt %1 32 0
+        words.extend_from_slice(&[(4u32 << 16) | u32::from(OP_TYPE_INT), 1, 32, 0]);
+        // OpVariable %2 %3 Input
+        words.extend_from_slice(&[
+            (4u32 << 16) | u32::from(OP_VARIABLE),
+            2,
+            3,
+            STORAGE_CLASS_INPUT,
+        ]);
+        // OpFunction %4 %10 None %5
+        words.extend_from_slice(&[(5u32 << 16) | u32::from(OP_FUNCTION), 4, 10, 0, 5]);
+        // OpGroupNonUniformShuffle %1 %12 %6 %7 %8
+        words.extend_from_slice(&[
+            (6u32 << 16) | u32::from(OP_GROUP_NON_UNIFORM_SHUFFLE),
+            1,
+            12,
+            6,
+            7,
+            8,
+        ]);
+        // OpFunctionEnd
+        words.push((1u32 << 16) | u32::from(OP_FUNCTION_END));
+        words
+    }
+
+    #[test]
+    fn elf64_aarch64_validator_accepts_valid_and_rejects_malformed() {
+        let valid = make_valid_elf64_aarch64();
+        let hdr = validate_android_elf_aarch64(&valid).unwrap();
+        assert_eq!(hdr.object_type, ET_DYN);
+        assert_eq!(hdr.machine, EM_AARCH64);
+        assert_eq!(hdr.elf_version, 1);
+        assert_eq!(hdr.entry_point, 0x1000);
+        assert_eq!(hdr.program_header_offset, 64);
+        assert_eq!(hdr.program_header_count, 4);
+
+        // Truncated
+        assert_eq!(
+            validate_android_elf_aarch64(&valid[..63]),
+            Err(AndroidElfError::Truncated {
+                actual_bytes: 63,
+                required_bytes: 64
+            })
+        );
+
+        // Wrong magic
+        let mut bad_magic = valid.clone();
+        bad_magic[0] = 0x00;
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_magic),
+            Err(AndroidElfError::InvalidMagic([0x00, b'E', b'L', b'F']))
+        );
+
+        // ELF32 class
+        let mut bad_class = valid.clone();
+        bad_class[4] = 1;
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_class),
+            Err(AndroidElfError::UnsupportedClass(1))
+        );
+
+        // Big-endian
+        let mut bad_endian = valid.clone();
+        bad_endian[5] = 2;
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_endian),
+            Err(AndroidElfError::UnsupportedEndianness(2))
+        );
+
+        // Bad ident version
+        let mut bad_iver = valid.clone();
+        bad_iver[6] = 2;
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_iver),
+            Err(AndroidElfError::UnsupportedIdentVersion(2))
+        );
+
+        // ET_EXEC instead of ET_DYN
+        let mut bad_type = valid.clone();
+        bad_type[16..18].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_type),
+            Err(AndroidElfError::UnsupportedObjectType(2))
+        );
+
+        // EM_X86_64 (62) instead of EM_AARCH64 (183)
+        let mut bad_mach = valid.clone();
+        bad_mach[18..20].copy_from_slice(&62u16.to_le_bytes());
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_mach),
+            Err(AndroidElfError::UnsupportedMachine(62))
+        );
+
+        // Bad e_version
+        let mut bad_ver = valid;
+        bad_ver[20..24].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(
+            validate_android_elf_aarch64(&bad_ver),
+            Err(AndroidElfError::UnsupportedElfVersion(9))
+        );
+    }
+
+    #[test]
+    fn plan_android_vulkan_runtime_integrates_adreno_spirv_cpu_pad_and_thread_name() {
+        let clocks = [
+            CpuClock {
+                cpu_index: 0,
+                max_khz: Some(2_000_000),
+            },
+            CpuClock {
+                cpu_index: 1,
+                max_khz: Some(2_000_000),
+            },
+            CpuClock {
+                cpu_index: 2,
+                max_khz: Some(3_200_000),
+            },
+            CpuClock {
+                cpu_index: 3,
+                max_khz: Some(3_200_000),
+            },
+        ];
+        let pads = [
+            AndroidPadCandidate {
+                device_id: 1,
+                descriptor: "uinput-xiaomi",
+                is_external: false,
+                is_virtual: true,
+                has_full_controls: true,
+                vendor_id: 0,
+                product_id: 0,
+                has_active_input: true,
+            },
+            AndroidPadCandidate {
+                device_id: 7,
+                descriptor: "bt-switch-pro",
+                is_external: true,
+                is_virtual: false,
+                has_full_controls: true,
+                vendor_id: USB_VENDOR_NINTENDO,
+                product_id: 0x2009,
+                has_active_input: false,
+            },
+        ];
+
+        let input = AndroidVulkanRuntimeInput {
+            device: VulkanDeviceObservation {
+                vendor_id: QUALCOMM_VENDOR_ID,
+                device_id: ADRENO_830_DEVICE_ID,
+                device_name: Some("Adreno (TM) 830"),
+                driver_name: Some("Qualcomm Technologies Inc. Adreno Vulkan Driver V@0762.12"),
+            },
+            layer_scratch_policy: LayerScratchPolicy::AutoHardwareMatch,
+            available_cores: 4,
+            cpu_clocks: &clocks,
+            requested_workers: 8,
+            pad_candidates: &pads,
+            chosen_pad_descriptor: None,
+            pad_layout_override: PadLayoutOverride::Auto,
+            render_thread_name: "oot-vk-render-thread-long\x07",
+        };
+
+        let plan = plan_android_vulkan_runtime(&input).unwrap();
+        assert!(plan.is_adreno_830_proprietary);
+        assert!(plan.enable_adreno_layer_scratch);
+        assert!(plan.enable_spirv_shuffle_xor);
+        assert_eq!(plan.cpu_worker_limit, 2);
+        assert_eq!(plan.recommended_workers, 2);
+        assert_eq!(plan.render_thread_name.as_str(), "oot-vk-render-t");
+
+        let p1 = plan.player_one.expect("external pad should win");
+        assert_eq!(p1.device_id, 7);
+        assert_eq!(p1.tier, PadTier::ExternalController);
+        assert_eq!(p1.layout.effective_preset, FaceButtonPreset::Nintendo);
+
+        // SPIR-V workaround executes when enabled.
+        let spv = make_spirv_shuffle_module();
+        let rewritten = plan.apply_spirv_workarounds(&spv);
+        assert_eq!(rewritten.rewritten_sites, 1);
+        assert_eq!(rewritten.entrypoint_interfaces_added, 1);
+
+        // Layer-scratch slot predicate activates on 2+ distinct layers of same cubemap mip.
+        let slots = [
+            ColorAttachmentSlot::bound(42, 0, 0, true),
+            ColorAttachmentSlot::bound(42, 0, 1, true),
+        ];
+        assert_eq!(plan.layer_scratch_slots(&slots, 1, 1), 2);
+
+        // Mesa Turnip on Qualcomm disables both proprietary workarounds.
+        let mut turnip_input = input;
+        turnip_input.device.driver_name = Some("Mesa Turnip 25.0");
+        turnip_input.pad_candidates = &[AndroidPadCandidate {
+            device_id: 9,
+            descriptor: "usb-dualsense",
+            is_external: true,
+            is_virtual: false,
+            has_full_controls: true,
+            vendor_id: USB_VENDOR_SONY,
+            product_id: 0x0CE6,
+            has_active_input: false,
+        }];
+        let turnip_plan = plan_android_vulkan_runtime(&turnip_input).unwrap();
+        assert!(!turnip_plan.is_adreno_830_proprietary);
+        assert!(!turnip_plan.enable_adreno_layer_scratch);
+        assert!(!turnip_plan.enable_spirv_shuffle_xor);
+        assert_eq!(turnip_plan.layer_scratch_slots(&slots, 1, 1), 0);
+        let untouched = turnip_plan.apply_spirv_workarounds(&spv);
+        assert_eq!(untouched.rewritten_sites, 0);
+        assert!(matches!(untouched.words, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn resolve_android_game_library_priority_and_fail_closed_checks() {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let temp_base = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp_base =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let base = temp_base.join(format!("oot-android-rt-lib-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Empty path & traversal rejected.
+        assert_eq!(
+            resolve_android_game_library(Path::new(""))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            resolve_android_game_library(&base.join("../escape"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Empty generation dir -> NotFound.
+        assert_eq!(
+            resolve_android_game_library(&base).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+
+        // 3rd priority: librelink.so
+        std::fs::write(base.join("librelink.so"), b"legacy").unwrap();
+        assert_eq!(
+            resolve_android_game_library(&base).unwrap(),
+            base.join("librelink.so")
+        );
+
+        // 2nd priority: lib/arm64-v8a/librelink_game.so
+        std::fs::create_dir_all(base.join("lib/arm64-v8a")).unwrap();
+        std::fs::write(base.join("lib/arm64-v8a/librelink_game.so"), b"abi").unwrap();
+        assert_eq!(
+            resolve_android_game_library(&base).unwrap(),
+            base.join("lib/arm64-v8a/librelink_game.so")
+        );
+
+        // 1st priority: librelink_game.so
+        std::fs::write(base.join("librelink_game.so"), b"direct").unwrap();
+        assert_eq!(
+            resolve_android_game_library(&base).unwrap(),
+            base.join("librelink_game.so")
+        );
+
+        // Non-regular candidate (directory) rejected with InvalidInput.
+        std::fs::remove_file(base.join("librelink_game.so")).unwrap();
+        std::fs::create_dir(base.join("librelink_game.so")).unwrap();
+        assert_eq!(
+            resolve_android_game_library(&base).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        std::fs::remove_dir(base.join("librelink_game.so")).unwrap();
+
+        // Symlink rejection on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = base.join("outside.so");
+            std::fs::write(&outside, b"outside").unwrap();
+            symlink(&outside, base.join("librelink_game.so")).unwrap();
+            assert_eq!(
+                resolve_android_game_library(&base).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            std::fs::remove_file(base.join("librelink_game.so")).unwrap();
+
+            let linked_dir = base.join("linked-gen");
+            symlink(&base, &linked_dir).unwrap();
+            assert_eq!(
+                resolve_android_game_library(&linked_dir)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

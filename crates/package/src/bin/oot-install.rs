@@ -8,6 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use oot_package::android::{
+    install_android, rollback_android, stage_android_apk_bundle, status_android, uninstall_android,
+    verify_android_apk_bundle, AndroidInstallOptions, AndroidPackageInputs,
+    AndroidUninstallOptions,
+};
 use oot_package::macos::{
     install_macos, rollback_macos, stage_macos_app_bundle, status_macos, uninstall_macos,
     verify_macos_app_bundle, MacosInstallOptions, MacosPackageInputs, MacosUninstallOptions,
@@ -46,7 +51,13 @@ usage:
   oot-install install-macos --bundle-dir DIR [--home DIR] [--sync-applications]
   oot-install rollback-macos [--home DIR]
   oot-install uninstall-macos [--home DIR] [--purge-builds]
-  oot-install status-macos [--home DIR]";
+  oot-install status-macos [--home DIR]
+  oot-install package-android --version VER --launcher-lib FILE --output DIR [--application-id ID] [--version-code NUM] [--min-sdk NUM] [--target-sdk NUM] [--install-lib FILE]
+  oot-install verify-android --bundle-dir DIR
+  oot-install install-android --bundle-dir DIR [--files-dir DIR]
+  oot-install rollback-android [--files-dir DIR]
+  oot-install uninstall-android [--files-dir DIR] [--purge-builds]
+  oot-install status-android [--files-dir DIR]";
 
 /// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -218,6 +229,54 @@ enum Command {
     StatusMacos {
         /// Optional user home directory override.
         home: Option<PathBuf>,
+    },
+    /// Stage and strictly verify a deterministic Android ARM64 APK/release directory.
+    PackageAndroid {
+        /// Validated application version label.
+        version: String,
+        /// Path to `lib/arm64-v8a/liboot_launcher.so` shared library input.
+        launcher_lib: PathBuf,
+        /// Optional Android `applicationId` override.
+        application_id: Option<String>,
+        /// Optional Android integer `versionCode` override.
+        version_code: Option<u32>,
+        /// Optional Android `minSdkVersion` override.
+        min_sdk: Option<u32>,
+        /// Optional Android `targetSdkVersion` override.
+        target_sdk: Option<u32>,
+        /// Path to optional `lib/arm64-v8a/liboot_install.so` shared library input.
+        install_lib: Option<PathBuf>,
+        /// Output staged APK bundle directory path.
+        output: PathBuf,
+    },
+    /// Strictly verify a staged Android ARM64 APK bundle directory against allowlist and manifest rules.
+    VerifyAndroid {
+        /// Path to the staged Android bundle directory to verify.
+        bundle_dir: PathBuf,
+    },
+    /// Atomically install or upgrade a staged Android bundle inside `<files_dir>`.
+    InstallAndroid {
+        /// Path to the staged Android bundle directory to install.
+        bundle_dir: PathBuf,
+        /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
+        files_dir: Option<PathBuf>,
+    },
+    /// Atomically roll an Android sandbox installation back to the retained `previous` version.
+    RollbackAndroid {
+        /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
+        files_dir: Option<PathBuf>,
+    },
+    /// Remove installed Android application files and optional synthetic build cache while preserving saves.
+    UninstallAndroid {
+        /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
+        files_dir: Option<PathBuf>,
+        /// Also purge `<files_dir>/oot-universal/synthetic-build` while preserving user saves and settings.
+        purge_builds: bool,
+    },
+    /// Print active/previous Android installation versions and active verification state.
+    StatusAndroid {
+        /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
+        files_dir: Option<PathBuf>,
     },
 }
 
@@ -591,6 +650,136 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
             }
             Ok(Command::UninstallMacos { home, purge_builds })
         }
+        "package-android" => {
+            let (mut version, mut launcher_lib, mut output) = (None, None, None);
+            let (
+                mut application_id,
+                mut version_code,
+                mut min_sdk,
+                mut target_sdk,
+                mut install_lib,
+            ) = (None, None, None, None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--version" => version = Some(take_val(&mut raw, "--version")?),
+                    "--launcher-lib" | "--launcher" => {
+                        launcher_lib = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--application-id" | "--package-id" => {
+                        application_id = Some(take_val(&mut raw, &flag)?)
+                    }
+                    "--version-code" => {
+                        let raw_val = take_val(&mut raw, "--version-code")?;
+                        version_code = Some(
+                            raw_val
+                                .parse()
+                                .map_err(|_| format!("invalid --version-code `{raw_val}`"))?,
+                        );
+                    }
+                    "--min-sdk" => {
+                        let raw_val = take_val(&mut raw, "--min-sdk")?;
+                        min_sdk = Some(
+                            raw_val
+                                .parse()
+                                .map_err(|_| format!("invalid --min-sdk `{raw_val}`"))?,
+                        );
+                    }
+                    "--target-sdk" => {
+                        let raw_val = take_val(&mut raw, "--target-sdk")?;
+                        target_sdk = Some(
+                            raw_val
+                                .parse()
+                                .map_err(|_| format!("invalid --target-sdk `{raw_val}`"))?,
+                        );
+                    }
+                    "--install-lib" | "--install-bin" => {
+                        install_lib = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--output" | "--output-dir" => {
+                        output = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::PackageAndroid {
+                version: version.ok_or("--version is required")?,
+                launcher_lib: launcher_lib.ok_or("--launcher-lib is required")?,
+                application_id,
+                version_code,
+                min_sdk,
+                target_sdk,
+                install_lib,
+                output: output.ok_or("--output is required")?,
+            })
+        }
+        "verify-android" => {
+            let mut bundle_dir = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--bundle-dir" | "--dir" => {
+                        bundle_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    other if !other.starts_with('-') && bundle_dir.is_none() => {
+                        bundle_dir = Some(PathBuf::from(other))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::VerifyAndroid {
+                bundle_dir: bundle_dir.ok_or("--bundle-dir is required")?,
+            })
+        }
+        "install-android" => {
+            let (mut bundle_dir, mut files_dir) = (None, None);
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--bundle-dir" | "--dir" => {
+                        bundle_dir = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
+                    "--files-dir" => {
+                        files_dir = Some(PathBuf::from(take_val(&mut raw, "--files-dir")?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::InstallAndroid {
+                bundle_dir: bundle_dir.ok_or("--bundle-dir is required")?,
+                files_dir,
+            })
+        }
+        "rollback-android" | "status-android" => {
+            let mut files_dir = None;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--files-dir" => {
+                        files_dir = Some(PathBuf::from(take_val(&mut raw, "--files-dir")?))
+                    }
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            if sub == "rollback-android" {
+                Ok(Command::RollbackAndroid { files_dir })
+            } else {
+                Ok(Command::StatusAndroid { files_dir })
+            }
+        }
+        "uninstall-android" => {
+            let mut files_dir = None;
+            let mut purge_builds = false;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--files-dir" => {
+                        files_dir = Some(PathBuf::from(take_val(&mut raw, "--files-dir")?))
+                    }
+                    "--purge-builds" => purge_builds = true,
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::UninstallAndroid {
+                files_dir,
+                purge_builds,
+            })
+        }
         other => Err(format!("unknown subcommand `{other}`")),
     }
 }
@@ -685,6 +874,16 @@ fn resolve_macos_home(home: Option<&PathBuf>) -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set and --home was not provided".to_owned())
+}
+
+/// Resolves the Android app-private `<files_dir>` from `--files-dir` or `ANDROID_FILES_DIR`.
+fn resolve_android_files_dir(files_dir: Option<&PathBuf>) -> Result<PathBuf, String> {
+    if let Some(dir) = files_dir {
+        return Ok(dir.clone());
+    }
+    std::env::var_os("ANDROID_FILES_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "ANDROID_FILES_DIR is not set and --files-dir was not provided".to_owned())
 }
 
 /// Executes the parsed `oot-install` subcommand and prints key-value summary output.
@@ -1080,6 +1279,115 @@ fn run(cmd: Command) -> Result<(), String> {
             );
             println!("active_bundle: {}", status.active_bundle.display());
             println!("exec_path: {}", status.active_launcher_bin.display());
+            println!("active_verified: {}", status.active_verified);
+            Ok(())
+        }
+        Command::PackageAndroid {
+            version,
+            launcher_lib,
+            application_id,
+            version_code,
+            min_sdk,
+            target_sdk,
+            install_lib,
+            output,
+        } => {
+            let launcher_bytes = read_input_file(&launcher_lib, MAX_LAUNCHER_BYTES)?;
+            let mut input = AndroidPackageInputs::new(version, launcher_bytes);
+            if let Some(id) = application_id {
+                input = input.with_application_id(id);
+            }
+            if let Some(code) = version_code {
+                input = input.with_version_code(code);
+            }
+            if let Some(sdk) = min_sdk {
+                input = input.with_min_sdk(sdk);
+            }
+            if let Some(sdk) = target_sdk {
+                input = input.with_target_sdk(sdk);
+            }
+            if let Some(p) = install_lib {
+                input = input.with_install_lib(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            let verified = stage_android_apk_bundle(&input, &output).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("output: {}", output.display());
+            Ok(())
+        }
+        Command::VerifyAndroid { bundle_dir } => {
+            let verified = verify_android_apk_bundle(&bundle_dir).map_err(|e| e.to_string())?;
+            println!("package_id: {}", verified.package_id);
+            println!("app_version: {}", verified.app_version);
+            println!("manifest_sha256: {}", verified.manifest_sha256);
+            println!("files: {}", verified.members.len());
+            println!("verified: ok");
+            Ok(())
+        }
+        Command::InstallAndroid {
+            bundle_dir,
+            files_dir,
+        } => {
+            let files_root = resolve_android_files_dir(files_dir.as_ref())?;
+            let opts = AndroidInstallOptions::new(files_root);
+            let outcome = install_android(&opts, &bundle_dir).map_err(|e| e.to_string())?;
+            println!("installed_version: {}", outcome.installed_version);
+            if let Some(prev) = outcome.previous_version {
+                println!("previous_version: {prev}");
+            }
+            println!("active_bundle: {}", outcome.active_bundle.display());
+            println!("launcher_lib: {}", outcome.active_launcher_lib.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::RollbackAndroid { files_dir } => {
+            let files_root = resolve_android_files_dir(files_dir.as_ref())?;
+            let outcome = rollback_android(&files_root).map_err(|e| e.to_string())?;
+            println!("active_version: {}", outcome.active_version);
+            println!("rolled_back_from: {}", outcome.rolled_back_from);
+            println!("active_bundle: {}", outcome.active_bundle.display());
+            println!("launcher_lib: {}", outcome.active_launcher_lib.display());
+            if let Some(backup) = outcome.save_backup_root {
+                println!("save_backup_root: {}", backup.display());
+            }
+            Ok(())
+        }
+        Command::UninstallAndroid {
+            files_dir,
+            purge_builds,
+        } => {
+            let files_root = resolve_android_files_dir(files_dir.as_ref())?;
+            let opts = AndroidUninstallOptions::new(files_root).with_purge_builds(purge_builds);
+            let outcome = uninstall_android(&opts).map_err(|e| e.to_string())?;
+            println!("removed_versions: {}", outcome.removed_versions.len());
+            println!("removed_current_dir: {}", outcome.removed_current_dir);
+            println!("removed_builds: {}", outcome.removed_builds.len());
+            println!("saves_preserved: {}", outcome.saves_dir.display());
+            println!("backups_preserved: {}", outcome.save_backups_dir.display());
+            println!("settings_preserved: {}", outcome.settings_file.display());
+            Ok(())
+        }
+        Command::StatusAndroid { files_dir } => {
+            let files_root = resolve_android_files_dir(files_dir.as_ref())?;
+            let status = status_android(&files_root).map_err(|e| e.to_string())?;
+            println!(
+                "active_version: {}",
+                status.active_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "previous_version: {}",
+                status.previous_version.as_deref().unwrap_or("none")
+            );
+            println!(
+                "installed_versions: {}",
+                status.installed_versions.join(",")
+            );
+            println!("active_bundle: {}", status.active_bundle.display());
+            println!("launcher_lib: {}", status.active_launcher_lib.display());
             println!("active_verified: {}", status.active_verified);
             Ok(())
         }

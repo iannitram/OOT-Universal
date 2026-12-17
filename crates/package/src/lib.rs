@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Deterministic Linux and Windows application package builder, strict verifier,
-//! and per-user install/update/rollback/uninstall engine.
+//! Deterministic Linux, Windows, macOS, and Android application package builder,
+//! strict verifier, and per-user/sandbox install/update/rollback/uninstall engine.
 //!
-//! Provisional ruling R28: `relink_vk.so`, `relink_vk.dll`, and `oot_game.dll`
-//! are compiled on the owner's device and are never shipped prebuilt inside an
-//! application package.
+//! Provisional ruling R28: `relink_vk.so`, `relink_vk.dll`, `oot_game.dll`,
+//! `librelink_game.so`, and `librelink_vk.so` are compiled on the owner's device
+//! and are never shipped prebuilt inside an application package.
 
+pub mod android;
 pub mod archive;
 mod fs_util;
 #[cfg(unix)]
