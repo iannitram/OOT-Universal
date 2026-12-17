@@ -48,16 +48,16 @@ pub const STEAM_BIN_MEMBER: &str = "bin/oot-steam";
 /// Archive path of the optional `oot-install` helper binary.
 pub const INSTALL_BIN_MEMBER: &str = "bin/oot-install";
 
-/// Maximum total archive size (256 MiB).
-pub const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum total archive size (512 MiB).
+pub const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 /// Maximum manifest size (16 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 /// Maximum notice file size (256 KiB).
 pub const MAX_NOTICE_BYTES: usize = 256 * 1024;
 /// Maximum launcher binary size (128 MiB).
 pub const MAX_LAUNCHER_BYTES: usize = 128 * 1024 * 1024;
-/// Maximum helper binary size (64 MiB).
-pub const MAX_HELPER_BIN_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum helper binary size (128 MiB).
+pub const MAX_HELPER_BIN_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum icon PNG size (4 MiB).
 pub const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 

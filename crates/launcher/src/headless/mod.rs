@@ -4,7 +4,7 @@
 //! management (`--add-to-steam`, `--remove-from-steam`, `--steam-status`), and
 //! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`),
 //! macOS (`#[cfg(target_os = "macos")]`), Android (`#[cfg(target_os = "android")]`), and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
-//! and [`oot_saves::LocalOnlyBackend`]; on Linux, also wires Steam integration
+//! and [`oot_saves::SelectedRelayBackend`] (falling back to [`oot_saves::LocalOnlyBackend`] when unconfigured); on Linux, also wires Steam integration
 //! to [`crate::services::SteamService`].
 
 use std::ffi::OsStr;
@@ -92,6 +92,8 @@ pub struct HeadlessConfig {
     pub state_home: Option<PathBuf>,
     pub runtime: Option<PathBuf>,
     pub user_dir: Option<PathBuf>,
+    /// Optional verified `save-relay` CLI configuration (`D12`/`D13`); falls back to `LocalOnlyBackend` when `None`.
+    pub save_relay: Option<oot_saves::RelayBackendConfig>,
     pub cli_navs: Vec<Nav>,
 }
 
@@ -326,6 +328,9 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut cfg = HeadlessConfig::default();
+    let mut save_relay_bin: Option<PathBuf> = None;
+    let mut save_relay_sha256: Option<String> = None;
+    let mut save_relay_manifest: Option<PathBuf> = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -437,6 +442,23 @@ where
             "--user-dir" => {
                 cfg.user_dir = Some(next_path_value(&mut iter, "--user-dir", false)?);
             }
+            "--save-relay-bin" => {
+                save_relay_bin = Some(next_path_value(&mut iter, "--save-relay-bin", false)?);
+            }
+            "--save-relay-sha256" => {
+                let raw = next_value(&mut iter, "--save-relay-sha256")?;
+                let normalized = oot_saves::normalize_sha256_hex(&raw).map_err(|_| {
+                    HeadlessError::Usage(
+                        "--save-relay-sha256 must be a 64-character hexadecimal SHA-256 digest"
+                            .to_owned(),
+                    )
+                })?;
+                save_relay_sha256 = Some(normalized);
+            }
+            "--save-relay-manifest" => {
+                save_relay_manifest =
+                    Some(next_path_value(&mut iter, "--save-relay-manifest", false)?);
+            }
             "--nav" => {
                 let raw = next_value(&mut iter, "--nav")?;
                 cfg.cli_navs.push(parse_nav_command(&raw)?);
@@ -456,6 +478,32 @@ where
         return Err(HeadlessError::Usage(
             "only one of --production-setup or --synthetic-setup may be specified".to_owned(),
         ));
+    }
+    match (save_relay_bin, save_relay_sha256, save_relay_manifest) {
+        (None, None, None) => {}
+        (Some(bin), Some(sha256), manifest) => {
+            let mut relay_cfg = oot_saves::RelayBackendConfig::new(bin, sha256);
+            if let Some(manifest_path) = manifest {
+                relay_cfg = relay_cfg.with_manifest_path(manifest_path);
+            }
+            cfg.save_relay = Some(relay_cfg);
+        }
+        (Some(_), None, _) => {
+            return Err(HeadlessError::Usage(
+                "--save-relay-bin requires --save-relay-sha256".to_owned(),
+            ));
+        }
+        (None, Some(_), _) => {
+            return Err(HeadlessError::Usage(
+                "--save-relay-sha256 requires --save-relay-bin".to_owned(),
+            ));
+        }
+        (None, None, Some(_)) => {
+            return Err(HeadlessError::Usage(
+                "--save-relay-manifest requires --save-relay-bin and --save-relay-sha256"
+                    .to_owned(),
+            ));
+        }
     }
     Ok(cfg)
 }
@@ -552,11 +600,72 @@ pub fn resolve_env_defaults_from(
     }
 }
 
-/// Resolves Game Mode (`SteamDeck=1`) and CLI Steam-home defaults from the host environment.
+/// Resolves optional `save-relay` binary configuration from explicit environment values
+/// (`OOT_SAVE_RELAY_BIN`, `OOT_SAVE_RELAY_SHA256`, and optional `OOT_SAVE_RELAY_MANIFEST`)
+/// when CLI flags did not already populate `config.save_relay`.
+pub fn resolve_save_relay_env_from(
+    config: &mut HeadlessConfig,
+    bin: Option<&OsStr>,
+    sha256: Option<&OsStr>,
+    manifest: Option<&OsStr>,
+) -> Result<(), HeadlessError> {
+    if config.save_relay.is_some() {
+        return Ok(());
+    }
+    let bin = bin.filter(|v| !v.is_empty());
+    let sha256 = sha256.filter(|v| !v.is_empty());
+    let manifest = manifest.filter(|v| !v.is_empty());
+    match (bin, sha256) {
+        (None, None) => Ok(()),
+        (Some(bin_os), Some(sha_os)) => {
+            let bin_str = bin_os.to_str().ok_or_else(|| {
+                HeadlessError::Usage("OOT_SAVE_RELAY_BIN must be valid UTF-8".to_owned())
+            })?;
+            let sha_str = sha_os.to_str().ok_or_else(|| {
+                HeadlessError::Usage("OOT_SAVE_RELAY_SHA256 must be valid UTF-8".to_owned())
+            })?;
+            let bin_path = validate_cli_path(bin_str, "OOT_SAVE_RELAY_BIN", false)?;
+            let normalized_sha = oot_saves::normalize_sha256_hex(sha_str).map_err(|_| {
+                HeadlessError::Usage(
+                    "OOT_SAVE_RELAY_SHA256 must be a 64-character hexadecimal SHA-256 digest"
+                        .to_owned(),
+                )
+            })?;
+            let mut relay_cfg = oot_saves::RelayBackendConfig::new(bin_path, normalized_sha);
+            if let Some(manifest_os) = manifest {
+                let manifest_str = manifest_os.to_str().ok_or_else(|| {
+                    HeadlessError::Usage("OOT_SAVE_RELAY_MANIFEST must be valid UTF-8".to_owned())
+                })?;
+                let manifest_path =
+                    validate_cli_path(manifest_str, "OOT_SAVE_RELAY_MANIFEST", false)?;
+                relay_cfg = relay_cfg.with_manifest_path(manifest_path);
+            }
+            config.save_relay = Some(relay_cfg);
+            Ok(())
+        }
+        (Some(_), None) => Err(HeadlessError::Usage(
+            "OOT_SAVE_RELAY_BIN requires OOT_SAVE_RELAY_SHA256".to_owned(),
+        )),
+        (None, Some(_)) => Err(HeadlessError::Usage(
+            "OOT_SAVE_RELAY_SHA256 requires OOT_SAVE_RELAY_BIN".to_owned(),
+        )),
+    }
+}
+
+/// Resolves Game Mode (`SteamDeck=1`), CLI Steam-home, and `OOT_SAVE_RELAY_*` defaults from the host environment.
 pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
     let steam_deck = std::env::var_os("SteamDeck");
     let home = std::env::var_os("HOME");
     resolve_env_defaults_from(config, steam_deck.as_deref(), home.as_deref());
+    let relay_bin = std::env::var_os("OOT_SAVE_RELAY_BIN");
+    let relay_sha = std::env::var_os("OOT_SAVE_RELAY_SHA256");
+    let relay_manifest = std::env::var_os("OOT_SAVE_RELAY_MANIFEST");
+    let _ = resolve_save_relay_env_from(
+        config,
+        relay_bin.as_deref(),
+        relay_sha.as_deref(),
+        relay_manifest.as_deref(),
+    );
 }
 
 /// Validates `--cpm-base-url` on the CLI (`https://`, `http://`, or `file:///`, without traversal or control bytes).
@@ -587,7 +696,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -632,9 +741,6 @@ struct DriverState<'a> {
     windows_layout: Option<oot_session::windows_lifecycle::WindowsSessionLayout>,
     // TODO(remaining: M17): Add `#[cfg(target_os = "ios")] ios_layout: Option<IosSessionLayout>`
     // and resolve it in `run_headless_inner` alongside Linux/macOS/Android/Windows layouts.
-    // TODO(remaining: D12 / D13 / M2): Carry optional `save-relay` CLI binary/config path
-    // in `HeadlessConfig` / `DriverState` so session & saves effects can instantiate live
-    // `SaveRelayCli` instead of `LocalOnlyBackend`.
 }
 
 /// Executes the core headless launcher workflow against an optional explicit [`ProductionSetupConfig`].
@@ -1003,6 +1109,7 @@ fn dispatch_effect(
             operation,
             state.active_runtime.as_deref(),
             state.settings_service.as_ref(),
+            state.config.save_relay.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
@@ -1016,6 +1123,7 @@ fn dispatch_effect(
         AppEffect::Session(SessionEffect::Push { operation }) => run_session_push_effect(
             app,
             operation,
+            state.config.save_relay.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
@@ -1032,9 +1140,10 @@ fn dispatch_effect(
             Ok(())
         }
         AppEffect::Saves(saves_effect) => {
-            let result = execute_saves_effect(
+            let result = execute_saves_effect_with_relay(
                 saves_effect,
                 app.snapshot().saves.sync_status,
+                state.config.save_relay.as_ref(),
                 #[cfg(target_os = "linux")]
                 state.linux_layout.as_ref(),
                 #[cfg(target_os = "macos")]

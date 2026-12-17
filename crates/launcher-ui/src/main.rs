@@ -37,13 +37,15 @@ mod desktop {
 
     use oot_contracts::continue_session::{Effect as SessionEffect, Event as SessionEvent};
     use oot_contracts::setup_progress::{AttemptId, SetupEvent};
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    use oot_contracts::SaveSyncFailure;
     use oot_contracts::{
         AboutSummary, Architecture, CopyIdentity, LaunchMode, LicenseInfo, SaveBackupSummary,
         SaveSlotSummary, SaveSyncStatus, Settings, TargetPlatform, TargetProfile, ToolchainConsent,
     };
     use oot_launcher::file_picker::{FilePicker, FilePickerEffect, PickerEntryKind, PickerLimits};
     use oot_launcher::headless::{
-        build_production_setup_service, build_saves_view_model, execute_saves_effect,
+        build_production_setup_service, build_saves_view_model, execute_saves_effect_with_relay,
         execute_steam_effect, init_settings_service, parse_args, redact_host_paths,
         resolve_env_defaults, resolve_generation_runtime_executable, resolve_user_dir_for_config,
         run_legacy_save_import, HeadlessConfig, HeadlessError,
@@ -51,20 +53,20 @@ mod desktop {
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
         prepare_linux_session_invocation, probe_linux_udmabuf, read_saves_slots_and_backups,
-        resolve_linux_layout_for_config, run_linux_session_blocking,
-        run_linux_session_push_blocking, udmabuf_remediation_for_session_failure,
+        resolve_linux_layout_for_config, run_linux_session_blocking_with_relay,
+        run_linux_session_push_blocking_with_relay, udmabuf_remediation_for_session_failure,
     };
     #[cfg(target_os = "macos")]
     use oot_launcher::headless::{
         prepare_macos_session_invocation, read_saves_slots_and_backups,
-        resolve_macos_layout_for_config, run_macos_session_blocking,
-        run_macos_session_push_blocking,
+        resolve_macos_layout_for_config, run_macos_session_blocking_with_relay,
+        run_macos_session_push_blocking_with_relay,
     };
     #[cfg(windows)]
     use oot_launcher::headless::{
         prepare_windows_session_invocation, read_saves_slots_and_backups,
-        resolve_windows_layout_for_config, run_windows_session_blocking,
-        run_windows_session_push_blocking,
+        resolve_windows_layout_for_config, run_windows_session_blocking_with_relay,
+        run_windows_session_push_blocking_with_relay,
     };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
@@ -441,19 +443,43 @@ mod desktop {
                         };
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         let udmabuf_status = probe_linux_udmabuf();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
-                                let report =
-                                    run_linux_session_blocking(&layout, &invocation, operation);
-                                if let Some(hint) = udmabuf_remediation_for_session_failure(
-                                    report.error.is_some(),
-                                    report.exit,
-                                    udmabuf_status,
-                                ) {
-                                    eprintln!("oot-launcher-ui udmabuf hint: {hint}");
-                                }
+                                let (events, sync_status) =
+                                    match run_linux_session_blocking_with_relay(
+                                        &layout,
+                                        &invocation,
+                                        operation,
+                                        save_relay.as_ref(),
+                                    ) {
+                                        Ok(report) => {
+                                            if let Some(hint) =
+                                                udmabuf_remediation_for_session_failure(
+                                                    report.error.is_some(),
+                                                    report.exit,
+                                                    udmabuf_status,
+                                                )
+                                            {
+                                                eprintln!("oot-launcher-ui udmabuf hint: {hint}");
+                                            }
+                                            (report.events, report.sync_status)
+                                        }
+                                        Err(err) => {
+                                            eprintln!(
+                                                "oot-launcher-ui save-relay error: {}",
+                                                redact_host_paths(&err.to_string())
+                                            );
+                                            (
+                                                vec![SessionEvent::PullFailed { operation }],
+                                                SaveSyncStatus::Failed(
+                                                    SaveSyncFailure::RelayUnavailable,
+                                                ),
+                                            )
+                                        }
+                                    };
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
@@ -462,8 +488,8 @@ mod desktop {
                                     Some(&layout),
                                 );
                                 let _ = tx.send(SessionCompletion {
-                                    events: report.events,
-                                    sync_status: report.sync_status,
+                                    events,
+                                    sync_status,
                                     mtime,
                                     slots,
                                     backups,
@@ -516,11 +542,31 @@ mod desktop {
                         };
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
-                                let report =
-                                    run_windows_session_blocking(&layout, &invocation, operation);
+                                let (events, sync_status) =
+                                    match run_windows_session_blocking_with_relay(
+                                        &layout,
+                                        &invocation,
+                                        operation,
+                                        save_relay.as_ref(),
+                                    ) {
+                                        Ok(report) => (report.events, report.sync_status),
+                                        Err(err) => {
+                                            eprintln!(
+                                                "oot-launcher-ui save-relay error: {}",
+                                                redact_host_paths(&err.to_string())
+                                            );
+                                            (
+                                                vec![SessionEvent::PullFailed { operation }],
+                                                SaveSyncStatus::Failed(
+                                                    SaveSyncFailure::RelayUnavailable,
+                                                ),
+                                            )
+                                        }
+                                    };
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
@@ -529,8 +575,8 @@ mod desktop {
                                     Some(&layout),
                                 );
                                 let _ = tx.send(SessionCompletion {
-                                    events: report.events,
-                                    sync_status: report.sync_status,
+                                    events,
+                                    sync_status,
                                     mtime,
                                     slots,
                                     backups,
@@ -583,11 +629,31 @@ mod desktop {
                         };
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
-                                let outcome =
-                                    run_macos_session_blocking(&layout, &invocation, operation);
+                                let (events, sync_status) =
+                                    match run_macos_session_blocking_with_relay(
+                                        &layout,
+                                        &invocation,
+                                        operation,
+                                        save_relay.as_ref(),
+                                    ) {
+                                        Ok(outcome) => (outcome.events, outcome.sync_status),
+                                        Err(err) => {
+                                            eprintln!(
+                                                "oot-launcher-ui save-relay error: {}",
+                                                redact_host_paths(&err.to_string())
+                                            );
+                                            (
+                                                vec![SessionEvent::PullFailed { operation }],
+                                                SaveSyncStatus::Failed(
+                                                    SaveSyncFailure::RelayUnavailable,
+                                                ),
+                                            )
+                                        }
+                                    };
                                 let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
                                     .ok()
                                     .flatten();
@@ -596,8 +662,8 @@ mod desktop {
                                     Some(&layout),
                                 );
                                 let _ = tx.send(SessionCompletion {
-                                    events: outcome.events,
-                                    sync_status: outcome.sync_status,
+                                    events,
+                                    sync_status,
                                     mtime,
                                     slots,
                                     backups,
@@ -632,10 +698,15 @@ mod desktop {
                             return;
                         };
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_linux_session_push_blocking(&layout, operation);
+                                let outcome = run_linux_session_push_blocking_with_relay(
+                                    &layout,
+                                    operation,
+                                    save_relay.as_ref(),
+                                );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -665,10 +736,15 @@ mod desktop {
                             return;
                         };
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_windows_session_push_blocking(&layout, operation);
+                                let outcome = run_windows_session_push_blocking_with_relay(
+                                    &layout,
+                                    operation,
+                                    save_relay.as_ref(),
+                                );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -698,10 +774,15 @@ mod desktop {
                             return;
                         };
                         let tx = session_tx_for_fx.clone();
+                        let save_relay = config_for_fx.save_relay.clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_macos_session_push_blocking(&layout, operation);
+                                let outcome = run_macos_session_push_blocking_with_relay(
+                                    &layout,
+                                    operation,
+                                    save_relay.as_ref(),
+                                );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -752,9 +833,10 @@ mod desktop {
                 }
                 AppEffect::Saves(saves_effect) => {
                     let current_status = ctrl.snapshot().saves.sync_status;
-                    match execute_saves_effect(
+                    match execute_saves_effect_with_relay(
                         saves_effect,
                         current_status,
+                        config_for_fx.save_relay.as_ref(),
                         #[cfg(target_os = "linux")]
                         layout_for_fx.as_ref().as_ref(),
                         #[cfg(target_os = "macos")]

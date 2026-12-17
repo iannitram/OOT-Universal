@@ -45,46 +45,74 @@ pub fn prepare_linux_session_invocation(
     Ok(invocation)
 }
 
-/// Executes one blocking Linux Continue session via [`oot_session::run_continue`].
+/// Executes one blocking Linux Continue session via [`oot_session::run_continue`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "linux")]
 pub fn run_linux_session_blocking(
     layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
     invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
     pull_operation: OperationId,
 ) -> oot_session::SessionReport {
+    run_linux_session_blocking_with_relay(layout, invocation, pull_operation, None)
+        .expect("unconfigured save relay always selects LocalOnlyBackend")
+}
+
+/// Executes one blocking Linux Continue session via [`oot_session::run_continue`]
+/// with [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "linux")]
+pub fn run_linux_session_blocking_with_relay(
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> Result<oot_session::SessionReport, HeadlessError> {
     use oot_contracts::continue_session::ContinueSession;
     use oot_platform_support::linux_launch::ScopeOptions;
-    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_saves::{BackupLimits, SelectedRelayBackend};
     use oot_session::{run_continue, SessionRequest};
     use std::sync::atomic::AtomicBool;
 
+    let limits = BackupLimits::default();
+    let mut backend = SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     // Run the full pull -> launch -> push session pipeline and record the redacted summary.
     let cancel = AtomicBool::new(false);
-    let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
-    run_continue(
+    Ok(run_continue(
         &SessionRequest {
             layout,
             invocation,
             scope: &ScopeOptions::default(),
-            limits: BackupLimits::default(),
+            limits,
             cancel: &cancel,
         },
         &mut backend,
         &mut flow,
-    )
+    ))
 }
 
-/// Executes a pending post-exit push retry (`SessionEffect::Push`) under [`oot_saves::SaveRootLock`].
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) under [`oot_saves::SaveRootLock`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "linux")]
 pub fn run_linux_session_push_blocking(
     layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
     push_operation: OperationId,
 ) -> SessionPushOutcome {
+    run_linux_session_push_blocking_with_relay(layout, push_operation, None)
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) under [`oot_saves::SaveRootLock`]
+/// using [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "linux")]
+pub fn run_linux_session_push_blocking_with_relay(
+    layout: &oot_platform_support::linux_paths::LinuxSaveLayout,
+    push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> SessionPushOutcome {
     use oot_contracts::SaveSyncFailure;
     use oot_saves::{
-        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
-        SaveRootLock,
+        BackupLimits, LockError, PersistedSaveRelaySession, RetryOutcome, SaveRootLock,
+        SelectedRelayBackend,
     };
 
     if let Err(err) = layout.ensure_layout() {
@@ -141,10 +169,22 @@ pub fn run_linux_session_push_blocking(
         }
     };
 
-    let mut backend = LocalOnlyBackend::new(limits);
     let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
         .ok()
         .flatten();
+    let mut backend = match SelectedRelayBackend::from_config(save_relay, &layout.saves, limits) {
+        Ok(backend) => backend,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+                mtime,
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
     match sess.retry_pending_push(&mut backend) {
         Ok(
             RetryOutcome::NothingPending
@@ -245,6 +285,7 @@ pub(super) fn run_session_effect(
     pull_operation: OperationId,
     runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<(), HeadlessError> {
@@ -265,7 +306,8 @@ pub(super) fn run_session_effect(
         settings_service,
         &app.snapshot().settings,
     )?;
-    let report = run_linux_session_blocking(layout, &invocation, pull_operation);
+    let report =
+        run_linux_session_blocking_with_relay(layout, &invocation, pull_operation, save_relay)?;
 
     for ev in report.events {
         app.apply(AppEvent::Session(ev));
@@ -343,46 +385,74 @@ pub fn prepare_windows_session_invocation(
     Ok(invocation)
 }
 
-/// Executes one blocking Windows Continue session via [`oot_session::windows_lifecycle::run_windows_continue`].
+/// Executes one blocking Windows Continue session via [`oot_session::windows_lifecycle::run_windows_continue`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(windows)]
 pub fn run_windows_session_blocking(
     layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
     invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
     pull_operation: OperationId,
 ) -> oot_session::windows_lifecycle::WindowsSessionReport {
+    run_windows_session_blocking_with_relay(layout, invocation, pull_operation, None)
+        .expect("unconfigured save relay always selects LocalOnlyBackend")
+}
+
+/// Executes one blocking Windows Continue session via [`oot_session::windows_lifecycle::run_windows_continue`]
+/// with [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(windows)]
+pub fn run_windows_session_blocking_with_relay(
+    layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> Result<oot_session::windows_lifecycle::WindowsSessionReport, HeadlessError> {
     use oot_contracts::continue_session::ContinueSession;
     use oot_platform_support::windows_fossilize::{FossilizeCallerPolicy, NvidiaCacheObservation};
-    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_saves::{BackupLimits, SelectedRelayBackend};
     use oot_session::windows_lifecycle::{run_windows_continue, WindowsSessionRequest};
     use std::sync::atomic::AtomicBool;
 
+    let limits = BackupLimits::default();
+    let mut backend = SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     let cancel = AtomicBool::new(false);
-    let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
-    run_windows_continue(
+    Ok(run_windows_continue(
         &WindowsSessionRequest {
             layout,
             invocation,
-            limits: BackupLimits::default(),
+            limits,
             fossilize_policy: FossilizeCallerPolicy::default(),
             nvidia_cache: NvidiaCacheObservation::default(),
             cancel: &cancel,
         },
         &mut backend,
         &mut flow,
-    )
+    ))
 }
 
-/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Windows under [`oot_saves::SaveRootLock`].
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Windows under [`oot_saves::SaveRootLock`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(windows)]
 pub fn run_windows_session_push_blocking(
     layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
     push_operation: OperationId,
 ) -> SessionPushOutcome {
+    run_windows_session_push_blocking_with_relay(layout, push_operation, None)
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Windows under [`oot_saves::SaveRootLock`]
+/// using [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(windows)]
+pub fn run_windows_session_push_blocking_with_relay(
+    layout: &oot_session::windows_lifecycle::WindowsSessionLayout,
+    push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> SessionPushOutcome {
     use oot_contracts::SaveSyncFailure;
     use oot_saves::{
-        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
-        SaveRootLock,
+        BackupLimits, LockError, PersistedSaveRelaySession, RetryOutcome, SaveRootLock,
+        SelectedRelayBackend,
     };
 
     if let Err(err) = layout.ensure_layout() {
@@ -439,10 +509,22 @@ pub fn run_windows_session_push_blocking(
         }
     };
 
-    let mut backend = LocalOnlyBackend::new(limits);
     let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
         .ok()
         .flatten();
+    let mut backend = match SelectedRelayBackend::from_config(save_relay, &layout.saves, limits) {
+        Ok(backend) => backend,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+                mtime,
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
     match sess.retry_pending_push(&mut backend) {
         Ok(
             RetryOutcome::NothingPending
@@ -507,6 +589,7 @@ pub(super) fn run_session_effect(
     pull_operation: OperationId,
     runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -525,7 +608,8 @@ pub(super) fn run_session_effect(
         settings_service,
         &app.snapshot().settings,
     )?;
-    let report = run_windows_session_blocking(layout, &invocation, pull_operation);
+    let report =
+        run_windows_session_blocking_with_relay(layout, &invocation, pull_operation, save_relay)?;
 
     for ev in report.events {
         app.apply(AppEvent::Session(ev));
@@ -587,31 +671,42 @@ pub fn prepare_macos_session_invocation(
     Ok(invocation)
 }
 
-/// Executes one blocking macOS Continue session via [`oot_session::macos_lifecycle::run_macos_continue`].
+/// Executes one blocking macOS Continue session via [`oot_session::macos_lifecycle::run_macos_continue`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "macos")]
 pub fn run_macos_session_blocking(
     layout: &oot_session::macos_lifecycle::MacosSessionLayout,
     invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
     pull_operation: OperationId,
 ) -> oot_session::macos_lifecycle::MacosContinueOutcome {
+    run_macos_session_blocking_with_relay(layout, invocation, pull_operation, None)
+        .expect("unconfigured save relay always selects LocalOnlyBackend")
+}
+
+/// Executes one blocking macOS Continue session via [`oot_session::macos_lifecycle::run_macos_continue`]
+/// with [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "macos")]
+pub fn run_macos_session_blocking_with_relay(
+    layout: &oot_session::macos_lifecycle::MacosSessionLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> Result<oot_session::macos_lifecycle::MacosContinueOutcome, HeadlessError> {
     use oot_contracts::continue_session::ContinueSession;
-    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_saves::{BackupLimits, SelectedRelayBackend};
     use oot_session::macos_lifecycle::{run_macos_continue, MacosContinueConfig};
     use std::sync::atomic::AtomicBool;
 
+    let limits = BackupLimits::default();
+    let mut backend = SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     let cancel = AtomicBool::new(false);
-    // TODO(remaining: D12 / D13 / M2 / U08): All `run_*_session_blocking` and
-    // `run_*_session_push_blocking` helpers in this module hardcode `LocalOnlyBackend`.
-    // Select live `SaveRelayCli` when configured/authenticated and fall back to
-    // `LocalOnlyBackend` when offline, preserving `SaveRootLock`, clean-exit-only push,
-    // `R14` backup pruning, and `M10` path redaction.
-    let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
-    run_macos_continue(
+    Ok(run_macos_continue(
         &MacosContinueConfig {
             layout,
             invocation,
-            limits: BackupLimits::default(),
+            limits,
             // TODO(remaining: U07 / U13 / M16): Wire `metal_cache_dir` from the macOS
             // Caches layout (`~/Library/Caches/OOT-Universal/metal-shader-cache`) and
             // pass validated Metal backend (`U07`) / MetalFX (`U13`) config here.
@@ -620,19 +715,31 @@ pub fn run_macos_session_blocking(
         },
         &mut backend,
         &mut flow,
-    )
+    ))
 }
 
-/// Executes a pending post-exit push retry (`SessionEffect::Push`) on macOS under [`oot_saves::SaveRootLock`].
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on macOS under [`oot_saves::SaveRootLock`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "macos")]
 pub fn run_macos_session_push_blocking(
     layout: &oot_session::macos_lifecycle::MacosSessionLayout,
     push_operation: OperationId,
 ) -> SessionPushOutcome {
+    run_macos_session_push_blocking_with_relay(layout, push_operation, None)
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on macOS under [`oot_saves::SaveRootLock`]
+/// using [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "macos")]
+pub fn run_macos_session_push_blocking_with_relay(
+    layout: &oot_session::macos_lifecycle::MacosSessionLayout,
+    push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> SessionPushOutcome {
     use oot_contracts::SaveSyncFailure;
     use oot_saves::{
-        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
-        SaveRootLock,
+        BackupLimits, LockError, PersistedSaveRelaySession, RetryOutcome, SaveRootLock,
+        SelectedRelayBackend,
     };
 
     if let Err(err) = layout.ensure_layout() {
@@ -689,10 +796,22 @@ pub fn run_macos_session_push_blocking(
         }
     };
 
-    let mut backend = LocalOnlyBackend::new(limits);
     let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
         .ok()
         .flatten();
+    let mut backend = match SelectedRelayBackend::from_config(save_relay, &layout.saves, limits) {
+        Ok(backend) => backend,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+                mtime,
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
     match sess.retry_pending_push(&mut backend) {
         Ok(
             RetryOutcome::NothingPending
@@ -757,6 +876,7 @@ pub(super) fn run_session_effect(
     pull_operation: OperationId,
     runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     macos_layout: Option<&oot_session::macos_lifecycle::MacosSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -775,7 +895,8 @@ pub(super) fn run_session_effect(
         settings_service,
         &app.snapshot().settings,
     )?;
-    let outcome = run_macos_session_blocking(layout, &invocation, pull_operation);
+    let outcome =
+        run_macos_session_blocking_with_relay(layout, &invocation, pull_operation, save_relay)?;
 
     for ev in outcome.events {
         app.apply(AppEvent::Session(ev));
@@ -837,44 +958,72 @@ pub fn prepare_android_session_invocation(
     Ok(invocation)
 }
 
-/// Executes one blocking Android Continue session via [`oot_session::android_lifecycle::run_android_continue`].
+/// Executes one blocking Android Continue session via [`oot_session::android_lifecycle::run_android_continue`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "android")]
 pub fn run_android_session_blocking(
     layout: &oot_session::android_lifecycle::AndroidSessionLayout,
     invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
     pull_operation: OperationId,
 ) -> oot_session::android_lifecycle::AndroidContinueOutcome {
+    run_android_session_blocking_with_relay(layout, invocation, pull_operation, None)
+        .expect("unconfigured save relay always selects LocalOnlyBackend")
+}
+
+/// Executes one blocking Android Continue session via [`oot_session::android_lifecycle::run_android_continue`]
+/// with [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "android")]
+pub fn run_android_session_blocking_with_relay(
+    layout: &oot_session::android_lifecycle::AndroidSessionLayout,
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    pull_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> Result<oot_session::android_lifecycle::AndroidContinueOutcome, HeadlessError> {
     use oot_contracts::continue_session::ContinueSession;
-    use oot_saves::{BackupLimits, LocalOnlyBackend};
+    use oot_saves::{BackupLimits, SelectedRelayBackend};
     use oot_session::android_lifecycle::{run_android_continue, AndroidContinueConfig};
     use std::sync::atomic::AtomicBool;
 
+    let limits = BackupLimits::default();
+    let mut backend = SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
+        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     let cancel = AtomicBool::new(false);
-    let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
-    run_android_continue(
+    Ok(run_android_continue(
         &AndroidContinueConfig {
             layout,
             invocation,
-            limits: BackupLimits::default(),
+            limits,
             shader_cache_dir: None,
             cancel: &cancel,
         },
         &mut backend,
         &mut flow,
-    )
+    ))
 }
 
-/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Android under [`oot_saves::SaveRootLock`].
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Android under [`oot_saves::SaveRootLock`]
+/// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "android")]
 pub fn run_android_session_push_blocking(
     layout: &oot_session::android_lifecycle::AndroidSessionLayout,
     push_operation: OperationId,
 ) -> SessionPushOutcome {
+    run_android_session_push_blocking_with_relay(layout, push_operation, None)
+}
+
+/// Executes a pending post-exit push retry (`SessionEffect::Push`) on Android under [`oot_saves::SaveRootLock`]
+/// using [`oot_saves::SelectedRelayBackend`] built from optional `save_relay` configuration.
+#[cfg(target_os = "android")]
+pub fn run_android_session_push_blocking_with_relay(
+    layout: &oot_session::android_lifecycle::AndroidSessionLayout,
+    push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
+) -> SessionPushOutcome {
     use oot_contracts::SaveSyncFailure;
     use oot_saves::{
-        BackupLimits, LocalOnlyBackend, LockError, PersistedSaveRelaySession, RetryOutcome,
-        SaveRootLock,
+        BackupLimits, LockError, PersistedSaveRelaySession, RetryOutcome, SaveRootLock,
+        SelectedRelayBackend,
     };
 
     if let Err(err) = layout.ensure_layout() {
@@ -931,10 +1080,22 @@ pub fn run_android_session_push_blocking(
         }
     };
 
-    let mut backend = LocalOnlyBackend::new(limits);
     let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
         .ok()
         .flatten();
+    let mut backend = match SelectedRelayBackend::from_config(save_relay, &layout.saves, limits) {
+        Ok(backend) => backend,
+        Err(err) => {
+            return SessionPushOutcome {
+                event: SessionEvent::PushFailed {
+                    operation: push_operation,
+                },
+                sync_status: SaveSyncStatus::Failed(SaveSyncFailure::RelayUnavailable),
+                mtime,
+                error: Some(redact_host_paths(&err.to_string())),
+            };
+        }
+    };
     match sess.retry_pending_push(&mut backend) {
         Ok(
             RetryOutcome::NothingPending
@@ -999,6 +1160,7 @@ pub(super) fn run_session_effect(
     pull_operation: OperationId,
     runtime_override: Option<&Path>,
     settings_service: Option<&SettingsService>,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     android_layout: Option<&oot_session::android_lifecycle::AndroidSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -1017,7 +1179,8 @@ pub(super) fn run_session_effect(
         settings_service,
         &app.snapshot().settings,
     )?;
-    let outcome = run_android_session_blocking(layout, &invocation, pull_operation);
+    let outcome =
+        run_android_session_blocking_with_relay(layout, &invocation, pull_operation, save_relay)?;
 
     for ev in outcome.events {
         app.apply(AppEvent::Session(ev));
@@ -1061,6 +1224,7 @@ pub(super) fn run_session_effect(
     _pull_operation: OperationId,
     runtime_override: Option<&Path>,
     _settings_service: Option<&SettingsService>,
+    _save_relay: Option<&oot_saves::RelayBackendConfig>,
     _session_summary: &mut Option<SessionSummary>,
 ) -> Result<(), HeadlessError> {
     let _ = runtime_override;
@@ -1072,6 +1236,7 @@ pub(super) fn run_session_effect(
 pub(super) fn run_session_push_effect(
     app: &mut App,
     push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     linux_layout: Option<&oot_platform_support::linux_paths::LinuxSaveLayout>,
 ) -> Result<(), HeadlessError> {
@@ -1080,7 +1245,7 @@ pub(super) fn run_session_push_effect(
             "missing XDG data/state layout for Linux session push retry".to_owned(),
         ));
     };
-    let outcome = run_linux_session_push_blocking(layout, push_operation);
+    let outcome = run_linux_session_push_blocking_with_relay(layout, push_operation, save_relay);
     app.apply(AppEvent::Session(outcome.event));
     app.apply(AppEvent::SyncStatus(outcome.sync_status));
     app.apply(AppEvent::SaveMtime(outcome.mtime));
@@ -1099,6 +1264,7 @@ pub(super) fn run_session_push_effect(
 pub(super) fn run_session_push_effect(
     app: &mut App,
     push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -1107,7 +1273,7 @@ pub(super) fn run_session_push_effect(
             "missing Windows AppData layout for session push retry".to_owned(),
         ));
     };
-    let outcome = run_windows_session_push_blocking(layout, push_operation);
+    let outcome = run_windows_session_push_blocking_with_relay(layout, push_operation, save_relay);
     app.apply(AppEvent::Session(outcome.event));
     app.apply(AppEvent::SyncStatus(outcome.sync_status));
     app.apply(AppEvent::SaveMtime(outcome.mtime));
@@ -1126,6 +1292,7 @@ pub(super) fn run_session_push_effect(
 pub(super) fn run_session_push_effect(
     app: &mut App,
     push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     macos_layout: Option<&oot_session::macos_lifecycle::MacosSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -1134,7 +1301,7 @@ pub(super) fn run_session_push_effect(
             "missing macOS Application Support layout for session push retry".to_owned(),
         ));
     };
-    let outcome = run_macos_session_push_blocking(layout, push_operation);
+    let outcome = run_macos_session_push_blocking_with_relay(layout, push_operation, save_relay);
     app.apply(AppEvent::Session(outcome.event));
     app.apply(AppEvent::SyncStatus(outcome.sync_status));
     app.apply(AppEvent::SaveMtime(outcome.mtime));
@@ -1153,6 +1320,7 @@ pub(super) fn run_session_push_effect(
 pub(super) fn run_session_push_effect(
     app: &mut App,
     push_operation: OperationId,
+    save_relay: Option<&oot_saves::RelayBackendConfig>,
     session_summary: &mut Option<SessionSummary>,
     android_layout: Option<&oot_session::android_lifecycle::AndroidSessionLayout>,
 ) -> Result<(), HeadlessError> {
@@ -1161,7 +1329,7 @@ pub(super) fn run_session_push_effect(
             "missing Android app-private layout for session push retry".to_owned(),
         ));
     };
-    let outcome = run_android_session_push_blocking(layout, push_operation);
+    let outcome = run_android_session_push_blocking_with_relay(layout, push_operation, save_relay);
     app.apply(AppEvent::Session(outcome.event));
     app.apply(AppEvent::SyncStatus(outcome.sync_status));
     app.apply(AppEvent::SaveMtime(outcome.mtime));
@@ -1188,6 +1356,7 @@ pub(super) fn run_session_push_effect(
 pub(super) fn run_session_push_effect(
     _app: &mut App,
     _push_operation: OperationId,
+    _save_relay: Option<&oot_saves::RelayBackendConfig>,
     _session_summary: &mut Option<SessionSummary>,
 ) -> Result<(), HeadlessError> {
     Err(HeadlessError::SessionUnsupportedOnHost)
