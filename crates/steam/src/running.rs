@@ -5,16 +5,14 @@
 //! `/proc/<pid>/comm`, behind [`SteamProbe`] so tests never depend on the host.
 //!
 //! ## Remaining / Implementation Guide (`U10`, `M14`, `M15`, `M16`)
-//! - **Implemented today:** Trait-backed running-Steam guard (`SteamProbe`, `guard_vdf_write`)
-//!   with a Linux filesystem probe (`FsSteamProbe`: `~/.steam/steam.pid` + `/proc/<pid>/comm`).
-//! - **Missing:**
-//!   1. **Windows running-Steam probe (`U10`, `M15`):** Implement a `cfg(windows)`
-//!      `SteamProbe` that reads `HKCU\Software\Valve\Steam\ActiveProcess\pid` and
-//!      verifies the live process image name is `steam.exe` (via `OpenProcess` +
-//!      `QueryFullProcessImageNameW`), because Windows has no `~/.steam/steam.pid` or `/proc`.
-//!   2. **macOS running-Steam probe (`U10`, `M16`):** Implement a `cfg(target_os = "macos")`
-//!      `SteamProbe` that reads `~/Library/Application Support/Steam/steam.pid` and verifies
-//!      the live process name (`steam_osx`) via `libproc` / `sysctl` rather than `/proc`.
+//! - **Implemented today:** Trait-backed running-Steam guard ([`SteamProbe`], [`guard_vdf_write`]),
+//!   Linux filesystem probe ([`FsSteamProbe`]: `~/.steam/steam.pid` + `/proc/<pid>/comm`),
+//!   cross-platform process-name matching ([`steam_process_names_for_platform`],
+//!   [`is_steam_running_in_process_list`], [`ProcessListSteamProbe`]), and bounded native
+//!   Windows (`tasklist`) / macOS (`pgrep`) probes with `env_clear()`.
+//! - **Remaining Physical Device Gates (`M15`, `M16`):**
+//!   1. Live Windows Steam client detection on physical Windows hardware (`M15`).
+//!   2. Live macOS Steam client detection on physical macOS hardware (`M16`).
 //! - **Invariants to preserve:** Never write `shortcuts.vdf` while Steam is running unless
 //!   `RunningPolicy::Override` is explicitly chosen, and keep `SteamProbe` injectable for
 //!   hermetic tests.
@@ -23,6 +21,8 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
 };
+
+use crate::locate::SteamPlatform;
 
 /// Process name Steam's client reports in `/proc/<pid>/comm`.
 const STEAM_COMM: &str = "steam";
@@ -175,6 +175,189 @@ pub fn guard_vdf_write(
     }
 }
 
+/// Returns the expected Steam client process names for `platform`.
+pub const fn steam_process_names_for_platform(platform: SteamPlatform) -> &'static [&'static str] {
+    match platform {
+        SteamPlatform::Linux => &["steam", "steamwebhelper"],
+        SteamPlatform::Windows => &["steam.exe", "steamwebhelper.exe"],
+        SteamPlatform::Macos => &["steam_osx", "Steam Helper"],
+    }
+}
+
+/// Returns `true` when any process name in `names` matches a Steam process for `platform`.
+///
+/// Matching is ASCII case-insensitive on Windows (`steam.exe` / `Steam.exe`) and exact
+/// after whitespace trimming on Linux and macOS.
+pub fn is_steam_running_in_process_list<S: AsRef<str>>(
+    platform: SteamPlatform,
+    names: &[S],
+) -> bool {
+    let expected = steam_process_names_for_platform(platform);
+    names.iter().any(|raw| {
+        let trimmed = raw.as_ref().trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        expected.iter().any(|target| match platform {
+            SteamPlatform::Windows => trimmed.eq_ignore_ascii_case(target),
+            SteamPlatform::Linux | SteamPlatform::Macos => trimmed == *target,
+        })
+    })
+}
+
+/// Injectable [`SteamProbe`] backed by a snapshot list of running process names for `platform`.
+///
+/// Allows cross-platform callers and hermetic tests to pass a process-list probe directly
+/// into [`guard_vdf_write`], [`crate::register`], [`crate::unregister`], and [`crate::status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessListSteamProbe {
+    platform: SteamPlatform,
+    process_names: Vec<String>,
+}
+
+impl ProcessListSteamProbe {
+    /// Creates a process-list probe for `platform` from `process_names`.
+    pub fn new(
+        platform: SteamPlatform,
+        process_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            platform,
+            process_names: process_names.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl SteamProbe for ProcessListSteamProbe {
+    /// Returns a synthetic PID `"1"` when any Steam process for `self.platform` is present.
+    fn read_pid_file(&self) -> io::Result<Option<String>> {
+        if is_steam_running_in_process_list(self.platform, &self.process_names) {
+            Ok(Some("1".to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Confirms `"steam"` for the synthetic running marker PID `"1"`.
+    fn read_comm(&self, pid: u32) -> io::Result<Option<String>> {
+        if pid == 1 && is_steam_running_in_process_list(self.platform, &self.process_names) {
+            Ok(Some(STEAM_COMM.to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Parses CSV image names from `tasklist /FO CSV /NH` output into bounded process names.
+#[cfg(any(windows, test))]
+fn parse_windows_tasklist_csv(raw: &str) -> Vec<String> {
+    const MAX_PROCESS_LINES: usize = 4096;
+    raw.lines()
+        .take(MAX_PROCESS_LINES)
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('"') {
+                return None;
+            }
+            let rest = &trimmed[1..];
+            let end = rest.find('"')?;
+            let image = rest[..end].trim();
+            if image.is_empty() {
+                None
+            } else {
+                Some(image.to_owned())
+            }
+        })
+        .collect()
+}
+
+/// Bounded native macOS running-Steam check using `/usr/bin/pgrep` with `env_clear()`.
+///
+/// Never panics; returns `Ok(false)` when `pgrep` reports no matching process.
+#[cfg(target_os = "macos")]
+pub fn probe_native_steam_running() -> io::Result<bool> {
+    use std::process::Command;
+
+    for target in steam_process_names_for_platform(SteamPlatform::Macos) {
+        let status = match Command::new("/usr/bin/pgrep")
+            .env_clear()
+            .args(["-x", target])
+            .status()
+        {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if status.success() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Bounded native Windows running-Steam check using `tasklist /FO CSV /NH` with `env_clear()`.
+///
+/// Never panics; caps captured output and returns `Ok(false)` when no Steam process matches.
+#[cfg(windows)]
+pub fn probe_native_steam_running() -> io::Result<bool> {
+    use std::process::Command;
+
+    const MAX_TASKLIST_BYTES: usize = 512 * 1024;
+    let system_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("SYSTEMROOT"))
+        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    let tasklist_exe = PathBuf::from(&system_root)
+        .join("System32")
+        .join("tasklist.exe");
+
+    let output = match Command::new(&tasklist_exe)
+        .env_clear()
+        .env("SystemRoot", &system_root)
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !output.status.success() {
+        return Ok(false);
+    }
+    let slice = &output.stdout[..output.stdout.len().min(MAX_TASKLIST_BYTES)];
+    let text = String::from_utf8_lossy(slice);
+    let names = parse_windows_tasklist_csv(&text);
+    Ok(is_steam_running_in_process_list(
+        SteamPlatform::Windows,
+        &names,
+    ))
+}
+
+/// Native OS [`SteamProbe`] for Windows and macOS delegating to [`probe_native_steam_running`].
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativeProcessSteamProbe;
+
+#[cfg(any(target_os = "macos", windows))]
+impl SteamProbe for NativeProcessSteamProbe {
+    /// Checks native OS processes for a running Steam client.
+    fn read_pid_file(&self) -> io::Result<Option<String>> {
+        if probe_native_steam_running()? {
+            Ok(Some("1".to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Confirms `"steam"` for the synthetic running marker PID `"1"`.
+    fn read_comm(&self, pid: u32) -> io::Result<Option<String>> {
+        if pid == 1 {
+            Ok(Some(STEAM_COMM.to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +484,21 @@ mod tests {
         let probe = FsSteamProbe::for_home(&home);
         assert_eq!(probe.pid_file, home.join(".steam").join("steam.pid"));
         assert_eq!(probe.proc_root, PathBuf::from("/proc"));
+    }
+
+    #[test]
+    fn windows_tasklist_csv_parser_extracts_process_names() {
+        let sample = concat!(
+            r#""System Idle Process","0","Services","0","8 K""#,
+            "\r\n",
+            r#""Steam.exe","4242","Console","1","120,000 K""#,
+            "\r\n",
+        );
+        let names = parse_windows_tasklist_csv(sample);
+        assert_eq!(names, vec!["System Idle Process", "Steam.exe"]);
+        assert!(is_steam_running_in_process_list(
+            SteamPlatform::Windows,
+            &names
+        ));
     }
 }

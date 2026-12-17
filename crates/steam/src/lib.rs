@@ -11,18 +11,21 @@ pub use artwork::{
     ArtworkExtension, ArtworkKind, ArtworkSet, AUTHORED_HICOLOR_ICONS, MAX_ARTWORK_BYTES,
 };
 pub use locate::{
-    enumerate_userdata, locate_steam_root, parse_loginusers, read_loginusers, LocateError,
-    LoginUser, SteamInstall, SteamLocateInput, SteamUserdata, MAX_LOGINUSERS_BYTES,
-    MAX_USERDATA_ENTRIES,
+    enumerate_userdata, locate_steam_for_platform, locate_steam_root, parse_loginusers,
+    read_loginusers, LocateError, LoginUser, SteamInstall, SteamLocateInput, SteamPlatform,
+    SteamUserdata, MAX_LOGINUSERS_BYTES, MAX_USERDATA_ENTRIES,
 };
 pub use register::{
     register, status, unregister, RegisterError, RegisterReport, Registration, ShortcutState,
     StatusReport, UnregisterReport, UserRegistration, UserRemoval, UserStatus, APP_NAME,
 };
 pub use running::{
-    guard_vdf_write, steam_running, FsSteamProbe, RunningError, RunningPolicy, SteamProbe,
+    guard_vdf_write, is_steam_running_in_process_list, steam_process_names_for_platform,
+    steam_running, FsSteamProbe, ProcessListSteamProbe, RunningError, RunningPolicy, SteamProbe,
     WriteClearance,
 };
+#[cfg(any(target_os = "macos", windows))]
+pub use running::{probe_native_steam_running, NativeProcessSteamProbe};
 pub use shortcut::{
     backup_shortcuts_vdf, compute_shortcut_appid, compute_shortcut_game_id, crc32, remove_shortcut,
     restore_shortcuts_vdf, upsert_shortcut, GameModeLaunchOptions, RemoveOutcome, RestoreOutcome,
