@@ -2,13 +2,18 @@
 //! symlink rejection, `M10` path-free errors, and `SelectedRelayBackend` selection.
 
 use oot_saves::relay::manifest::provisional;
+#[cfg(unix)]
+use oot_saves::sha256_hex_file;
 use oot_saves::{
-    sha256_hex_bytes, sha256_hex_file, verify_save_relay_binary, BackupLimits, ProvisionError,
-    RelayBackend, RelayBackendConfig, SaveRelayBinarySpec, SelectedRelayBackend, TransferMode,
+    sha256_hex_bytes, verify_save_relay_binary, BackupLimits, ProvisionError, RelayBackend,
+    RelayBackendConfig, SaveRelayBinarySpec, SelectedRelayBackend, TransferMode,
 };
+#[cfg(unix)]
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
