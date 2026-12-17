@@ -207,6 +207,30 @@ pub mod toolchain;
 /// Windows `x86_64` PE32+ verification, renderer/game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
 pub mod windows_relink_game;
+// TODO(remaining: U04, U07, U11, U12, M16, M17, M18, #198): Add non-Linux/non-Windows
+// production build orchestrators and toolchain preflights alongside `relink_game` (Linux)
+// and `windows_relink_game` (Windows):
+// - Implemented today: Linux (`toolchain`, `provision`, `relink_renderer`, `relink_game`)
+//   and Windows x86_64 (`windows_toolchain`, `windows_relink_game`) build orchestration
+//   with `ProductionCacheKey` (C10) and rollback generation retention (C11).
+// - Missing:
+//   1. macOS ARM64 (`U04`, `U07`, `M16`): `macos_toolchain` (Xcode/Clang/MetalToolchain/
+//      Python/FFmpeg preflight, Apple Silicon M1+ floor without Rosetta) and
+//      `macos_relink_game` (Mach-O `arm64` verifier, Metal renderer + game build, C10/C11).
+//   2. iOS/iPadOS ARM64 (`U04`, `U07`, `U11`, `M17`): Mac-hosted cross-build orchestrator
+//      targeting `aarch64-apple-ios` (and `aarch64-apple-ios-sim` for CI) using
+//      `oot_platform_support::apple_metal::AppleMetalTarget::IOs`, emitting unsigned
+//      artifacts for `oot_package::macos::ios` signing and `.ipa` assembly.
+//   3. Android ARM64 (`U04`, `U12`, `#198`, `M18`): app-local compiler & build orchestrator
+//      gated on physical SM-X840 `:compiler` APK proof (`#198`), validating emitted
+//      `ELF64` `EM_AARCH64` `ET_DYN` outputs via
+//      `oot_platform_support::android_runtime::validate_android_elf_aarch64`.
+// - Contract & invariants to preserve:
+//   - R28 / M10: Never bundle or log game data, keys, or host filesystem paths; keep
+//     `ProductionCacheKey` strictly host-path-free.
+//   - C10 / C11: Re-verify `AcceptedCopy` before every build, bind `artifact.key` to
+//     `accepted_digest` + `ProductionCacheKey` + `artifact.manifest`, and retain locked
+//     active/rollback generations without following symlinks or reparse points.
 /// Typed Windows `x86_64` build-toolchain preflight.
 #[cfg(any(unix, windows))]
 pub mod windows_toolchain;
