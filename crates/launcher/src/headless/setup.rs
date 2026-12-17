@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::services::RuntimeShaderPrepHook;
 
-/// Builds a [`ProductionSetupService`] on Linux and Windows, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
-#[cfg(any(target_os = "linux", windows))]
+/// Builds a [`ProductionSetupService`] on Linux, macOS, and Windows, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn build_production_setup_service(
     config: &HeadlessConfig,
     explicit: Option<ProductionSetupConfig>,
@@ -20,14 +22,14 @@ pub fn build_production_setup_service(
     }
 }
 
-/// Returns [`SetupServiceError::UnsupportedOnHost`] on targets other than Linux and Windows.
-// TODO(remaining: U04 / M16 / M17 / M18 / #198): Replace this catch-all stub with dedicated
-// `#[cfg(target_os = "macos")]` (`M16`), `#[cfg(target_os = "android")]` (`M18`/`#198`), and
-// `#[cfg(target_os = "ios")]` (`M17`) builders once `services::setup_production_*` modules land.
+/// Returns [`SetupServiceError::UnsupportedOnHost`] on targets other than Linux, macOS, and Windows.
+// TODO(remaining: U04 / M17 / M18 / #198): Replace this catch-all stub with dedicated
+// `#[cfg(target_os = "android")]` (`M18`/`#198`) and `#[cfg(target_os = "ios")]` (`M17`)
+// builders once mobile `services::setup_production_*` modules land.
 // Contract: verify non-symlink patch manifests (`<= 1 MiB`), attach each target's
 // `RuntimeShaderPrepHook` (`R11` `RELINK_NO_UPDATE_CHECK=1`), redact host paths (`M10`), and
 // preserve cross-target clippy cleanliness.
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn build_production_setup_service(
     _config: &HeadlessConfig,
     explicit: Option<ProductionSetupConfig>,
@@ -237,7 +239,7 @@ fn build_cli_production_setup_config(
 }
 
 /// Opens and reads `--patch-manifest` up to 1 MiB after verifying regular non-symlink file metadata and `(dev, ino)` identity.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_verified_patch_manifest_text(manifest_path: &Path) -> Result<String, HeadlessError> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -504,4 +506,128 @@ fn fallback_abs_path(leaf: &str) -> PathBuf {
     {
         PathBuf::from(format!("/oot-universal/{leaf}"))
     }
+}
+
+/// Discovers a macOS FFmpeg prefix under `<rx_cpm>/ffmpeg/<entry>` or falls back to `<rx_cpm>/ffmpeg/macos-arm64`.
+#[cfg(target_os = "macos")]
+fn discover_macos_ffmpeg_prefix(rx_cpm: &Path) -> PathBuf {
+    let ffmpeg_root = rx_cpm.join("ffmpeg");
+    if let Ok(entries) = std::fs::read_dir(&ffmpeg_root) {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| {
+                        let lower = s.to_ascii_lowercase();
+                        !lower.contains("linux") && !lower.contains("win")
+                    })
+                    .unwrap_or(false)
+                    && p.join("lib").is_dir()
+            })
+            .collect();
+        candidates.sort();
+        if let Some(first) = candidates.into_iter().next() {
+            return first;
+        }
+    }
+    ffmpeg_root.join("macos-arm64")
+}
+
+/// Constructs [`ProductionSetupConfig`] from validated CLI arguments on macOS Apple Silicon (`arm64`).
+#[cfg(target_os = "macos")]
+fn build_cli_production_setup_config(
+    config: &HeadlessConfig,
+) -> Result<ProductionSetupConfig, HeadlessError> {
+    use crate::services::MacosCpmProvisionConfig;
+    use oot_build_probe::macos_toolchain::MacosToolchainSpec;
+    use oot_build_probe::prepare_cpm::PREPARE_CPM_HEADERS_LOG_NAME;
+    use oot_build_probe::relink_source::PatchManifest;
+
+    let extracted_dir = config.extracted_dir.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --extracted-dir for production setup"),
+    ))?;
+    let git_dir =
+        config
+            .git_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --git-dir for production setup",
+            )))?;
+    let patch_dir =
+        config
+            .patch_dir
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --patch-dir for production setup",
+            )))?;
+    let manifest_path = config.patch_manifest.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --patch-manifest for production setup"),
+    ))?;
+    let source_staging_root = config
+        .source_staging_root
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --source-staging-root for production setup",
+        )))?;
+    let output_root = config.output_root.clone().ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig("missing --output-root for production setup"),
+    ))?;
+    let rx_cpm =
+        config
+            .rx_cpm
+            .clone()
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --rx-cpm for production setup",
+            )))?;
+    let work_dir = config
+        .toolchain_work_dir
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --toolchain-work-dir for production setup",
+        )))?;
+    if config.tool_search_dirs.is_empty() {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --tool-search-dir for production setup",
+        )));
+    }
+
+    let text = read_verified_patch_manifest_text(&manifest_path)?;
+    let patch_manifest = PatchManifest::parse(&text).map_err(|_| {
+        HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
+    })?;
+
+    let ffmpeg_prefix = discover_macos_ffmpeg_prefix(&rx_cpm);
+    let toolchain = MacosToolchainSpec::new(
+        config.tool_search_dirs.clone(),
+        rx_cpm.clone(),
+        ffmpeg_prefix,
+        work_dir.clone(),
+    );
+
+    let mut prod_cfg = ProductionSetupConfig::new(
+        extracted_dir,
+        toolchain,
+        git_dir,
+        patch_manifest,
+        patch_dir,
+        source_staging_root,
+        output_root,
+    );
+    prod_cfg.nup_path = config.setup_nup.clone();
+
+    if config.provision_toolchains || config.cpm_base_url.is_some() {
+        let log_path = work_dir
+            .join("provision-logs")
+            .join(PREPARE_CPM_HEADERS_LOG_NAME);
+        let mut cpm_cfg = MacosCpmProvisionConfig::new(rx_cpm, config.tool_search_dirs.clone())
+            .with_log_path(log_path);
+        if let Some(base_url) = &config.cpm_base_url {
+            cpm_cfg = cpm_cfg.with_base_url(base_url.clone());
+        }
+        prod_cfg.cpm_provision = Some(cpm_cfg);
+    }
+
+    Ok(prod_cfg)
 }
