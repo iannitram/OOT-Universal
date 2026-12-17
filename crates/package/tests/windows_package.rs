@@ -206,11 +206,25 @@ fn verify_rejects_contraband_strays_tampering_collisions_and_symlinks() {
     let scratch = WinScratch::new("rejections");
     let base_input = sample_windows_input("0.1.0", true);
 
-    // 1. Contraband files rejected by the allowlist check before reading manifest payloads.
-    for contraband in ["relink_vk.dll", "oot_game.dll", "zelda.nsp", "prod.keys"] {
-        let dir = scratch.root.join(format!("contraband-{contraband}"));
+    // 1. Contraband files (including R28/M10 game binaries and lifted image.bin) rejected by
+    // the allowlist check before reading manifest payloads.
+    for (tag, contraband) in [
+        ("vk-dll", "relink_vk.dll"),
+        ("game-dll", "oot_game.dll"),
+        ("relink-game-exe", "relink-game.exe"),
+        ("relink-exe", "relink.exe"),
+        ("image-bin", "image.bin"),
+        ("nested-relink-game-exe", "icons/relink-game.exe"),
+        ("nested-image-bin", "licenses/image.bin"),
+        ("nsp", "zelda.nsp"),
+        ("keys", "prod.keys"),
+    ] {
+        let dir = scratch.root.join(format!("contraband-{tag}"));
         stage_windows_release_dir(&base_input, &dir).unwrap();
         let contraband_path = dir.join(contraband);
+        if let Some(parent) = contraband_path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
         fs::write(&contraband_path, b"forbidden-payload").unwrap();
 
         let err = verify_windows_release(&dir).unwrap_err();
@@ -224,6 +238,19 @@ fn verify_rejects_contraband_strays_tampering_collisions_and_symlinks() {
             "expected ForbiddenGameOrKeyMaterial for {contraband}, got {err:?}"
         );
     }
+
+    // A `bin/relink-game.exe` subdirectory inside a staged Windows release is also rejected at
+    // the unlisted `bin` directory boundary.
+    let bin_dir = scratch.root.join("contraband-bin-subdir");
+    stage_windows_release_dir(&base_input, &bin_dir).unwrap();
+    fs::create_dir_all(bin_dir.join("bin")).unwrap();
+    fs::write(bin_dir.join("bin/relink-game.exe"), b"forbidden-payload").unwrap();
+    assert!(matches!(
+        verify_windows_release(&bin_dir),
+        Err(WindowsPackageError::Allowlist(
+            WindowsReleaseVerifyError::UnlistedEntry(ref e)
+        )) if e == "bin"
+    ));
 
     // 2. Unlisted stray file rejected.
     let stray_dir = scratch.root.join("stray");
