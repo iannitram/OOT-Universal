@@ -23,6 +23,30 @@ pub mod setup_production {
 #[cfg(not(any(target_os = "linux", windows)))]
 pub mod setup_production {
     //! Unsupported-host stub for [`ProductionSetupService`].
+    //!
+    //! ## Remaining / Implementation Guide
+    //!
+    //! - **Implemented today**: Linux (`setup_production.rs`) and Windows
+    //!   (`setup_production_windows.rs`) wire `ProductionSetupService` and
+    //!   `RuntimeShaderPrepHook`. All other targets hit this stub returning
+    //!   `SetupServiceError::UnsupportedOnHost` and export no `RuntimeShaderPrepHook`.
+    //! - **Missing (`U04` / `M16` / `M17` / `M18` / `U11` / `U12` / `#198`)**:
+    //!   1. **macOS (`M16` / `U11`)**: Add `setup_production_macos.rs` exporting
+    //!      `MacosProductionSetupService` and `MacosRuntimeShaderPrepHook` (native
+    //!      Apple Silicon arm64 build without Rosetta, Mach-O verification, Metal
+    //!      shader cache warmup via `OOT_METAL_CACHE_DIR`, `U07`).
+    //!   2. **iOS / iPadOS (`M17` / `U11`)**: On-device C++ compilation is not used;
+    //!      wire Mac-built / cable-provisioned artifact verification and `.mobileprovision`
+    //!      7-day renewal/re-sign flow (`#325` helpers) instead of a local compiler step.
+    //!   3. **Android (`M18` / `U12` / `#198`)**: Add `setup_production_android.rs`
+    //!      exporting `AndroidProductionSetupService` and `AndroidRuntimeShaderPrepHook`
+    //!      invoking the app-local compiler (`:compiler` / NDK sandboxed pipeline) to
+    //!      produce `librelink_game.so`, verified via `validate_android_elf_aarch64`.
+    //! - **Invariants to preserve**:
+    //!   - Redact all host paths (`M10`) in `SetupServiceError` and progress messages.
+    //!   - Enforce `RELINK_NO_UPDATE_CHECK=1` (`R11`) during any shader warmup launch.
+    //!   - Never follow symlinks / reparse points; gate platform modules so Linux host
+    //!     `cargo clippy --all-targets -- -D warnings` stays clean.
 
     use super::setup::{
         SetupOutcome, SetupRequest, SetupService, SetupServiceError, SetupUpdate, ShaderPrepHook,

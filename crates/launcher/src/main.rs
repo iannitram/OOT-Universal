@@ -21,6 +21,12 @@ use oot_launcher::headless::{
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
 
 /// Sibling Slint GUI binary filename installed alongside `oot-universal`.
+// TODO(remaining: M15 / M16): GUI delegation below is currently `#[cfg(unix)]` and checks
+// `WAYLAND_DISPLAY` / `DISPLAY` (X11/Wayland). Extend delegation for:
+// 1. Windows (`M15`): spawn sibling `oot-launcher-ui.exe` in non-headless mode with
+//    symlink/reparse-point checks on both parent dir and sibling binary.
+// 2. macOS (`M16`): detect Aqua graphical sessions when `DISPLAY` is unset (e.g. `.app`
+//    bundle / WindowServer session) before falling back to headless mode.
 #[cfg(unix)]
 const SIBLING_UI_BIN_NAME: &str = "oot-launcher-ui";
 
