@@ -160,6 +160,8 @@ pub struct GameBuildSpec {
     pub cpu_baseline: CpuBaseline,
     /// Build option tokens recorded in `ProductionCacheKey`.
     pub build_options: Vec<String>,
+    /// Optional U13 upscaler build hook (`Some(UpscalerCapability::FsrVulkan)` on Linux).
+    pub upscaling: Option<oot_contracts::UpscalerCapability>,
 }
 
 impl GameBuildSpec {
@@ -197,27 +199,53 @@ impl GameBuildSpec {
                 "RX_RELEASE=1".to_owned(),
                 format!("RELINK_VERSION={}", super::RELINK_VERSION),
             ],
+            upscaling: None,
         }
+    }
+
+    /// Enables or disables an optional U13 upscaler build hook on this game spec.
+    pub fn with_upscaling(mut self, upscaling: Option<oot_contracts::UpscalerCapability>) -> Self {
+        self.upscaling = upscaling;
+        self
     }
 
     /// Compute the deterministic C10 [`ProductionCacheKey`] for this spec and `accepted`.
     pub fn cache_key(&self, accepted: &AcceptedCopy) -> Result<ProductionCacheKey, CacheKeyError> {
         let options: Vec<&str> = self.build_options.iter().map(String::as_str).collect();
-        ProductionCacheKey::compute(&ProductionCacheKeyInputs {
-            accepted_copy_digest: accepted.accepted_digest(),
-            relink_pin: &self.relink_pin,
-            patch_series_digest: &self.patch_series_digest,
-            compiler: &self.compiler,
-            target: &self.target,
-            cpu_baseline: &self.cpu_baseline,
-            build_options: &options,
-        })
+        ProductionCacheKey::compute_with_upscaling(
+            &ProductionCacheKeyInputs {
+                accepted_copy_digest: accepted.accepted_digest(),
+                relink_pin: &self.relink_pin,
+                patch_series_digest: &self.patch_series_digest,
+                compiler: &self.compiler,
+                target: &self.target,
+                cpu_baseline: &self.cpu_baseline,
+                build_options: &options,
+            },
+            self.upscaling,
+        )
     }
 }
 
 // Construct the scrubbed sandbox environment for `nx2/make_game.py` (`RELINK_NGX_SDK` unset).
 fn game_env(spec: &GameBuildSpec, scratch: &Path) -> Result<Vec<(String, String)>, BuildError> {
-    base_sandbox_env(&spec.tool_path, &spec.pkg_config_path, &spec.cpm, scratch)
+    let mut env = base_sandbox_env(&spec.tool_path, &spec.pkg_config_path, &spec.cpm, scratch)?;
+    match spec.upscaling {
+        None => {}
+        Some(oot_contracts::UpscalerCapability::FsrVulkan) => {
+            env.push(("RX_VK_FSR_ENABLE".to_owned(), "1".to_owned()));
+        }
+        Some(
+            oot_contracts::UpscalerCapability::MetalFxSpatial
+            | oot_contracts::UpscalerCapability::MetalFxTemporal,
+        ) => {
+            return Err(invalid(
+                "Linux Vulkan game build does not support MetalFX upscaling",
+            ));
+        }
+    }
+    debug_assert!(!env.iter().any(|(k, _)| k == "RELINK_NGX_SDK"));
+    Ok(env)
 }
 
 // Construct the fixed `python -I -u nx2/make_game.py` invocation arguments.
