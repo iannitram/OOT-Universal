@@ -233,10 +233,65 @@ impl CpuBaseline {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProductionCacheKey([u8; 32]);
 
+/// Optional upscaling build mode folded into C10 [`ProductionCacheKey`] inputs (`U13`).
+///
+/// Defaults to [`UpscalingBuildOption::Disabled`], preserving existing cache keys
+/// unchanged until an explicit upscaler build hook is enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum UpscalingBuildOption {
+    #[default]
+    Disabled,
+    /// AMD FSR-Vulkan native upscaler build hook (Linux / Windows / Android).
+    FsrVulkan,
+    /// Apple MetalFX native upscaler build hook (macOS / iOS).
+    MetalFx,
+}
+
+impl UpscalingBuildOption {
+    /// Maps an optional [`oot_contracts::UpscalerCapability`] to its build cache option.
+    pub const fn from_capability(capability: Option<oot_contracts::UpscalerCapability>) -> Self {
+        match capability {
+            None => Self::Disabled,
+            Some(oot_contracts::UpscalerCapability::FsrVulkan) => Self::FsrVulkan,
+            Some(
+                oot_contracts::UpscalerCapability::MetalFxSpatial
+                | oot_contracts::UpscalerCapability::MetalFxTemporal,
+            ) => Self::MetalFx,
+        }
+    }
+
+    /// Returns the path-free cache key option token folded into `build_options`, if enabled.
+    pub const fn cache_key_token(self) -> Option<&'static str> {
+        match self {
+            Self::Disabled => None,
+            Self::FsrVulkan => Some("OOT_UPSCALER=fsr-vulkan"),
+            Self::MetalFx => Some("OOT_UPSCALER=metalfx"),
+        }
+    }
+
+    /// Returns the scrubbed worker build environment flag for this upscaler mode, if enabled.
+    pub const fn worker_env_flag(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Disabled => None,
+            Self::FsrVulkan => Some(("RX_VK_FSR_ENABLE", "1")),
+            Self::MetalFx => Some(("OOT_METALFX_BUILD", "1")),
+        }
+    }
+}
+
 impl ProductionCacheKey {
     /// Compute a production cache key from validated inputs.
     pub fn compute(inputs: &ProductionCacheKeyInputs<'_>) -> Result<Self, CacheKeyError> {
         compute_production_cache_key(inputs)
+    }
+
+    /// Compute a production cache key incorporating an optional U13 upscaler capability
+    /// without leaking host paths. Passing `None` yields the exact same key as [`Self::compute`].
+    pub fn compute_with_upscaling(
+        inputs: &ProductionCacheKeyInputs<'_>,
+        upscaling: Option<oot_contracts::UpscalerCapability>,
+    ) -> Result<Self, CacheKeyError> {
+        inputs.compute_with_upscaling(UpscalingBuildOption::from_capability(upscaling))
     }
 
     /// Wrap raw 32-byte SHA-256 digest bytes as a `ProductionCacheKey`.
@@ -288,6 +343,34 @@ pub struct ProductionCacheKeyInputs<'a> {
     pub target: &'a TargetTriple,
     pub cpu_baseline: &'a CpuBaseline,
     pub build_options: &'a [&'a str],
+}
+
+impl ProductionCacheKeyInputs<'_> {
+    /// Computes the deterministic C10 [`ProductionCacheKey`] with an optional [`UpscalingBuildOption`].
+    ///
+    /// [`UpscalingBuildOption::Disabled`] preserves the exact baseline key; enabling FSR-Vulkan
+    /// or MetalFX appends a validated, path-free option token so cache keys invalidate cleanly.
+    pub fn compute_with_upscaling(
+        &self,
+        upscaling: UpscalingBuildOption,
+    ) -> Result<ProductionCacheKey, CacheKeyError> {
+        let Some(token) = upscaling.cache_key_token() else {
+            return compute_production_cache_key(self);
+        };
+        let mut options = Vec::with_capacity(self.build_options.len() + 1);
+        options.extend_from_slice(self.build_options);
+        options.push(token);
+        let extended = ProductionCacheKeyInputs {
+            accepted_copy_digest: self.accepted_copy_digest,
+            relink_pin: self.relink_pin,
+            patch_series_digest: self.patch_series_digest,
+            compiler: self.compiler,
+            target: self.target,
+            cpu_baseline: self.cpu_baseline,
+            build_options: &options,
+        };
+        compute_production_cache_key(&extended)
+    }
 }
 
 /// Compute the deterministic production cache key with the current schema version.
@@ -1315,6 +1398,58 @@ mod tests {
         assert_eq!(
             ProductionCacheKey::from_hex("/etc/passwd"),
             Err(CacheKeyError::PathLike(CacheKeyField::ProductionKey))
+        );
+    }
+
+    #[test]
+    fn upscaling_build_option_invalidates_production_cache_key_without_host_paths() {
+        let target = TargetTriple::new("x86_64-unknown-linux-gnu").unwrap();
+        let compiler = CompilerIdentity::new(
+            "clang version 22.1.8 (https://github.com/llvm/llvm-project abc)",
+        )
+        .unwrap();
+        let cpu = sample_cpu();
+        let inputs = ProductionCacheKeyInputs {
+            accepted_copy_digest: SAMPLE_ACCEPTED_DIGEST,
+            relink_pin: PROJECT_RELINK_PIN_SHA,
+            patch_series_digest: SAMPLE_PATCH_SERIES_DIGEST,
+            compiler: &compiler,
+            target: &target,
+            cpu_baseline: &cpu,
+            build_options: SAMPLE_BUILD_OPTIONS,
+        };
+
+        let baseline = compute_production_cache_key(&inputs).unwrap();
+        let disabled = inputs
+            .compute_with_upscaling(UpscalingBuildOption::default())
+            .unwrap();
+        assert_eq!(disabled, baseline);
+
+        let fsr = inputs
+            .compute_with_upscaling(UpscalingBuildOption::FsrVulkan)
+            .unwrap();
+        let metalfx = inputs
+            .compute_with_upscaling(UpscalingBuildOption::MetalFx)
+            .unwrap();
+        assert_ne!(fsr, baseline);
+        assert_ne!(metalfx, baseline);
+        assert_ne!(fsr, metalfx);
+
+        assert_eq!(
+            ProductionCacheKey::compute_with_upscaling(
+                &inputs,
+                Some(oot_contracts::UpscalerCapability::FsrVulkan),
+            )
+            .unwrap(),
+            fsr
+        );
+        assert_eq!(
+            ProductionCacheKey::compute_with_upscaling(
+                &inputs,
+                Some(oot_contracts::UpscalerCapability::MetalFxSpatial),
+            )
+            .unwrap(),
+            metalfx
         );
     }
 }

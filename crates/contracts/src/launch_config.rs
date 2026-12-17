@@ -1,14 +1,44 @@
 //! Pure runtime launch configuration derived from validated [`Settings`].
 //!
 //! This module translates in-memory launcher settings into typed launch
-//! parameters and deterministic CLI-style flags without performing any process
-//! spawning, filesystem access, or platform probing.
+//! parameters, deterministic CLI-style flags, and U13 upscaling / frame-pacing
+//! environment bindings without performing any process spawning, filesystem
+//! access, or platform probing.
 
 use std::fmt;
 use std::num::NonZeroU32;
 
-use crate::settings::SETTINGS_SCHEMA_VERSION;
-use crate::{FrameCap, Resolution, Settings, Upscaler};
+use crate::settings::{SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1};
+use crate::{
+    FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
+    UpscalingConfig,
+};
+
+/// Environment variable selecting the Vulkan upscaler path (`U13`).
+pub const ENV_RX_VK_UPSCALE: &str = "RX_VK_UPSCALE";
+/// Environment variable selecting the FSR-Vulkan quality preset (`U13`).
+pub const ENV_RX_VK_FSR_QUALITY: &str = "RX_VK_FSR_QUALITY";
+/// Environment variable selecting the FSR-Vulkan sharpening strength `0..=100` (`U13`).
+pub const ENV_RX_VK_FSR_SHARPNESS: &str = "RX_VK_FSR_SHARPNESS";
+/// Environment variable selecting the Vulkan frame-pacing strategy (`U13`).
+pub const ENV_RX_VK_FRAME_PACING: &str = "RX_VK_FRAME_PACING";
+/// Environment variable selecting the Apple MetalFX upscaling mode (`U13`).
+pub const ENV_OOT_METALFX_MODE: &str = "OOT_METALFX_MODE";
+/// Environment variable selecting the Apple MetalFX quality preset (`U13`).
+pub const ENV_OOT_METALFX_QUALITY: &str = "OOT_METALFX_QUALITY";
+/// Environment variable selecting the Apple MetalFX sharpening strength `0..=100` (`U13`).
+pub const ENV_OOT_METALFX_SHARPNESS: &str = "OOT_METALFX_SHARPNESS";
+
+/// All U13 upscaling and frame-pacing environment variables managed by launch config.
+pub const MANAGED_UPSCALING_ENV_KEYS: [&str; 7] = [
+    ENV_OOT_METALFX_MODE,
+    ENV_OOT_METALFX_QUALITY,
+    ENV_OOT_METALFX_SHARPNESS,
+    ENV_RX_VK_FRAME_PACING,
+    ENV_RX_VK_FSR_QUALITY,
+    ENV_RX_VK_FSR_SHARPNESS,
+    ENV_RX_VK_UPSCALE,
+];
 
 /// Launch-time resolution target.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -107,16 +137,20 @@ pub struct RuntimeLaunchConfig {
     frame_cap: LaunchFrameCap,
     upscaler: LaunchUpscaler,
     base_extras: bool,
+    upscaling_config: UpscalingConfig,
 }
 
 impl RuntimeLaunchConfig {
     /// Translates validated [`Settings`] into typed runtime launch parameters.
     ///
-    /// Returns `UnsupportedSchemaVersion` if `settings.schema_version()` does not
-    /// match `SETTINGS_SCHEMA_VERSION`.
+    /// Returns `UnsupportedSchemaVersion` if `settings.schema_version()` is not a
+    /// supported schema version (`1` or `2`).
     pub fn from_settings(settings: &Settings) -> Result<Self, LaunchConfigError> {
         // Reject unknown schema versions before translating any individual field.
-        if settings.schema_version() != SETTINGS_SCHEMA_VERSION {
+        if !matches!(
+            settings.schema_version(),
+            SETTINGS_SCHEMA_VERSION_V1 | SETTINGS_SCHEMA_VERSION
+        ) {
             return Err(LaunchConfigError::UnsupportedSchemaVersion(
                 settings.schema_version(),
             ));
@@ -143,6 +177,7 @@ impl RuntimeLaunchConfig {
             frame_cap,
             upscaler,
             base_extras: settings.extras_enabled(),
+            upscaling_config: settings.upscaling_config(),
         })
     }
 
@@ -164,6 +199,118 @@ impl RuntimeLaunchConfig {
     /// Returns whether optional base extras are enabled (`false` by default).
     pub const fn base_extras(self) -> bool {
         self.base_extras
+    }
+
+    /// Returns the extended U13 upscaling and frame-pacing configuration.
+    pub const fn upscaling_config(self) -> UpscalingConfig {
+        self.upscaling_config
+    }
+
+    /// Returns the requested platform-native upscaler backend mode.
+    pub const fn upscaler_mode(self) -> UpscalerMode {
+        self.upscaling_config.mode()
+    }
+
+    /// Returns the requested upscaler quality preset.
+    pub const fn upscaler_quality(self) -> UpscalerQuality {
+        self.upscaling_config.quality()
+    }
+
+    /// Returns the requested upscaler sharpening strength (`0..=100`).
+    pub const fn upscaler_sharpness(self) -> u8 {
+        self.upscaling_config.sharpness()
+    }
+
+    /// Returns the requested presentation frame-pacing mode.
+    pub const fn frame_pacing(self) -> FramePacingMode {
+        self.upscaling_config.frame_pacing()
+    }
+
+    /// Computes `(env_set, env_remove)` for U13 FSR-Vulkan, MetalFX, and frame-pacing variables.
+    ///
+    /// Both returned vectors are sorted by key and strictly disjoint. When the base upscaler is
+    /// `Off` or mode is `Auto`, all native upscaler variables are placed in `env_remove` so
+    /// stale inherited or `relink_env.txt` entries never leak.
+    pub fn upscaling_env_bindings(self) -> (Vec<(&'static str, String)>, Vec<&'static str>) {
+        let mut set: Vec<(&'static str, String)> = Vec::new();
+        let mut remove: Vec<&'static str> = Vec::new();
+
+        let active_mode = match self.upscaler {
+            LaunchUpscaler::Off => UpscalerMode::Auto,
+            LaunchUpscaler::PlatformDefault | LaunchUpscaler::High => self.upscaling_config.mode(),
+        };
+
+        match active_mode {
+            UpscalerMode::Auto => {
+                remove.extend_from_slice(&[
+                    ENV_RX_VK_UPSCALE,
+                    ENV_RX_VK_FSR_QUALITY,
+                    ENV_RX_VK_FSR_SHARPNESS,
+                    ENV_OOT_METALFX_MODE,
+                    ENV_OOT_METALFX_QUALITY,
+                    ENV_OOT_METALFX_SHARPNESS,
+                ]);
+            }
+            UpscalerMode::FsrVulkan => {
+                set.push((ENV_RX_VK_UPSCALE, "fsr1".to_owned()));
+                set.push((
+                    ENV_RX_VK_FSR_QUALITY,
+                    self.upscaling_config.quality().as_env_str().to_owned(),
+                ));
+                set.push((
+                    ENV_RX_VK_FSR_SHARPNESS,
+                    self.upscaling_config.sharpness().to_string(),
+                ));
+                remove.extend_from_slice(&[
+                    ENV_OOT_METALFX_MODE,
+                    ENV_OOT_METALFX_QUALITY,
+                    ENV_OOT_METALFX_SHARPNESS,
+                ]);
+            }
+            UpscalerMode::MetalFxSpatial => {
+                set.push((ENV_OOT_METALFX_MODE, "spatial".to_owned()));
+                set.push((
+                    ENV_OOT_METALFX_QUALITY,
+                    self.upscaling_config.quality().as_env_str().to_owned(),
+                ));
+                set.push((
+                    ENV_OOT_METALFX_SHARPNESS,
+                    self.upscaling_config.sharpness().to_string(),
+                ));
+                remove.extend_from_slice(&[
+                    ENV_RX_VK_UPSCALE,
+                    ENV_RX_VK_FSR_QUALITY,
+                    ENV_RX_VK_FSR_SHARPNESS,
+                ]);
+            }
+            UpscalerMode::MetalFxTemporal => {
+                set.push((ENV_OOT_METALFX_MODE, "temporal".to_owned()));
+                set.push((
+                    ENV_OOT_METALFX_QUALITY,
+                    self.upscaling_config.quality().as_env_str().to_owned(),
+                ));
+                set.push((
+                    ENV_OOT_METALFX_SHARPNESS,
+                    self.upscaling_config.sharpness().to_string(),
+                ));
+                remove.extend_from_slice(&[
+                    ENV_RX_VK_UPSCALE,
+                    ENV_RX_VK_FSR_QUALITY,
+                    ENV_RX_VK_FSR_SHARPNESS,
+                ]);
+            }
+        }
+
+        match self.upscaling_config.frame_pacing() {
+            FramePacingMode::Auto => remove.push(ENV_RX_VK_FRAME_PACING),
+            mode @ (FramePacingMode::LowLatency | FramePacingMode::Smooth) => {
+                set.push((ENV_RX_VK_FRAME_PACING, mode.as_env_str().to_owned()));
+            }
+        }
+
+        set.sort_by(|a, b| a.0.cmp(b.0));
+        remove.sort_unstable();
+        (set, remove)
     }
 
     /// Returns the deterministic ordered array of typed launch flags.
@@ -211,6 +358,7 @@ impl Default for RuntimeLaunchConfig {
             frame_cap: LaunchFrameCap::Fps60,
             upscaler: LaunchUpscaler::Off,
             base_extras: false,
+            upscaling_config: UpscalingConfig::default(),
         }
     }
 }
@@ -229,6 +377,7 @@ mod tests {
         assert_eq!(config.frame_cap().fps(), 60);
         assert_eq!(config.upscaler(), LaunchUpscaler::Off);
         assert!(!config.base_extras());
+        assert_eq!(config.upscaling_config(), UpscalingConfig::default());
         assert_eq!(
             config.flags(),
             [
@@ -247,6 +396,9 @@ mod tests {
                 "--base-extras=off",
             ]
         );
+        let (set, remove) = config.upscaling_env_bindings();
+        assert!(set.is_empty());
+        assert_eq!(remove, MANAGED_UPSCALING_ENV_KEYS);
     }
 
     #[test]
@@ -317,5 +469,82 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.flags(), second.flags());
         assert_eq!(first.to_args(), second.to_args());
+    }
+
+    #[test]
+    fn fsr_vulkan_and_metalfx_env_bindings_are_disjoint_and_scrub_inactive_keys() {
+        let fsr = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::PlatformDefault,
+            false,
+        )
+        .unwrap()
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Balanced,
+                75,
+                FramePacingMode::LowLatency,
+            )
+            .unwrap(),
+        );
+        let fsr_cfg = RuntimeLaunchConfig::from_settings(&fsr).unwrap();
+        let (set, remove) = fsr_cfg.upscaling_env_bindings();
+        assert_eq!(
+            set,
+            vec![
+                (ENV_RX_VK_FRAME_PACING, "low_latency".to_owned()),
+                (ENV_RX_VK_FSR_QUALITY, "balanced".to_owned()),
+                (ENV_RX_VK_FSR_SHARPNESS, "75".to_owned()),
+                (ENV_RX_VK_UPSCALE, "fsr1".to_owned()),
+            ]
+        );
+        assert_eq!(
+            remove,
+            vec![
+                ENV_OOT_METALFX_MODE,
+                ENV_OOT_METALFX_QUALITY,
+                ENV_OOT_METALFX_SHARPNESS,
+            ]
+        );
+
+        let metalfx = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .unwrap()
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::UltraQuality,
+                30,
+                FramePacingMode::Smooth,
+            )
+            .unwrap(),
+        );
+        let metalfx_cfg = RuntimeLaunchConfig::from_settings(&metalfx).unwrap();
+        let (set, remove) = metalfx_cfg.upscaling_env_bindings();
+        assert_eq!(
+            set,
+            vec![
+                (ENV_OOT_METALFX_MODE, "temporal".to_owned()),
+                (ENV_OOT_METALFX_QUALITY, "ultra_quality".to_owned()),
+                (ENV_OOT_METALFX_SHARPNESS, "30".to_owned()),
+                (ENV_RX_VK_FRAME_PACING, "smooth".to_owned()),
+            ]
+        );
+        assert_eq!(
+            remove,
+            vec![
+                ENV_RX_VK_FSR_QUALITY,
+                ENV_RX_VK_FSR_SHARPNESS,
+                ENV_RX_VK_UPSCALE,
+            ]
+        );
     }
 }

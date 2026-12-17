@@ -1,26 +1,35 @@
-//! Dependency-free in-memory settings contract (`SETTINGS_SCHEMA_VERSION = 1`).
+//! Dependency-free in-memory settings contract (`SETTINGS_SCHEMA_VERSION = 2`).
 //!
 //! ## Remaining / Implementation Guide (`U02`, `U13`, `M8`, `M13`, `M17`, `R29`)
-//! - **Implemented today:** Schema v1 `Settings` covering `Resolution`, `FrameCap`
-//!   (`30`/`60` FPS), provisional `Upscaler` (`Off`/`PlatformDefault`/`High`, `R10`), and
-//!   `extras_enabled` (default `false`).
+//! - **Implemented today:** Schema v2 `Settings` covering `Resolution`, `FrameCap`
+//!   (`30`/`60` FPS), backward-compatible `Upscaler` (`Off`/`PlatformDefault`/`High`, `R10`),
+//!   `extras_enabled` (default `false`), and `U13` `UpscalingConfig` (`UpscalerMode` for
+//!   FSR-Vulkan and MetalFX spatial/temporal, `UpscalerQuality`, `sharpness` `0..=100`,
+//!   `FramePacingMode`) plus `Settings::validate_for_target`.
 //! - **Missing:**
-//!   1. **Upscaling contract (`U13`, `M13`):** Extend `Upscaler` (or add a companion
-//!      `UpscalingConfig` under a bumped `SETTINGS_SCHEMA_VERSION = 2`) for platform-native
-//!      FSR-Vulkan (Linux/Windows/Android) and MetalFX (macOS/iOS) quality presets,
-//!      sharpness, and frame-pacing options while keeping `Off` as the clean baseline.
-//!   2. **Controller mapping contract (`M8`, `M17`, `R29`):** Add a portable, dependency-free
+//!   1. **Controller mapping contract (`M8`, `M17`, `R29`):** Add a portable, dependency-free
 //!      controller mapping / button-layout override contract covering Steam Deck, Xbox,
 //!      PlayStation, and MFi controllers so launcher settings apply uniformly on every device.
 //! - **Invariants to preserve:** Keep `oot-contracts` dependency-free, reject frame caps
 //!   above 60 FPS (1.0 Won't), keep optional base extras off by default (`M8`), and maintain
-//!   explicit schema versioning.
+//!   explicit schema versioning with clean v1 -> v2 migration.
 
 use std::fmt;
 use std::num::NonZeroU32;
 
+use crate::target::{TargetPlatform, TargetProfile, UpscalerCapability};
+
+/// Previous settings schema version accepted for seamless v1 -> v2 migration.
+pub const SETTINGS_SCHEMA_VERSION_V1: u32 = 1;
+
 /// Version of the in-memory settings contract.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+
+/// Maximum valid upscaler sharpening strength (`0..=100`).
+pub const MAX_UPSCALER_SHARPNESS: u8 = 100;
+
+/// Default upscaler sharpening strength (`50`).
+pub const DEFAULT_UPSCALER_SHARPNESS: u8 = 50;
 
 /// Resolution requested by the user. Explicit dimensions cannot be zero.
 /// The renderer will check the requested size against device capabilities.
@@ -59,6 +68,135 @@ pub enum Upscaler {
     High,
 }
 
+/// Platform-native upscaler backend selection (`U13`).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum UpscalerMode {
+    /// Uses the base `Upscaler` tier without forcing a platform-native U13 backend.
+    #[default]
+    Auto,
+    /// AMD FidelityFX Super Resolution 1 (FSR-Vulkan) on Linux/Windows/Android.
+    FsrVulkan,
+    /// Apple MetalFX spatial upscaling on macOS/iOS.
+    MetalFxSpatial,
+    /// Apple MetalFX temporal upscaling on macOS/iOS.
+    MetalFxTemporal,
+}
+
+impl UpscalerMode {
+    /// Returns the required [`UpscalerCapability`] for explicit native modes, or `None` for `Auto`.
+    pub const fn required_capability(self) -> Option<UpscalerCapability> {
+        match self {
+            Self::Auto => None,
+            Self::FsrVulkan => Some(UpscalerCapability::FsrVulkan),
+            Self::MetalFxSpatial => Some(UpscalerCapability::MetalFxSpatial),
+            Self::MetalFxTemporal => Some(UpscalerCapability::MetalFxTemporal),
+        }
+    }
+}
+
+/// Upscaler quality preset controlling internal render scale (`U13`).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum UpscalerQuality {
+    UltraQuality,
+    #[default]
+    Quality,
+    Balanced,
+    Performance,
+}
+
+impl UpscalerQuality {
+    /// Returns the canonical lowercase environment variable token for this preset.
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::UltraQuality => "ultra_quality",
+            Self::Quality => "quality",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+        }
+    }
+}
+
+/// Presentation frame-pacing mode (`U13`).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum FramePacingMode {
+    #[default]
+    Auto,
+    LowLatency,
+    Smooth,
+}
+
+impl FramePacingMode {
+    /// Returns the canonical lowercase environment variable token for this mode.
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::LowLatency => "low_latency",
+            Self::Smooth => "smooth",
+        }
+    }
+}
+
+/// Extended upscaling and frame-pacing configuration (`SETTINGS_SCHEMA_VERSION = 2`, `U13`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct UpscalingConfig {
+    mode: UpscalerMode,
+    quality: UpscalerQuality,
+    sharpness: u8,
+    frame_pacing: FramePacingMode,
+}
+
+impl UpscalingConfig {
+    /// Validates and constructs an [`UpscalingConfig`], rejecting `sharpness > 100`.
+    pub fn new(
+        mode: UpscalerMode,
+        quality: UpscalerQuality,
+        sharpness: u8,
+        frame_pacing: FramePacingMode,
+    ) -> Result<Self, SettingsError> {
+        if sharpness > MAX_UPSCALER_SHARPNESS {
+            return Err(SettingsError::SharpnessOutOfRange(sharpness));
+        }
+        Ok(Self {
+            mode,
+            quality,
+            sharpness,
+            frame_pacing,
+        })
+    }
+
+    /// Returns the requested platform-native upscaler mode.
+    pub const fn mode(self) -> UpscalerMode {
+        self.mode
+    }
+
+    /// Returns the requested upscaler quality preset.
+    pub const fn quality(self) -> UpscalerQuality {
+        self.quality
+    }
+
+    /// Returns the requested sharpening strength (`0..=100`).
+    pub const fn sharpness(self) -> u8 {
+        self.sharpness
+    }
+
+    /// Returns the requested frame-pacing mode.
+    pub const fn frame_pacing(self) -> FramePacingMode {
+        self.frame_pacing
+    }
+}
+
+impl Default for UpscalingConfig {
+    // Defaults to Auto mode, Quality preset, 50% sharpness, and Auto frame pacing.
+    fn default() -> Self {
+        Self {
+            mode: UpscalerMode::Auto,
+            quality: UpscalerQuality::Quality,
+            sharpness: DEFAULT_UPSCALER_SHARPNESS,
+            frame_pacing: FramePacingMode::Auto,
+        }
+    }
+}
+
 /// In-memory settings values for the current schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Settings {
@@ -67,19 +205,37 @@ pub struct Settings {
     frame_cap: FrameCap,
     upscaler: Upscaler,
     extras_enabled: bool,
+    upscaling_config: UpscalingConfig,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettingsError {
     UnsupportedSchemaVersion(u32),
+    SharpnessOutOfRange(u8),
+    IncompatibleUpscaler {
+        mode: UpscalerMode,
+        platform: TargetPlatform,
+    },
 }
 
 impl fmt::Display for SettingsError {
-    // Formats the unsupported schema version error message.
+    // Formats a plain-language settings validation error message.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion(version) => {
                 write!(f, "unsupported settings schema version: {version}")
+            }
+            Self::SharpnessOutOfRange(sharpness) => {
+                write!(
+                    f,
+                    "upscaler sharpness {sharpness} exceeds maximum {MAX_UPSCALER_SHARPNESS}"
+                )
+            }
+            Self::IncompatibleUpscaler { mode, platform } => {
+                write!(
+                    f,
+                    "upscaler mode {mode:?} is not supported on target platform {platform:?}"
+                )
             }
         }
     }
@@ -89,6 +245,10 @@ impl std::error::Error for SettingsError {}
 
 impl Settings {
     /// Validates a versioned set of values against the supported schema.
+    ///
+    /// Accepts both schema v1 (`SETTINGS_SCHEMA_VERSION_V1`) and v2 (`SETTINGS_SCHEMA_VERSION`),
+    /// upgrading v1 inputs to v2 with default [`UpscalingConfig`] so existing callers stay
+    /// backward-compatible.
     pub fn new(
         schema_version: u32,
         resolution: Resolution,
@@ -96,16 +256,39 @@ impl Settings {
         upscaler: Upscaler,
         extras_enabled: bool,
     ) -> Result<Self, SettingsError> {
-        if schema_version != SETTINGS_SCHEMA_VERSION {
+        if !matches!(
+            schema_version,
+            SETTINGS_SCHEMA_VERSION_V1 | SETTINGS_SCHEMA_VERSION
+        ) {
             return Err(SettingsError::UnsupportedSchemaVersion(schema_version));
         }
         Ok(Self {
-            schema_version,
+            schema_version: SETTINGS_SCHEMA_VERSION,
             resolution,
             frame_cap,
             upscaler,
             extras_enabled,
+            upscaling_config: UpscalingConfig::default(),
         })
+    }
+
+    /// Attaches a validated [`UpscalingConfig`] (`U13`) to this [`Settings`] value.
+    pub const fn with_upscaling_config(mut self, upscaling_config: UpscalingConfig) -> Self {
+        self.upscaling_config = upscaling_config;
+        self
+    }
+
+    /// Validates that the configured native upscaler mode is supported on `target`.
+    pub fn validate_for_target(&self, target: TargetProfile) -> Result<(), SettingsError> {
+        if let Some(required) = self.upscaling_config.mode().required_capability() {
+            if !target.supports_upscaler(required) {
+                return Err(SettingsError::IncompatibleUpscaler {
+                    mode: self.upscaling_config.mode(),
+                    platform: target.platform(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Returns the settings schema version (`SETTINGS_SCHEMA_VERSION`).
@@ -132,10 +315,35 @@ impl Settings {
     pub const fn extras_enabled(self) -> bool {
         self.extras_enabled
     }
+
+    /// Returns the extended U13 upscaling and frame-pacing configuration.
+    pub const fn upscaling_config(self) -> UpscalingConfig {
+        self.upscaling_config
+    }
+
+    /// Returns the requested platform-native upscaler mode.
+    pub const fn upscaler_mode(self) -> UpscalerMode {
+        self.upscaling_config.mode()
+    }
+
+    /// Returns the requested upscaler quality preset.
+    pub const fn upscaler_quality(self) -> UpscalerQuality {
+        self.upscaling_config.quality()
+    }
+
+    /// Returns the requested upscaler sharpening strength (`0..=100`).
+    pub const fn upscaler_sharpness(self) -> u8 {
+        self.upscaling_config.sharpness()
+    }
+
+    /// Returns the requested frame-pacing mode.
+    pub const fn frame_pacing(self) -> FramePacingMode {
+        self.upscaling_config.frame_pacing()
+    }
 }
 
 impl Default for Settings {
-    // Defaults to native resolution, 60 FPS cap, upscaler off, and extras disabled.
+    // Defaults to native resolution, 60 FPS cap, upscaler off, extras disabled, and default U13 config.
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -143,6 +351,7 @@ impl Default for Settings {
             frame_cap: FrameCap::Fps60,
             upscaler: Upscaler::Off,
             extras_enabled: false,
+            upscaling_config: UpscalingConfig::default(),
         }
     }
 }
@@ -150,6 +359,7 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::Architecture;
 
     #[test]
     fn defaults_are_native_sixty_fps_and_feature_off() {
@@ -159,6 +369,11 @@ mod tests {
         assert_eq!(settings.frame_cap(), FrameCap::Fps60);
         assert_eq!(settings.upscaler(), Upscaler::Off);
         assert!(!settings.extras_enabled());
+        assert_eq!(settings.upscaling_config(), UpscalingConfig::default());
+        assert_eq!(settings.upscaler_mode(), UpscalerMode::Auto);
+        assert_eq!(settings.upscaler_quality(), UpscalerQuality::Quality);
+        assert_eq!(settings.upscaler_sharpness(), DEFAULT_UPSCALER_SHARPNESS);
+        assert_eq!(settings.frame_pacing(), FramePacingMode::Auto);
     }
 
     #[test]
@@ -169,26 +384,122 @@ mod tests {
             width: NonZeroU32::new(1).unwrap(),
             height: NonZeroU32::new(u32::MAX).unwrap(),
         };
-        assert_eq!(
-            Settings::new(
-                1,
-                resolution,
-                FrameCap::Fps30,
-                Upscaler::PlatformDefault,
-                true
-            )
-            .unwrap()
-            .resolution(),
-            resolution
-        );
+        let migrated = Settings::new(
+            1,
+            resolution,
+            FrameCap::Fps30,
+            Upscaler::PlatformDefault,
+            true,
+        )
+        .unwrap();
+        assert_eq!(migrated.resolution(), resolution);
+        assert_eq!(migrated.schema_version(), SETTINGS_SCHEMA_VERSION);
         assert_eq!(NonZeroU32::new(0), None);
     }
 
     #[test]
     fn rejects_unknown_schema_versions() {
+        for invalid in [0, 3, 99] {
+            assert_eq!(
+                Settings::new(
+                    invalid,
+                    Resolution::Native,
+                    FrameCap::Fps60,
+                    Upscaler::Off,
+                    false
+                ),
+                Err(SettingsError::UnsupportedSchemaVersion(invalid))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_sharpness() {
         assert_eq!(
-            Settings::new(2, Resolution::Native, FrameCap::Fps60, Upscaler::Off, false),
-            Err(SettingsError::UnsupportedSchemaVersion(2))
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Balanced,
+                101,
+                FramePacingMode::LowLatency,
+            ),
+            Err(SettingsError::SharpnessOutOfRange(101))
+        );
+        let max = UpscalingConfig::new(
+            UpscalerMode::FsrVulkan,
+            UpscalerQuality::UltraQuality,
+            100,
+            FramePacingMode::Smooth,
+        )
+        .unwrap();
+        assert_eq!(max.sharpness(), 100);
+    }
+
+    #[test]
+    fn validates_platform_upscaler_compatibility() {
+        let linux = TargetProfile::new(Architecture::X86_64, TargetPlatform::Linux).unwrap();
+        let windows = TargetProfile::new(Architecture::X86_64, TargetPlatform::Windows).unwrap();
+        let android = TargetProfile::new(Architecture::Aarch64, TargetPlatform::Android).unwrap();
+        let macos = TargetProfile::new(Architecture::Aarch64, TargetPlatform::MacOS).unwrap();
+        let ios = TargetProfile::new(Architecture::Aarch64, TargetPlatform::IOS).unwrap();
+
+        let fsr = Settings::default().with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Quality,
+                65,
+                FramePacingMode::LowLatency,
+            )
+            .unwrap(),
+        );
+        assert!(fsr.validate_for_target(linux).is_ok());
+        assert!(fsr.validate_for_target(windows).is_ok());
+        assert!(fsr.validate_for_target(android).is_ok());
+        assert_eq!(
+            fsr.validate_for_target(macos),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::FsrVulkan,
+                platform: TargetPlatform::MacOS,
+            })
+        );
+        assert_eq!(
+            fsr.validate_for_target(ios),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::FsrVulkan,
+                platform: TargetPlatform::IOS,
+            })
+        );
+
+        let metalfx = Settings::default().with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::Balanced,
+                40,
+                FramePacingMode::Smooth,
+            )
+            .unwrap(),
+        );
+        assert!(metalfx.validate_for_target(macos).is_ok());
+        assert!(metalfx.validate_for_target(ios).is_ok());
+        assert_eq!(
+            metalfx.validate_for_target(linux),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::MetalFxTemporal,
+                platform: TargetPlatform::Linux,
+            })
+        );
+        assert_eq!(
+            metalfx.validate_for_target(windows),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::MetalFxTemporal,
+                platform: TargetPlatform::Windows,
+            })
+        );
+        assert_eq!(
+            metalfx.validate_for_target(android),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::MetalFxTemporal,
+                platform: TargetPlatform::Android,
+            })
         );
     }
 }
