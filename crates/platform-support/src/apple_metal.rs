@@ -8,6 +8,24 @@
 //! Deterministic Apple Metal compiler flags, SHA-256 cache-key canonicalizer,
 //! scratch filesystem & 2 GiB free-space verifier, and symlinkless `.app`
 //! bundle layout auditor.
+//!
+//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`)
+//! - **Implemented today:** Pure-Rust deterministic `metal -c` flag generation, host-path-free
+//!   SHA-256 `MetalCacheKey` canonicalization, 2 GiB APFS scratch-volume assessment, and
+//!   symlinkless macOS `.app` bundle auditing (`nxnative`).
+//! - **Missing:**
+//!   1. **Native Rust Metal backend execution (`U07`, `M12`):** Implement the live Metal
+//!      renderer crate/module (SPIR-V -> MSL / `.air` / `.metallib` translation & pipeline
+//!      caching keyed by `MetalCacheKey`, command buffer encoding, resource hazard tracking,
+//!      and `CAMetalLayer` presentation for macOS and iOS/iPadOS).
+//!   2. **MetalFX upscaling integration (`U13`, `M13`):** Wire `MTLFXSpatialScaler` /
+//!      `MTLFXTemporalScaler` into the Apple Metal render graph behind the `U13` upscaler
+//!      settings contract.
+//!   3. **Hardware acceptance (`M16`, `M17`):** Prove first frame and 60 FPS presentation on
+//!      Apple Silicon macOS (no Rosetta) and signed iPhone/iPad builds.
+//! - **Invariants to preserve:** `R28`/`M10` (reject all forbidden ROM/key/save extensions
+//!   and scrub `InstalledDir:`/`Target:` from cache keys), `#![forbid(unsafe_code)]` in this
+//!   planning/auditing module (isolate Objective-C/Metal FFI in a dedicated backend crate).
 
 use std::collections::BTreeSet;
 use std::fmt;

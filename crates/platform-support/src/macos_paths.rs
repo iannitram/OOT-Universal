@@ -4,6 +4,23 @@
 //! Pure macOS `~/Library/Application Support/OOT-Universal` layout resolution,
 //! deterministic `.app` bundle release allowlist verification, and fail-closed
 //! ProjectReLink game executable resolution.
+//!
+//! ## Remaining / Implementation Guide (`U11`, `M17`, `M19`)
+//! - **Implemented today:** Desktop macOS `~/Library/Application Support/OOT-Universal`
+//!   layout resolution (`resolve_macos_layout`), symlinkless `.app` release allowlist
+//!   verification (`verify_macos_release_dir`), and fail-closed macOS game executable
+//!   resolution (`resolve_macos_game_executable`).
+//! - **Missing:**
+//!   1. **iOS / iPadOS container layout (`U11`, `M17`):** Add an `ios_paths` module (or
+//!      `IosContainerLayout` resolver) accepting the UIKit/Foundation app-sandbox root
+//!      (`Documents/`, `Library/Application Support/`, and optional `AppGroup` shared
+//!      container URL) with symlink/traversal rejection mirroring `resolve_macos_layout`.
+//!   2. **iOS `.app` bundle allowlist (`U11`, `M17`):** Validate the flat iOS bundle layout
+//!      (`Info.plist`, executable, `embedded.mobileprovision`, `NOTICE.txt`, `package.manifest`
+//!      directly under `OOT-Universal.app/` rather than macOS `Contents/MacOS/...`) while
+//!      enforcing the same `R28`/`M10` contraband blocklist.
+//! - **Invariants to preserve:** `R28`/`M10` (reject game dumps, keys, and prebuilt game or
+//!   renderer dylibs; redact host paths in user-facing errors) and symlink-ancestor refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
