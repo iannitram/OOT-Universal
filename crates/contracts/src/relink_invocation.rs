@@ -82,6 +82,18 @@ const MAX_WINDOW_SIDE: u32 = 16384;
 /// Variables an inherited environment must not be allowed to set: the runtime
 /// reads `HOS_ENV_FILE` instead of `relink_env.txt` when it is present.
 const ALWAYS_REMOVED_ENV: &str = "HOS_ENV_FILE";
+/// Environment variable selecting the Apple Metal renderer backend (`U07`).
+pub const ENV_METAL_BACKEND: &str = "OOT_METAL_BACKEND";
+/// Environment variable carrying the 64-hex Apple Metal shader cache key (`U07`).
+pub const ENV_METAL_CACHE_KEY: &str = "OOT_METAL_CACHE_KEY";
+/// Environment variable carrying deterministic Apple Metal `metal -c` compile flags (`U07`).
+pub const ENV_METAL_COMPILE_FLAGS: &str = "OOT_METAL_COMPILE_FLAGS";
+/// All Apple Metal `U07` runtime environment keys managed by [`RuntimeInvocation`].
+pub const MANAGED_METAL_ENV_KEYS: [&str; 3] = [
+    ENV_METAL_BACKEND,
+    ENV_METAL_CACHE_KEY,
+    ENV_METAL_COMPILE_FLAGS,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationError {
@@ -93,6 +105,8 @@ pub enum InvocationError {
     InvalidPath,
     /// The frame log path is relative, not valid UTF-8 or contains a line break.
     InvalidFrameLogPath,
+    /// One of the Apple Metal `U07` runtime environment values is invalid.
+    InvalidMetalEnv,
 }
 
 impl fmt::Display for InvocationError {
@@ -107,6 +121,9 @@ impl fmt::Display for InvocationError {
             Self::InvalidFrameLogPath => {
                 f.write_str("frame log path must be absolute, valid UTF-8 and free of line breaks")
             }
+            Self::InvalidMetalEnv => f.write_str(
+                "Apple Metal runtime environment values must be valid, single-line ASCII",
+            ),
         }
     }
 }
@@ -126,6 +143,20 @@ pub struct RendererDiagnostics {
     pub fast_sync: Option<bool>,
     /// `RX_VK_FRAME_LOG=<absolute file>`: where the renderer writes its frame CSV.
     pub frame_log: Option<PathBuf>,
+}
+
+/// Optional Apple Metal `U07` runtime environment bindings for [`RuntimeInvocation`].
+///
+/// Defaults to all `None` so existing non-Metal callers remain 100% backwards-compatible and
+/// stale `OOT_METAL_*` variables are scrubbed from both `relink_env.txt` and `env_remove`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MetalInvocationConfig {
+    /// `OOT_METAL_BACKEND` (for example, `"metal"`).
+    pub metal_backend: Option<String>,
+    /// `OOT_METAL_CACHE_KEY` (64 lowercase hexadecimal characters).
+    pub metal_cache_key: Option<String>,
+    /// `OOT_METAL_COMPILE_FLAGS` (deterministic `metal -c` compile flag string).
+    pub metal_compile_flags: Option<String>,
 }
 
 /// Everything needed to start the pinned runtime with the player's settings.
@@ -158,6 +189,21 @@ impl RuntimeInvocation {
         user_dir: &Path,
     ) -> Result<Self, InvocationError> {
         Self::build(config, executable, user_dir, false)
+    }
+
+    /// Builds the invocation from `config` and optional Apple Metal `U07` runtime bindings,
+    /// keeping `RELINK_NO_UPDATE_CHECK=1` forced and scrubbing any unset `OOT_METAL_*` keys.
+    pub fn from_config(
+        config: &RuntimeLaunchConfig,
+        executable: &Path,
+        user_dir: &Path,
+        metal: Option<&MetalInvocationConfig>,
+    ) -> Result<Self, InvocationError> {
+        let inv = Self::build(config, executable, user_dir, false)?;
+        match metal {
+            Some(metal_cfg) => inv.with_metal_env(metal_cfg),
+            None => Ok(inv),
+        }
     }
 
     /// Builds an invocation for shader cache pre-warming (`--prepare-shaders`)
@@ -237,6 +283,10 @@ impl RuntimeInvocation {
         if !config.base_extras() {
             env_file.push(IniEdit::remove("RX_VK_FRAMEGEN_MULT"));
         }
+        // Scrub Apple Metal U07 keys unless explicitly configured via `with_metal_env`.
+        for key in MANAGED_METAL_ENV_KEYS {
+            env_file.push(IniEdit::remove(key));
+        }
         env_file.sort_by(|a, b| a.key.cmp(&b.key));
 
         let mut env: Vec<(String, String)> = env_file
@@ -311,6 +361,67 @@ impl RuntimeInvocation {
                 Some(value) => {
                     self.env_file_edits.push(IniEdit::set(key, &value));
                     self.env.push((key.to_owned(), value));
+                }
+                None => {
+                    self.env_file_edits.push(IniEdit::remove(key));
+                    self.env_remove.push(key.to_owned());
+                }
+            }
+        }
+        self.env_file_edits.sort_by(|a, b| a.key.cmp(&b.key));
+        self.env.sort();
+        self.env_remove.sort();
+        Ok(self)
+    }
+
+    /// Applies optional Apple Metal `U07` runtime environment bindings (`OOT_METAL_BACKEND`,
+    /// `OOT_METAL_CACHE_KEY`, `OOT_METAL_COMPILE_FLAGS`), scrubbing any unset keys and preserving
+    /// `RELINK_NO_UPDATE_CHECK=1`.
+    pub fn with_metal_env(
+        mut self,
+        metal: &MetalInvocationConfig,
+    ) -> Result<Self, InvocationError> {
+        if let Some(backend) = &metal.metal_backend {
+            if backend.is_empty()
+                || backend.len() > 64
+                || !backend
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(InvocationError::InvalidMetalEnv);
+            }
+        }
+        if let Some(cache_key) = &metal.metal_cache_key {
+            if cache_key.len() != 64
+                || !cache_key
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(InvocationError::InvalidMetalEnv);
+            }
+        }
+        if let Some(flags) = &metal.metal_compile_flags {
+            if flags.is_empty()
+                || flags.len() > 1024
+                || !flags.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
+            {
+                return Err(InvocationError::InvalidMetalEnv);
+            }
+        }
+
+        let entries = [
+            (ENV_METAL_BACKEND, metal.metal_backend.clone()),
+            (ENV_METAL_CACHE_KEY, metal.metal_cache_key.clone()),
+            (ENV_METAL_COMPILE_FLAGS, metal.metal_compile_flags.clone()),
+        ];
+        for (key, value) in entries {
+            self.env_file_edits.retain(|e| e.key != key);
+            self.env.retain(|(k, _)| k != key);
+            self.env_remove.retain(|k| k != key);
+            match value {
+                Some(v) => {
+                    self.env_file_edits.push(IniEdit::set(key, &v));
+                    self.env.push((key.to_owned(), v));
                 }
                 None => {
                     self.env_file_edits.push(IniEdit::remove(key));
@@ -406,4 +517,118 @@ fn validate_bounded_abs_path(
         return Err(InvocationError::InvalidPath);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod metal_env_tests {
+    use super::*;
+
+    fn abs_test_paths() -> (PathBuf, PathBuf) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(r"C:\oot-test\relink-game.exe"),
+                PathBuf::from(r"C:\oot-test\user"),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (
+                PathBuf::from("/oot-test/relink-game"),
+                PathBuf::from("/oot-test/user"),
+            )
+        }
+    }
+
+    #[test]
+    fn default_invocation_scrubs_metal_env_keys_and_keeps_update_check_off() {
+        let (exe, user) = abs_test_paths();
+        let inv =
+            RuntimeInvocation::from_config(&RuntimeLaunchConfig::default(), &exe, &user, None)
+                .expect("default invocation should succeed");
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
+        for key in MANAGED_METAL_ENV_KEYS {
+            assert!(
+                inv.env_remove.iter().any(|k| k == key),
+                "missing scrub for {key}"
+            );
+            assert!(!inv.env.iter().any(|(k, _)| k == key));
+        }
+    }
+
+    #[test]
+    fn metal_invocation_emits_configured_keys_and_scrubs_unset_ones() {
+        let (exe, user) = abs_test_paths();
+        let key_hex = "ab".repeat(32);
+        let metal = MetalInvocationConfig {
+            metal_backend: Some("metal".to_owned()),
+            metal_cache_key: Some(key_hex.clone()),
+            metal_compile_flags: None,
+        };
+        let inv = RuntimeInvocation::from_config(
+            &RuntimeLaunchConfig::default(),
+            &exe,
+            &user,
+            Some(&metal),
+        )
+        .expect("metal invocation should succeed");
+
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_METAL_BACKEND && v == "metal"));
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_METAL_CACHE_KEY && v == &key_hex));
+        assert!(inv.env_remove.iter().any(|k| k == ENV_METAL_COMPILE_FLAGS));
+        assert!(!inv.env_remove.iter().any(|k| k == ENV_METAL_BACKEND));
+    }
+
+    #[test]
+    fn metal_invocation_rejects_invalid_hex_and_control_bytes() {
+        let (exe, user) = abs_test_paths();
+        let bad_key = MetalInvocationConfig {
+            metal_backend: Some("metal".to_owned()),
+            metal_cache_key: Some("NOT_HEX".to_owned()),
+            metal_compile_flags: None,
+        };
+        assert_eq!(
+            RuntimeInvocation::from_config(
+                &RuntimeLaunchConfig::default(),
+                &exe,
+                &user,
+                Some(&bad_key),
+            )
+            .unwrap_err(),
+            InvocationError::InvalidMetalEnv
+        );
+
+        let bad_flags = MetalInvocationConfig {
+            metal_backend: Some("metal".to_owned()),
+            metal_cache_key: None,
+            metal_compile_flags: Some(
+                "-O1
+INJECT=1"
+                    .to_owned(),
+            ),
+        };
+        assert_eq!(
+            RuntimeInvocation::from_config(
+                &RuntimeLaunchConfig::default(),
+                &exe,
+                &user,
+                Some(&bad_flags),
+            )
+            .unwrap_err(),
+            InvocationError::InvalidMetalEnv
+        );
+    }
 }

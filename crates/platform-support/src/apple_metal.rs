@@ -11,8 +11,9 @@
 //!
 //! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`)
 //! - **Implemented today:** Pure-Rust deterministic `metal -c` flag generation, host-path-free
-//!   SHA-256 `MetalCacheKey` canonicalization, 2 GiB APFS scratch-volume assessment, and
-//!   symlinkless macOS `.app` bundle auditing (`nxnative`).
+//!   SHA-256 `MetalCacheKey` canonicalization, validated `U07` Metal runtime environment
+//!   assembly ([`MetalRuntimeConfig`] / [`build_metal_runtime_env`]), 2 GiB APFS scratch-volume
+//!   assessment, and symlinkless macOS `.app` bundle auditing (`nxnative`).
 //! - **Missing:**
 //!   1. **Native Rust Metal backend execution (`U07`, `M12`):** Implement the live Metal
 //!      renderer crate/module (SPIR-V -> MSL / `.air` / `.metallib` translation & pipeline
@@ -29,7 +30,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// Format tag hashed into every Metal compiled-library cache identity.
 pub const METAL_CACHE_FORMAT_TAG: &str = "oot_mtlcache_v1";
@@ -225,6 +226,190 @@ pub fn canonicalize_metal_cache_key(
         canonical_record,
         sha256_hex,
     }
+}
+
+/// Environment variable naming the active Apple Metal renderer backend (`U07`).
+pub const ENV_METAL_BACKEND: &str = "OOT_METAL_BACKEND";
+
+/// Environment variable pointing to the validated Metal shader/pipeline cache directory (`U07`).
+pub const ENV_METAL_CACHE_DIR: &str = "OOT_METAL_CACHE_DIR";
+
+/// Environment variable carrying the 64-hex deterministic [`MetalCacheKey`] digest (`U07`).
+pub const ENV_METAL_CACHE_KEY: &str = "OOT_METAL_CACHE_KEY";
+
+/// Environment variable carrying deterministic `metal -c` compile flags (`U07`).
+pub const ENV_METAL_COMPILE_FLAGS: &str = "OOT_METAL_COMPILE_FLAGS";
+
+/// Apple Metal HUD toggle forced off (`0`) for deterministic frame pacing.
+pub const ENV_MTL_HUD_ENABLED: &str = "MTL_HUD_ENABLED";
+
+/// Apple Metal API validation wrapper switch emitted only when `validation_layer` is enabled.
+pub const ENV_METAL_DEVICE_WRAPPER_TYPE: &str = "METAL_DEVICE_WRAPPER_TYPE";
+
+/// Default Apple Metal backend identifier exported via [`ENV_METAL_BACKEND`].
+pub const DEFAULT_METAL_BACKEND_NAME: &str = "metal";
+
+/// Maximum byte length accepted for [`MetalRuntimeConfig::cache_dir`].
+pub const MAX_METAL_ENV_PATH_BYTES: usize = 4096;
+
+/// Path-free validation failure returned by [`build_metal_runtime_env`] (`M10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetalEnvError {
+    /// Backend name was empty, overly long, or contained unsupported characters.
+    InvalidBackendName,
+    /// Cache directory was relative, exceeded path bounds, or contained traversal/control bytes.
+    InvalidCacheDir,
+    /// Cache key was not 64 lowercase hexadecimal ASCII characters.
+    InvalidCacheKey,
+    /// Derived compile flags were empty or contained control characters.
+    InvalidCompileFlags,
+}
+
+impl fmt::Display for MetalEnvError {
+    /// Formats a strictly host-path-free diagnostic (`M10`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBackendName => {
+                f.write_str("Metal backend name must be a non-empty ASCII token")
+            }
+            Self::InvalidCacheDir => f.write_str(
+                "Metal cache directory must be an absolute UTF-8 path without traversal or control bytes",
+            ),
+            Self::InvalidCacheKey => {
+                f.write_str("Metal cache key must be 64 lowercase hexadecimal characters")
+            }
+            Self::InvalidCompileFlags => {
+                f.write_str("Metal compile flags must be non-empty printable ASCII")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MetalEnvError {}
+
+/// Validated runtime environment inputs for launching an Apple Metal (`U07`) build.
+///
+/// Physical Apple Silicon presentation and shader warmup remain gated on `M16`/`M17`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetalRuntimeConfig {
+    /// Metal backend identifier exported via [`ENV_METAL_BACKEND`] (for example, `"metal"`).
+    pub backend_name: String,
+    /// Absolute, traversal-free cache directory exported via [`ENV_METAL_CACHE_DIR`].
+    pub cache_dir: PathBuf,
+    /// Lowercase 64-hex [`MetalCacheKey`] digest exported via [`ENV_METAL_CACHE_KEY`].
+    pub cache_key: String,
+    /// Target Apple SDK and GPU family used to derive deterministic `metal -c` compile flags.
+    pub target: AppleMetalTarget,
+    /// When `true`, enables Metal API validation (`METAL_DEVICE_WRAPPER_TYPE=1`).
+    pub validation_layer: bool,
+}
+
+impl MetalRuntimeConfig {
+    /// Constructs a [`MetalRuntimeConfig`] with `validation_layer` disabled by default.
+    pub fn new(
+        backend_name: impl Into<String>,
+        cache_dir: PathBuf,
+        cache_key: impl Into<String>,
+        target: AppleMetalTarget,
+    ) -> Self {
+        Self {
+            backend_name: backend_name.into(),
+            cache_dir,
+            cache_key: cache_key.into(),
+            target,
+            validation_layer: false,
+        }
+    }
+
+    /// Enables or disables the Metal API validation layer (`METAL_DEVICE_WRAPPER_TYPE=1`).
+    pub const fn with_validation_layer(mut self, enabled: bool) -> Self {
+        self.validation_layer = enabled;
+        self
+    }
+}
+
+/// Validates [`MetalRuntimeConfig`] and builds the sorted `(KEY, VALUE)` Metal `U07` runtime
+/// environment vector.
+///
+/// Always exports `MTL_HUD_ENABLED=0` and omits `METAL_DEVICE_WRAPPER_TYPE` unless
+/// `config.validation_layer` is `true`. Errors never echo host filesystem paths (`M10`).
+pub fn build_metal_runtime_env(
+    config: &MetalRuntimeConfig,
+) -> Result<Vec<(String, String)>, MetalEnvError> {
+    if !is_valid_backend_name(&config.backend_name) {
+        return Err(MetalEnvError::InvalidBackendName);
+    }
+    let cache_dir = validate_metal_cache_dir(&config.cache_dir)?;
+    if !is_lower_hex_64(&config.cache_key) {
+        return Err(MetalEnvError::InvalidCacheKey);
+    }
+    let compile_flags = config.target.compile_flags().join(" ");
+    if compile_flags.is_empty()
+        || !compile_flags
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_control())
+    {
+        return Err(MetalEnvError::InvalidCompileFlags);
+    }
+
+    let mut env = vec![
+        (ENV_MTL_HUD_ENABLED.to_owned(), "0".to_owned()),
+        (ENV_METAL_BACKEND.to_owned(), config.backend_name.clone()),
+        (ENV_METAL_CACHE_DIR.to_owned(), cache_dir),
+        (ENV_METAL_CACHE_KEY.to_owned(), config.cache_key.clone()),
+        (ENV_METAL_COMPILE_FLAGS.to_owned(), compile_flags),
+    ];
+    if config.validation_layer {
+        env.push((ENV_METAL_DEVICE_WRAPPER_TYPE.to_owned(), "1".to_owned()));
+    }
+    env.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(env)
+}
+
+/// Validates that `name` is a bounded ASCII backend identifier without path separators or spaces.
+fn is_valid_backend_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Validates that `dir` is an absolute, bounded UTF-8 path free of `..` traversal and control bytes.
+fn validate_metal_cache_dir(dir: &Path) -> Result<String, MetalEnvError> {
+    let raw_bytes = dir.as_os_str().as_encoded_bytes();
+    if raw_bytes.is_empty()
+        || raw_bytes.len() > MAX_METAL_ENV_PATH_BYTES
+        || raw_bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+    {
+        return Err(MetalEnvError::InvalidCacheDir);
+    }
+    let text = dir.to_str().ok_or(MetalEnvError::InvalidCacheDir)?;
+    if !dir.is_absolute()
+        || text.starts_with('~')
+        || text.contains('\0')
+        || text.chars().any(char::is_control)
+    {
+        return Err(MetalEnvError::InvalidCacheDir);
+    }
+    if dir.components().any(|c| {
+        matches!(c, Component::ParentDir)
+            || matches!(c, Component::Normal(s) if s == ".." || s.to_str().is_some_and(|v| v.contains("..")))
+    }) {
+        return Err(MetalEnvError::InvalidCacheDir);
+    }
+    if text.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(MetalEnvError::InvalidCacheDir);
+    }
+    Ok(text.to_owned())
+}
+
+/// Returns `true` when `value` is exactly 64 lowercase hexadecimal ASCII characters.
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Classification of a volume's filesystem for Metal/packaging scratch suitability.

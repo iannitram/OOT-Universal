@@ -188,6 +188,12 @@ mod win32 {
 }
 
 mod cache_key;
+/// macOS Apple Silicon (`arm64`) Mach-O verification, game build orchestration, C10 receipts, and C11 retention.
+#[cfg(any(unix, windows))]
+pub mod macos_relink_game;
+/// Typed macOS Apple Silicon (`arm64`) build-toolchain preflight.
+#[cfg(any(unix, windows))]
+pub mod macos_toolchain;
 /// Git-commit-SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
 #[cfg(any(unix, windows))]
 pub mod prepare_cpm;
@@ -207,21 +213,19 @@ pub mod toolchain;
 /// Windows `x86_64` PE32+ verification, renderer/game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
 pub mod windows_relink_game;
-// TODO(remaining: U04, U07, U11, U12, M16, M17, M18, #198): Add non-Linux/non-Windows
-// production build orchestrators and toolchain preflights alongside `relink_game` (Linux)
-// and `windows_relink_game` (Windows):
-// - Implemented today: Linux (`toolchain`, `provision`, `relink_renderer`, `relink_game`)
-//   and Windows x86_64 (`windows_toolchain`, `windows_relink_game`) build orchestration
-//   with `ProductionCacheKey` (C10) and rollback generation retention (C11).
+// TODO(remaining: U04, U07, U11, U12, M16, M17, M18, #198): Add remaining mobile
+// production build orchestrators alongside `relink_game` (Linux), `windows_relink_game`
+// (Windows), and `macos_relink_game` (macOS Apple Silicon):
+// - Implemented today: Linux (`toolchain`, `provision`, `relink_renderer`, `relink_game`),
+//   Windows x86_64 (`windows_toolchain`, `windows_relink_game`), and macOS arm64
+//   (`macos_toolchain`, `macos_relink_game`; physical Apple Silicon hardware acceptance
+//   remains gated on `M16`) with `ProductionCacheKey` (C10) and rollback retention (C11).
 // - Missing:
-//   1. macOS ARM64 (`U04`, `U07`, `M16`): `macos_toolchain` (Xcode/Clang/MetalToolchain/
-//      Python/FFmpeg preflight, Apple Silicon M1+ floor without Rosetta) and
-//      `macos_relink_game` (Mach-O `arm64` verifier, Metal renderer + game build, C10/C11).
-//   2. iOS/iPadOS ARM64 (`U04`, `U07`, `U11`, `M17`): Mac-hosted cross-build orchestrator
+//   1. iOS/iPadOS ARM64 (`U04`, `U07`, `U11`, `M17`): Mac-hosted cross-build orchestrator
 //      targeting `aarch64-apple-ios` (and `aarch64-apple-ios-sim` for CI) using
 //      `oot_platform_support::apple_metal::AppleMetalTarget::IOs`, emitting unsigned
 //      artifacts for `oot_package::macos::ios` signing and `.ipa` assembly.
-//   3. Android ARM64 (`U04`, `U12`, `#198`, `M18`): app-local compiler & build orchestrator
+//   2. Android ARM64 (`U04`, `U12`, `#198`, `M18`): app-local compiler & build orchestrator
 //      gated on physical SM-X840 `:compiler` APK proof (`#198`), validating emitted
 //      `ELF64` `EM_AARCH64` `ET_DYN` outputs via
 //      `oot_platform_support::android_runtime::validate_android_elf_aarch64`.
@@ -242,6 +246,35 @@ pub use cache_key::{
     ProductionCacheKeyInputs, StagedFixture, TargetTriple, ARTIFACT_RECORD_FORMAT_VERSION,
     CACHE_KEY_SCHEMA_VERSION, COMPILER_OPTIONS, PRODUCTION_CACHE_KEY_SCHEMA_VERSION,
     PROJECT_RELINK_PIN_SHA,
+};
+#[cfg(any(unix, windows))]
+pub use macos_relink_game::{
+    build_macos_relink_game, build_macos_relink_game_with_progress,
+    evict_macos_relink_game_generation, lookup_verified_macos_relink_game_generation,
+    minimal_macho_arm64_bytes, prune_macos_relink_game_generations,
+    publish_keyed_macos_relink_game_generation, publish_macos_relink_game_generation,
+    read_macos_relink_game_key_receipt, validate_macos_macho_arm64,
+    verify_keyed_macos_relink_game_generation, verify_macos_relink_game_generation,
+    MacosGameArtifactRecord, MacosGameBuildReport, MacosGameBuildSpec, MacosGameFileRecord,
+    MacosGameGenerationLock, MacosGameKeyReceipt, MacosGameKeyedRecord, MacosGameRetentionError,
+    MacosGameRetentionPolicy, MacosGameRetentionReport, MacosGameRetentionRequest, MacosMachoRole,
+    MACOS_DEFAULT_CPU_BASELINE, MACOS_DEFAULT_KEEP_ROLLBACKS, MACOS_DEFAULT_MAX_GAME_ROOT_BYTES,
+    MACOS_GAME_DYLIB_NAME, MACOS_GAME_EXECUTABLE_NAME, MACOS_IMAGE_BIN_NAME,
+    MACOS_OPTIONAL_SIDECAR_FILES, MACOS_RELINK_GAME_ARTIFACT_ID, MACOS_RELINK_VERSION,
+};
+#[cfg(target_os = "macos")]
+pub use macos_relink_game::{
+    MACOS_DEFAULT_CPU_BASELINE as DEFAULT_CPU_BASELINE,
+    MACOS_DEFAULT_KEEP_ROLLBACKS as DEFAULT_KEEP_ROLLBACKS,
+    MACOS_DEFAULT_MAX_GAME_ROOT_BYTES as DEFAULT_MAX_GAME_ROOT_BYTES,
+    MACOS_RELINK_VERSION as RELINK_VERSION,
+};
+#[cfg(any(unix, windows))]
+pub use macos_toolchain::{
+    probe_macos_toolchain, AppleSiliconCheck, MacosCppDependency, MacosTool, MacosToolFailure,
+    MacosToolchainError, MacosToolchainProbe, MacosToolchainProblem, MacosToolchainSpec,
+    MacosToolchainStatus, ALLOWED_MACOS_ARM64_PREFIXES, DEFAULT_MACOS_REQUIRED_FREE_BYTES,
+    MACOS_FFMPEG_LIBS, MACOS_REQUIRED_PYTHON_MODULES,
 };
 #[cfg(target_os = "linux")]
 pub use relink_game::{
@@ -280,7 +313,7 @@ pub use windows_relink_game::{
     WINDOWS_RELINK_EXE_NAME, WINDOWS_RELINK_GAME_ARTIFACT_ID, WINDOWS_RELINK_RENDERER_ARTIFACT_ID,
     WINDOWS_RELINK_VERSION, WINDOWS_RELINK_VK_DLL_NAME,
 };
-#[cfg(all(any(unix, windows), not(target_os = "linux")))]
+#[cfg(all(any(unix, windows), not(any(target_os = "linux", target_os = "macos"))))]
 pub use windows_relink_game::{
     WINDOWS_DEFAULT_CPU_BASELINE as DEFAULT_CPU_BASELINE,
     WINDOWS_DEFAULT_KEEP_ROLLBACKS as DEFAULT_KEEP_ROLLBACKS,
@@ -498,6 +531,7 @@ pub enum VerifyError {
     #[cfg(target_os = "linux")]
     InvalidGameExecutable(&'static str),
     InvalidWindowsPe(&'static str),
+    InvalidMacosMachO(&'static str),
 }
 
 /// Failure while enumerating the trusted build root for a cache lookup.
@@ -585,6 +619,9 @@ impl std::fmt::Display for VerifyError {
             }
             Self::InvalidWindowsPe(reason) => {
                 write!(f, "invalid Windows PE binary: {reason}")
+            }
+            Self::InvalidMacosMachO(reason) => {
+                write!(f, "invalid macOS Mach-O arm64 binary: {reason}")
             }
         }
     }
