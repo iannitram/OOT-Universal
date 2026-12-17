@@ -17,6 +17,7 @@ pub mod linux_launch;
 pub mod linux_paths;
 pub mod linux_udmabuf;
 pub mod macos_links;
+pub mod macos_paths;
 pub mod spirv_shuffle_xor;
 pub mod windows_fossilize;
 pub mod windows_paths;

@@ -75,6 +75,11 @@ impl MobileProvisionProfile {
         parse_plist_profile_xml(scan_cms_embedded_plist_xml(data)?)
     }
 
+    /// Alias for [`Self::parse_from_bytes`] parsing a CMS-wrapped `.mobileprovision` payload.
+    pub fn parse_cms_bytes(data: &[u8]) -> Result<Self, ProvisioningError> {
+        Self::parse_from_bytes(data)
+    }
+
     /// Returns the primary Apple `TeamIdentifier` if present.
     pub fn primary_team_identifier(&self) -> Option<&str> {
         self.team_identifiers.first().map(String::as_str)
