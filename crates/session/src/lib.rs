@@ -4,12 +4,12 @@
 //! ## Remaining / Implementation Guide
 //!
 //! - **Implemented today**: Linux/SteamOS (`lifecycle`), macOS (`macos_lifecycle`),
-//!   Android (`android_lifecycle`), and Windows (`windows_lifecycle`) Continue session
-//!   runners with `SaveRootLock`, `PersistedSaveRelaySession`, `R14` backup pruning,
-//!   and `M10` host-path redaction.
-//! - **Missing (`M17` / `U08` / `U11`)**: `ios_lifecycle` module (gated
-//!   `#[cfg(any(target_os = "linux", target_os = "ios"))]` for host-side unit testing,
-//!   with `#[cfg(target_os = "ios")] pub use ios_lifecycle::...`).
+//!   iOS (`ios_lifecycle`), Android (`android_lifecycle`), and Windows (`windows_lifecycle`)
+//!   Continue session runners with `SaveRootLock`, `PersistedSaveRelaySession`, `R14` backup
+//!   pruning, and `M10` host-path redaction.
+//! - **Physical Device Gate (`M17` / `U08` / `U11`)**: `ios_lifecycle` compiles and tests
+//!   cross-platform on host builds; physical iPhone/iPad in-process Metal/UIKit runtime
+//!   handoff and lifecycle hooks remain gated on `M17` hardware verification.
 //! - **Implementation contract (`M17`)**:
 //!   1. iOS/iPadOS forbids arbitrary child-process spawning (`Command::spawn`); the
 //!      runner must drive an in-process Metal/UIKit runtime handoff inside the app
@@ -64,4 +64,20 @@ pub use windows_lifecycle::{
     classify_windows_exit, run_windows_continue, run_windows_continue_with_env, WindowsExitClass,
     WindowsRunError, WindowsSessionLayout, WindowsSessionLayoutError, WindowsSessionReport,
     WindowsSessionRequest,
+};
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    target_os = "ios",
+    windows
+))]
+pub mod ios_lifecycle;
+
+#[cfg(target_os = "ios")]
+pub use ios_lifecycle::{
+    classify_ios_exit, redact_host_paths, run_ios_continue, run_ios_continue_with_env,
+    IosContinueConfig, IosContinueOutcome, IosRunError, IosRuntimeExit, IosSessionLayout,
+    IosSessionLayoutError,
 };

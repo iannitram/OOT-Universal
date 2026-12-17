@@ -19,8 +19,14 @@ pub use install::{
     MacosUninstallOutcome, MacosVersionRecord,
 };
 pub use ios::{
-    plan_ios_sideload_signing, IosSideloadAction, IosSideloadError, IosSideloadPlan,
-    IosSideloadPreflightInput,
+    build_ios_ipa_bytes, plan_ios_sideload_signing, render_ios_info_plist,
+    resign_ios_with_verified_backup, verify_ios_ipa_bytes, verify_ios_ipa_file, write_ios_ipa_file,
+    IosIpaError, IosIpaInput, IosIpaManifest, IosIpaManifestEntry, IosResignBackupError,
+    IosResignBackupOutcome, IosSideloadAction, IosSideloadError, IosSideloadPlan,
+    IosSideloadPreflightInput, VerifiedIosIpa, DEFAULT_IOS_MIN_OS_VERSION, IOS_BINARY_MEMBER,
+    IOS_ICON_IPAD_MEMBER, IOS_ICON_IPHONE_MEMBER, IOS_INFO_PLIST_MEMBER, IOS_IPA_BUNDLE_PREFIX,
+    IOS_IPA_PACKAGE_FORMAT, IOS_MANIFEST_MEMBER, IOS_MOBILEPROVISION_MEMBER, IOS_NOTICE_MEMBER,
+    IOS_R28_RENDERER_NOTE, MAX_IOS_IPA_BYTES, MAX_IOS_MOBILEPROVISION_BYTES,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

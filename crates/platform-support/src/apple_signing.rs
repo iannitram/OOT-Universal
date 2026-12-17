@@ -11,21 +11,19 @@
 //! `xcodebuild`, `codesign`, and `devicectl` diagnostics.
 //!
 //! ## Remaining / Implementation Guide (`U11`, `M17`)
-//! - **Implemented today:** Pure-Rust diagnostic classifier (`classify_apple_signing_error`)
-//!   and deterministic 3-step signing retry planner (`build_signing_retry_plan`,
-//!   `decide_next_signing_step`) adapted from `NX2Apple`.
-//! - **Missing:**
-//!   1. **Live macOS signing & install runner (`U11`, `M17`):** Add a macOS-host executor
-//!      that drives `xcodebuild` / `codesign` / `xcrun devicectl` through the 3-step plan
-//!      with bounded timeouts, feeds combined stdout/stderr into
-//!      `classify_apple_signing_error`, rolls back staged `.mobileprovision` profiles on
-//!      `SigningRetryDecision::AbortAndRollback`, and exposes one-step 7-day re-signing.
-//!   2. **Physical iPhone/iPad verification (`M17`):** Prove free-Apple-ID cable install,
-//!      controller play, expiry warning, and 7-day re-sign on owner hardware.
+//! - **Implemented today:** Pure-Rust diagnostic classifier (`classify_apple_signing_error`),
+//!   deterministic 3-step signing retry planner (`build_signing_retry_plan`,
+//!   `decide_next_signing_step`), and the 3-step signing & 7-day re-sign runner abstraction
+//!   (`SigningCommandRunner`, `SystemSigningCommandRunner`, `run_ios_signing_and_install`)
+//!   with staged `.mobileprovision` rollback and `M10` diagnostic scrubbing.
+//! - **Remaining (`M17`):** Physical iPhone/iPad verification proving free-Apple-ID cable
+//!   install, controller play, expiry warning, and 7-day re-sign on owner hardware.
 //! - **Invariants to preserve:** `M10` (never log Apple ID credentials, signing certificates,
 //!   or raw host paths in diagnostics) and `#![forbid(unsafe_code)]`.
 
 use std::fmt;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 /// Apple Developer Portal error code for the 10-App-ID rolling 7-day cap on free accounts.
 pub const APPLE_ERROR_CODE_APP_ID_LIMIT: i32 = 9120;
@@ -523,4 +521,460 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
             .as_bytes()
             .windows(needle.len())
             .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Maximum permitted signing command timeout (15 minutes).
+pub const MAX_SIGNING_TIMEOUT_SECS: u64 = 900;
+
+/// Subprocess invocation request passed to a [`SigningCommandRunner`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningCommandRequest {
+    /// Executable program name (e.g. `codesign`, `xcrun`, or `xcodebuild`).
+    pub program: String,
+    /// Ordered command-line arguments.
+    pub args: Vec<String>,
+    /// Bounded execution timeout.
+    pub timeout: Duration,
+}
+
+/// Captured output from one [`SigningCommandRunner::run`] invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningCommandOutput {
+    /// Process exit status code (`0` on success, `-1` if terminated by signal or timeout).
+    pub exit_code: i32,
+    /// Captured standard output.
+    pub stdout: String,
+    /// Captured standard error.
+    pub stderr: String,
+    /// `true` when the command was terminated after exceeding [`SigningCommandRequest::timeout`].
+    pub timed_out: bool,
+}
+
+/// Errors returned by [`SigningCommandRunner`] or [`run_ios_signing_and_install`].
+///
+/// All `Display` output is `M10`-scrubbed of raw host paths and credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigningRunnerError {
+    /// Live Apple signing commands require a macOS host (`xcodebuild`/`codesign`/`xcrun`).
+    UnsupportedHost,
+    /// One or more [`IosResignRequest`] fields failed validation.
+    InvalidRequest(&'static str),
+    /// Base bundle identifier or team identifier failed [`build_signing_retry_plan`].
+    Plan(SigningPlanError),
+    /// Spawning the requested signing tool failed.
+    SpawnFailed(String),
+    /// Reading output or waiting on the signing tool failed.
+    Io(String),
+    /// Rolling back a staged `.mobileprovision` file failed.
+    RollbackFailed(String),
+}
+
+impl fmt::Display for SigningRunnerError {
+    /// Formats a path-free, credential-free diagnostic (`M10`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedHost => {
+                f.write_str("live Apple signing commands are only supported on macOS hosts")
+            }
+            Self::InvalidRequest(reason) => write!(f, "invalid iOS signing request: {reason}"),
+            Self::Plan(err) => write!(f, "invalid iOS signing plan: {err}"),
+            Self::SpawnFailed(msg) => {
+                write!(
+                    f,
+                    "failed to spawn signing command: {}",
+                    scrub_signing_diagnostics(msg)
+                )
+            }
+            Self::Io(msg) => {
+                write!(
+                    f,
+                    "signing command I/O error: {}",
+                    scrub_signing_diagnostics(msg)
+                )
+            }
+            Self::RollbackFailed(msg) => {
+                write!(
+                    f,
+                    "failed to roll back staged provisioning profile: {}",
+                    scrub_signing_diagnostics(msg)
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for SigningRunnerError {
+    /// Returns the wrapped [`SigningPlanError`] when present.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Plan(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<SigningPlanError> for SigningRunnerError {
+    /// Wraps a [`SigningPlanError`] into [`SigningRunnerError::Plan`].
+    fn from(err: SigningPlanError) -> Self {
+        Self::Plan(err)
+    }
+}
+
+/// Abstraction over executing Apple signing and device-install commands (`codesign`, `xcrun`,
+/// `xcodebuild`) so host-side tests can drive the full 3-step retry and rollback state machine
+/// deterministically without physical iPhone/iPad hardware (`M17` remains gated on real hardware).
+pub trait SigningCommandRunner {
+    /// Executes `req` with its bounded timeout and returns captured output.
+    fn run(
+        &mut self,
+        req: &SigningCommandRequest,
+    ) -> Result<SigningCommandOutput, SigningRunnerError>;
+}
+
+/// Real host signing command runner backed by `std::process::Command` on macOS.
+///
+/// On non-macOS hosts, [`SigningCommandRunner::run`] always returns
+/// [`SigningRunnerError::UnsupportedHost`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemSigningCommandRunner;
+
+impl SigningCommandRunner for SystemSigningCommandRunner {
+    /// Spawns `codesign`/`xcrun`/`xcodebuild` on macOS with a bounded timeout, or returns
+    /// [`SigningRunnerError::UnsupportedHost`] on non-macOS targets.
+    fn run(
+        &mut self,
+        req: &SigningCommandRequest,
+    ) -> Result<SigningCommandOutput, SigningRunnerError> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = req;
+            Err(SigningRunnerError::UnsupportedHost)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::Read;
+            use std::process::{Command, Stdio};
+            use std::thread;
+            use std::time::Instant;
+
+            if !matches!(req.program.as_str(), "xcodebuild" | "codesign" | "xcrun") {
+                return Err(SigningRunnerError::InvalidRequest(
+                    "program must be xcodebuild, codesign, or xcrun",
+                ));
+            }
+            let mut child = Command::new(&req.program)
+                .args(&req.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| SigningRunnerError::SpawnFailed(e.kind().to_string()))?;
+
+            let mut stdout_pipe = child.stdout.take();
+            let mut stderr_pipe = child.stderr.take();
+            let stdout_handle = thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut pipe) = stdout_pipe.take() {
+                    let _ = pipe.take(1024 * 1024).read_to_end(&mut buf);
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            });
+            let stderr_handle = thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut pipe) = stderr_pipe.take() {
+                    let _ = pipe.take(1024 * 1024).read_to_end(&mut buf);
+                }
+                String::from_utf8_lossy(&buf).into_owned()
+            });
+
+            let deadline = Instant::now() + req.timeout;
+            let mut timed_out = false;
+            let exit_code = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.code().unwrap_or(-1),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            timed_out = true;
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break -1;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(SigningRunnerError::Io(e.kind().to_string()));
+                    }
+                }
+            };
+
+            let stdout = stdout_handle.join().unwrap_or_default();
+            let stderr = stderr_handle.join().unwrap_or_default();
+            Ok(SigningCommandOutput {
+                exit_code,
+                stdout,
+                stderr,
+                timed_out,
+            })
+        }
+    }
+}
+
+/// Inputs for driving the 3-step iOS signing & 7-day re-sign install pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IosResignRequest {
+    /// Path to the staged flat `OOT-Universal.app` bundle directory.
+    pub app_bundle_dir: PathBuf,
+    /// Primary reverse-DNS bundle identifier (e.g. `io.github.iannitram.oot-universal`).
+    pub base_bundle_id: String,
+    /// Apple Developer `DEVELOPMENT_TEAM` identifier.
+    pub team_id: String,
+    /// Target iPhone/iPad UDID passed to `xcrun devicectl device install app`.
+    pub device_udid: String,
+    /// Optional staged `embedded.mobileprovision` path to roll back on abort.
+    pub staged_mobileprovision: Option<PathBuf>,
+    /// Code-signing identity label passed to `codesign --sign`.
+    pub signing_identity: String,
+    /// Per-command timeout in seconds (`1..=900`).
+    pub timeout_secs: u64,
+}
+
+/// Audit record for one executed step in [`run_ios_signing_and_install`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IosResignAttemptRecord {
+    /// Executed step from the 3-step retry plan.
+    pub step: SigningRetryStep,
+    /// `PRODUCT_BUNDLE_IDENTIFIER` used for this attempt.
+    pub bundle_identifier: String,
+    /// Whether `com.apple.developer.kernel.increased-memory-limit` was requested.
+    pub request_increased_memory_limit: bool,
+    /// `true` if both signing and device installation succeeded on this attempt.
+    pub succeeded: bool,
+    /// Classified, `M10`-scrubbed diagnosis when the attempt failed.
+    pub diagnosis: Option<AppleSigningDiagnosis>,
+}
+
+/// Consolidated outcome of [`run_ios_signing_and_install`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IosResignReport {
+    /// Ordered record of every signing/install attempt executed (1 to 3 entries).
+    pub attempts: Vec<IosResignAttemptRecord>,
+    /// Bundle identifier that succeeded, if installation completed.
+    pub final_bundle_id: Option<String>,
+    /// `true` if a staged `.mobileprovision` file was removed during `AbortAndRollback`.
+    pub profile_rolled_back: bool,
+    /// `true` if signing and `devicectl` installation both succeeded.
+    pub installed: bool,
+}
+
+/// Scrubs host filesystem paths, email addresses / Apple IDs, and credential-like tokens from
+/// signing diagnostics (`M10`).
+pub fn scrub_signing_diagnostics(raw: &str) -> String {
+    let mut scrubbed_tokens = Vec::new();
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if lower.contains('@') {
+            scrubbed_tokens.push("<redacted-account>");
+        } else if lower.contains("password=")
+            || lower.contains("token=")
+            || lower.contains("secret=")
+            || lower.contains("bearer")
+            || lower.contains("apikey=")
+            || lower.contains("api_key=")
+        {
+            scrubbed_tokens.push("<redacted-credential>");
+        } else if token.contains('/')
+            || token.contains('\\')
+            || token.contains('~')
+            || (token.len() >= 2
+                && token.as_bytes()[0].is_ascii_alphabetic()
+                && token.as_bytes()[1] == b':')
+        {
+            scrubbed_tokens.push("<redacted-path>");
+        } else {
+            scrubbed_tokens.push(token);
+        }
+    }
+    scrubbed_tokens.join(" ")
+}
+
+/// Validates a path argument in [`IosResignRequest`] for non-emptiness, no control bytes, and no `..`.
+fn validate_resign_path(path: &Path, label: &'static str) -> Result<(), SigningRunnerError> {
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || raw.iter().any(|&b| b <= 0x1f) {
+        return Err(SigningRunnerError::InvalidRequest(label));
+    }
+    if path.components().any(|c| {
+        matches!(c, Component::ParentDir) || matches!(c, Component::Normal(s) if s == "..")
+    }) {
+        return Err(SigningRunnerError::InvalidRequest(label));
+    }
+    Ok(())
+}
+
+/// Removes a staged `.mobileprovision` file without following symlinks on `AbortAndRollback`.
+fn rollback_staged_mobileprovision(path: Option<&Path>) -> Result<bool, SigningRunnerError> {
+    let Some(profile_path) = path else {
+        return Ok(false);
+    };
+    match std::fs::symlink_metadata(profile_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(SigningRunnerError::RollbackFailed(
+                    "staged provisioning profile is not a regular file".to_owned(),
+                ));
+            }
+            std::fs::remove_file(profile_path)
+                .map_err(|e| SigningRunnerError::RollbackFailed(e.kind().to_string()))?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(SigningRunnerError::RollbackFailed(err.kind().to_string())),
+    }
+}
+
+/// Scrubs `matched_line` in a classified [`AppleSigningDiagnosis`] so no raw host paths or
+/// Apple IDs leak into [`IosResignReport`] (`M10`).
+fn scrub_diagnosis(mut diagnosis: AppleSigningDiagnosis) -> AppleSigningDiagnosis {
+    diagnosis.matched_line = diagnosis
+        .matched_line
+        .as_deref()
+        .map(scrub_signing_diagnostics);
+    diagnosis
+}
+
+/// Drives the deterministic 3-step Apple signing and `devicectl` install/7-day re-sign workflow.
+///
+/// Uses [`build_signing_retry_plan`], [`classify_apple_signing_error`], and
+/// [`decide_next_signing_step`] to advance from Step 1 -> Step 2 (team bundle-ID variant) ->
+/// Step 3 (without `Increased Memory Limit`), rolling back `staged_mobileprovision` on
+/// [`SigningRetryDecision::AbortAndRollback`] and scrubbing credentials/host paths (`M10`).
+pub fn run_ios_signing_and_install<R: SigningCommandRunner>(
+    request: &IosResignRequest,
+    runner: &mut R,
+) -> Result<IosResignReport, SigningRunnerError> {
+    validate_resign_path(&request.app_bundle_dir, "app_bundle_dir is invalid")?;
+    if let Some(staged) = request.staged_mobileprovision.as_deref() {
+        validate_resign_path(staged, "staged_mobileprovision is invalid")?;
+    }
+    if request.device_udid.is_empty()
+        || !request
+            .device_udid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(SigningRunnerError::InvalidRequest(
+            "device_udid must be non-empty ASCII alphanumeric/hyphen",
+        ));
+    }
+    if request.signing_identity.is_empty() || request.signing_identity.bytes().any(|b| b <= 0x1f) {
+        return Err(SigningRunnerError::InvalidRequest(
+            "signing_identity must be non-empty without control bytes",
+        ));
+    }
+    if request.timeout_secs == 0 || request.timeout_secs > MAX_SIGNING_TIMEOUT_SECS {
+        return Err(SigningRunnerError::InvalidRequest(
+            "timeout_secs must be between 1 and 900 seconds",
+        ));
+    }
+
+    let plan = build_signing_retry_plan(&request.base_bundle_id, &request.team_id)?;
+    let timeout = Duration::from_secs(request.timeout_secs);
+    let bundle_str = request.app_bundle_dir.to_string_lossy().into_owned();
+    let mut attempts = Vec::new();
+    let mut current_step = SigningRetryStep::Step1PrimaryWithMemoryEntitlement;
+
+    loop {
+        let spec = plan
+            .iter()
+            .find(|s| s.step == current_step)
+            .expect("3-step plan covers every SigningRetryStep variant");
+
+        let mut codesign_args = vec![
+            "--force".to_owned(),
+            "--sign".to_owned(),
+            request.signing_identity.clone(),
+            "--identifier".to_owned(),
+            spec.bundle_identifier.clone(),
+            "--timestamp=none".to_owned(),
+        ];
+        if spec.request_increased_memory_limit {
+            codesign_args.push("--entitlements".to_owned());
+            codesign_args.push("increased-memory-limit".to_owned());
+        }
+        codesign_args.push(bundle_str.clone());
+
+        let sign_out = runner.run(&SigningCommandRequest {
+            program: "codesign".to_owned(),
+            args: codesign_args,
+            timeout,
+        })?;
+
+        let failure_log = if sign_out.timed_out {
+            Some("codesign timed out".to_owned())
+        } else if sign_out.exit_code != 0 {
+            Some(format!("{}\n{}", sign_out.stdout, sign_out.stderr))
+        } else {
+            let install_out = runner.run(&SigningCommandRequest {
+                program: "xcrun".to_owned(),
+                args: vec![
+                    "devicectl".to_owned(),
+                    "device".to_owned(),
+                    "install".to_owned(),
+                    "app".to_owned(),
+                    "--device".to_owned(),
+                    request.device_udid.clone(),
+                    bundle_str.clone(),
+                ],
+                timeout,
+            })?;
+            if install_out.timed_out {
+                Some("xcrun devicectl timed out".to_owned())
+            } else if install_out.exit_code != 0 {
+                Some(format!("{}\n{}", install_out.stdout, install_out.stderr))
+            } else {
+                attempts.push(IosResignAttemptRecord {
+                    step: spec.step,
+                    bundle_identifier: spec.bundle_identifier.clone(),
+                    request_increased_memory_limit: spec.request_increased_memory_limit,
+                    succeeded: true,
+                    diagnosis: None,
+                });
+                return Ok(IosResignReport {
+                    attempts,
+                    final_bundle_id: Some(spec.bundle_identifier.clone()),
+                    profile_rolled_back: false,
+                    installed: true,
+                });
+            }
+        };
+
+        let raw_log = failure_log.unwrap_or_default();
+        let diagnosis = classify_apple_signing_error(&raw_log);
+        let decision = decide_next_signing_step(spec.step, &diagnosis);
+        attempts.push(IosResignAttemptRecord {
+            step: spec.step,
+            bundle_identifier: spec.bundle_identifier.clone(),
+            request_increased_memory_limit: spec.request_increased_memory_limit,
+            succeeded: false,
+            diagnosis: Some(scrub_diagnosis(diagnosis)),
+        });
+
+        match decision {
+            SigningRetryDecision::RetryWithStep(next_step) if next_step > current_step => {
+                current_step = next_step;
+            }
+            _ => {
+                let rolled_back =
+                    rollback_staged_mobileprovision(request.staged_mobileprovision.as_deref())?;
+                return Ok(IosResignReport {
+                    attempts,
+                    final_bundle_id: None,
+                    profile_rolled_back: rolled_back,
+                    installed: false,
+                });
+            }
+        }
+    }
 }
