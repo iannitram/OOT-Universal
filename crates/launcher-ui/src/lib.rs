@@ -9,8 +9,9 @@
 //! ## Remaining / Implementation Guide
 //!
 //! - **Implemented today**: Desktop Slint UI + `gilrs` gamepad polling (`input`,
-//!   `ui_bridge`) gated under `#[cfg(not(any(target_os = "android", target_os = "ios")))]`.
-//!   `DESKTOP_UI_SUPPORTED` is `false` on mobile targets.
+//!   `ui_bridge`) gated under `#[cfg(not(any(target_os = "android", target_os = "ios")))]`,
+//!   plus the pure-Rust cross-platform mobile shell entrypoint controller (`mobile`) compiled
+//!   unconditionally on desktop, Android, and iOS. `DESKTOP_UI_SUPPORTED` is `false` on mobile.
 //! - **Missing (`M17` / `M18` / `G6` / `U09`)**:
 //!   1. **Android mobile UI shell (`M18` / `#198`)**: Wire a `#[cfg(target_os = "android")]`
 //!      Slint `android-activity` / `NativeActivity` shell reusing `ui_bridge` (splitting
@@ -27,6 +28,13 @@
 //!   - Redact all host/container paths (`M10`) before surfacing errors in Slint properties.
 //!   - Keep `#[cfg(...)]` gating clean so Linux/Windows/macOS desktop builds and Android/iOS
 //!     cross-builds compile with zero clippy warnings.
+
+pub mod mobile;
+
+pub use mobile::{
+    MobileGamepadButton, MobilePlatform, MobileScreen, MobileShellAction, MobileShellConfig,
+    MobileShellController, MobileShellEvent,
+};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod input;
