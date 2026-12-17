@@ -4,15 +4,12 @@
 //! - **Implemented today:** Schema v2 JSON codec (`encode`/`decode` with seamless v1 -> v2
 //!   migration, 4 KiB ceiling, `deny_unknown_fields`, U13 `upscaling_config` validation) and
 //!   atomic symlink-safe stores for Linux (`xdg_store`), Windows (`windows_store`), macOS
-//!   (`macos_store`), and Android (`android_store`).
+//!   (`macos_store`), Android (`android_store`), and iOS (`ios_store`; physical UIKit/Foundation
+//!   container URL wiring remains gated on `M17`).
 //! - **Missing:**
-//!   1. **iOS / iPadOS settings store (`M17`, `U02`):** Add `ios_path` and `ios_store`
-//!      targeting the iOS app sandbox (`Library/Application Support/OOT-Universal/settings.json`
-//!      or `AppGroup` shared container URL provided by the UIKit/SwiftUI host) with
-//!      symlink-safe ancestor validation and atomic writes matching `macos_store`.
 //!   2. **Controller mapping (`M8`, `R29`) schema evolution:** Extend `SettingsDocument` when
-//!      `oot-contracts` adds per-device controller mapping overrides, keeping
-//!      `MAX_SETTINGS_BYTES` bounded and unknown fields rejected.
+//!   `oot-contracts` adds per-device controller mapping overrides, keeping
+//!   `MAX_SETTINGS_BYTES` bounded and unknown fields rejected.
 //! - **Invariants to preserve:** Atomic write-and-rename, symlink/reparse-point refusal on
 //!   parent directories, bounded reads (`MAX_SETTINGS_BYTES`), and `M10` host-path redaction.
 
@@ -26,6 +23,8 @@ use std::{fmt, num::NonZeroU32};
 pub mod android_path;
 pub mod android_store;
 pub mod file;
+pub mod ios_path;
+pub mod ios_store;
 pub mod macos_path;
 pub mod macos_store;
 #[cfg(windows)]
