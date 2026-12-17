@@ -108,12 +108,16 @@ def validate_member_path(path: str) -> None:
     try:
         path.encode("ascii")
     except UnicodeEncodeError as exc:
-        raise ReleaseManifestError(f"non-ASCII member path is forbidden: {path!r}") from exc
+        raise ReleaseManifestError(
+            f"non-ASCII member path is forbidden: {path!r}"
+        ) from exc
     if "\0" in path or "\\" in path or path.startswith("/") or path.endswith("/"):
         raise ReleaseManifestError(f"unsafe or absolute member path rejected: {path!r}")
     segments = path.split("/")
     if any(seg in ("", ".", "..") for seg in segments):
-        raise ReleaseManifestError(f"path traversal or empty segment rejected: {path!r}")
+        raise ReleaseManifestError(
+            f"path traversal or empty segment rejected: {path!r}"
+        )
 
     basename = segments[-1].lower()
     if basename in FORBIDDEN_R28_BASENAMES:
@@ -165,7 +169,9 @@ def _parse_ustar_member(data: bytes, offset: int) -> tuple[str, int, bytes, int]
         raise ReleaseManifestError("truncated tar header")
     kind = header[156:157]
     if kind not in (b"\0", b"0"):
-        raise ReleaseManifestError("only regular files are allowed; links and metadata are forbidden")
+        raise ReleaseManifestError(
+            "only regular files are allowed; links and metadata are forbidden"
+        )
     if header[257:263] != b"ustar\0" or header[263:265] != b"00":
         raise ReleaseManifestError("only plain USTAR headers are allowed")
     stored_sum = _octal(header[148:156], "header checksum")
@@ -214,7 +220,9 @@ def _check_manifest_host_paths(manifest_bytes: bytes) -> None:
         raise ReleaseManifestError("package.manifest must be valid UTF-8") from exc
     for line in text.splitlines():
         if HOST_PATH_LEAK_RE.search(line):
-            raise ReleaseManifestError("M10 violation: host path leak detected in package.manifest")
+            raise ReleaseManifestError(
+                "M10 violation: host path leak detected in package.manifest"
+            )
 
 
 def verify_archive_bytes(data: bytes) -> list[ReleaseMember]:
@@ -246,12 +254,16 @@ def verify_archive_bytes(data: bytes) -> list[ReleaseMember]:
         )
         offset = next_offset
 
-    if data[offset : offset + 2 * BLOCK] != bytes(2 * BLOCK) or offset + 2 * BLOCK != len(data):
+    if data[offset : offset + 2 * BLOCK] != bytes(
+        2 * BLOCK
+    ) or offset + 2 * BLOCK != len(data):
         raise ReleaseManifestError("archive must end with exactly two zero blocks")
 
     missing = sorted(REQUIRED_MEMBERS - set(members))
     if missing:
-        raise ReleaseManifestError(f"missing required release member(s): {', '.join(missing)}")
+        raise ReleaseManifestError(
+            f"missing required release member(s): {', '.join(missing)}"
+        )
 
     assert manifest_payload is not None
     _check_manifest_host_paths(manifest_payload)
@@ -272,7 +284,9 @@ def verify_file_list(paths: list[str]) -> list[str]:
         seen.add(path)
     missing = sorted(REQUIRED_MEMBERS - seen)
     if missing:
-        raise ReleaseManifestError(f"missing required release member(s): {', '.join(missing)}")
+        raise ReleaseManifestError(
+            f"missing required release member(s): {', '.join(missing)}"
+        )
     return sorted(seen)
 
 
@@ -302,15 +316,21 @@ def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
             raise ReleaseManifestError("input file exceeds size limit")
         return raw
     except OSError as exc:
-        raise ReleaseManifestError(f"cannot read input file: {exc.strerror or exc}") from exc
+        raise ReleaseManifestError(
+            f"cannot read input file: {exc.strerror or exc}"
+        ) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for verifying Linux release archives or file lists and emitting M10 manifests."""
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--archive", type=Path, help="Path to a Linux application USTAR .tar archive")
-    group.add_argument("--file-list", type=Path, help="Path to a newline-delimited file list")
+    group.add_argument(
+        "--archive", type=Path, help="Path to a Linux application USTAR .tar archive"
+    )
+    group.add_argument(
+        "--file-list", type=Path, help="Path to a newline-delimited file list"
+    )
     parser.add_argument(
         "--emit-manifest",
         type=Path,

@@ -35,11 +35,15 @@ def make_tar(entries: list[tuple[tarfile.TarInfo, bytes]]) -> bytes:
         for info, payload in entries:
             info.size = len(payload)
             archive.addfile(info, io.BytesIO(payload))
-    end = sum(512 + ((len(payload) + 511) // 512) * 512 for _, payload in entries) + 1024
+    end = (
+        sum(512 + ((len(payload) + 511) // 512) * 512 for _, payload in entries) + 1024
+    )
     return stream.getvalue()[:end]
 
 
-def regular(name: str, payload: bytes, *, mode: int | None = None) -> tuple[tarfile.TarInfo, bytes]:
+def regular(
+    name: str, payload: bytes, *, mode: int | None = None
+) -> tuple[tarfile.TarInfo, bytes]:
     """Create a canonical zero-metadata USTAR regular-file entry."""
     info = tarfile.TarInfo(name)
     default_mode = 0o755 if name.startswith("bin/") else 0o644
@@ -90,7 +94,9 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
         for omitted in ("package.manifest", "bin/oot-universal", "licenses/NOTICE.txt"):
             with self.subTest(omitted=omitted):
                 entries = [e for e in valid_minimal_entries() if e[0].name != omitted]
-                with self.assertRaisesRegex(verifier.ReleaseManifestError, "missing required"):
+                with self.assertRaisesRegex(
+                    verifier.ReleaseManifestError, "missing required"
+                ):
                     verifier.verify_archive_bytes(make_tar(entries))
 
     def test_rejects_r28_prebuilt_runtime_and_renderer_contraband(self) -> None:
@@ -108,8 +114,13 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
             "data/image.bin",
         ):
             with self.subTest(bad_path=bad_path):
-                entries = [*valid_minimal_entries(), regular(bad_path, SAMPLE_BIN, mode=0o755)]
-                with self.assertRaisesRegex(verifier.ReleaseManifestError, "R28 contraband"):
+                entries = [
+                    *valid_minimal_entries(),
+                    regular(bad_path, SAMPLE_BIN, mode=0o755),
+                ]
+                with self.assertRaisesRegex(
+                    verifier.ReleaseManifestError, "R28 contraband"
+                ):
                     verifier.verify_archive_bytes(make_tar(entries))
 
     def test_rejects_m10_game_and_save_material(self) -> None:
@@ -125,13 +136,20 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
             "saves/slot0.sav",
         ):
             with self.subTest(bad_path=bad_path):
-                entries = [*valid_minimal_entries(), regular(bad_path, b"forbidden", mode=0o644)]
-                with self.assertRaisesRegex(verifier.ReleaseManifestError, "M10 contraband"):
+                entries = [
+                    *valid_minimal_entries(),
+                    regular(bad_path, b"forbidden", mode=0o644),
+                ]
+                with self.assertRaisesRegex(
+                    verifier.ReleaseManifestError, "M10 contraband"
+                ):
                     verifier.verify_archive_bytes(make_tar(entries))
 
     def test_rejects_unlisted_member_wrong_mode_and_links(self) -> None:
         extra = [*valid_minimal_entries(), regular("bin/extra-tool", SAMPLE_BIN)]
-        with self.assertRaisesRegex(verifier.ReleaseManifestError, "unlisted release member"):
+        with self.assertRaisesRegex(
+            verifier.ReleaseManifestError, "unlisted release member"
+        ):
             verifier.verify_archive_bytes(make_tar(extra))
 
         bad_mode = [
@@ -145,19 +163,30 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
         link = tarfile.TarInfo("bin/oot-install")
         link.type = tarfile.SYMTYPE
         link.linkname = "oot-universal"
-        with self.assertRaisesRegex(verifier.ReleaseManifestError, "only regular files"):
-            verifier.verify_archive_bytes(make_tar([*valid_minimal_entries(), (link, b"")]))
+        with self.assertRaisesRegex(
+            verifier.ReleaseManifestError, "only regular files"
+        ):
+            verifier.verify_archive_bytes(
+                make_tar([*valid_minimal_entries(), (link, b"")])
+            )
 
     def test_rejects_traversal_nonzero_metadata_and_host_path_leak(self) -> None:
-        for bad_name in ("../bin/oot-universal", "/bin/oot-universal", "./bin/oot-universal"):
-            with self.subTest(bad_name=bad_name), self.assertRaises(
-                verifier.ReleaseManifestError
+        for bad_name in (
+            "../bin/oot-universal",
+            "/bin/oot-universal",
+            "./bin/oot-universal",
+        ):
+            with (
+                self.subTest(bad_name=bad_name),
+                self.assertRaises(verifier.ReleaseManifestError),
             ):
                 verifier.validate_member_path(bad_name)
 
         info, payload = regular("bin/oot-universal", SAMPLE_BIN)
         info.uid = 1000
-        with self.assertRaisesRegex(verifier.ReleaseManifestError, "uid, gid, and mtime"):
+        with self.assertRaisesRegex(
+            verifier.ReleaseManifestError, "uid, gid, and mtime"
+        ):
             verifier.verify_archive_bytes(
                 make_tar(
                     [
@@ -182,16 +211,31 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
 
     def test_verify_file_list_and_cli_roundtrip(self) -> None:
         clean = verifier.verify_file_list(
-            ["package.manifest", "bin/oot-universal", "licenses/NOTICE.txt", "bin/oot-install"]
+            [
+                "package.manifest",
+                "bin/oot-universal",
+                "licenses/NOTICE.txt",
+                "bin/oot-install",
+            ]
         )
         self.assertEqual(
             clean,
-            ["bin/oot-install", "bin/oot-universal", "licenses/NOTICE.txt", "package.manifest"],
+            [
+                "bin/oot-install",
+                "bin/oot-universal",
+                "licenses/NOTICE.txt",
+                "package.manifest",
+            ],
         )
 
         with self.assertRaisesRegex(verifier.ReleaseManifestError, "R28 contraband"):
             verifier.verify_file_list(
-                ["package.manifest", "bin/oot-universal", "licenses/NOTICE.txt", "bin/relink_vk.so"]
+                [
+                    "package.manifest",
+                    "bin/oot-universal",
+                    "licenses/NOTICE.txt",
+                    "bin/relink_vk.so",
+                ]
             )
 
         with tempfile.TemporaryDirectory() as temp:
