@@ -49,6 +49,12 @@ mod desktop {
         resolve_linux_layout_for_config, run_linux_session_blocking,
         run_linux_session_push_blocking, udmabuf_remediation_for_session_failure,
     };
+    #[cfg(target_os = "macos")]
+    use oot_launcher::headless::{
+        prepare_macos_session_invocation, read_saves_slots_and_backups,
+        resolve_macos_layout_for_config, run_macos_session_blocking,
+        run_macos_session_push_blocking,
+    };
     #[cfg(windows)]
     use oot_launcher::headless::{
         prepare_windows_session_invocation, read_saves_slots_and_backups,
@@ -213,6 +219,9 @@ mod desktop {
         #[cfg(target_os = "linux")]
         let linux_layout = resolve_linux_layout_for_config(&config)
             .map_err(|e| redact_host_paths(&e.to_string()))?;
+        #[cfg(target_os = "macos")]
+        let macos_layout = resolve_macos_layout_for_config(&config)
+            .map_err(|e| redact_host_paths(&e.to_string()))?;
         #[cfg(windows)]
         let windows_layout = resolve_windows_layout_for_config(&config)
             .map_err(|e| redact_host_paths(&e.to_string()))?;
@@ -221,6 +230,8 @@ mod desktop {
             &config,
             #[cfg(target_os = "linux")]
             linux_layout.as_ref(),
+            #[cfg(target_os = "macos")]
+            macos_layout.as_ref(),
             #[cfg(windows)]
             windows_layout.as_ref(),
         );
@@ -244,6 +255,8 @@ mod desktop {
             effective_user_dir.as_deref(),
             #[cfg(target_os = "linux")]
             linux_layout.as_ref(),
+            #[cfg(target_os = "macos")]
+            macos_layout.as_ref(),
             #[cfg(windows)]
             windows_layout.as_ref(),
         );
@@ -281,6 +294,8 @@ mod desktop {
 
         #[cfg(target_os = "linux")]
         let layout_rc = Rc::new(linux_layout);
+        #[cfg(target_os = "macos")]
+        let layout_rc = Rc::new(macos_layout);
         #[cfg(windows)]
         let layout_rc = Rc::new(windows_layout);
 
@@ -293,7 +308,7 @@ mod desktop {
         let config_for_fx = Rc::clone(&config_rc);
         let paused_for_fx = Arc::clone(&gamepad_paused);
         let session_tx_for_fx = session_tx.clone();
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let layout_for_fx = Rc::clone(&layout_rc);
 
         let controller = Rc::new(LauncherUiController::bind(window, app, move |effect| {
@@ -515,7 +530,74 @@ mod desktop {
                             }));
                         }
                     }
-                    #[cfg(not(any(target_os = "linux", windows)))]
+                    #[cfg(target_os = "macos")]
+                    {
+                        let Some(runtime) = active_runtime_for_fx.borrow().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let Some(layout) = layout_for_fx.as_ref().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let invocation = {
+                            let settings_ref = settings_for_fx.borrow();
+                            let snap = ctrl.snapshot();
+                            match prepare_macos_session_invocation(
+                                &runtime,
+                                &layout,
+                                settings_ref.as_ref(),
+                                &snap.settings,
+                            ) {
+                                Ok(inv) => inv,
+                                Err(err) => {
+                                    eprintln!(
+                                        "oot-launcher-ui session invocation error: {}",
+                                        redact_host_paths(&err.to_string())
+                                    );
+                                    ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                        operation,
+                                    }));
+                                    return;
+                                }
+                            }
+                        };
+                        paused_for_fx.store(true, Ordering::Release);
+                        let tx = session_tx_for_fx.clone();
+                        if std::thread::Builder::new()
+                            .name("oot-session".to_owned())
+                            .spawn(move || {
+                                let outcome =
+                                    run_macos_session_blocking(&layout, &invocation, operation);
+                                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)
+                                    .ok()
+                                    .flatten();
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
+                                let _ = tx.send(SessionCompletion {
+                                    events: outcome.events,
+                                    sync_status: outcome.sync_status,
+                                    mtime,
+                                    slots,
+                                    backups,
+                                    resume_gamepad: true,
+                                });
+                            })
+                            .is_err()
+                        {
+                            paused_for_fx.store(false, Ordering::Release);
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed {
+                                operation,
+                            }));
+                        }
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
                         let _ = (&paused_for_fx, &session_tx_for_fx);
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed { operation }));
@@ -588,7 +670,40 @@ mod desktop {
                             }));
                         }
                     }
-                    #[cfg(not(any(target_os = "linux", windows)))]
+                    #[cfg(target_os = "macos")]
+                    {
+                        let Some(layout) = layout_for_fx.as_ref().clone() else {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed {
+                                operation,
+                            }));
+                            return;
+                        };
+                        let tx = session_tx_for_fx.clone();
+                        if std::thread::Builder::new()
+                            .name("oot-session-push".to_owned())
+                            .spawn(move || {
+                                let outcome = run_macos_session_push_blocking(&layout, operation);
+                                let (slots, backups) = read_saves_slots_and_backups(
+                                    Some(&layout.saves),
+                                    Some(&layout),
+                                );
+                                let _ = tx.send(SessionCompletion {
+                                    events: vec![outcome.event],
+                                    sync_status: outcome.sync_status,
+                                    mtime: outcome.mtime,
+                                    slots,
+                                    backups,
+                                    resume_gamepad: false,
+                                });
+                            })
+                            .is_err()
+                        {
+                            ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed {
+                                operation,
+                            }));
+                        }
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed { operation }));
                     }
@@ -619,6 +734,8 @@ mod desktop {
                         saves_effect,
                         current_status,
                         #[cfg(target_os = "linux")]
+                        layout_for_fx.as_ref().as_ref(),
+                        #[cfg(target_os = "macos")]
                         layout_for_fx.as_ref().as_ref(),
                         #[cfg(windows)]
                         layout_for_fx.as_ref().as_ref(),
