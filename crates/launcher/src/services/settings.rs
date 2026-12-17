@@ -83,6 +83,11 @@ impl SettingsStore {
             windows
         )))]
         {
+            // TODO(remaining: M17 / U02 / U11): Add `SettingsStore::IosAppContainer(PathBuf)`
+            // backed by `oot_settings_codec::ios_store` and return it on `target_os = "ios"`
+            // pointing to `<AppContainer>/Library/Application Support/OOT-Universal/settings.json`.
+            // Contract: validate symlink-free ancestors, use atomic write-and-rename, redact
+            // host paths (`M10`) on errors, and keep `#[cfg(...)]` arms warning-free on Linux.
             None
         }
     }
@@ -279,6 +284,11 @@ fn build_invocation(
     executable: &Path,
     user_dir: &Path,
 ) -> Result<RuntimeInvocation, SettingsServiceError> {
+    // TODO(remaining: U13 / M13): Today `RuntimeLaunchConfig::from_settings` only forwards
+    // base `upscaling_filter` (`0..=2`), `resolution_scale` (`0..=4`), and `hos_fps_cap`.
+    // When `U13` upscaling contracts land, propagate platform-specific Vulkan FSR
+    // (Linux/Windows/Android) or MetalFX (macOS/iOS) quality/sharpness and frame-pacing
+    // flags here while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) and `M10` redaction intact.
     let config = RuntimeLaunchConfig::from_settings(settings)?;
     Ok(RuntimeInvocation::new(&config, executable, user_dir)?)
 }
