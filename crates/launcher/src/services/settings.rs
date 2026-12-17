@@ -54,12 +54,19 @@ impl SettingsStore {
     /// Returns the default host [`SettingsStore`] when the platform environment is configured.
     ///
     /// On macOS, defaults to [`SettingsStore::MacosAppSupport`] when `HOME` is set.
+    /// On Android, defaults to [`SettingsStore::AndroidFilesDir`] when `OOT_ANDROID_FILES_DIR` is set.
     pub fn default_for_host() -> Option<Self> {
         #[cfg(target_os = "macos")]
         {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(|home| Self::MacosAppSupport(PathBuf::from(home)))
+        }
+        #[cfg(target_os = "android")]
+        {
+            std::env::var_os("OOT_ANDROID_FILES_DIR")
+                .filter(|v| !v.is_empty())
+                .map(|dir| Self::AndroidFilesDir(PathBuf::from(dir)))
         }
         #[cfg(target_os = "linux")]
         {
@@ -69,7 +76,12 @@ impl SettingsStore {
         {
             Some(Self::WindowsCurrentUser)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android",
+            windows
+        )))]
         {
             None
         }
