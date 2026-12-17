@@ -6,7 +6,7 @@ use oot_contracts::{FrameCap, Resolution, Settings, Upscaler};
 use oot_settings_codec::{
     file::FileError,
     macos_path::macos_settings_path,
-    macos_store::{load_from_home, save_to_home, MacosSettingsStore, StoreError},
+    macos_store::{load_from_home, MacosSettingsStore, StoreError},
     CodecError, MAX_SETTINGS_BYTES,
 };
 use std::{
@@ -167,6 +167,7 @@ fn file_in_place_of_app_support_dir_is_typed_io_error() {
 #[cfg(unix)]
 #[test]
 fn rejects_symlink_ancestors_and_symlink_settings_file() {
+    use oot_settings_codec::macos_store::save_to_home;
     use std::os::unix::fs::symlink;
 
     // 1. Symlink home ancestor
