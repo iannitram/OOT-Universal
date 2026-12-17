@@ -101,7 +101,7 @@ impl fmt::Display for SetupServiceError {
             }
             Self::InvalidConfig(reason) => write!(f, "invalid setup configuration: {reason}"),
             Self::UnsupportedOnHost => {
-                f.write_str("production setup service is only supported on Linux")
+                f.write_str("production setup service is only supported on Linux and Windows")
             }
         }
     }

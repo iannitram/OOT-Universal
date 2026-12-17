@@ -25,9 +25,13 @@ oot-session = { path = "../session" }
 oot-steam = { path = "../steam" }
 
 [target.'cfg(windows)'.dependencies]
+oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+oot-build-probe = { path = "../build" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dev-dependencies]
 sha2 = "=0.10.9"
