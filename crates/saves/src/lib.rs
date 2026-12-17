@@ -1,4 +1,4 @@
-//! Save handling for OOT Universal. Local backup and synthetic relay decision probes.
+//! Save handling for OOT Universal. Local backup and save-relay adapters.
 
 pub mod local_backend;
 pub mod lock;
@@ -12,6 +12,23 @@ pub mod update;
 
 pub use local_backend::{LocalOnlyBackend, LocalOnlyError};
 pub use lock::{LockError, SaveRootLock};
+pub use relay::embedded::{
+    EmbeddedRelayConfig, EmbeddedRelayError, EmbeddedSaveRelayBackend, DEFAULT_EMBEDDED_CACHE_TTL,
+};
+pub use relay::mobile::{
+    MobileHttpResponse, MobileHttpsRelayTransport, MobileRelayBackend, MobileRelayConfig,
+    MobileRelayError, DEFAULT_MOBILE_CACHE_TTL, DEFAULT_MOBILE_TIMEOUT, MAX_MOBILE_RESPONSE_BYTES,
+};
+pub use relay::provision::{
+    normalize_sha256_hex, sha256_hex_bytes, sha256_hex_file, verify_save_relay_binary,
+    ProvisionError, SaveRelayBinarySpec, VerifiedSaveRelayBinary, DEFAULT_MAX_BINARY_BYTES,
+};
+pub use relay::retry::{
+    is_retryable_mobile_error, is_retryable_relay_error, RetryBackoffPolicy, RetryDecision,
+};
+pub use relay::{
+    RelayBackendConfig, RelayBackendSelection, SelectedRelayBackend, SelectedRelayError,
+};
 pub use retention::{
     prune_backups, RetentionError, RetentionPolicy, RetentionReport, DEFAULT_KEEP_NEWEST,
     DEFAULT_ORPHAN_MAX_AGE, MAX_SCAN_ENTRIES,
