@@ -17,7 +17,9 @@ mod target;
 pub use copy::{CopyIdentity, CopyIdentityError};
 pub use launch_config::{
     LaunchConfigError, LaunchFlag, LaunchFrameCap, LaunchResolution, LaunchUpscaler,
-    RuntimeLaunchConfig,
+    RuntimeLaunchConfig, ENV_OOT_METALFX_MODE, ENV_OOT_METALFX_QUALITY, ENV_OOT_METALFX_SHARPNESS,
+    ENV_RX_VK_FRAME_PACING, ENV_RX_VK_FSR_QUALITY, ENV_RX_VK_FSR_SHARPNESS, ENV_RX_VK_UPSCALE,
+    MANAGED_UPSCALING_ENV_KEYS,
 };
 pub use launcher_pages::{
     copy_refusal_message, AboutAction, AboutEffect, AboutError, AboutFocus, AboutSummary,
@@ -27,5 +29,12 @@ pub use launcher_pages::{
     SettingsAction, SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect,
     SetupFocus, SetupViewModel, SteamAction, SteamShortcutState, ToolchainConsent,
 };
-pub use settings::{FrameCap, Resolution, Settings, SettingsError, Upscaler};
-pub use target::{Architecture, TargetFamily, TargetPlatform, TargetProfile, TargetProfileError};
+pub use settings::{
+    FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler, UpscalerMode,
+    UpscalerQuality, UpscalingConfig, DEFAULT_UPSCALER_SHARPNESS, MAX_UPSCALER_SHARPNESS,
+    SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1,
+};
+pub use target::{
+    Architecture, GraphicsBackend, TargetFamily, TargetPlatform, TargetProfile, TargetProfileError,
+    UpscalerCapability,
+};
