@@ -5,6 +5,8 @@ use std::{fmt, num::NonZeroU32};
 pub mod android_path;
 pub mod android_store;
 pub mod file;
+pub mod macos_path;
+pub mod macos_store;
 #[cfg(windows)]
 pub mod windows_path;
 #[cfg(windows)]
@@ -25,6 +27,7 @@ pub enum CodecError {
     Settings(SettingsError),
     ZeroResolutionDimension,
     UnsupportedFrameCap(u32),
+    InvalidPath(&'static str),
 }
 
 impl fmt::Display for CodecError {
@@ -40,6 +43,7 @@ impl fmt::Display for CodecError {
                 f.write_str("explicit resolution requires nonzero dimensions")
             }
             Self::UnsupportedFrameCap(cap) => write!(f, "unsupported settings frame cap: {cap}"),
+            Self::InvalidPath(reason) => write!(f, "invalid settings path: {reason}"),
         }
     }
 }
