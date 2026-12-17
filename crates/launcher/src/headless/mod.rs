@@ -630,6 +630,11 @@ struct DriverState<'a> {
     android_layout: Option<oot_session::android_lifecycle::AndroidSessionLayout>,
     #[cfg(windows)]
     windows_layout: Option<oot_session::windows_lifecycle::WindowsSessionLayout>,
+    // TODO(remaining: M17): Add `#[cfg(target_os = "ios")] ios_layout: Option<IosSessionLayout>`
+    // and resolve it in `run_headless_inner` alongside Linux/macOS/Android/Windows layouts.
+    // TODO(remaining: D12 / D13 / M2): Carry optional `save-relay` CLI binary/config path
+    // in `HeadlessConfig` / `DriverState` so session & saves effects can instantiate live
+    // `SaveRelayCli` instead of `LocalOnlyBackend`.
 }
 
 /// Executes the core headless launcher workflow against an optional explicit [`ProductionSetupConfig`].
@@ -864,6 +869,9 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
         "settings.upscaling_filter={}\n",
         snap.settings_view.upscaling_filter
     ));
+    // TODO(remaining: U13 / M13): Render and accept CLI overrides for platform-aware
+    // Vulkan FSR / MetalFX upscaling mode, sharpness, and frame-pacing settings once
+    // `Settings` / `SettingsView` expose `U13` fields.
     out.push_str(&format!(
         "settings.hos_fps_cap={}\n",
         snap.settings_view.hos_fps_cap
@@ -1223,6 +1231,9 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
 fn default_about_summary() -> AboutSummary {
     let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
         .expect("static supported copy tuple is valid");
+    // TODO(remaining: M17): Add an explicit `else if cfg!(target_os = "ios")` branch
+    // returning `TargetPlatform::Ios` (once added to `oot_contracts::TargetPlatform`) so
+    // iOS builds do not misreport `TargetPlatform::Linux` on the About page.
     let platform = if cfg!(target_os = "windows") {
         TargetPlatform::Windows
     } else if cfg!(target_os = "macos") {

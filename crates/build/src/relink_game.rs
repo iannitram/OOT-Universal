@@ -11,6 +11,21 @@
 //! - **C11**: prunes and evicts published generations while keeping the active
 //!   generation, any in-use/locked generation, and up to `N` last-good rollback
 //!   generations within a bounded disk budget without traversing symlinks.
+//!
+//! ## Remaining / Implementation Guide (`U13`, `M13`, `O6`)
+//! - **Implemented today:** Linux x86-64 game build orchestration (`relink`, `relink_vk.so`,
+//!   `image.bin`), C10 keyed receipts, and C11 advisory-locked retention tested with fake
+//!   workers.
+//! - **Missing:**
+//!   1. **Upscaling hook integration (`U13`, `M13`):** Record the active FSR-Vulkan upscaler
+//!      feature/version token in `GameBuildSpec::build_options` and pass the corresponding
+//!      build flags to `nx2/make_game.py` once `U13` lands, so C10 cache keys invalidate
+//!      cleanly when upscaling code changes (while keeping `RELINK_NGX_SDK` unset).
+//!   2. **Owner-device compile verification (`O6`):** Real on-device `build_relink_game` run
+//!      against the owner's accepted copy on each Linux/SteamOS handheld.
+//! - **Invariants to preserve:** `R28`/`M10` (no game files or host paths in keys/logs),
+//!   C10 (`verify_extracted_copy_cancellable` before every build), and C11 symlink-safe
+//!   retention.
 
 use super::relink_progress::{parse_progress_line, ProgressEvent};
 use super::relink_renderer::{

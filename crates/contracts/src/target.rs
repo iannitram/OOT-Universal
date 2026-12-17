@@ -1,3 +1,19 @@
+//! Supported architecture and platform target matrix (`TargetProfile`).
+//!
+//! ## Remaining / Implementation Guide (`U02`, `M12`, `M13`, `M17`)
+//! - **Implemented today:** Validated `(Architecture, TargetPlatform)` pairs and
+//!   `TargetFamily::{Desktop, Mobile}` classification.
+//! - **Missing:**
+//!   1. **iOS device vs. simulator distinction (`U11`, `M17`):** Add an explicit target
+//!      environment discriminator (`aarch64-apple-ios` vs `aarch64-apple-ios-sim`) if build
+//!      or packaging callers need a single shared contract for Rust target triples.
+//!   2. **Native graphics & upscaler capability contract (`M12`, `M13`, `U13`):** Expose
+//!      authoritative platform-to-API (`Vulkan` on Linux/Windows/Android; `Metal` on
+//!      macOS/iOS) and platform-to-upscaler (`Fsr` vs `MetalFx`) mappings in `oot-contracts`
+//!      so build, renderer, and launcher crates share one source of truth.
+//! - **Invariants to preserve:** Keep `oot-contracts` dependency-free and reject unsupported
+//!   `(Architecture, TargetPlatform)` combinations fail-closed.
+
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

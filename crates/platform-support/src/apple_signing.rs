@@ -9,6 +9,21 @@
 // See licenses/nx2apple-MIT.txt.
 //! Pure table-driven classifier and 3-step signing retry planner for Apple
 //! `xcodebuild`, `codesign`, and `devicectl` diagnostics.
+//!
+//! ## Remaining / Implementation Guide (`U11`, `M17`)
+//! - **Implemented today:** Pure-Rust diagnostic classifier (`classify_apple_signing_error`)
+//!   and deterministic 3-step signing retry planner (`build_signing_retry_plan`,
+//!   `decide_next_signing_step`) adapted from `NX2Apple`.
+//! - **Missing:**
+//!   1. **Live macOS signing & install runner (`U11`, `M17`):** Add a macOS-host executor
+//!      that drives `xcodebuild` / `codesign` / `xcrun devicectl` through the 3-step plan
+//!      with bounded timeouts, feeds combined stdout/stderr into
+//!      `classify_apple_signing_error`, rolls back staged `.mobileprovision` profiles on
+//!      `SigningRetryDecision::AbortAndRollback`, and exposes one-step 7-day re-signing.
+//!   2. **Physical iPhone/iPad verification (`M17`):** Prove free-Apple-ID cable install,
+//!      controller play, expiry warning, and 7-day re-sign on owner hardware.
+//! - **Invariants to preserve:** `M10` (never log Apple ID credentials, signing certificates,
+//!   or raw host paths in diagnostics) and `#![forbid(unsafe_code)]`.
 
 use std::fmt;
 

@@ -2,6 +2,20 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 //! Per-app-sandbox save-backup-gated Android installer, rollback, status, and uninstaller.
+//!
+//! ## Remaining / Implementation Guide (`U12`, `M18`, `M19`)
+//! - **Implemented today:** Per-app-sandbox staged bundle install, version swap, rollback,
+//!   status, and save-preserving uninstall (`--purge-builds`) gated on
+//!   `oot_saves::run_after_verified_backup` (`M19`).
+//! - **Missing:**
+//!   1. **APK installation handoff (`U12`, `M18`):** Wire host-side `adb install -r` (for
+//!      cable/dev sideloading) and on-device Android `PackageInstaller` session commits for
+//!      signed `.apk` artifacts produced by `oot_package::android`.
+//!   2. **Backup retention hook (`R14`):** Invoke `oot_saves::prune_backups` after verified
+//!      update/rollback backups so `save-backups/` stays bounded inside the Android sandbox.
+//! - **Invariants to preserve:** `M19` (always complete a verified save backup before
+//!   mutating the active install), `M10` (host-path redaction in `AndroidInstallError`), and
+//!   symlink refusal across `<files_dir>/oot-universal`.
 
 use std::collections::BTreeMap;
 use std::fmt;

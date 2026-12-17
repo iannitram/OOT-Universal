@@ -6,6 +6,24 @@
 //! files on resume are never skipped by size alone; their SHA-256 is verified
 //! before skipping. Planted symlinks/reparse points and unsafe paths are
 //! refused, and cancellation/errors clean up active `.part` files.
+//!
+//! ## Remaining / Implementation Guide (`U03`, `U12`, `M7`, `M10`, `M17`, `M18`, `O5`)
+//! - **Implemented today:** Verified atomic NUP extraction (`extract_nup`,
+//!   `verify_extracted_copy_cancellable`) from a `Path`-backed `StableSource`, with per-file
+//!   SHA-256 verification, resume safety, symlink/reparse refusal, and `extract.manifest`.
+//! - **Missing:**
+//!   1. **Mobile SAF / security-scoped FD ingestion (`U12`, `M17`, `M18`):** Support
+//!      constructing a `StableSource` from an already-opened `File` / `OwnedFd` (bridging
+//!      Android Storage Access Framework `content://` descriptors via
+//!      `oot_platform_support::android_saf_copy` and iOS `UIDocumentPickerViewController`
+//!      security-scoped URLs) without requiring a direct filesystem path to the user's NUP.
+//!   2. **Host-path redaction (`M10`):** Redact raw host prefixes in
+//!      `ExtractError::SymlinkRefused` before surfacing diagnostics to launcher logs or UI.
+//!   3. **Owner-copy hardware acceptance (`M7`, `O5`):** Verify full NUP acceptance and
+//!      extraction on the owner's real copy (`0400486024DEC000`, `v131072`, `e0f3ccfa`).
+//! - **Invariants to preserve:** Never weaken single-pass TOC acceptance (`AcceptedCopy`),
+//!   always verify SHA-256 on resume rather than trusting file size, and never log or retain
+//!   game payload bytes or keys (`R28`, `M10`).
 
 #[cfg(unix)]
 use crate::nup::nofollow_flag;

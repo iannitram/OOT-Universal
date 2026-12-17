@@ -18,6 +18,19 @@
 //! - **C11 Retention**: [`WindowsGameGenerationLock`], [`prune_windows_relink_game_generations`],
 //!   and [`evict_windows_relink_game_generation`] protect active/in-use generations, refuse symlinks
 //!   and Win32 reparse points, and drop lock handles cleanly before removing files on Windows.
+//!
+//! ## Remaining / Implementation Guide (`U13`, `M13`, `M15`)
+//! - **Implemented today:** Windows `x86_64` PE32+ verification, standalone `relink_vk.dll`
+//!   and `relink-game.exe`/`image.bin` build orchestration, C10 keyed receipts, and C11
+//!   reparse-safe retention tested with fake workers and authored PE32+ fixtures.
+//! - **Missing:**
+//!   1. **Upscaling hook integration (`U13`, `M13`):** Add FSR-Vulkan upscaler build option
+//!      tokens to `WindowsGameBuildSpec::build_options` and wire renderer upscaling build
+//!      hooks once `U13` lands (keeping `RELINK_NGX_SDK` unset and `RELINK_VK_PREBUILT_OFF=1`).
+//!   2. **Physical Windows 11 / RTX 3090 Ti acceptance (`M15`):** Real owner-copy compile
+//!      via `WindowsProductionSetupService` and runtime verification on owner hardware.
+//! - **Invariants to preserve:** `R28`/`M10` (no game files/keys or host paths in keys or
+//!   diagnostics), C10 receipt binding, and C11 Win32 reparse-point refusal.
 
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{

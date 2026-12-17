@@ -1,5 +1,32 @@
 //! Session runner for the Linux/SteamOS, macOS, Android, and Windows legs: owns the save
 //! lock, the sync steps around a launch, and the runtime's lifetime.
+//!
+//! ## Remaining / Implementation Guide
+//!
+//! - **Implemented today**: Linux/SteamOS (`lifecycle`), macOS (`macos_lifecycle`),
+//!   Android (`android_lifecycle`), and Windows (`windows_lifecycle`) Continue session
+//!   runners with `SaveRootLock`, `PersistedSaveRelaySession`, `R14` backup pruning,
+//!   and `M10` host-path redaction.
+//! - **Missing (`M17` / `U08` / `U11`)**: `ios_lifecycle` module (gated
+//!   `#[cfg(any(target_os = "linux", target_os = "ios"))]` for host-side unit testing,
+//!   with `#[cfg(target_os = "ios")] pub use ios_lifecycle::...`).
+//! - **Implementation contract (`M17`)**:
+//!   1. iOS/iPadOS forbids arbitrary child-process spawning (`Command::spawn`); the
+//!      runner must drive an in-process Metal/UIKit runtime handoff inside the app
+//!      sandbox container (`<AppContainer>/Library/Application Support/OOT-Universal`
+//!      for saves/state and `Library/Caches/OOT-Universal/metal-shader-cache` for
+//!      Metal caches), using the `.mobileprovision` 7-day signing expiry helpers
+//!      (`#325` in `oot-platform-support`).
+//!   2. Preserve the fixed session order: validate/create container layout -> acquire
+//!      `SaveRootLock` -> open `PersistedSaveRelaySession` -> retry pending push ->
+//!      `pre_launch` -> write runtime config -> invoke in-process runtime with
+//!      `RELINK_NO_UPDATE_CHECK=1` (`R11`) and Metal/MetalFX env (`U07`, `U13`) ->
+//!      classify exit (including `applicationWillResignActive` /
+//!      `applicationDidEnterBackground` dirty-session termination) -> `finish_session`
+//!      + best-effort `R14` backup pruning.
+//!   3. Keep `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, `M10` host-path
+//!      redaction on all errors/outcomes, and `#[cfg(...)]` cross-target clippy
+//!      discipline (zero warnings on Linux host builds).
 
 #[cfg(target_os = "linux")]
 mod lifecycle;

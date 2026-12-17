@@ -339,6 +339,12 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_setup_focus(index_from_setup_focus(setup.focus));
 
     // Settings page
+    // TODO(remaining: U13 / M13): Project platform-aware upscaling controls (Vulkan FSR
+    // quality/sharpness on Linux/Windows/Android; MetalFX spatial/temporal mode on
+    // macOS/iOS) and frame-pacing options to `MainWindow` (and `ui/pages.slint`) once
+    // `SettingsView` exposes `U13` fields beyond base `upscaling_filter` (`0..=2`).
+    // TODO(remaining: M17): Project iOS 7-day `.mobileprovision` signing expiry status
+    // banner and 1-step re-sign action (`#325` helpers) when mobile UI support lands.
     let settings = &snapshot.settings_view;
     window.set_settings_focus(index_from_settings_focus(settings.focus));
     window.set_settings_resolution_scale(i32::from(settings.resolution_scale));

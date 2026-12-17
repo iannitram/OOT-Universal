@@ -29,6 +29,22 @@
 //!   captures of #159. Diagnostic only, not a fix.
 //! - `RELINK_NO_UPDATE_CHECK=1` keeps the base's own update offer off. With an
 //!   image on argv the runtime skips its update check anyway; this is a guard.
+//!
+//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`, `M18`)
+//! - **Implemented today:** Deterministic translation of `RuntimeLaunchConfig` into pinned
+//!   ProjectReLink `relink_options.ini` (`upscaling=0|1|2`, `resolution`, `frame_generation`),
+//!   `relink_env.txt`, argv, and scrubbed env for Vulkan desktop/handheld hosts.
+//! - **Missing:**
+//!   1. **Upscaling runtime hooks (`U13`, `M13`):** Map `U13` FSR-Vulkan and MetalFX
+//!      settings into runtime env/ini keys once the native upscaler paths land, replacing
+//!      the provisional `R10` 0..=2 mapping only after owner confirmation.
+//!   2. **Apple Metal (`U07`, `M12`, `M16`, `M17`) & Android (`M18`) invocation contract:**
+//!      Add renderer-backend selection and shader/Metal cache path wiring for non-Vulkan
+//!      Apple hosts and mobile in-process runtime entrypoints (where argv/env files are
+//!      passed structurally rather than spawned via CLI).
+//! - **Invariants to preserve:** `RELINK_NO_UPDATE_CHECK=1` always set, `HOS_ENV_FILE`
+//!   always scrubbed, `frame_generation=0` when `base_extras` is `false`, and `M10` path
+//!   bounds/traversal checks.
 
 use std::ffi::OsString;
 use std::fmt;

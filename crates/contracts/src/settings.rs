@@ -1,3 +1,21 @@
+//! Dependency-free in-memory settings contract (`SETTINGS_SCHEMA_VERSION = 1`).
+//!
+//! ## Remaining / Implementation Guide (`U02`, `U13`, `M8`, `M13`, `M17`, `R29`)
+//! - **Implemented today:** Schema v1 `Settings` covering `Resolution`, `FrameCap`
+//!   (`30`/`60` FPS), provisional `Upscaler` (`Off`/`PlatformDefault`/`High`, `R10`), and
+//!   `extras_enabled` (default `false`).
+//! - **Missing:**
+//!   1. **Upscaling contract (`U13`, `M13`):** Extend `Upscaler` (or add a companion
+//!      `UpscalingConfig` under a bumped `SETTINGS_SCHEMA_VERSION = 2`) for platform-native
+//!      FSR-Vulkan (Linux/Windows/Android) and MetalFX (macOS/iOS) quality presets,
+//!      sharpness, and frame-pacing options while keeping `Off` as the clean baseline.
+//!   2. **Controller mapping contract (`M8`, `M17`, `R29`):** Add a portable, dependency-free
+//!      controller mapping / button-layout override contract covering Steam Deck, Xbox,
+//!      PlayStation, and MFi controllers so launcher settings apply uniformly on every device.
+//! - **Invariants to preserve:** Keep `oot-contracts` dependency-free, reject frame caps
+//!   above 60 FPS (1.0 Won't), keep optional base extras off by default (`M8`), and maintain
+//!   explicit schema versioning.
+
 use std::fmt;
 use std::num::NonZeroU32;
 

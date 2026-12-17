@@ -425,6 +425,9 @@ pub fn resolve_generation_runtime_executable(gen_dir: &Path) -> PathBuf {
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
     {
+        // TODO(remaining: M17 / U11): Add an explicit `#[cfg(target_os = "ios")]` arm
+        // resolving the signed iOS arm64 in-app runtime binary/framework bundle instead of
+        // falling through to Linux's `gen_dir.join("relink")` path.
         gen_dir.join("relink")
     }
 }

@@ -19,6 +19,26 @@
 //! descriptors, so waiting on the spawned child and the lock both still cover
 //! it. A re-launch that forks and lets the first process exit would end the
 //! wait early; that variant has no authored evidence yet.
+//!
+//! ## Remaining / Implementation Guide
+//!
+//! - **Implemented today**: Fixed-order Linux/SteamOS Continue lifecycle (`run_continue`)
+//!   with inherited `SaveRootLock` FDs across `exec`, `PersistedSaveRelaySession`
+//!   pull/push, `R14` best-effort backup pruning, `RELINK_NO_UPDATE_CHECK=1` (`R11`),
+//!   and `spawn_cancellable` via `oot-platform-support`.
+//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime environment/flags,
+//!   upscaler shader/pipeline cache validation, and frame-pacing hooks beyond base
+//!   `options.ini` `upscaling_filter` (`0..=2`). When `U13` contracts land in
+//!   `oot-contracts`, project the validated Vulkan FSR mode/sharpness into
+//!   `RuntimeInvocation` env/args before `spawn_cancellable` without weakening
+//!   `R11` (`RELINK_NO_UPDATE_CHECK=1`) or `M10` host-path redaction.
+//! - **Missing (`D12` / `D13` / `M2` / `U08`)**: `run_continue` is already generic over
+//!   `RelayBackend`, but all launcher callers currently pass `LocalOnlyBackend`. Once
+//!   live `SaveRelayCli` is wired in `oot-launcher`, preserve the `SaveRootLock`
+//!   ownership window and clean-exit-only push invariant (`Exit::Clean` only).
+//! - **Hardware verification (`U08`)**: Confirm on real Linux/SteamOS hardware whether
+//!   the base runtime re-launches via `execvp` (safe) or fork-and-exit (would require
+//!   cgroup/subreaper waiting via `systemd-run --scope`).
 
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,

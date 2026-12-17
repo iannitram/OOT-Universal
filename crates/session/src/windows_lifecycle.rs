@@ -5,6 +5,23 @@
 //! across the runtime's lifetime, sync saves, sanitize Steam Fossilize launch
 //! environment overrides, spawn and wait on the runtime, classify exit, and
 //! run post-exit sync and backup pruning.
+//!
+//! ## Remaining / Implementation Guide
+//!
+//! - **Implemented today**: Windows x86_64 Continue lifecycle (`run_windows_continue`),
+//!   `SaveRootLock` across runtime lifetime, Steam Fossilize launch-env sanitization
+//!   (`build_sanitized_child_env`), `RELINK_NO_UPDATE_CHECK=1` (`R11`), `R14` backup
+//!   pruning, and `M10` host-path redaction.
+//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime env/flags, upscaler
+//!   cache validation, and frame-pacing controls beyond base `options.ini`
+//!   `upscaling_filter` (`0..=2`).
+//! - **Implementation contract (`U13`)**:
+//!   1. Thread validated FSR settings from `RuntimeInvocation` / `WindowsSessionRequest`
+//!      through `build_sanitized_child_env` so Fossilize scrubbing does not strip
+//!      required `OOT_*` upscaler variables.
+//!   2. Keep `RELINK_NO_UPDATE_CHECK=1` (`R11`) forced last, keep `SaveRootLock` held
+//!      through `finish_session` and `R14` pruning, preserve `#![forbid(unsafe_code)]`,
+//!      `#![deny(missing_docs)]`, and `M10` path redaction.
 
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,

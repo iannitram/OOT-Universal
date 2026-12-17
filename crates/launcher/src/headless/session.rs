@@ -600,6 +600,11 @@ pub fn run_macos_session_blocking(
     use std::sync::atomic::AtomicBool;
 
     let cancel = AtomicBool::new(false);
+    // TODO(remaining: D12 / D13 / M2 / U08): All `run_*_session_blocking` and
+    // `run_*_session_push_blocking` helpers in this module hardcode `LocalOnlyBackend`.
+    // Select live `SaveRelayCli` when configured/authenticated and fall back to
+    // `LocalOnlyBackend` when offline, preserving `SaveRootLock`, clean-exit-only push,
+    // `R14` backup pruning, and `M10` path redaction.
     let mut backend = LocalOnlyBackend::new(BackupLimits::default());
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
     run_macos_continue(
@@ -607,6 +612,9 @@ pub fn run_macos_session_blocking(
             layout,
             invocation,
             limits: BackupLimits::default(),
+            // TODO(remaining: U07 / U13 / M16): Wire `metal_cache_dir` from the macOS
+            // Caches layout (`~/Library/Caches/OOT-Universal/metal-shader-cache`) and
+            // pass validated Metal backend (`U07`) / MetalFX (`U13`) config here.
             metal_cache_dir: None,
             cancel: &cancel,
         },
@@ -1038,6 +1046,10 @@ pub(super) fn run_session_effect(
 }
 
 /// Rejects live Continue session execution on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
+// TODO(remaining: M17 / U08 / U11): Add `#[cfg(target_os = "ios")]` `run_session_effect`
+// delegating to `oot_session::ios_lifecycle::run_ios_continue` with `IosSessionLayout`,
+// `SaveRootLock`, `R11` (`RELINK_NO_UPDATE_CHECK=1`), `R14` backup pruning, Metal/MetalFX
+// (`U07`/`U13`), and `M10` path redaction.
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
@@ -1164,6 +1176,9 @@ pub(super) fn run_session_push_effect(
 }
 
 /// Rejects live session push retries on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
+// TODO(remaining: M17 / D12 / D13): Add `#[cfg(target_os = "ios")]` `run_session_push_effect`
+// executing pending post-exit push retries under `SaveRootLock` with `R14` backup pruning and
+// live `SaveRelayCli` (falling back to `LocalOnlyBackend` when offline).
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",

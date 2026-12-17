@@ -6,6 +6,29 @@
 //! environment variables and configure optional Metal shader cache paths, spawn
 //! and wait on the runtime, classify exit, and run post-exit sync and `R14`
 //! backup pruning with `M10` host-path redaction.
+//!
+//! ## Remaining / Implementation Guide
+//!
+//! - **Implemented today**: Application Support layout validation, `SaveRootLock`,
+//!   `PersistedSaveRelaySession`, `DYLD_*`/`LD_*` scrubbing, optional
+//!   `OOT_METAL_CACHE_DIR` export, `RELINK_NO_UPDATE_CHECK=1` (`R11`), subprocess
+//!   spawn/wait, `R14` backup pruning, and `M10` host-path redaction.
+//! - **Missing (`U07` / `M12` / `M16`)**: Full Metal backend runtime configuration
+//!   beyond `OOT_METAL_CACHE_DIR` — specifically Metal device/backend selection env,
+//!   shader library / pipeline cache key canonicalization (using `#325` Apple helpers
+//!   in `oot-platform-support`), and `.app` bundle runtime resolution when launched
+//!   inside a packaged macOS bundle.
+//! - **Missing (`U13` / `M13`)**: MetalFX spatial/temporal upscaling runtime
+//!   environment/flags and frame-pacing controls beyond base `options.ini`
+//!   `upscaling_filter` (`0..=2`).
+//! - **Implementation contract (`U07`, `U13`, `M16`)**:
+//!   1. Extend `MacosContinueConfig` and `build_scrubbed_child_env` to validate and
+//!      export the Metal backend and MetalFX env vars after scrubbing `DYLD_*`/`LD_*`.
+//!   2. Always force `RELINK_NO_UPDATE_CHECK=1` (`R11`) after user/invocation env,
+//!      keep `SaveRootLock` held across the full launch + `finish_session` + `R14`
+//!      pruning window, and redact any host paths (`M10`) in error/outcome strings.
+//!   3. Preserve `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, and Linux-host
+//!      cross-target compilation (`#[cfg(any(target_os = "linux", target_os = "macos"))]`).
 
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,

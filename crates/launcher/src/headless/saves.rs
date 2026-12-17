@@ -135,6 +135,8 @@ pub fn read_saves_slots_and_backups(
         windows
     )))]
     {
+        // TODO(remaining: M17): Add `#[cfg(target_os = "ios")]` arm reading slots/backups
+        // from `IosSessionLayout` with symlink-safe traversal and `M10` path redaction.
         let _ = user_dir;
         (Vec::new(), Vec::new())
     }
@@ -197,6 +199,9 @@ pub fn build_saves_view_model(
         windows
     )))]
     {
+        // TODO(remaining: M17): Add `#[cfg(target_os = "ios")]` arm constructing
+        // `SavesViewModel` from `IosSessionLayout` (including persisted dirty/pending-push
+        // status under `SaveRootLock`).
         let _ = user_dir;
         SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced)
     }
@@ -1328,6 +1333,14 @@ pub fn execute_saves_effect(
         windows
     )))]
     {
+        // TODO(remaining: M17): Wire `#[cfg(target_os = "ios")]` `execute_saves_effect`
+        // using `IosSessionLayout` under `SaveRootLock` with `R14` backup pruning and `M10`
+        // redaction.
+        // TODO(remaining: D12 / D13 / M2 / U08): Across all platform arms in
+        // `execute_saves_effect`, `SavesEffect::RetrySync` currently constructs
+        // `LocalOnlyBackend::new(limits)`. Wire live `SaveRelayCli` backend selection when
+        // `save-relay` is configured/signed-in, falling back to `LocalOnlyBackend` when
+        // offline or unprovisioned while preserving `SaveRootLock` and `R14` pruning.
         let _ = (effect, current_status);
         Err(HeadlessError::Saves(
             "save actions are only wired on Linux, macOS, Android, and Windows".to_owned(),

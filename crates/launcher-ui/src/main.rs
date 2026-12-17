@@ -15,6 +15,11 @@ fn main() -> ExitCode {
 }
 
 /// Exits cleanly with an error code on mobile targets where the desktop UI is unsupported.
+// TODO(remaining: M17 / M18 / G6): Replace this mobile stub with platform app-shell
+// entrypoints: `#[cfg(target_os = "android")]` `android_main(AndroidApp)` using Slint's
+// `android-activity` backend + `android_pad` controller bridge (`M18` / `#198`), and
+// `#[cfg(target_os = "ios")]` UIKit/Slint entrypoint + `GCController` bridge (`M17`).
+// Preserve `M10` host-path redaction and `SaveRootLock` handoff on app pause/background.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn main() -> ExitCode {
     eprintln!("oot-launcher-ui desktop UI is not supported on this target");
@@ -368,6 +373,16 @@ mod desktop {
                             });
                             return;
                         };
+                        // TODO(remaining: U04 / M16 / M18 / #198): `execute_production_setup`
+                        // currently delegates to `build_production_setup_service(config, None)`
+                        // synchronously on the Slint UI thread, which (a) returns
+                        // `UnsupportedOnHost` on macOS (`M16`) and Android (`M18`/`#198`),
+                        // (b) relies on CLI build-path flags rather than GUI-discovered default
+                        // layout roots when launched from a desktop icon, and (c) blocks the
+                        // UI event loop during long builds. Move setup execution onto a worker
+                        // thread streaming `SetupUpdate` over `mpsc` and wire macOS/Android
+                        // production setup services once implemented, preserving `M10` redaction
+                        // and `R11` (`RELINK_NO_UPDATE_CHECK=1`).
                         if let Some(built_relink) =
                             execute_production_setup(&config_for_fx, attempt, nup_path, &ctrl)
                         {
@@ -599,6 +614,10 @@ mod desktop {
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
+                        // TODO(remaining: M17 / M18 / D12 / D13): Wire mobile session Pull
+                        // runners (`android_lifecycle` on Android, `ios_lifecycle` on iOS) and
+                        // pass live `SaveRelayCli` (falling back to `LocalOnlyBackend`) across
+                        // all targets while preserving `SaveRootLock`, `R11`, `R14`, and `M10`.
                         let _ = (&paused_for_fx, &session_tx_for_fx);
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed { operation }));
                     }
@@ -705,6 +724,9 @@ mod desktop {
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
+                        // TODO(remaining: M17 / M18 / D12 / D13): Wire mobile pending-push
+                        // retry runners (`SessionEffect::Push`) under `SaveRootLock` with
+                        // `R14` backup pruning and live `SaveRelayCli` when signed in.
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed { operation }));
                     }
                 }

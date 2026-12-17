@@ -2,6 +2,25 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 //! iOS sideload `.mobileprovision` renewal & 3-step signing retry planner.
+//!
+//! ## Remaining / Implementation Guide (`U11`, `M17`, `M19`)
+//! - **Implemented today:** Pure-Rust iOS sideload preflight (`plan_ios_sideload_signing`)
+//!   combining `.mobileprovision` 7-day expiration classification with the 3-step Apple
+//!   signing retry planner (no external Xcode tools or Apple credentials required).
+//! - **Missing:**
+//!   1. **Deterministic `.ipa` packager & verifier (`U11`, `M17`):** Assemble and verify
+//!      `Payload/OOT-Universal.app/` inside a deterministic `.ipa` ZIP archive with strict
+//!      allowlist, `R28`/`M10` contraband rejection (no prebuilt game/renderer dylibs, ROMs,
+//!      or keys), and embedded `NOTICE.txt` (`licenses/NOTICE.txt` + iOS binary census).
+//!   2. **Live `codesign` & `devicectl` cable install / 7-day re-sign (`M17`):** Execute the
+//!      `IosSideloadAction` plan on macOS hosts via `codesign` and `xcrun devicectl device
+//!      install app`, embed renewed `embedded.mobileprovision`, and wire `oot-install`
+//!      `*-ios` CLI subcommands.
+//!   3. **Save-backup-gated re-sign/update (`M19`):** Gate in-place iOS app updates and
+//!      7-day re-signs behind `oot_saves::run_after_verified_backup` (plus `R14` pruning)
+//!      so user saves in the app container survive every re-sign.
+//! - **Invariants to preserve:** `R28`/`M10` (no game files, keys, credentials, or raw host
+//!   paths), `M19` verified save backup before mutation, and `R14` bounded backup retention.
 
 use std::fmt;
 
