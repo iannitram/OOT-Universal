@@ -1,3 +1,5 @@
+//! Platform-specific paths, packaging helpers, and runtime support modules.
+
 pub mod adreno_layer_scratch;
 pub mod android_cpu;
 pub mod android_pack;
