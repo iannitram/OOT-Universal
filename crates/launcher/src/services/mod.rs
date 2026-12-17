@@ -13,7 +13,7 @@ pub mod setup_production {
     //! Windows binding for [`ProductionSetupService`] backed by [`super::setup_production_windows`].
 
     pub use super::setup_production_windows::{
-        WindowsCpmProvisionConfig as ProductionSetupConfig,
+        WindowsProductionSetupConfig as ProductionSetupConfig,
         WindowsProductionSetupReport as ProductionSetupReport,
         WindowsProductionSetupService as ProductionSetupService,
         WindowsRuntimeShaderPrepHook as RuntimeShaderPrepHook,
