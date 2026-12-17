@@ -37,6 +37,25 @@
 //! Transfers return a typed error for anything that is not a completed sync: offline, deferred,
 //! conflict and held reports never yield a [`TransferResult`], so the session baseline cannot
 //! advance. Exit 4 becomes [`RelayCliError::NotSetUp`].
+//!
+//! ## Remaining / Implementation Guide (`D12`, `D13`, `U08`, `M2`, `M17`, `M18`)
+//! - **Implemented today:** `SaveRelayCli` (`RelayBackend` adapter) spawning a caller-supplied
+//!   `save-relay` executable with cleared environment (`ENV_ALLOWLIST`), bounded stdout
+//!   (`MAX_ENVELOPE_BYTES`), timeouts, and JSON envelope decoding (verified against fake CLIs).
+//! - **Missing:**
+//!   1. **Live `save-relay` binary provisioning & sign-in (`D12`, `D13`, `U08`):** Provision
+//!      the pinned `save-relay` binary per desktop platform, verify its SHA-256 digest before
+//!      first spawn, and wire an interactive sign-in / setup flow when `SaveRelayCli` returns
+//!      `RelayCliError::NotSetUp` (exit 4).
+//!   2. **Mobile in-process transport (`U08`, `M2`, `M17`, `M18`):** iOS forbids spawning
+//!      external binaries and Android API 29+ restricts `exec` from writable app storage.
+//!      Implement an in-process HTTPS `RelayBackend` (speaking the same `save-relay` format-2
+//!      manifest & conflict/held contract) for iOS/iPadOS and Android.
+//!   3. **Six-device round-trip acceptance (`M2`, `O7`, `O8`):** Prove live pull/push round
+//!      trips across all six owner devices against the provisioned relay server.
+//! - **Invariants to preserve:** `R28`/`M10` (sync strictly the launcher-owned save folder
+//!   via `strict_scope`, never leaking caches/keys/game libraries/tokens or raw host paths),
+//!   and never advance the session baseline on `Offline`, `Deferred`, `Conflict`, or `Held`.
 
 use super::envelope::{
     decode, effective_game, Action, Command, Decision, Decoded, EnvelopeError, FailureClass,
