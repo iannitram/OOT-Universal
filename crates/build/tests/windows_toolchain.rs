@@ -130,8 +130,10 @@ fn write_fake_clang(dir: &Path, name: &str, version_line: &str, target: &str) ->
     let unix = format!(
         "case \"$1\" in\n--version) echo '{version_line}'; echo 'Target: {target}'; echo 'InstalledDir: /private/host/llvm/bin';;\n-dumpmachine) echo '{target}';;\n*) exit 3;;\nesac"
     );
+    // Avoid parenthesized `if (...)` blocks because `version_line` contains `)`
+    // (e.g. `clang version 22.1.8 (https://...)`), which prematurely closes `cmd.exe` blocks.
     let win = format!(
-        "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo {version_line}\r\n  echo Target: {target}\r\n  echo InstalledDir: C:\\private\\host\\llvm\\bin\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"-dumpmachine\" (\r\n  echo {target}\r\n  exit /b 0\r\n)\r\nexit /b 3\r\n"
+        "@echo off\r\nif \"%~1\"==\"--version\" goto :ver\r\nif \"%~1\"==\"-dumpmachine\" goto :dump\r\nexit /b 3\r\n:ver\r\necho {version_line}\r\necho Target: {target}\r\necho InstalledDir: C:\\private\\host\\llvm\\bin\r\nexit /b 0\r\n:dump\r\necho {target}\r\nexit /b 0\r\n"
     );
     write_exec_script(dir, name, &unix, &win)
 }
