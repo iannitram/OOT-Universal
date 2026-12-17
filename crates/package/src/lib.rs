@@ -10,6 +10,7 @@ pub mod archive;
 mod fs_util;
 #[cfg(unix)]
 pub mod install;
+pub mod macos;
 pub mod manifest;
 #[cfg(unix)]
 pub mod uninstall;
