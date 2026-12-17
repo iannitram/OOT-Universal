@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-17  
-**Baseline `main` (prior to `#341` merge):** `7b3b8e084d034307988f9587a1d88006555a6715`
+**Baseline `main` (prior to this handoff update):** `4ff40f9b1c61678e46656c117b60ff2e5aac491f`
 
 ## 1. Completed & Merged on `main`
 
@@ -23,12 +23,16 @@
 - **PR #337** (`48947db5bd34ded6b71982997bacc46136017d3b`, closes `#336`, delivers `#335` `U10`/`M19`): `oot_package::windows` deterministic Windows release-directory packager (`oot-universal.windows-app.v1`), `WindowsReleaseAllowlist` + SHA-256 + `EMBEDDED_NOTICE` verifier, zero-privilege `<install_root>/current/` swap installer, `oot_saves::run_after_verified_backup` save-backup-gated updater/rollback (`M19`), save/settings-preserving uninstaller (`--purge-builds`), and `oot-install` `*-windows` CLI subcommands. 7/7 CI green + Dual Carbon PASS.
 - **PR #342** (`633bba52b24c1ed3603851823709fc24095e011a`, closes `#339`): Cross-platform process-group / Windows Job-Object worker (`worker.rs`), Windows `RX_CPM` git-SHA header provisioning (`prepare_cpm.rs`), `probe_windows_toolchain` (`llvm-mingw`/Clang 22+, Python 3 modules, `RX_CPM` headers, non-Linux FFmpeg prefix, AVX2, free disk), pure-Rust `PE32+` `x86_64` `.exe`/`.dll` verifier (`validate_windows_pe`), game-free `relink_vk.dll` builder, and `build_windows_relink_game` (`relink-game.exe`, `relink_vk.dll`, `image.bin`, allowlisted sidecars, `RELINK_VK_PREBUILT_OFF=1`, `RELINK_NGX_SDK` unset, C10 receipts, C11 retention). 10/10 CI green.
 - **PR #343** (`7b3b8e084d034307988f9587a1d88006555a6715`, closes `#340`): File-level Windows build & application binary licence census (`licenses/NOTICE-windows.md`, `licenses/NOTICE.txt` Section 14, `crates/package/tests/windows_notices.rs`), `WindowsReleaseAllowlist` `R28`/`M10` rejection of `relink-game.exe`/`relink.exe`/`image.bin`, and fail-closed `resolve_windows_game_executable` (`relink-game.exe` -> `bin/relink-game.exe` -> `relink.exe`) wired into `oot-launcher` and `oot-launcher-ui`. Linux, Windows, Android, and iOS-sim CI green (macOS arm64 queue per R24).
-- **Issue `#341` (`u04/windows-setup-and-maps`, this PR)**: End-to-end Windows `ProductionSetupService` & `RuntimeShaderPrepHook` (`crates/launcher/src/services/setup_production_windows.rs`, `services/mod.rs`, `headless.rs`, `crates/launcher/tests/setup_production_windows.rs`) plus `ROADMAP.md`, `docs/code-map.md`, and `handoff.md` reconciliation.
+- **PR #344** (`193c275b3f844dc82292100cfc63a2a576c85550`, closes `#341`): End-to-end Windows `ProductionSetupService` & `RuntimeShaderPrepHook` (`crates/launcher/src/services/setup_production_windows.rs`, `services/mod.rs`, `headless.rs`, `crates/launcher/tests/setup_production_windows.rs`) plus `ROADMAP.md`, `docs/code-map.md`, and `handoff.md` reconciliation.
+
+### Wave 4 — macOS & iOS/iPadOS ARM64 Packaging, Signing, Session & Launcher Wiring (2/2 Merged)
+- **PR #347** (`0962553d46a21e3ad6d5a0d4ca4321f685f23fd8`, closes `#345`): Wave 4A (`U11`, `M16`, `M19`): `oot_platform_support::macos_paths` (`resolve_macos_layout`, `resolve_macos_game_executable`, release verifier), `oot_package::macos` deterministic `.app` bundle packager (`oot-universal.macos-app.v1`), strict allowlist/manifest/R28 contraband verifier, per-user save-backup-gated installer/rollback/uninstaller (`M19`), iOS `.mobileprovision` 7-day renewal & 3-step signing retry planner (`ios.rs`), and `oot-install` `*-macos` CLI subcommands. **7/7 CI green** (including `test (macos-latest)`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`).
+- **PR #348** (`4ff40f9b1c61678e46656c117b60ff2e5aac491f`, closes `#346`): Wave 4B (`U08`, `U09`, `U11`, `M17`): `oot_settings_codec::{macos_path,macos_store}` (`~/Library/Application Support/OOT-Universal/settings.json` with symlink-safe ancestor checks & atomic writes), `oot_session::macos_lifecycle` (`MacosSessionLayout`, `run_macos_continue`, `classify_macos_exit`, `M10` path redaction), modularized `oot-launcher` `headless/` (`mod.rs`, `layout.rs`, `runtime.rs`, `saves.rs`, `session.rs`, `setup.rs`) with macOS `Continue`/`Saves`/`SettingsStore::MacosAppSupport` wiring, `oot-launcher-ui` macOS session/saves/settings wiring, and split `headless_e2e.rs` / `headless_e2e_platform.rs` tests. Linux, Windows, Android, and Linux package CI green (macOS arm64 queue per R24).
 
 ## 2. Open PRs
-- **None** (`0` open PRs once `#341` merges; all Wave 2 and Wave 3 U04 Windows Builds PRs are merged).
+- **None** (`0` open PRs; Waves 2, 3, and 4 are all merged cleanly onto `main`).
 
-## 3. Remaining Open Issues (5 post-`#339`/`#340`/`#341`)
+## 3. Remaining Open Issues (5)
 - `#292` — `chore(ci,session,package): close Completeness Critic Round 1 CI, backup retention, installer, and NOTICE gaps`
   - Items 2 & 3 (`oot-session` R14 pruning, `oot-package` M19 save-backup gate & `--purge-builds`, and `licenses/NOTICE.txt` closure) are complete on `main` (`#306`, `#332`, `#329`).
   - Remaining: items 1 & 4 updating `.github/workflows/linux-probes.yml` (wire `test_quiet_host_gate.py`, `test_extract_shot_luma.py`, `test_capture_doc_provenance.py`) and `.github/workflows/build-linux-package.yml` (clean-env installed-binary smoke check); requires pushing with a token carrying GitHub `workflow` OAuth scope.
@@ -38,11 +42,11 @@
 - `#109` — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`)
 
 ## 4. Next Dev Round — Where to Pick Up
-1. **Wave 3 — Windows x86_64 Owner-Device Gate (`M15`, `needs-owner-device`):**
-   - Physical Windows 11 / RTX 3090 Ti owner-copy NUP import/extraction, real `relink-game.exe`/`relink_vk.dll` compile via `ProductionSetupService`, Steam Fossilize coexistence check, installed-app update/rollback verification, and 1-hour controller play session.
-2. **Wave 4 — macOS & iOS/iPadOS ARM64 (`U04`, `U07`, `U11`, `M16`, `M17`):**
-   - Wire merged `#325` Apple provisioning, signing retry, and Metal helpers into macOS `.app` bundle / iOS sideload build & packaging orchestration, Metal backend (`U07`), and macOS/iOS launcher flows (`M16`/`M17` physical Apple Silicon & iPhone/iPad checks remain `needs-owner-device`).
-3. **Wave 5 — Android ARM64 (`U04`, `U06`, `U12` / `#198`, `M18`):**
+1. **Wave 5 — Android ARM64 (`U04`, `U06`, `U12` / `#198`, `M18`):**
    - Wire merged `#327` (`BananaNative` SAF planner, 5-tier controller ordering, thread names) and `#330` (`droidplay-core` Qualcomm SPIR-V shuffle-XOR & Adreno 830 layer-scratch workarounds) into Android local build orchestration, APK packaging, and Vulkan runtime pipeline, plus `#198` physical SM-X840 verification (`needs-owner-device`).
+2. **Wave 4 Apple Silicon / iOS Owner-Device & Metal Backend Gates (`U07`, `M16`, `M17`, `needs-owner-device`):**
+   - Implement/wire Metal backend (`U07`), validate Apple Silicon `.app` install/build/Metal presentation/controller play (`M16`), and prove physical iPhone/iPad free-Apple-ID sideload + 7-day re-sign (`M17`).
+3. **Wave 3 — Windows x86_64 Owner-Device Gate (`M15`, `needs-owner-device`):**
+   - Physical Windows 11 / RTX 3090 Ti owner-copy NUP import/extraction, real `relink-game.exe`/`relink_vk.dll` compile via `ProductionSetupService`, Steam Fossilize coexistence check, installed-app update/rollback verification, and 1-hour controller play session.
 4. **Wave 6 — Shared 1.0 Polish & Final Dossier (`U00`, `U01`, `U03`, `U05`, `U06`, `U08`, `U13`, `U14`):**
    - Close `#292` workflow items 1 & 4 with a `workflow`-scoped token, provision live `save-relay` (`D12`/`D13`), integrate upscaling hooks (`U13`), obtain owner `R30` sign-off on `licenses/NOTICE.txt`, and assemble the **1.0 Release & Physical-Device Sign-Off Dossier**.
