@@ -10,6 +10,28 @@
 //! - `spirv_shuffle_xor` Qualcomm `libllvm-qgl.so` SPIR-V shuffle-XOR rewrite (`#330`);
 //! - `android_pad` 5-tier Player-1 controller priority arbitration (`#327`); and
 //! - `android_thread_name` 15-byte printable-ASCII `TASK_COMM_LEN` sanitization (`#327`).
+//!
+//! ## Remaining / Implementation Guide (`U06`, `U12`, `U13`, `M18`, `#198`)
+//! - **Implemented today:** Pure-Rust, zero-FFI Android ARM64 Vulkan preflight planner
+//!   (`plan_android_vulkan_runtime`), bounded `ELF64` `EM_AARCH64` `ET_DYN` validator
+//!   (`validate_android_elf_aarch64`), and fail-closed `librelink_game.so` resolver.
+//! - **Missing:**
+//!   1. **Live JNI / NDK Vulkan handoff (`U06`, `U12`, `M18`):** Bridge Android NDK/JNI
+//!      observations into `AndroidVulkanRuntimeInput` (query `vkGetPhysicalDeviceProperties`
+//!      and `vkGetPhysicalDeviceDriverProperties` -> `VulkanDeviceObservation`, read
+//!      `/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq` -> `CpuClock`, enumerate
+//!      Android `InputManager` gamepads -> `AndroidPadCandidate`, and apply
+//!      `render_thread_name` via Bionic `pthread_setname_np`).
+//!   2. **Renderer workaround & FSR wiring (`U06`, `U13`, `M18`):** Invoke
+//!      `AndroidVulkanRuntimePlan::apply_spirv_workarounds` before `vkCreateShaderModule` on
+//!      Qualcomm drivers, wire `layer_scratch_slots` into multi-layer MRT render passes on
+//!      Adreno 830, connect `ANativeWindow` swapchain presentation, and integrate Vulkan FSR.
+//!   3. **On-device compiler handoff (`#198`, `M18`):** Complete the physical SM-X840 rerun
+//!      of the hardened `:compiler` APK and connect the app-local build output to
+//!      `resolve_android_game_library`.
+//! - **Invariants to preserve:** Keep this module `#![forbid(unsafe_code)]` and pure-Rust;
+//!   isolate JNI/Vulkan FFI in the Android runtime shell. Preserve `R28`/`M10` (no prebuilt
+//!   game libraries, symlink-refusing path resolution, host-path-redacted diagnostics).
 
 use std::borrow::Cow;
 use std::fmt;

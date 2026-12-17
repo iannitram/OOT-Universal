@@ -8,6 +8,25 @@
 //! Provisional ruling R28: `librelink_game.so`, `librelink.so`, and
 //! `librelink_vk.so` are compiled on the owner's device and are never shipped
 //! prebuilt inside an Android application package.
+//!
+//! ## Remaining / Implementation Guide (`U12`, `M18`, `M10`)
+//! - **Implemented today:** Deterministic unpacked Android ARM64 APK directory staging and
+//!   verification (`oot-universal.android-apk.v1`), strict allowlist, `R28` contraband
+//!   rejection, `..` traversal refusal, and `M10` host-path redaction.
+//! - **Missing:**
+//!   1. **Installable `.apk` ZIP assembly (`U12`, `M18`):** Compile `AndroidManifest.xml` to
+//!      binary AXML via `aapt2`, package the verified staged tree into a deterministic `.apk`
+//!      ZIP with 4 KiB page-aligned uncompressed `lib/arm64-v8a/*.so` entries
+//!      (`android:extractNativeLibs="false"`), and verify the resulting ZIP against the same
+//!      allowlist and `R28` contraband checks.
+//!   2. **APK Signature Scheme v2/v3 signing (`U12`, `M18`):** Integrate `apksigner` (once
+//!      the owner finalizes the Android signing strategy in `SPEC.md` Platforms) without
+//!      storing signing keystores or passwords in the repository (`M10`).
+//!   3. **Android binary licence census (`U00`, `M10`, `R30`):** Record Android NDK/APK
+//!      runtime binary notices in `licenses/NOTICE.txt` before shipping a release APK.
+//! - **Invariants to preserve:** `R28` (never ship prebuilt `librelink_game.so`,
+//!   `librelink.so`, `librelink_vk.so`, or `image.bin`), `M10` (`redact_host_path` on all
+//!   errors), and zero symlink/reparse traversal.
 
 mod install;
 
