@@ -4,6 +4,7 @@ use super::layout::describe_linux_layout_error;
 use super::layout::describe_macos_layout_error;
 #[cfg(windows)]
 use super::layout::describe_windows_layout_error;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use super::layout::is_symlink_or_reparse_meta;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use super::layout::validate_user_dir_override;
@@ -407,7 +408,7 @@ pub fn execute_saves_effect(
 
                 let had_saves = match std::fs::symlink_metadata(&layout.saves) {
                     Ok(meta) => {
-                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
                             let _ = remove_stale_restore_entry(&staging);
                             return Err(HeadlessError::Layout(
                                 "saves target must be a real non-symlink directory".to_owned(),
