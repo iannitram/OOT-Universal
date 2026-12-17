@@ -20,7 +20,7 @@ use crate::{
         artwork_filename, check_artwork_slots, install_authored_artwork_set, remove_artwork,
         ArtworkError, ArtworkExtension, ArtworkKind,
     },
-    locate::{enumerate_userdata, LocateError, SteamUserdata},
+    locate::{enumerate_userdata, LocateError, SteamInstall, SteamUserdata},
     running::{guard_vdf_write, steam_running, RunningError, RunningPolicy, SteamProbe},
     shortcut::{
         compute_shortcut_game_id, remove_shortcut, upsert_shortcut, ShortcutError, ShortcutSpec,
@@ -61,6 +61,12 @@ impl Registration {
             spec: ShortcutSpec::for_executable(APP_NAME, exe),
             user: None,
         }
+    }
+
+    /// Creates a registration targeting a discovered [`SteamInstall`] root on any platform
+    /// (Linux, Windows, or macOS).
+    pub fn from_install(install: &SteamInstall, exe: impl Into<PathBuf>) -> Self {
+        Self::new(install.root.clone(), exe)
     }
 }
 

@@ -3,19 +3,18 @@
 //! Nothing here writes. Flatpak Steam is detected and refused, never used.
 //!
 //! ## Remaining / Implementation Guide (`U10`, `M14`, `M15`, `M16`)
-//! - **Implemented today:** Read-only Linux native Steam root discovery (`~/.steam/steam`,
-//!   `~/.local/share/Steam`), Flatpak Steam detection/refusal, `userdata` enumeration, and
-//!   bounded `loginusers.vdf` parsing.
-//! - **Missing:**
-//!   1. **Windows Steam root discovery (`U10`, `M15`):** On `cfg(windows)`, resolve the
-//!      native Steam installation from `HKCU\Software\Valve\Steam\SteamPath` (falling
-//!      back to `Program Files (x86)\Steam`) while still honoring `override_root` first and
-//!      rejecting symlinks/reparse points on `userdata`.
-//!   2. **macOS Steam root discovery (`U10`, `M16`):** On `cfg(target_os = "macos")`, probe
-//!      `<home>/Library/Application Support/Steam` when `override_root` is unset.
+//! - **Implemented today:** Read-only cross-platform Steam root discovery
+//!   ([`locate_steam_for_platform`] for [`SteamPlatform::Linux`], [`SteamPlatform::Windows`],
+//!   and [`SteamPlatform::Macos`]), Linux native discovery (`~/.steam/steam`,
+//!   `~/.local/share/Steam`) with Flatpak refusal, `userdata` enumeration, non-symlink root
+//!   validation, and bounded `loginusers.vdf` parsing.
+//! - **Remaining Physical Device Gates (`M15`, `M16`):**
+//!   1. Live Windows registry (`HKCU\Software\Valve\Steam\SteamPath`) and Steam client
+//!      verification on physical Windows hardware (`M15`).
+//!   2. Live macOS Steam client verification on physical Apple Silicon / Intel Macs (`M16`).
 //! - **Invariants to preserve:** Pure read-only discovery, explicit `override_root`
-//!   precedence for hermetic tests, bounded reads (`MAX_LOGINUSERS_BYTES`,
-//!   `MAX_USERDATA_ENTRIES`), and `M10` path hygiene.
+//!   precedence for hermetic tests, symlink/reparse refusal, bounded reads
+//!   (`MAX_LOGINUSERS_BYTES`, `MAX_USERDATA_ENTRIES`), and `M10` path hygiene.
 
 use std::{
     fmt, fs, io,
@@ -32,6 +31,35 @@ const MAX_LOGINUSERS_DEPTH: usize = 4;
 const MAX_LOGINUSERS_ACCOUNTS: usize = 256;
 const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 const FLATPAK_APP_ID: &str = "com.valvesoftware.Steam";
+
+/// Target desktop OS for cross-platform Steam installation discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamPlatform {
+    /// Native Linux Steam (`~/.steam/steam`, `~/.local/share/Steam`; Flatpak refused).
+    Linux,
+    /// Native Windows Steam (`STEAM_PATH` or `Program Files (x86)\Steam`).
+    Windows,
+    /// Native macOS Steam (`~/Library/Application Support/Steam`).
+    Macos,
+}
+
+impl SteamPlatform {
+    /// Returns the compile-time host desktop platform.
+    pub const fn current() -> Self {
+        #[cfg(windows)]
+        {
+            Self::Windows
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self::Linux
+        }
+    }
+}
 
 /// Inputs for root discovery; the caller reads the environment, so tests stay hermetic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +147,13 @@ impl From<io::Error> for LocateError {
     }
 }
 
+/// Returns `true` when `root` itself is a real non-symlink, non-reparse directory.
+fn is_real_root_dir(root: &Path) -> bool {
+    fs::symlink_metadata(root)
+        .map(|m| m.is_dir() && !is_link_like(&m))
+        .unwrap_or(false)
+}
+
 /// Returns `true` when `<root>/userdata` exists as a real non-symlink directory.
 fn has_userdata(root: &Path) -> bool {
     fs::symlink_metadata(root.join("userdata"))
@@ -172,6 +207,101 @@ pub fn locate_steam_root(input: &SteamLocateInput) -> Result<SteamInstall, Locat
         return Err(LocateError::FlatpakSteam(flatpak));
     }
     Err(LocateError::NotFound)
+}
+
+/// Cross-platform native Steam root discovery for [`SteamPlatform::Linux`],
+/// [`SteamPlatform::Windows`], and [`SteamPlatform::Macos`].
+///
+/// - **Linux:** Preserves exact native Linux discovery (override -> `env_steam_path` ->
+///   `~/.steam/steam` -> `~/.local/share/Steam`) while refusing Flatpak Steam.
+/// - **Windows:** Checks `override_root` -> `env_steam_path` (`STEAM_PATH`) ->
+///   `<base>/Steam` and `<base>/Program Files (x86)/Steam`, requiring both a non-symlink
+///   root directory and a real `userdata/` directory.
+/// - **macOS:** Checks `override_root` -> `env_steam_path` ->
+///   `<home>/Library/Application Support/Steam`, requiring both a non-symlink root
+///   directory and a real `userdata/` directory.
+pub fn locate_steam_for_platform(
+    platform: SteamPlatform,
+    override_root: Option<&Path>,
+    home_or_program_files: Option<&Path>,
+    env_steam_path: Option<&Path>,
+) -> Result<SteamInstall, LocateError> {
+    match platform {
+        SteamPlatform::Linux => {
+            if let Some(root) = override_root {
+                let input = SteamLocateInput::new(
+                    home_or_program_files.map(Path::to_path_buf),
+                    Some(root.to_path_buf()),
+                );
+                return locate_steam_root(&input);
+            }
+            if let Some(env_root) = env_steam_path.filter(|p| !p.as_os_str().is_empty()) {
+                if flatpak_root(env_root) {
+                    return Err(LocateError::FlatpakSteam(env_root.to_path_buf()));
+                }
+                if is_real_root_dir(env_root) && has_userdata(env_root) {
+                    return Ok(SteamInstall {
+                        root: env_root.to_path_buf(),
+                    });
+                }
+            }
+            let input = SteamLocateInput::new(home_or_program_files.map(Path::to_path_buf), None);
+            locate_steam_root(&input)
+        }
+        SteamPlatform::Windows => {
+            if let Some(root) = override_root {
+                if !is_real_root_dir(root) || !has_userdata(root) {
+                    return Err(LocateError::InvalidRoot(root.to_path_buf()));
+                }
+                return Ok(SteamInstall {
+                    root: root.to_path_buf(),
+                });
+            }
+            if let Some(env_root) = env_steam_path.filter(|p| !p.as_os_str().is_empty()) {
+                if is_real_root_dir(env_root) && has_userdata(env_root) {
+                    return Ok(SteamInstall {
+                        root: env_root.to_path_buf(),
+                    });
+                }
+            }
+            let base = home_or_program_files.ok_or(LocateError::NotFound)?;
+            for candidate in [
+                base.join("Steam"),
+                base.join("Program Files (x86)").join("Steam"),
+            ] {
+                if is_real_root_dir(&candidate) && has_userdata(&candidate) {
+                    return Ok(SteamInstall { root: candidate });
+                }
+            }
+            Err(LocateError::NotFound)
+        }
+        SteamPlatform::Macos => {
+            if let Some(root) = override_root {
+                if !is_real_root_dir(root) || !has_userdata(root) {
+                    return Err(LocateError::InvalidRoot(root.to_path_buf()));
+                }
+                return Ok(SteamInstall {
+                    root: root.to_path_buf(),
+                });
+            }
+            if let Some(env_root) = env_steam_path.filter(|p| !p.as_os_str().is_empty()) {
+                if is_real_root_dir(env_root) && has_userdata(env_root) {
+                    return Ok(SteamInstall {
+                        root: env_root.to_path_buf(),
+                    });
+                }
+            }
+            let home = home_or_program_files.ok_or(LocateError::NotFound)?;
+            let candidate = home
+                .join("Library")
+                .join("Application Support")
+                .join("Steam");
+            if is_real_root_dir(&candidate) && has_userdata(&candidate) {
+                return Ok(SteamInstall { root: candidate });
+            }
+            Err(LocateError::NotFound)
+        }
+    }
 }
 
 /// List numeric `userdata/<id>/config` directories (id != 0), sorted by id.

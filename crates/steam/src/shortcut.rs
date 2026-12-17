@@ -436,15 +436,24 @@ fn validate_vdf_string(value: &str, label: &'static str) -> Result<(), ShortcutE
     Ok(())
 }
 
+/// Returns `true` when `text` is a Windows drive-letter absolute path (`C:\...` or `C:/...`).
+fn is_windows_drive_absolute(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
 /// Validates an absolute UTF-8 filesystem path for Steam VDF fields, rejecting `..`,
 /// NUL/control characters, quotes, and shell expansion characters.
+/// Accepts Unix (`/path`) and Windows drive-letter (`C:\path`) absolute paths.
 fn validate_steam_path<'a>(path: &'a Path, label: &'static str) -> Result<&'a str, ShortcutError> {
     reject_parent_traversal(path)
         .map_err(|_| ShortcutError::InvalidInput("path must be non-empty and without `..`"))?;
     let text = path
         .to_str()
         .ok_or(ShortcutError::InvalidInput("path must be valid UTF-8"))?;
-    if !text.starts_with('/') {
+    let is_unix_abs = text.starts_with('/');
+    let is_win_abs = is_windows_drive_absolute(text);
+    if !is_unix_abs && !is_win_abs {
         return Err(ShortcutError::InvalidInput("path must be absolute"));
     }
     if text.len() > MAX_STRING_BYTES {
@@ -453,10 +462,12 @@ fn validate_steam_path<'a>(path: &'a Path, label: &'static str) -> Result<&'a st
             limit: MAX_STRING_BYTES,
         });
     }
-    if text
-        .bytes()
-        .any(|b| b == 0 || b.is_ascii_control() || matches!(b, b'"' | b'\\' | b'$' | b'`' | b'%'))
-    {
+    if text.bytes().any(|b| {
+        b == 0
+            || b.is_ascii_control()
+            || matches!(b, b'"' | b'$' | b'`' | b'%')
+            || (!is_win_abs && b == b'\\')
+    }) {
         return Err(ShortcutError::InvalidInput(
             "path contains disallowed control, quote, or shell characters",
         ));
