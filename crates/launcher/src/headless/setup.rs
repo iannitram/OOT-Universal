@@ -445,23 +445,32 @@ pub fn init_settings_service(
         {
             SettingsStore::MacosAppSupport(cfg_home.clone())
         }
+        #[cfg(target_os = "android")]
+        {
+            SettingsStore::AndroidFilesDir(cfg_home.clone())
+        }
         #[cfg(windows)]
         {
             SettingsStore::WindowsLocalAppData(Some(cfg_home.as_os_str().to_owned()))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android",
+            windows
+        )))]
         {
             SettingsStore::File(cfg_home.join("oot-universal/settings.json"))
         }
     } else {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         {
             match SettingsStore::default_for_host() {
                 Some(store) => store,
                 None => return Ok(None),
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "android")))]
         {
             return Ok(None);
         }
