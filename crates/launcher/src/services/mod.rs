@@ -4,6 +4,13 @@ pub mod settings;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod setup_production;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+pub mod setup_production_android;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod setup_production_macos;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -35,7 +42,26 @@ pub mod setup_production {
     };
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+pub mod setup_production {
+    //! Android ARM64 (`aarch64-linux-android24+`) binding for [`ProductionSetupService`] backed by
+    //! [`super::setup_production_android`]. Physical SM-X840 `:compiler` APK proof and hardware
+    //! acceptance remain gated on `M15`, `M18`, and `#198`.
+
+    pub use super::setup_production_android::{
+        AndroidProductionSetupConfig as ProductionSetupConfig,
+        AndroidProductionSetupReport as ProductionSetupReport,
+        AndroidProductionSetupService as ProductionSetupService,
+        AndroidRuntimeShaderPrepHook as RuntimeShaderPrepHook,
+    };
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 pub mod setup_production {
     //! Unsupported-host stub for [`ProductionSetupService`].
     //!
@@ -112,12 +138,32 @@ pub use setup::{
     ShaderPrepContext, ShaderPrepError, ShaderPrepHook, ShaderPrepReport, SyntheticScenario,
     SyntheticSetupService,
 };
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 pub use setup_production::{
     ProductionSetupConfig, ProductionSetupReport, ProductionSetupService, RuntimeShaderPrepHook,
 };
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 pub use setup_production::{ProductionSetupConfig, ProductionSetupService};
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+pub use setup_production_android::{
+    AndroidCpmProvisionConfig, AndroidProductionSetupConfig, AndroidProductionSetupReport,
+    AndroidProductionSetupService, AndroidRuntimeShaderPrepHook,
+};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use setup_production_macos::{
     MacosCpmProvisionConfig, MacosProductionSetupConfig, MacosProductionSetupReport,
@@ -134,7 +180,15 @@ pub use steam::{
     SteamUserRemoveOutcome, SteamUserStatus,
 };
 
-#[cfg(all(test, not(any(target_os = "linux", target_os = "macos", windows))))]
+#[cfg(all(
+    test,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    ))
+))]
 mod tests {
     use super::*;
     use oot_contracts::setup_progress::SetupProgress;

@@ -187,6 +187,12 @@ mod win32 {
     }
 }
 
+/// Android ARM64 (`aarch64-linux-android24+`) ELF64 verification, game build orchestration, C10 receipts, and C11 retention.
+#[cfg(any(unix, windows))]
+pub mod android_relink_game;
+/// Typed Android ARM64 (`aarch64-linux-android24+`) app-local `:compiler` build-toolchain preflight.
+#[cfg(any(unix, windows))]
+pub mod android_toolchain;
 mod cache_key;
 /// macOS Apple Silicon (`arm64`) Mach-O verification, game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
@@ -225,10 +231,11 @@ pub mod windows_relink_game;
 //      targeting `aarch64-apple-ios` (and `aarch64-apple-ios-sim` for CI) using
 //      `oot_platform_support::apple_metal::AppleMetalTarget::IOs`, emitting unsigned
 //      artifacts for `oot_package::macos::ios` signing and `.ipa` assembly.
-//   2. Android ARM64 (`U04`, `U12`, `#198`, `M18`): app-local compiler & build orchestrator
-//      gated on physical SM-X840 `:compiler` APK proof (`#198`), validating emitted
-//      `ELF64` `EM_AARCH64` `ET_DYN` outputs via
-//      `oot_platform_support::android_runtime::validate_android_elf_aarch64`.
+//   2. Android ARM64 (`U04`, `U12`, `#198`, `M18`): `android_toolchain` and
+//      `android_relink_game` are implemented for `aarch64-linux-android24+` with
+//      `:compiler` sandbox root validation and `ELF64` `EM_AARCH64` `ET_DYN` verification;
+//      physical SM-X840 `:compiler` APK proof and hardware acceptance remain gated on
+//      `#198`, `M15`, and `M18`.
 // - Contract & invariants to preserve:
 //   - R28 / M10: Never bundle or log game data, keys, or host filesystem paths; keep
 //     `ProductionCacheKey` strictly host-path-free.
@@ -240,6 +247,35 @@ pub mod windows_relink_game;
 pub mod windows_toolchain;
 #[cfg(any(unix, windows))]
 mod worker;
+#[cfg(any(unix, windows))]
+pub use android_relink_game::{
+    build_android_relink_game, build_android_relink_game_with_progress,
+    evict_android_relink_game_generation, lookup_verified_android_relink_game_generation,
+    minimal_elf_aarch64_so_bytes, prune_android_relink_game_generations,
+    publish_android_relink_game_generation, publish_keyed_android_relink_game_generation,
+    read_android_relink_game_key_receipt, validate_android_elf_aarch64_so,
+    verify_android_relink_game_generation, verify_keyed_android_relink_game_generation,
+    AndroidGameArtifactRecord, AndroidGameBuildReport, AndroidGameBuildSpec, AndroidGameFileRecord,
+    AndroidGameGenerationLock, AndroidGameKeyReceipt, AndroidGameKeyedRecord,
+    AndroidGameRetentionError, AndroidGameRetentionPolicy, AndroidGameRetentionReport,
+    AndroidGameRetentionRequest, ANDROID_DEFAULT_CPU_BASELINE, ANDROID_DEFAULT_KEEP_ROLLBACKS,
+    ANDROID_DEFAULT_MAX_GAME_ROOT_BYTES, ANDROID_GAME_SO_NAME, ANDROID_IMAGE_BIN_NAME,
+    ANDROID_OPTIONAL_SIDECAR_FILES, ANDROID_RELINK_GAME_ARTIFACT_ID, ANDROID_RELINK_VERSION,
+};
+#[cfg(target_os = "android")]
+pub use android_relink_game::{
+    ANDROID_DEFAULT_CPU_BASELINE as DEFAULT_CPU_BASELINE,
+    ANDROID_DEFAULT_KEEP_ROLLBACKS as DEFAULT_KEEP_ROLLBACKS,
+    ANDROID_DEFAULT_MAX_GAME_ROOT_BYTES as DEFAULT_MAX_GAME_ROOT_BYTES,
+    ANDROID_RELINK_VERSION as RELINK_VERSION,
+};
+#[cfg(any(unix, windows))]
+pub use android_toolchain::{
+    parse_android_aarch64_api_level, probe_android_toolchain, AndroidCppDependency, AndroidTool,
+    AndroidToolFailure, AndroidToolchainError, AndroidToolchainProblem, AndroidToolchainReport,
+    AndroidToolchainSpec, ALLOWED_ANDROID_AARCH64_PREFIX, ANDROID_MIN_API_LEVEL,
+    ANDROID_REQUIRED_PYTHON_MODULES, DEFAULT_ANDROID_REQUIRED_FREE_BYTES,
+};
 pub use cache_key::{
     compute_cache_key, compute_production_cache_key, staged_fixture, CacheKey, CacheKeyError,
     CacheKeyField, CacheKeyInputs, CompilerIdentity, CpuBaseline, FixtureFile, ProductionCacheKey,
@@ -313,7 +349,10 @@ pub use windows_relink_game::{
     WINDOWS_RELINK_EXE_NAME, WINDOWS_RELINK_GAME_ARTIFACT_ID, WINDOWS_RELINK_RENDERER_ARTIFACT_ID,
     WINDOWS_RELINK_VERSION, WINDOWS_RELINK_VK_DLL_NAME,
 };
-#[cfg(all(any(unix, windows), not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(
+    any(unix, windows),
+    not(any(target_os = "linux", target_os = "macos", target_os = "android"))
+))]
 pub use windows_relink_game::{
     WINDOWS_DEFAULT_CPU_BASELINE as DEFAULT_CPU_BASELINE,
     WINDOWS_DEFAULT_KEEP_ROLLBACKS as DEFAULT_KEEP_ROLLBACKS,
@@ -532,6 +571,7 @@ pub enum VerifyError {
     InvalidGameExecutable(&'static str),
     InvalidWindowsPe(&'static str),
     InvalidMacosMachO(&'static str),
+    InvalidAndroidElf(String),
 }
 
 /// Failure while enumerating the trusted build root for a cache lookup.
@@ -622,6 +662,9 @@ impl std::fmt::Display for VerifyError {
             }
             Self::InvalidMacosMachO(reason) => {
                 write!(f, "invalid macOS Mach-O arm64 binary: {reason}")
+            }
+            Self::InvalidAndroidElf(reason) => {
+                write!(f, "invalid Android ELF64 aarch64 binary: {reason}")
             }
         }
     }

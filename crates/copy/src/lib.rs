@@ -155,6 +155,7 @@ mod tests {
     }
 }
 
+pub mod android_saf;
 pub mod extract;
 pub mod nup;
 pub mod synthetic;
