@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 #[cfg(any(unix, windows))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::process::Command;
 #[cfg(windows)]
 use std::process::Stdio;
@@ -355,13 +356,29 @@ mod linux_pr295_regressions {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+fn output_retrying_etxtbsy(cmd: &mut Command) -> std::process::Output {
+    for attempt in 0..20 {
+        match cmd.output() {
+            Ok(out) => return out,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 19 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("failed to execute command: {err}"),
+        }
+    }
+    unreachable!("loop returns on success or final error")
+}
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[test]
 fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let scratch = std::env::temp_dir().join(format!(
+    let tmp_base =
+        std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let scratch = tmp_base.join(format!(
         "oot-e2e-gui-exec-{}-{}",
         std::process::id(),
         SystemTime::now()
@@ -386,22 +403,24 @@ fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
     std::fs::set_permissions(&sibling_ui, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // 1. Wayland graphical session with no arguments -> opens GUI (`ui-args:`) per 2026-12-15 owner ruling.
-    let no_arg_out = Command::new(&copied_launcher)
+    let mut no_arg_cmd = Command::new(&copied_launcher);
+    no_arg_cmd
         .env("WAYLAND_DISPLAY", "wayland-0")
         .env_remove("DISPLAY")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let no_arg_out = output_retrying_etxtbsy(&mut no_arg_cmd);
     assert!(no_arg_out.status.success(), "{no_arg_out:?}");
     assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "ui-args:");
 
     // 2. X11 `DISPLAY` graphical session with `--game-mode` -> execs sibling `oot-launcher-ui` forwarding args.
     let _ = std::fs::remove_file(&marker);
-    let x11_out = Command::new(&copied_launcher)
+    let mut x11_cmd = Command::new(&copied_launcher);
+    x11_cmd
         .arg("--game-mode")
         .env_remove("WAYLAND_DISPLAY")
         .env("DISPLAY", ":0")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let x11_out = output_retrying_etxtbsy(&mut x11_cmd);
     assert!(x11_out.status.success(), "{x11_out:?}");
     assert_eq!(
         std::fs::read_to_string(&marker).unwrap().trim(),
@@ -410,31 +429,50 @@ fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
 
     // 3. Passing `--headless` suppresses delegation even when `WAYLAND_DISPLAY` is set.
     let _ = std::fs::remove_file(&marker);
-    let headless_out = Command::new(&copied_launcher)
+    let mut headless_cmd = Command::new(&copied_launcher);
+    headless_cmd
         .args(["--headless", "--game-mode"])
         .env("WAYLAND_DISPLAY", "wayland-0")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let headless_out = output_retrying_etxtbsy(&mut headless_cmd);
     assert!(headless_out.status.success(), "{headless_out:?}");
     assert!(!marker.exists(), "--headless must not exec oot-launcher-ui");
 
-    // 4. Unsetting both `WAYLAND_DISPLAY` and `DISPLAY` stays in-process.
-    let no_disp = Command::new(&copied_launcher)
+    // 4a. Setting `OOT_NO_GUI=1` stays in-process on all desktop Unix targets (including macOS).
+    let mut no_gui_cmd = Command::new(&copied_launcher);
+    no_gui_cmd
         .arg("--game-mode")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .output()
-        .unwrap();
-    assert!(no_disp.status.success(), "{no_disp:?}");
-    assert!(!marker.exists(), "no display must not exec oot-launcher-ui");
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .env("OOT_NO_GUI", "1");
+    let no_gui_out = output_retrying_etxtbsy(&mut no_gui_cmd);
+    assert!(no_gui_out.status.success(), "{no_gui_out:?}");
+    assert!(
+        !marker.exists(),
+        "OOT_NO_GUI=1 must not exec oot-launcher-ui"
+    );
+
+    // 4b. On non-macOS Unix (Wayland/X11), unsetting both `WAYLAND_DISPLAY` and `DISPLAY` stays in-process.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut no_disp_cmd = Command::new(&copied_launcher);
+        no_disp_cmd
+            .arg("--game-mode")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove("OOT_NO_GUI");
+        let no_disp = output_retrying_etxtbsy(&mut no_disp_cmd);
+        assert!(no_disp.status.success(), "{no_disp:?}");
+        assert!(!marker.exists(), "no display must not exec oot-launcher-ui");
+    }
 
     // 5. Non-executable sibling stays in-process.
     std::fs::set_permissions(&sibling_ui, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let non_exec = Command::new(&copied_launcher)
+    let mut non_exec_cmd = Command::new(&copied_launcher);
+    non_exec_cmd
         .arg("--game-mode")
         .env("WAYLAND_DISPLAY", "wayland-0")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let non_exec = output_retrying_etxtbsy(&mut non_exec_cmd);
     assert!(non_exec.status.success(), "{non_exec:?}");
     assert!(!marker.exists(), "non-executable sibling must not exec");
 
@@ -444,21 +482,23 @@ fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
     std::fs::write(&real_target, &script).unwrap();
     std::fs::set_permissions(&real_target, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&real_target, &sibling_ui).unwrap();
-    let sym_out = Command::new(&copied_launcher)
+    let mut sym_cmd = Command::new(&copied_launcher);
+    sym_cmd
         .arg("--game-mode")
         .env("WAYLAND_DISPLAY", "wayland-0")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let sym_out = output_retrying_etxtbsy(&mut sym_cmd);
     assert!(sym_out.status.success(), "{sym_out:?}");
     assert!(!marker.exists(), "symlink sibling must not exec");
 
     // 7. Missing sibling stays in-process.
     std::fs::remove_file(&sibling_ui).unwrap();
-    let missing_out = Command::new(&copied_launcher)
+    let mut missing_cmd = Command::new(&copied_launcher);
+    missing_cmd
         .arg("--game-mode")
         .env("WAYLAND_DISPLAY", "wayland-0")
-        .output()
-        .unwrap();
+        .env_remove("OOT_NO_GUI");
+    let missing_out = output_retrying_etxtbsy(&mut missing_cmd);
     assert!(missing_out.status.success(), "{missing_out:?}");
     assert!(!marker.exists());
 
@@ -1373,7 +1413,7 @@ fn cross_platform_windows_generation_runtime_resolver_prioritizes_relink_game_ex
 
     // 4. Platform-dispatched `resolve_generation_runtime_executable` returns `relink` on Linux/other,
     // `relink-game` (fallback when no macOS binary is present) on macOS, and the resolved Windows executable on Windows.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "android", target_os = "ios")))]
     assert_eq!(
         resolve_generation_runtime_executable(&gen_dir),
         gen_dir.join("relink")
@@ -1382,6 +1422,16 @@ fn cross_platform_windows_generation_runtime_resolver_prioritizes_relink_game_ex
     assert_eq!(
         resolve_generation_runtime_executable(&gen_dir),
         gen_dir.join("relink-game")
+    );
+    #[cfg(target_os = "android")]
+    assert_eq!(
+        resolve_generation_runtime_executable(&gen_dir),
+        gen_dir.join("librelink_game.so")
+    );
+    #[cfg(target_os = "ios")]
+    assert_eq!(
+        resolve_generation_runtime_executable(&gen_dir),
+        gen_dir.join("OOT-Universal")
     );
     #[cfg(windows)]
     assert_eq!(resolve_generation_runtime_executable(&gen_dir), legacy);
