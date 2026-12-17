@@ -15,9 +15,9 @@ use oot_platform_support::windows_fossilize::{
     ENV_NV_RO_APP_NAME, ENV_NV_RO_APP_NAME_2, ENV_STEAM_DISABLE_PRECACHE, WARM_STEAM_GLCACHE_BYTES,
 };
 use oot_platform_support::windows_paths::{
-    resolve_windows_layout, validate_windows_base_root, verify_windows_release_dir,
-    verify_windows_release_entries, WindowsEnvVar, WindowsPathError, WindowsReleaseAllowlist,
-    WindowsReleaseEntry, WindowsReleaseVerifyError,
+    resolve_windows_game_executable, resolve_windows_layout, validate_windows_base_root,
+    verify_windows_release_dir, verify_windows_release_entries, WindowsEnvVar, WindowsPathError,
+    WindowsReleaseAllowlist, WindowsReleaseEntry, WindowsReleaseVerifyError,
 };
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
@@ -31,7 +31,11 @@ impl TempStageDir {
             .duration_since(UNIX_EPOCH)
             .expect("clock past epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        #[cfg(windows)]
+        let base = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let path = base.join(format!(
             "oot-win-xplat-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ));
@@ -207,6 +211,10 @@ fn windows_release_dir_verifier_validates_entries_and_on_disk_trees() {
         "prod.keys",
         "romfs/data.bin",
         "relink_vk.dll",
+        "relink-game.exe",
+        "bin/relink-game.exe",
+        "relink.exe",
+        "image.bin",
     ] {
         let mut dirty = clean.clone();
         dirty.push(WindowsReleaseEntry::regular_file(forbidden, 64));
@@ -394,4 +402,266 @@ fn win32_reparse_attribute_detector_catches_non_surrogate_reparse_bits() {
     assert!(has_win32_reparse_attribute(
         0x0020 | WIN32_FILE_ATTRIBUTE_REPARSE_POINT
     ));
+}
+
+fn try_file_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(true)
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_file(target, link) {
+            Ok(()) => Ok(true),
+            Err(err) if err.raw_os_error() == Some(1314) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+fn try_dir_symlink(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(true)
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => Ok(true),
+            Err(err) if err.raw_os_error() == Some(1314) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+#[test]
+fn windows_allowlist_rejects_r28_game_binaries_and_image_bin_even_when_custom_listed() {
+    let custom = WindowsReleaseAllowlist::custom(
+        [
+            "oot-universal.exe",
+            "package.manifest",
+            "licenses/NOTICE.txt",
+        ],
+        [
+            "relink-game.exe",
+            "bin/relink-game.exe",
+            "relink.exe",
+            "image.bin",
+        ],
+    );
+    let base = vec![
+        WindowsReleaseEntry::regular_file("oot-universal.exe", 128),
+        WindowsReleaseEntry::regular_file("package.manifest", 64),
+        WindowsReleaseEntry::directory("licenses"),
+        WindowsReleaseEntry::regular_file("licenses/NOTICE.txt", 256),
+    ];
+
+    for contraband in [
+        "relink-game.exe",
+        "RELINK-GAME.EXE",
+        "relink.exe",
+        "ReLink.exe",
+        "image.bin",
+        "IMAGE.BIN",
+    ] {
+        let mut entries = base.clone();
+        entries.push(WindowsReleaseEntry::regular_file(contraband, 512));
+        assert_eq!(
+            verify_windows_release_entries(&entries, &custom),
+            Err(WindowsReleaseVerifyError::ForbiddenGameOrKeyMaterial(
+                contraband.to_owned()
+            ))
+        );
+    }
+
+    let mut nested = base;
+    nested.push(WindowsReleaseEntry::directory("bin"));
+    nested.push(WindowsReleaseEntry::regular_file(
+        r"bin\ReLink-Game.exe",
+        512,
+    ));
+    assert_eq!(
+        verify_windows_release_entries(&nested, &custom),
+        Err(WindowsReleaseVerifyError::ForbiddenGameOrKeyMaterial(
+            "bin/ReLink-Game.exe".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn resolve_windows_game_executable_enforces_priority_order_and_fails_closed_on_symlinks_or_traversal(
+) {
+    use std::io::ErrorKind;
+    use std::path::Path;
+
+    let stage = TempStageDir::create("resolve-exe");
+    let gen_dir = stage.0.join("gen-001");
+    fs::create_dir_all(gen_dir.join("bin")).unwrap();
+
+    // Empty generation_dir -> NotFound (even when empty `bin/` exists).
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+
+    let direct = gen_dir.join("relink-game.exe");
+    let in_bin = gen_dir.join("bin").join("relink-game.exe");
+    let legacy = gen_dir.join("relink.exe");
+
+    fs::write(&direct, b"MZ-direct-relink-game").unwrap();
+    fs::write(&in_bin, b"MZ-bin-relink-game").unwrap();
+    fs::write(&legacy, b"MZ-legacy-relink").unwrap();
+
+    // 1. Direct `relink-game.exe` wins over `bin/relink-game.exe` and `relink.exe`.
+    assert_eq!(resolve_windows_game_executable(&gen_dir).unwrap(), direct);
+
+    // 2. Removing direct `relink-game.exe` selects `bin/relink-game.exe` over `relink.exe`.
+    fs::remove_file(&direct).unwrap();
+    assert_eq!(resolve_windows_game_executable(&gen_dir).unwrap(), in_bin);
+
+    // 3. Removing `bin/relink-game.exe` selects `relink.exe` (both with empty `bin/` and without `bin/`).
+    fs::remove_file(&in_bin).unwrap();
+    assert_eq!(resolve_windows_game_executable(&gen_dir).unwrap(), legacy);
+    fs::remove_dir(gen_dir.join("bin")).unwrap();
+    assert_eq!(resolve_windows_game_executable(&gen_dir).unwrap(), legacy);
+
+    // 4. Removing `relink.exe` leaves no candidates -> NotFound.
+    fs::remove_file(&legacy).unwrap();
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+
+    // 5. Reject empty, NUL, `..` traversal, non-existent, and file-as-directory `generation_dir`.
+    assert_eq!(
+        resolve_windows_game_executable(Path::new(""))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        resolve_windows_game_executable(Path::new("gen\0bad"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir.join("../gen-001"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        resolve_windows_game_executable(Path::new(r"C:\oot\gen\..\escape"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        resolve_windows_game_executable(&stage.0.join("does-not-exist"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
+    let regular_not_dir = stage.0.join("plain-file.bin");
+    fs::write(&regular_not_dir, b"not-a-dir").unwrap();
+    assert_eq!(
+        resolve_windows_game_executable(&regular_not_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+
+    // 6. Non-regular candidate or file `bin` fails closed with InvalidInput without falling through.
+    fs::write(&legacy, b"MZ-legacy-relink").unwrap();
+    fs::write(gen_dir.join("bin"), b"bin-is-a-file").unwrap();
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    fs::remove_file(gen_dir.join("bin")).unwrap();
+
+    fs::create_dir(&direct).unwrap();
+    assert_eq!(
+        resolve_windows_game_executable(&gen_dir)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    fs::remove_dir(&direct).unwrap();
+
+    // 7. Symlinked generation_dir, `bin`, or candidate executables fail closed without falling through.
+    let outside_exe = stage.0.join("outside.exe");
+    let outside_dir = stage.0.join("outside-bin");
+    fs::write(&outside_exe, b"MZ-outside").unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::write(outside_dir.join("relink-game.exe"), b"MZ-outside-in-bin").unwrap();
+
+    let symlink_gen = stage.0.join("gen-link");
+    if try_dir_symlink(&gen_dir, &symlink_gen).unwrap() {
+        assert_eq!(
+            resolve_windows_game_executable(&symlink_gen)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        let _ = fs::remove_dir(&symlink_gen).or_else(|_| fs::remove_file(&symlink_gen));
+    }
+
+    // Symlink `bin` while `relink.exe` exists -> must fail closed with InvalidInput, never return `relink.exe`.
+    if try_dir_symlink(&outside_dir, &gen_dir.join("bin")).unwrap() {
+        assert_eq!(
+            resolve_windows_game_executable(&gen_dir)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        let _ =
+            fs::remove_dir(gen_dir.join("bin")).or_else(|_| fs::remove_file(gen_dir.join("bin")));
+    }
+
+    // Symlink `relink-game.exe` while `bin/relink-game.exe` is a real regular file -> fail closed.
+    fs::create_dir_all(gen_dir.join("bin")).unwrap();
+    fs::write(&in_bin, b"MZ-valid-bin-exe").unwrap();
+    if try_file_symlink(&outside_exe, &direct).unwrap() {
+        assert_eq!(
+            resolve_windows_game_executable(&gen_dir)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        fs::remove_file(&direct).unwrap();
+    }
+
+    // Symlink `bin/relink-game.exe` while `relink.exe` is a real regular file -> fail closed.
+    fs::remove_file(&in_bin).unwrap();
+    if try_file_symlink(&outside_exe, &in_bin).unwrap() {
+        assert_eq!(
+            resolve_windows_game_executable(&gen_dir)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        fs::remove_file(&in_bin).unwrap();
+    }
+
+    // Symlink `relink.exe` -> fail closed with InvalidInput.
+    fs::remove_file(&legacy).unwrap();
+    if try_file_symlink(&outside_exe, &legacy).unwrap() {
+        assert_eq!(
+            resolve_windows_game_executable(&gen_dir)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+        fs::remove_file(&legacy).unwrap();
+    }
 }

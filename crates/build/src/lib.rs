@@ -139,6 +139,7 @@ mod win32 {
         Ok(RunningChild {
             child,
             job: Some(job),
+            worker_drain: false,
         })
     }
 
@@ -188,7 +189,7 @@ mod win32 {
 
 mod cache_key;
 /// Git-commit-SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod prepare_cpm;
 #[cfg(target_os = "linux")]
 pub mod provision;
@@ -203,7 +204,13 @@ pub mod relink_source;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod toolchain;
-#[cfg(target_os = "linux")]
+/// Windows `x86_64` PE32+ verification, renderer/game build orchestration, C10 receipts, and C11 retention.
+#[cfg(any(unix, windows))]
+pub mod windows_relink_game;
+/// Typed Windows `x86_64` build-toolchain preflight.
+#[cfg(any(unix, windows))]
+pub mod windows_toolchain;
+#[cfg(any(unix, windows))]
 mod worker;
 pub use cache_key::{
     compute_cache_key, compute_production_cache_key, staged_fixture, CacheKey, CacheKeyError,
@@ -231,6 +238,39 @@ pub use relink_renderer::{
 };
 #[cfg(target_os = "linux")]
 pub use relink_so::{build_relink_so, verify_relink_so_generation};
+#[cfg(any(unix, windows))]
+pub use windows_relink_game::{
+    build_windows_relink_game, build_windows_relink_game_with_progress,
+    build_windows_relink_renderer, evict_windows_relink_game_generation,
+    lookup_verified_windows_relink_game_generation, minimal_pe32_plus_x64_bytes,
+    prune_windows_relink_game_generations, publish_keyed_windows_relink_game_generation,
+    publish_windows_relink_game_generation, read_windows_relink_game_key_receipt,
+    validate_windows_pe, verify_keyed_windows_relink_game_generation,
+    verify_windows_relink_game_generation, verify_windows_relink_renderer_generation,
+    WindowsGameArtifactRecord, WindowsGameBuildSpec, WindowsGameFileRecord,
+    WindowsGameGenerationLock, WindowsGameKeyReceipt, WindowsGameKeyedRecord,
+    WindowsGameRetentionError, WindowsGameRetentionPolicy, WindowsGameRetentionReport,
+    WindowsGameRetentionRequest, WindowsPeRole, WindowsRendererBuildSpec, WindowsRendererRecord,
+    WINDOWS_DEFAULT_CPU_BASELINE, WINDOWS_DEFAULT_KEEP_ROLLBACKS,
+    WINDOWS_DEFAULT_MAX_GAME_ROOT_BYTES, WINDOWS_IMAGE_BIN_NAME, WINDOWS_OPTIONAL_SIDECAR_FILES,
+    WINDOWS_RELINK_EXE_NAME, WINDOWS_RELINK_GAME_ARTIFACT_ID, WINDOWS_RELINK_RENDERER_ARTIFACT_ID,
+    WINDOWS_RELINK_VERSION, WINDOWS_RELINK_VK_DLL_NAME,
+};
+#[cfg(all(any(unix, windows), not(target_os = "linux")))]
+pub use windows_relink_game::{
+    WINDOWS_DEFAULT_CPU_BASELINE as DEFAULT_CPU_BASELINE,
+    WINDOWS_DEFAULT_KEEP_ROLLBACKS as DEFAULT_KEEP_ROLLBACKS,
+    WINDOWS_DEFAULT_MAX_GAME_ROOT_BYTES as DEFAULT_MAX_GAME_ROOT_BYTES,
+    WINDOWS_RELINK_VERSION as RELINK_VERSION,
+};
+#[cfg(any(unix, windows))]
+pub use windows_toolchain::{
+    probe_windows_toolchain, WindowsCppDependency, WindowsTool, WindowsToolFailure,
+    WindowsToolchainFailure, WindowsToolchainProblem, WindowsToolchainReport, WindowsToolchainSpec,
+    ALLOWED_WINDOWS_X64_TARGETS, DEFAULT_WINDOWS_MIN_LLVM_MAJOR,
+    DEFAULT_WINDOWS_REQUIRED_FREE_BYTES, WINDOWS_FFMPEG_LIBS, WINDOWS_OPTIONAL_PYTHON_MODULES,
+    WINDOWS_REQUIRED_PYTHON_MODULES,
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 const FIXTURE: &str = include_str!("../fixtures/synthetic.c");
@@ -425,18 +465,15 @@ pub enum VerifyError {
     KeyManifestMismatch,
     UnexpectedEntries,
     InvalidDllManifest(&'static str),
-    #[cfg(target_os = "linux")]
     UnexpectedSharedLibraryEntries,
-    #[cfg(target_os = "linux")]
     InvalidSharedLibraryManifest(&'static str),
     #[cfg(target_os = "linux")]
     InvalidSharedLibrary(&'static str),
-    #[cfg(target_os = "linux")]
     UnexpectedGameEntries,
-    #[cfg(target_os = "linux")]
     InvalidGameManifest(&'static str),
     #[cfg(target_os = "linux")]
     InvalidGameExecutable(&'static str),
+    InvalidWindowsPe(&'static str),
 }
 
 /// Failure while enumerating the trusted build root for a cache lookup.
@@ -502,11 +539,9 @@ impl std::fmt::Display for VerifyError {
             }
             Self::UnexpectedEntries => write!(f, "DLL generation contains unexpected files"),
             Self::InvalidDllManifest(reason) => write!(f, "invalid DLL manifest: {reason}"),
-            #[cfg(target_os = "linux")]
             Self::UnexpectedSharedLibraryEntries => {
                 write!(f, "shared-library generation contains unexpected files")
             }
-            #[cfg(target_os = "linux")]
             Self::InvalidSharedLibraryManifest(reason) => {
                 write!(f, "invalid shared-library manifest: {reason}")
             }
@@ -514,17 +549,18 @@ impl std::fmt::Display for VerifyError {
             Self::InvalidSharedLibrary(reason) => {
                 write!(f, "invalid Linux shared library: {reason}")
             }
-            #[cfg(target_os = "linux")]
             Self::UnexpectedGameEntries => {
                 write!(f, "game generation contains unexpected entries")
             }
-            #[cfg(target_os = "linux")]
             Self::InvalidGameManifest(reason) => {
                 write!(f, "invalid game manifest: {reason}")
             }
             #[cfg(target_os = "linux")]
             Self::InvalidGameExecutable(reason) => {
                 write!(f, "invalid Linux game executable: {reason}")
+            }
+            Self::InvalidWindowsPe(reason) => {
+                write!(f, "invalid Windows PE binary: {reason}")
             }
         }
     }
@@ -1484,17 +1520,33 @@ fn write_manifest(
     Ok(Sha256::digest(manifest.as_bytes()).into())
 }
 
-// Open `path` only if both `symlink_metadata` and `fstat` confirm a regular file.
-fn open_regular_file(path: &Path) -> io::Result<fs::File> {
+/// Return true when `meta` describes a symbolic link or a Windows reparse point
+/// (such as an NTFS directory junction or `AppExecLink` stub).
+pub(crate) fn metadata_is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+// Open `path` only if both `symlink_metadata` and `fstat` confirm a regular non-reparse file.
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     require_regular_file(&fs::symlink_metadata(path)?)?;
     let file = fs::File::open(path)?;
     require_regular_file(&file.metadata()?)?;
     Ok(file)
 }
 
-// Reject non-regular files (symlinks, directories, FIFOs, sockets, device nodes).
+// Reject non-regular files (symlinks, Win32 reparse points, directories, FIFOs, sockets, device nodes).
 fn require_regular_file(metadata: &fs::Metadata) -> io::Result<()> {
-    if metadata.is_file() {
+    if metadata.is_file() && !metadata_is_symlink_or_reparse(metadata) {
         return Ok(());
     }
     Err(io::Error::new(
@@ -1651,10 +1703,12 @@ where
     Ok(output)
 }
 
-struct RunningChild {
+pub(crate) struct RunningChild {
     child: Child,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
+    #[cfg(windows)]
+    worker_drain: bool,
     #[cfg(target_os = "linux")]
     process_group: Option<i32>,
 }
@@ -1663,6 +1717,25 @@ struct RunningChild {
 #[cfg(windows)]
 fn spawn_contained(command: Command) -> io::Result<RunningChild> {
     win32::spawn(command)
+}
+
+/// Spawn `command` inside an isolated OS worker container (`spawn_linux_worker_contained`
+/// on Linux, `win32::spawn` Job Object on Windows, or `spawn_contained` fallback).
+pub(crate) fn spawn_worker_contained(command: Command) -> io::Result<RunningChild> {
+    #[cfg(target_os = "linux")]
+    {
+        spawn_linux_worker_contained(command)
+    }
+    #[cfg(windows)]
+    {
+        let mut child = win32::spawn(command)?;
+        child.worker_drain = true;
+        Ok(child)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        spawn_contained(command)
+    }
 }
 
 /// Spawns `command`, retrying briefly on Linux `ETXTBSY` (`errno == 26`) when a
@@ -1796,6 +1869,33 @@ pub(crate) mod linux_process {
 }
 
 impl RunningChild {
+    /// Borrow the underlying [`Child`] mutably to take piped stdio handles.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn child_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    /// Poll child exit status without blocking.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Drain leftover descendants after the direct child has exited.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn drain_after_exit(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.drain_job()?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(group) = self.process_group.take() {
+            linux_process::kill_group(group)?;
+            linux_process::drain_group(group)?;
+        }
+        Ok(())
+    }
+
     // Terminate and drain the associated Windows Job Object once, if present.
     #[cfg(windows)]
     fn drain_job(&mut self) -> io::Result<()> {
@@ -1806,7 +1906,7 @@ impl RunningChild {
     }
 
     // Kill the child (and its process group or Windows job) and wait for complete drain.
-    fn terminate(&mut self) -> io::Result<()> {
+    pub(crate) fn terminate(&mut self) -> io::Result<()> {
         #[cfg(windows)]
         {
             self.drain_job()?;
@@ -1861,8 +1961,8 @@ fn wait_cancellable<F: FnMut() -> bool>(
 }
 
 /// Poll `child` until exit, cancellation, or `timeout`, draining any Linux
-/// process-group descendants before returning.
-#[cfg(target_os = "linux")]
+/// process-group or Windows Job Object descendants before returning.
+#[cfg(any(unix, windows))]
 pub(crate) fn wait_cancellable_with_timeout<F: FnMut() -> bool>(
     child: &mut RunningChild,
     cancelled: &mut F,
@@ -1889,6 +1989,12 @@ fn wait_cancellable_inner<F: FnMut() -> bool>(
                         .terminate()
                         .map_err(BuildError::SharedLibraryWorkerDrain)?;
                 }
+                #[cfg(windows)]
+                if child.worker_drain {
+                    child
+                        .terminate()
+                        .map_err(BuildError::SharedLibraryWorkerDrain)?;
+                }
                 return Err(BuildError::Io(error));
             }
         };
@@ -1896,7 +2002,13 @@ fn wait_cancellable_inner<F: FnMut() -> bool>(
             // The direct process may have exited while descendants still own
             // staged files or inherited diagnostic handles.
             #[cfg(windows)]
-            child.drain_job()?;
+            if child.worker_drain {
+                child
+                    .drain_job()
+                    .map_err(BuildError::SharedLibraryWorkerDrain)?;
+            } else {
+                child.drain_job()?;
+            }
             #[cfg(target_os = "linux")]
             if let Some(group) = child.process_group {
                 linux_process::kill_group(group).map_err(BuildError::SharedLibraryWorkerDrain)?;
@@ -1931,8 +2043,18 @@ fn termination_error(child: &RunningChild, error: io::Error) -> BuildError {
     }
 }
 
-// Map a termination failure to `BuildError::Io` on non-Linux targets.
-#[cfg(not(target_os = "linux"))]
+// Map a termination/drain failure into `SharedLibraryWorkerDrain` for Windows Job Object workers.
+#[cfg(windows)]
+fn termination_error(child: &RunningChild, error: io::Error) -> BuildError {
+    if child.worker_drain {
+        BuildError::SharedLibraryWorkerDrain(error)
+    } else {
+        BuildError::Io(error)
+    }
+}
+
+// Map a termination failure to `BuildError::Io` on non-Linux, non-Windows targets.
+#[cfg(not(any(target_os = "linux", windows)))]
 fn termination_error(_child: &RunningChild, error: io::Error) -> BuildError {
     BuildError::Io(error)
 }
