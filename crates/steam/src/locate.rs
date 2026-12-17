@@ -1,6 +1,21 @@
 //! Read-only discovery of the native Steam root and its `userdata` accounts.
 //!
 //! Nothing here writes. Flatpak Steam is detected and refused, never used.
+//!
+//! ## Remaining / Implementation Guide (`U10`, `M14`, `M15`, `M16`)
+//! - **Implemented today:** Read-only Linux native Steam root discovery (`~/.steam/steam`,
+//!   `~/.local/share/Steam`), Flatpak Steam detection/refusal, `userdata` enumeration, and
+//!   bounded `loginusers.vdf` parsing.
+//! - **Missing:**
+//!   1. **Windows Steam root discovery (`U10`, `M15`):** On `cfg(windows)`, resolve the
+//!      native Steam installation from `HKCU\Software\Valve\Steam\SteamPath` (falling
+//!      back to `Program Files (x86)\Steam`) while still honoring `override_root` first and
+//!      rejecting symlinks/reparse points on `userdata`.
+//!   2. **macOS Steam root discovery (`U10`, `M16`):** On `cfg(target_os = "macos")`, probe
+//!      `<home>/Library/Application Support/Steam` when `override_root` is unset.
+//! - **Invariants to preserve:** Pure read-only discovery, explicit `override_root`
+//!   precedence for hermetic tests, bounded reads (`MAX_LOGINUSERS_BYTES`,
+//!   `MAX_USERDATA_ENTRIES`), and `M10` path hygiene.
 
 use std::{
     fmt, fs, io,

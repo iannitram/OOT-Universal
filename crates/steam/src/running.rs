@@ -3,6 +3,21 @@
 //! Steam rewrites its VDF files on exit, so a write made while it runs is lost.
 //! Detection reads `~/.steam/steam.pid` and confirms the process name through
 //! `/proc/<pid>/comm`, behind [`SteamProbe`] so tests never depend on the host.
+//!
+//! ## Remaining / Implementation Guide (`U10`, `M14`, `M15`, `M16`)
+//! - **Implemented today:** Trait-backed running-Steam guard (`SteamProbe`, `guard_vdf_write`)
+//!   with a Linux filesystem probe (`FsSteamProbe`: `~/.steam/steam.pid` + `/proc/<pid>/comm`).
+//! - **Missing:**
+//!   1. **Windows running-Steam probe (`U10`, `M15`):** Implement a `cfg(windows)`
+//!      `SteamProbe` that reads `HKCU\Software\Valve\Steam\ActiveProcess\pid` and
+//!      verifies the live process image name is `steam.exe` (via `OpenProcess` +
+//!      `QueryFullProcessImageNameW`), because Windows has no `~/.steam/steam.pid` or `/proc`.
+//!   2. **macOS running-Steam probe (`U10`, `M16`):** Implement a `cfg(target_os = "macos")`
+//!      `SteamProbe` that reads `~/Library/Application Support/Steam/steam.pid` and verifies
+//!      the live process name (`steam_osx`) via `libproc` / `sysctl` rather than `/proc`.
+//! - **Invariants to preserve:** Never write `shortcuts.vdf` while Steam is running unless
+//!   `RunningPolicy::Override` is explicitly chosen, and keep `SteamProbe` injectable for
+//!   hermetic tests.
 
 use std::{
     fmt, fs, io,

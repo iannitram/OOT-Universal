@@ -7,6 +7,35 @@
 //! and configure the Vulkan shader cache directory, spawn and wait on the
 //! runtime, classify exit, and run post-exit sync and `R14` backup pruning
 //! with `M10` host-path redaction.
+//!
+//! ## Remaining / Implementation Guide
+//!
+//! - **Implemented today**: Android app-private layout validation (`OOT_ANDROID_FILES_DIR`,
+//!   `OOT_ANDROID_NO_BACKUP_FILES_DIR`, `OOT_ANDROID_CACHE_DIR`), `SaveRootLock`,
+//!   `PersistedSaveRelaySession`, `LD_*`/`DYLD_*` scrubbing, `OOT_VULKAN_SHADER_CACHE_DIR`,
+//!   `RELINK_NO_UPDATE_CHECK=1` (`R11`), `R14` backup pruning, `M10` host-path redaction,
+//!   and a POSIX `Command::new` subprocess runner (suitable for Linux host tests and
+//!   non-sandboxed harness verification).
+//! - **Missing (`M18` / `U12` / `#198`)**: Real Android `NativeActivity` / JNI in-process
+//!   handoff. Android W^X and SELinux app-sandbox policies forbid `execve` of writable
+//!   app-data binaries; production Android execution must load the app-local compiled
+//!   `librelink_game.so` in-process (via JNI / `NativeActivity` + `dlopen` following
+//!   `AndroidVulkanRuntimePlan` in `oot_platform_support::android_runtime`, wiring
+//!   Adreno 830 layer-scratch, SPIR-V shuffle-XOR, SAF document URIs, `android_pad`,
+//!   and `android_thread_name`).
+//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime env/flags and frame-pacing
+//!   controls for Android Vulkan beyond base `options.ini` `upscaling_filter` (`0..=2`).
+//! - **Implementation contract (`M18`, `U12`, `U13`, `#198`)**:
+//!   1. Abstract the runtime execution step (step 9 below) behind a host-testable runner
+//!      trait or `#[cfg(target_os = "android")]` JNI bridge so Linux host unit tests
+//!      continue to exercise `SaveRootLock`, `PersistedSaveRelaySession`, `R11`, `R14`,
+//!      and `M10` redaction without `unsafe` in this module (isolate FFI/JNI inside a
+//!      dedicated narrow bridge crate/module if `#![forbid(unsafe_code)]` is kept here).
+//!   2. Hook Android `onPause` / `onStop` / `onDestroy` lifecycle callbacks so unexpected
+//!      process termination leaves the persisted dirty flag set and triggers crash-backup
+//!      recovery on next launch rather than pushing partial saves.
+//!   3. Keep `RELINK_NO_UPDATE_CHECK=1` (`R11`), `SaveRootLock`, `R14` pruning, `M10`
+//!      redaction, `#![deny(missing_docs)]`, and cross-target clippy cleanliness.
 
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
@@ -743,8 +772,16 @@ fn android_session<B, K, V>(
 
     // 8. Build scrubbed child environment (removing LD_*/DYLD_* and invocation.env_remove,
     //    setting OOT_VULKAN_SHADER_CACHE_DIR, and enforcing RELINK_NO_UPDATE_CHECK=1).
+    // TODO(remaining: U13 / M13): Propagate validated Android Vulkan FSR upscaling env/flags
+    // here before launch while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) forced last.
     let child_env = build_scrubbed_child_env(inherited_env, effective_shader_cache, invocation);
 
+    // TODO(remaining: M18 / U12 / #198): Replace direct subprocess `Command::new` on
+    // `target_os = "android"` with an in-process JNI / `NativeActivity` handoff loading the
+    // verified app-local `librelink_game.so` (Android W^X / SELinux blocks `execve` from
+    // app-private writable dirs). Keep `saves` (and its `SaveRootLock`) held across the
+    // native runtime's lifetime, map `onPause`/`onStop` crashes to `Exit::Crashed` (never
+    // pushing), and preserve `M10` redaction + `R14` backup pruning in `finish_session`.
     let mut command = Command::new(&invocation.executable);
     command
         .args(&invocation.args)
