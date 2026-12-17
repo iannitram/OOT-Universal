@@ -11,10 +11,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
 use oot_contracts::LauncherPage;
 #[cfg(any(target_os = "linux", windows))]
-use oot_launcher::headless::HeadlessConfig;
-use oot_launcher::headless::HeadlessError;
+use oot_launcher::headless::{HeadlessConfig, HeadlessError};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
