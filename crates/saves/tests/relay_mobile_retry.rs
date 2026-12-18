@@ -81,12 +81,12 @@ fn abs_save_dir() -> PathBuf {
     }
     #[cfg(not(windows))]
     {
-        PathBuf::from("/var/mobile/Containers/Data/Application/secret-id/saves")
+        PathBuf::from("/data/user/0/org.ootuniversal.app/files/saves")
     }
 }
 
 fn side(revision: u64) -> Value {
-    json!({"device": "ipad-pro", "time": "2026-12-17T10:00:00Z", "revision": revision})
+    json!({"device": "sm-x840", "time": "2026-12-17T10:00:00Z", "revision": revision})
 }
 
 fn status_body(

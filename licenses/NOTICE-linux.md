@@ -102,6 +102,7 @@ Prepared on the host by [`tools/probes/steamos/prepare_cpm.sh`](../tools/probes/
 | `glibc` (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `ld-linux-x86-64.so.2`) | Dynamic `DT_NEEDED` closure verified by `relink_renderer.rs` (`DEFAULT_ALLOWED_NEEDED`). | `LGPL-2.1-or-later` | System provided; not bundled. |
 | `libstdc++` / `libgcc` | Statically linked into `relink_vk.so` via `-static-libstdc++ -static-libgcc`. | `GPL-3.0-with-GCC-exception` | Runtime library exception applies. |
 | `libamd_fidelityfx_vk.so` | Optional runtime `dlopen` in `gpu/vk/vk_fsr.cpp`. | `MIT` | Not linked or bundled by `nx2/build.py` on Linux. |
+| `save-relay` (`v1.0.0-rc.4`, `iannitram/save-relay` @ `a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50`) | Optional companion CLI invoked out-of-process by `oot-saves` (`crates/saves`) for cross-device save sync when configured. | `MIT` | Optional companion binary; not statically linked into `relink` or `relink_vk.so`. Retain MIT attribution in `licenses/NOTICE.txt` (pending R30 sign-off). |
 
 ---
 
