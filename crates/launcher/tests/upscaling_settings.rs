@@ -184,3 +184,133 @@ fn snapshot_projects_platform_aware_upscaling_summary() {
     assert_eq!(mac_summary.graphics_backend, Some(GraphicsBackend::Metal));
     assert!(!mac_summary.compatible_with_target);
 }
+
+#[test]
+fn headless_parse_args_and_render_state_wire_u13_upscaling_overrides() {
+    use oot_launcher::headless::{
+        parse_args, render_state, run_headless, HeadlessConfig, HeadlessError,
+    };
+
+    let mode_flag = if cfg!(target_os = "macos") {
+        "metalfx-temporal"
+    } else {
+        "fsr-vulkan"
+    };
+    let expected_mode = if cfg!(target_os = "macos") {
+        UpscalerMode::MetalFxTemporal
+    } else {
+        UpscalerMode::FsrVulkan
+    };
+
+    let parsed = parse_args(
+        [
+            "--upscaler-mode",
+            mode_flag,
+            "--upscaler-quality",
+            "balanced",
+            "--upscaler-sharpness",
+            "75",
+            "--frame-pacing",
+            "low-latency",
+        ]
+        .into_iter()
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(parsed.upscaler_mode, Some(expected_mode));
+    assert_eq!(parsed.upscaler_quality, Some(UpscalerQuality::Balanced));
+    assert_eq!(parsed.upscaler_sharpness, Some(75));
+    assert_eq!(parsed.frame_pacing, Some(FramePacingMode::LowLatency));
+    assert!(!parsed.should_delegate_to_gui());
+
+    // Out-of-range sharpness is rejected at parse time.
+    let bad_sharpness = parse_args(
+        ["--upscaler-sharpness", "101"]
+            .into_iter()
+            .map(String::from),
+    );
+    assert!(matches!(bad_sharpness, Err(HeadlessError::Usage(_))));
+
+    let dir = temp_dir("headless-u13");
+    let settings_path = dir.join("settings.json");
+    let outcome = run_headless(
+        &HeadlessConfig {
+            settings_path: Some(settings_path.clone()),
+            runtime: Some(dir.join("relink")),
+            user_dir: Some(dir.join("saves")),
+            upscaler_mode: Some(expected_mode),
+            upscaler_quality: Some(UpscalerQuality::Balanced),
+            upscaler_sharpness: Some(75),
+            frame_pacing: Some(FramePacingMode::LowLatency),
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+
+    let rendered = render_state(&outcome);
+    assert!(
+        rendered.contains(&format!("settings.upscaler_mode={expected_mode:?}\n")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("settings.upscaler_quality=balanced\n"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("settings.upscaler_sharpness=75\n"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("settings.frame_pacing=low_latency\n"),
+        "{rendered}"
+    );
+
+    // Persisted settings.json reflects the CLI U13 override on reload.
+    let reloaded = SettingsService::start(
+        SettingsStore::File(settings_path),
+        dir.join("relink"),
+        dir.join("saves"),
+    )
+    .unwrap();
+    let cfg = reloaded.current().upscaling_config();
+    assert_eq!(cfg.mode(), expected_mode);
+    assert_eq!(cfg.quality(), UpscalerQuality::Balanced);
+    assert_eq!(cfg.sharpness(), 75);
+    assert_eq!(cfg.frame_pacing(), FramePacingMode::LowLatency);
+
+    // Incompatible upscaler mode for the current host fails closed.
+    let incompatible_mode = if cfg!(target_os = "macos") {
+        UpscalerMode::FsrVulkan
+    } else {
+        UpscalerMode::MetalFxTemporal
+    };
+    let rejected = run_headless(
+        &HeadlessConfig {
+            upscaler_mode: Some(incompatible_mode),
+            ..HeadlessConfig::default()
+        },
+        &[],
+    );
+    assert!(matches!(
+        rejected,
+        Err(HeadlessError::Settings(SettingsServiceError::Settings(
+            SettingsError::IncompatibleUpscaler { .. }
+        )))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn macos_metal_cache_dir_resolves_inside_app_support_layout() {
+    use oot_launcher::headless::{macos_metal_cache_dir, MACOS_METAL_CACHE_DIR_NAME};
+    use std::path::Path;
+
+    let app_support = Path::new("/Users/tester/Library/Application Support/OOT-Universal");
+    assert_eq!(
+        macos_metal_cache_dir(app_support),
+        app_support.join(MACOS_METAL_CACHE_DIR_NAME)
+    );
+    assert_eq!(MACOS_METAL_CACHE_DIR_NAME, "metal-shader-cache");
+}

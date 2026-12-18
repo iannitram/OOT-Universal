@@ -422,8 +422,6 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     // Platform-aware U13 upscaling summary/labels are projected via
     // `format_upscaling_summary` and `supported_upscaler_labels` once `ui/pages.slint`
     // exposes dedicated U13 property bindings on `MainWindow`.
-    // TODO(remaining: M17): Project iOS 7-day `.mobileprovision` signing expiry status
-    // banner and 1-step re-sign action (`#325` helpers) when mobile UI support lands.
     let settings = &snapshot.settings_view;
     window.set_settings_focus(index_from_settings_focus(settings.focus));
     window.set_settings_resolution_scale(i32::from(settings.resolution_scale));

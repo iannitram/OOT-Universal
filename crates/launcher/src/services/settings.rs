@@ -85,11 +85,7 @@ impl SettingsStore {
             windows
         )))]
         {
-            // TODO(remaining: M17 / U02 / U11): Add `SettingsStore::IosAppContainer(PathBuf)`
-            // backed by `oot_settings_codec::ios_store` and return it on `target_os = "ios"`
-            // pointing to `<AppContainer>/Library/Application Support/OOT-Universal/settings.json`.
-            // Contract: validate symlink-free ancestors, use atomic write-and-rename, redact
-            // host paths (`M10`) on errors, and keep `#[cfg(...)]` arms warning-free on Linux.
+            // Targets outside the 4 active 1.0 platforms have no default host settings store.
             None
         }
     }
