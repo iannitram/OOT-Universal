@@ -3,7 +3,7 @@
 //! Supports `--continue`, `--print-state`, `--game-mode`, Steam shortcut
 //! management (`--add-to-steam`, `--remove-from-steam`, `--steam-status`), and
 //! scripted [`Nav`] commands on stdin. On Linux (`#[cfg(target_os = "linux")]`),
-//! macOS (`#[cfg(target_os = "macos")]`), Android (`#[cfg(target_os = "android")]`), iOS (`#[cfg(target_os = "ios")]`), and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
+//! macOS (`#[cfg(target_os = "macos")]`), Android (`#[cfg(target_os = "android")]`), and Windows (`#[cfg(windows)]`), wires Continue execution to `oot-session`
 //! and [`oot_saves::SelectedRelayBackend`] (falling back to [`oot_saves::LocalOnlyBackend`] when unconfigured); on Linux, also wires Steam integration
 //! to [`crate::services::SteamService`].
 
@@ -249,7 +249,7 @@ impl fmt::Display for HeadlessError {
             Self::Io(err) => write!(f, "I/O error: {}", err.kind()),
             Self::Layout(msg) => write!(f, "save layout error: {}", redact_host_paths(msg)),
             Self::SessionUnsupportedOnHost => f.write_str(
-                "live session execution is only wired on Linux, macOS, Android, iOS, and Windows",
+                "live session execution is only wired on Linux, macOS, Android, and Windows",
             ),
         }
     }
@@ -737,8 +737,6 @@ struct DriverState<'a> {
     macos_layout: Option<oot_session::macos_lifecycle::MacosSessionLayout>,
     #[cfg(target_os = "android")]
     android_layout: Option<oot_session::android_lifecycle::AndroidSessionLayout>,
-    #[cfg(target_os = "ios")]
-    ios_layout: Option<oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)]
     windows_layout: Option<oot_session::windows_lifecycle::WindowsSessionLayout>,
 }
@@ -755,8 +753,6 @@ fn run_headless_inner(
     let macos_layout = resolve_macos_layout_for_config(config)?;
     #[cfg(target_os = "android")]
     let android_layout = resolve_android_layout_for_config(config)?;
-    #[cfg(target_os = "ios")]
-    let ios_layout = resolve_ios_layout_for_config(config)?;
     #[cfg(windows)]
     let windows_layout = resolve_windows_layout_for_config(config)?;
 
@@ -768,8 +764,6 @@ fn run_headless_inner(
         macos_layout.as_ref(),
         #[cfg(target_os = "android")]
         android_layout.as_ref(),
-        #[cfg(target_os = "ios")]
-        ios_layout.as_ref(),
         #[cfg(windows)]
         windows_layout.as_ref(),
     );
@@ -796,8 +790,6 @@ fn run_headless_inner(
         macos_layout.as_ref(),
         #[cfg(target_os = "android")]
         android_layout.as_ref(),
-        #[cfg(target_os = "ios")]
-        ios_layout.as_ref(),
         #[cfg(windows)]
         windows_layout.as_ref(),
     );
@@ -864,8 +856,6 @@ fn run_headless_inner(
         macos_layout,
         #[cfg(target_os = "android")]
         android_layout,
-        #[cfg(target_os = "ios")]
-        ios_layout,
         #[cfg(windows)]
         windows_layout,
     };
@@ -1125,8 +1115,6 @@ fn dispatch_effect(
             state.macos_layout.as_ref(),
             #[cfg(target_os = "android")]
             state.android_layout.as_ref(),
-            #[cfg(target_os = "ios")]
-            state.ios_layout.as_ref(),
             #[cfg(windows)]
             state.windows_layout.as_ref(),
         ),
@@ -1141,8 +1129,6 @@ fn dispatch_effect(
             state.macos_layout.as_ref(),
             #[cfg(target_os = "android")]
             state.android_layout.as_ref(),
-            #[cfg(target_os = "ios")]
-            state.ios_layout.as_ref(),
             #[cfg(windows)]
             state.windows_layout.as_ref(),
         ),
@@ -1162,8 +1148,6 @@ fn dispatch_effect(
                 state.macos_layout.as_ref(),
                 #[cfg(target_os = "android")]
                 state.android_layout.as_ref(),
-                #[cfg(target_os = "ios")]
-                state.ios_layout.as_ref(),
                 #[cfg(windows)]
                 state.windows_layout.as_ref(),
             )?;
@@ -1354,9 +1338,6 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
 fn default_about_summary() -> AboutSummary {
     let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
         .expect("static supported copy tuple is valid");
-    // TODO(remaining: M17): Add an explicit `else if cfg!(target_os = "ios")` branch
-    // returning `TargetPlatform::Ios` (once added to `oot_contracts::TargetPlatform`) so
-    // iOS builds do not misreport `TargetPlatform::Linux` on the About page.
     let platform = if cfg!(target_os = "windows") {
         TargetPlatform::Windows
     } else if cfg!(target_os = "macos") {
