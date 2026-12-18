@@ -5,15 +5,11 @@
 //! deterministic `.app` bundle release allowlist verification, and fail-closed
 //! ProjectReLink game executable resolution.
 //!
-//! ## Remaining / Implementation Guide (`U11`, `M17`, `M19`)
+//! ## Remaining / Implementation Guide (`U11`, `M19`)
 //! - **Implemented today:** Desktop macOS `~/Library/Application Support/OOT-Universal`
-//!   layout resolution (`resolve_macos_layout`), iOS/iPadOS app-sandbox container layout
-//!   resolution (`IosContainerLayout`, `resolve_ios_container_layout`), symlinkless macOS
-//!   and flat iOS `.app` release allowlist verification (`verify_macos_release_dir`,
-//!   `verify_ios_app_bundle_entries`, `verify_ios_app_bundle_dir`), and fail-closed macOS
-//!   game executable resolution (`resolve_macos_game_executable`).
-//! - **Remaining (`M17`):** Physical iPhone/iPad UIKit/Foundation container URL wiring and
-//!   on-device hardware acceptance.
+//!   layout resolution (`resolve_macos_layout`), symlinkless macOS `.app` release
+//!   allowlist verification (`verify_macos_release_dir`), and fail-closed macOS game
+//!   executable resolution (`resolve_macos_game_executable`).
 //! - **Invariants to preserve:** `R28`/`M10` (reject game dumps, keys, and prebuilt game or
 //!   renderer dylibs; redact host paths in user-facing errors) and symlink-ancestor refusal.
 
@@ -57,21 +53,6 @@ pub const REQUIRED_MACOS_RELEASE_DIRS: [&str; 4] = [
     "Contents/MacOS",
     "Contents/Frameworks",
     "Contents/Resources",
-];
-
-/// Required flat relative file paths inside a packaged iOS `OOT-Universal.app` bundle (`U11`, `M17`).
-pub const IOS_REQUIRED_BUNDLE_FILES: [&str; 4] = [
-    "Info.plist",
-    "OOT-Universal",
-    "NOTICE.txt",
-    "package.manifest",
-];
-
-/// Optional flat relative file paths permitted inside a packaged iOS `OOT-Universal.app` bundle.
-pub const IOS_OPTIONAL_BUNDLE_FILES: [&str; 3] = [
-    "embedded.mobileprovision",
-    "AppIcon60x60@2x.png",
-    "AppIcon76x76@2x~ipad.png",
 ];
 
 /// Forbidden extensions representing game dumps, keys, firmware, or user saves (`R28`, `M10`).
@@ -130,7 +111,7 @@ pub enum MacosPathError {
 }
 
 impl fmt::Display for MacosPathError {
-    /// Formats a path-free plain-language diagnostic for macOS/iOS layout resolution errors (`M10`).
+    /// Formats a path-free plain-language diagnostic for macOS layout resolution errors (`M10`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyHome => f.write_str("Apple root directory path must not be empty"),
@@ -379,11 +360,6 @@ impl Default for MacosReleaseAllowlist {
 }
 
 impl MacosReleaseAllowlist {
-    /// Builds the flat iOS `OOT-Universal.app` bundle release allowlist (`U11`, `M17`).
-    pub fn ios_app_bundle() -> Self {
-        Self::custom(IOS_REQUIRED_BUNDLE_FILES, IOS_OPTIONAL_BUNDLE_FILES)
-    }
-
     /// Builds the standard macOS `.app` bundle release allowlist.
     pub fn app_bundle() -> Self {
         let mut allowlist =
@@ -841,256 +817,4 @@ fn probe_regular_macos_exe_candidate(candidate: &Path) -> io::Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
-}
-
-/// Resolved iOS / iPadOS app-sandbox container layout (`U11`, `M17`).
-///
-/// Maps Foundation/UIKit container roots (`<AppContainer>/Documents`,
-/// `<AppContainer>/Library/Application Support/OOT-Universal`, and
-/// `<AppContainer>/Library/Caches/OOT-Universal/metal-shader-cache`) plus an optional
-/// validated `AppGroup` shared container root. Physical iPhone/iPad UIKit URL wiring
-/// remains gated on `M17` hardware verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IosContainerLayout {
-    /// Validated iOS app sandbox container root (`<AppContainer>`).
-    pub app_container: PathBuf,
-    /// `<app_container>/Documents`.
-    pub documents: PathBuf,
-    /// `<app_container>/Library/Application Support/OOT-Universal`.
-    pub app_support: PathBuf,
-    /// `<app_support>/saves`.
-    pub saves: PathBuf,
-    /// `<app_support>/save-backups`.
-    pub backups: PathBuf,
-    /// `<app_support>` directory holding `settings.json`.
-    pub settings_dir: PathBuf,
-    /// `<app_container>/Library/Caches/OOT-Universal/metal-shader-cache`.
-    pub metal_cache: PathBuf,
-    /// `<app_support>/builds`.
-    pub builds: PathBuf,
-    /// `<app_support>/save.lock`.
-    pub lock_file: PathBuf,
-    /// `<app_support>/relay-session.json`.
-    pub session_state: PathBuf,
-    /// Optional validated `AppGroup` shared container root.
-    pub app_group_root: Option<PathBuf>,
-}
-
-impl IosContainerLayout {
-    /// Returns `<settings_dir>/settings.json`.
-    pub fn settings_file(&self) -> PathBuf {
-        self.settings_dir.join("settings.json")
-    }
-}
-
-/// Validates a root directory path (non-empty, absolute, no control/NUL bytes, no `.` or `..`,
-/// below filesystem root, and no symlink/reparse or non-directory existing ancestors).
-fn validate_apple_root_dir(root: &Path) -> Result<(), MacosPathError> {
-    let raw = root.as_os_str().as_encoded_bytes();
-    if raw.is_empty() {
-        return Err(MacosPathError::EmptyHome);
-    }
-    if raw.iter().any(|&b| b <= 0x1f) {
-        return Err(MacosPathError::ControlOrNul(root.to_path_buf()));
-    }
-    if !root.is_absolute() {
-        return Err(MacosPathError::RelativeHome(root.to_path_buf()));
-    }
-    if raw
-        .split(|&b| b == b'/' || b == b'\\')
-        .any(|seg| seg == b"." || seg == b"..")
-    {
-        return Err(MacosPathError::Traversal(root.to_path_buf()));
-    }
-
-    let mut saw_normal = false;
-    let mut cursor = PathBuf::new();
-    for component in root.components() {
-        match component {
-            Component::Prefix(prefix) => {
-                cursor.push(prefix.as_os_str());
-                continue;
-            }
-            Component::RootDir => {
-                cursor.push(component.as_os_str());
-                continue;
-            }
-            Component::CurDir | Component::ParentDir => {
-                return Err(MacosPathError::Traversal(root.to_path_buf()));
-            }
-            Component::Normal(seg) => {
-                if seg == "." || seg == ".." {
-                    return Err(MacosPathError::Traversal(root.to_path_buf()));
-                }
-                saw_normal = true;
-                cursor.push(seg);
-            }
-        }
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if is_symlink_or_reparse_meta(&meta) {
-                    return Err(MacosPathError::SymlinkAncestor(cursor));
-                }
-                if !meta.file_type().is_dir() {
-                    return Err(MacosPathError::NotADirectory(cursor));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(MacosPathError::Io {
-                    path: "<redacted>".to_owned(),
-                    message: err.kind().to_string(),
-                });
-            }
-        }
-    }
-
-    if !saw_normal {
-        return Err(MacosPathError::FilesystemRoot(root.to_path_buf()));
-    }
-    Ok(())
-}
-
-/// Checks every existing component of `path` below a validated root for symlinks or non-directories.
-fn verify_existing_subpath_chain(path: &Path, expect_file: bool) -> Result<(), MacosPathError> {
-    let mut cursor = PathBuf::new();
-    let comps: Vec<_> = path.components().collect();
-    for (idx, component) in comps.iter().enumerate() {
-        let is_last = idx + 1 == comps.len();
-        match component {
-            Component::Prefix(prefix) => {
-                cursor.push(prefix.as_os_str());
-                continue;
-            }
-            Component::RootDir => {
-                cursor.push(component.as_os_str());
-                continue;
-            }
-            Component::CurDir | Component::ParentDir => {
-                return Err(MacosPathError::Traversal(path.to_path_buf()));
-            }
-            Component::Normal(seg) => cursor.push(seg),
-        }
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if is_symlink_or_reparse_meta(&meta) {
-                    return Err(MacosPathError::SymlinkAncestor(cursor));
-                }
-                if is_last && expect_file {
-                    if !meta.file_type().is_file() {
-                        return Err(MacosPathError::NotADirectory(cursor));
-                    }
-                } else if !meta.file_type().is_dir() {
-                    return Err(MacosPathError::NotADirectory(cursor));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
-            Err(err) => {
-                return Err(MacosPathError::Io {
-                    path: "<redacted>".to_owned(),
-                    message: err.kind().to_string(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Resolves the iOS / iPadOS app-sandbox container layout rooted at `container_root`
-/// (plus an optional `app_group_root` shared container).
-///
-/// Enforces absolute non-root paths, rejects `.`/`..` traversal and control/NUL bytes,
-/// refuses symlinks or Win32 reparse points on any existing ancestor or child slot, and
-/// returns path-free `M10` diagnostics via [`MacosPathError`].
-pub fn resolve_ios_container_layout(
-    container_root: &Path,
-    app_group_root: Option<&Path>,
-) -> Result<IosContainerLayout, MacosPathError> {
-    validate_apple_root_dir(container_root)?;
-    let validated_group = if let Some(group) = app_group_root {
-        validate_apple_root_dir(group)?;
-        Some(group.to_path_buf())
-    } else {
-        None
-    };
-
-    let documents = container_root.join("Documents");
-    let app_support = container_root
-        .join("Library")
-        .join("Application Support")
-        .join(MACOS_APP_DIR_NAME);
-    let saves = app_support.join("saves");
-    let backups = app_support.join("save-backups");
-    let settings_dir = app_support.clone();
-    let metal_cache = container_root
-        .join("Library")
-        .join("Caches")
-        .join(MACOS_APP_DIR_NAME)
-        .join("metal-shader-cache");
-    let builds = app_support.join("builds");
-    let lock_file = app_support.join("save.lock");
-    let session_state = app_support.join("relay-session.json");
-
-    for dir in [
-        &documents,
-        &app_support,
-        &saves,
-        &backups,
-        &metal_cache,
-        &builds,
-    ] {
-        verify_existing_subpath_chain(dir, false)?;
-    }
-    for file in [&lock_file, &session_state] {
-        verify_existing_subpath_chain(file, true)?;
-    }
-
-    Ok(IosContainerLayout {
-        app_container: container_root.to_path_buf(),
-        documents,
-        app_support,
-        saves,
-        backups,
-        settings_dir,
-        metal_cache,
-        builds,
-        lock_file,
-        session_state,
-        app_group_root: validated_group,
-    })
-}
-
-/// Verifies observed entries of a flat iOS `OOT-Universal.app` bundle against
-/// [`IOS_REQUIRED_BUNDLE_FILES`] and [`IOS_OPTIONAL_BUNDLE_FILES`].
-///
-/// Enforces symlink rejection, APFS case-collision detection, non-empty regular files,
-/// flat bundle structure (no unlisted subdirectories), and the `R28`/`M10` contraband
-/// blocklist (rejecting prebuilt `relink-game`, `librelink_game.dylib`, `relink_metal.dylib`,
-/// `relink_vk.dylib`, ROMs, and cryptographic keys).
-pub fn verify_ios_app_bundle_entries(
-    entries: &[MacosReleaseEntry],
-) -> Result<MacosReleaseReport, MacosReleaseVerifyError> {
-    let allowlist = MacosReleaseAllowlist::ios_app_bundle();
-    verify_macos_release_entries(entries, &allowlist)
-}
-
-/// Walks a staged flat iOS `OOT-Universal.app` bundle directory on disk without following
-/// symlinks or Win32 reparse points and verifies it via [`verify_ios_app_bundle_entries`].
-pub fn verify_ios_app_bundle_dir(
-    bundle_dir: &Path,
-) -> Result<MacosReleaseReport, MacosReleaseVerifyError> {
-    let io_err = |e: io::Error| MacosReleaseVerifyError::Io {
-        path: "<redacted>".to_owned(),
-        message: e.kind().to_string(),
-    };
-    let meta = std::fs::symlink_metadata(bundle_dir).map_err(io_err)?;
-    if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
-        return Err(MacosReleaseVerifyError::ForbiddenNonRegularEntry(
-            "OOT-Universal.app".to_owned(),
-        ));
-    }
-
-    let mut obs = Vec::new();
-    walk_release_dir(bundle_dir, "", 0, &mut obs)?;
-    verify_ios_app_bundle_entries(&obs)
 }

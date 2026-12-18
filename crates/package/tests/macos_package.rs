@@ -2,8 +2,7 @@
 #![forbid(unsafe_code)]
 //! Cross-OS integration tests for U11 macOS `.app` bundle packaging, strict
 //! allowlist/manifest/contraband verification, M19 save-backup-gated per-user
-//! install/update/rollback/uninstall, iOS `.mobileprovision` 7-day renewal &
-//! 3-step signing retry orchestration, and `oot-install` macOS CLI subcommands.
+//! install/update/rollback/uninstall, and `oot-install` macOS CLI subcommands.
 
 use std::fs;
 use std::io;
@@ -12,21 +11,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oot_package::macos::{
-    install_macos, plan_ios_sideload_signing, rollback_macos, stage_macos_app_bundle, status_macos,
-    uninstall_macos, verify_macos_app_bundle, IosSideloadAction, IosSideloadPreflightInput,
-    MacosInstallError, MacosInstallOptions, MacosPackageError, MacosPackageInputs,
-    MacosPackageManifest, MacosUninstallOptions, MACOS_ICON_MEMBER, MACOS_INFO_PLIST_MEMBER,
-    MACOS_INSTALL_MEMBER, MACOS_LAUNCHER_MEMBER, MACOS_LAUNCHER_UI_MEMBER, MACOS_MANIFEST_MEMBER,
-    MACOS_NOTICE_MEMBER, MACOS_PACKAGE_FORMAT, MACOS_R28_RENDERER_NOTE,
+    install_macos, rollback_macos, stage_macos_app_bundle, status_macos, uninstall_macos,
+    verify_macos_app_bundle, MacosInstallError, MacosInstallOptions, MacosPackageError,
+    MacosPackageInputs, MacosPackageManifest, MacosUninstallOptions, MACOS_ICON_MEMBER,
+    MACOS_INFO_PLIST_MEMBER, MACOS_INSTALL_MEMBER, MACOS_LAUNCHER_MEMBER, MACOS_LAUNCHER_UI_MEMBER,
+    MACOS_MANIFEST_MEMBER, MACOS_NOTICE_MEMBER, MACOS_PACKAGE_FORMAT, MACOS_R28_RENDERER_NOTE,
 };
 use oot_package::{EMBEDDED_NOTICE, PACKAGE_FORMAT_VERSION};
-use oot_platform_support::apple_provisioning::{
-    parse_iso8601_utc_timestamp, ProfileRenewalHealth, SECONDS_PER_DAY,
-};
-use oot_platform_support::apple_signing::{
-    AppleSigningFailureKind, SigningRetryDecision, SigningRetryStep, APPLE_ERROR_CODE_APP_ID_LIMIT,
-    APPLE_ERROR_CODE_FREE_APP_LIMIT,
-};
 use oot_platform_support::macos_paths::{
     resolve_macos_game_executable, resolve_macos_layout, MacosPathError, MacosReleaseVerifyError,
 };
@@ -111,53 +102,6 @@ fn try_create_dir_symlink(target: &Path, link_path: &Path) -> io::Result<bool> {
             Err(err) => Err(err),
         }
     }
-}
-
-/// Constructs a realistic CMS-wrapped `.mobileprovision` byte buffer containing an XML plist.
-fn authored_cms_mobileprovision(
-    uuid: &str,
-    team_id: &str,
-    app_id: &str,
-    creation_iso: &str,
-    expiration_iso: &str,
-) -> Vec<u8> {
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>UUID</key>
-    <string>{uuid}</string>
-    <key>Name</key>
-    <string>iOS Team Provisioning Profile: {app_id}</string>
-    <key>TeamIdentifier</key>
-    <array>
-        <string>{team_id}</string>
-    </array>
-    <key>ApplicationIdentifierPrefix</key>
-    <array>
-        <string>{team_id}</string>
-    </array>
-    <key>CreationDate</key>
-    <date>{creation_iso}</date>
-    <key>ExpirationDate</key>
-    <date>{expiration_iso}</date>
-    <key>Entitlements</key>
-    <dict>
-        <key>application-identifier</key>
-        <string>{app_id}</string>
-        <key>get-task-allow</key>
-        <true/>
-    </dict>
-</dict>
-</plist>"#
-    );
-    let mut cms = Vec::new();
-    // Synthetic DER/CMS header prefix + embedded XML plist + trailing CMS signature bytes.
-    cms.extend_from_slice(&[0x30, 0x82, 0x05, 0x10, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86]);
-    cms.extend_from_slice(plist.as_bytes());
-    cms.extend_from_slice(&[0x31, 0x82, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
-    cms
 }
 
 #[test]
@@ -562,200 +506,6 @@ fn macos_install_update_rollback_and_uninstall_lifecycle() {
     assert_eq!(fs::read(&save_file).unwrap(), save_bytes);
     assert_eq!(fs::read(&layout.settings_file).unwrap(), settings_bytes);
     assert!(update_backup.is_dir());
-}
-
-#[test]
-/// Exercises `plan_ios_sideload_signing` across Healthy, RenewSoon (<=7d), Urgent (<=2d),
-/// Expired `.mobileprovision` CMS profiles, and 3-step signing retry / Apple 9120 & -36607 errors.
-fn ios_sideload_signing_lifecycle_and_error_classification() {
-    let base_bundle_id = "io.github.iannitram.oot-universal";
-    let team_id = "TEAM123456";
-    let app_id = format!("{team_id}.{base_bundle_id}");
-    let now = parse_iso8601_utc_timestamp("2026-12-16T12:00:00Z").unwrap();
-
-    // 1. Healthy (> 7 days remaining, created 1 hour ago).
-    let healthy_cms = authored_cms_mobileprovision(
-        "11111111-2222-3333-4444-555555555555",
-        team_id,
-        &app_id,
-        "2026-12-16T11:00:00Z",
-        "2026-12-30T12:00:00Z",
-    );
-    let healthy_plan = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now)
-            .with_mobileprovision_bytes(healthy_cms),
-    )
-    .unwrap();
-    assert_eq!(
-        healthy_plan.profile_health,
-        Some(ProfileRenewalHealth::Healthy)
-    );
-    assert!(healthy_plan.profile_matches_app);
-    assert!(!healthy_plan.needs_profile_renewal);
-    assert_eq!(
-        healthy_plan.recommended_action,
-        IosSideloadAction::ReadyToInstall
-    );
-    assert_eq!(healthy_plan.retry_plan[0].bundle_identifier, base_bundle_id);
-    assert_eq!(
-        healthy_plan.retry_plan[1].bundle_identifier,
-        format!("{base_bundle_id}.{team_id}")
-    );
-    assert!(healthy_plan.retry_plan[0].request_increased_memory_limit);
-    assert!(healthy_plan.retry_plan[1].request_increased_memory_limit);
-    assert!(!healthy_plan.retry_plan[2].request_increased_memory_limit);
-
-    // 2. RenewSoon (5 days remaining: > 2d, <= 7d).
-    let renew_soon_cms = authored_cms_mobileprovision(
-        "22222222-2222-3333-4444-555555555555",
-        team_id,
-        &app_id,
-        "2026-12-16T11:00:00Z",
-        "2026-12-21T12:00:00Z",
-    );
-    let renew_plan = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now)
-            .with_mobileprovision_bytes(renew_soon_cms),
-    )
-    .unwrap();
-    assert_eq!(
-        renew_plan.profile_health,
-        Some(ProfileRenewalHealth::RenewSoon)
-    );
-    assert_eq!(renew_plan.seconds_remaining, Some(5 * SECONDS_PER_DAY));
-    assert!(renew_plan.needs_profile_renewal);
-    assert_eq!(
-        renew_plan.recommended_action,
-        IosSideloadAction::RenewProfileAndInstall
-    );
-
-    // 3. Urgent (1 day remaining: <= 2d).
-    let urgent_cms = authored_cms_mobileprovision(
-        "33333333-2222-3333-4444-555555555555",
-        team_id,
-        &app_id,
-        "2026-12-16T11:00:00Z",
-        "2026-12-17T12:00:00Z",
-    );
-    let urgent_plan = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now)
-            .with_mobileprovision_bytes(urgent_cms),
-    )
-    .unwrap();
-    assert_eq!(
-        urgent_plan.profile_health,
-        Some(ProfileRenewalHealth::Urgent)
-    );
-    assert!(urgent_plan.needs_profile_renewal);
-    assert_eq!(
-        urgent_plan.recommended_action,
-        IosSideloadAction::RenewProfileAndInstall
-    );
-
-    // 4. Expired (1 day in the past).
-    let expired_cms = authored_cms_mobileprovision(
-        "44444444-2222-3333-4444-555555555555",
-        team_id,
-        &app_id,
-        "2026-12-08T12:00:00Z",
-        "2026-12-15T12:00:00Z",
-    );
-    let expired_plan = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now)
-            .with_mobileprovision_bytes(expired_cms),
-    )
-    .unwrap();
-    assert_eq!(
-        expired_plan.profile_health,
-        Some(ProfileRenewalHealth::Expired)
-    );
-    assert!(expired_plan.needs_profile_renewal);
-    assert_eq!(
-        expired_plan.recommended_action,
-        IosSideloadAction::RenewProfileAndInstall
-    );
-
-    // 5. Step 1 BundleIdTakenByAnotherTeam -> RetryWithStep(Step2TeamVariantWithMemoryEntitlement).
-    let step1_fail = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now).with_prior_failure(
-            SigningRetryStep::Step1PrimaryWithMemoryEntitlement,
-            "error: The app identifier \"io.github.iannitram.oot-universal\" cannot be registered to your development team.",
-        ),
-    )
-    .unwrap();
-    assert_eq!(
-        step1_fail.retry_decision,
-        Some(SigningRetryDecision::RetryWithStep(
-            SigningRetryStep::Step2TeamVariantWithMemoryEntitlement
-        ))
-    );
-    assert!(matches!(
-        step1_fail.recommended_action,
-        IosSideloadAction::RetrySigning {
-            next_step: SigningRetryStep::Step2TeamVariantWithMemoryEntitlement,
-            ..
-        }
-    ));
-
-    // 6. Step 2 MissingIncreasedMemoryCapability -> RetryWithStep(Step3FallbackWithoutMemoryEntitlement).
-    let step2_fail = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now).with_prior_failure(
-            SigningRetryStep::Step2TeamVariantWithMemoryEntitlement,
-            "Provisioning profile doesn't include the Increased Memory Limit capability.",
-        ),
-    )
-    .unwrap();
-    assert_eq!(
-        step2_fail.retry_decision,
-        Some(SigningRetryDecision::RetryWithStep(
-            SigningRetryStep::Step3FallbackWithoutMemoryEntitlement
-        ))
-    );
-
-    // 7. Apple error 9120 (10 App IDs / 7 days cap) -> AbortAndRollback with code 9120 + reset date.
-    let err_9120 = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now).with_prior_failure(
-            SigningRetryStep::Step1PrimaryWithMemoryEntitlement,
-            "xcodebuild: error code=9120 Maximum App ID limit reached; try again 2026-12-23",
-        ),
-    )
-    .unwrap();
-    let diag_9120 = err_9120.prior_diagnosis.unwrap();
-    assert_eq!(
-        diag_9120.kind,
-        AppleSigningFailureKind::FreeAccountAppIdLimit
-    );
-    assert_eq!(diag_9120.error_code, Some(APPLE_ERROR_CODE_APP_ID_LIMIT));
-    assert_eq!(diag_9120.detail.as_deref(), Some("2026-12-23"));
-    assert!(matches!(
-        err_9120.recommended_action,
-        IosSideloadAction::AbortAndRollback {
-            reason: AppleSigningFailureKind::FreeAccountAppIdLimit,
-            ..
-        }
-    ));
-
-    // 8. Apple error -36607 (3-active-apps free sideload cap) -> AbortAndRollback with code -36607.
-    let err_36607 = plan_ios_sideload_signing(
-        &IosSideloadPreflightInput::new(base_bundle_id, team_id, now).with_prior_failure(
-            SigningRetryStep::Step1PrimaryWithMemoryEntitlement,
-            "devicectl: installation failed (-36607) maximum number of apps for free development profiles",
-        ),
-    )
-    .unwrap();
-    let diag_36607 = err_36607.prior_diagnosis.unwrap();
-    assert_eq!(
-        diag_36607.kind,
-        AppleSigningFailureKind::FreeAccountThreeAppLimit
-    );
-    assert_eq!(diag_36607.error_code, Some(APPLE_ERROR_CODE_FREE_APP_LIMIT));
-    assert!(matches!(
-        err_36607.recommended_action,
-        IosSideloadAction::AbortAndRollback {
-            reason: AppleSigningFailureKind::FreeAccountThreeAppLimit,
-            ..
-        }
-    ));
 }
 
 #[test]

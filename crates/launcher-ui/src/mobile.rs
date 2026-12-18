@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Pure-Rust mobile UI shell entrypoint layer for Android (`NativeActivity`) and
-//! iOS / iPadOS (`UIKit`).
+//! Pure-Rust mobile UI shell entrypoint layer for Android (`NativeActivity`).
 //!
 //! This module carries zero external crate dependencies so `oot-launcher-ui` compiles
-//! cleanly across Linux, Windows, macOS, Android, and iOS targets while bridging mobile
+//! cleanly across Linux, Windows, macOS, and Android targets while bridging mobile
 //! lifecycle, touch, and gamepad events onto `oot-launcher`'s page and session model.
 //!
-//! ## Physical Device Gates (`M17`, `M18`)
+//! ## Physical Device Gate (`M18`)
 //! Unit tests verify touch hit-testing, safe-area inset filtering, gamepad navigation,
 //! background pause/resume, and low-memory handling deterministically on host CI.
-//! Physical Android (`M18`, `android-activity` + SAF picker) and iOS (`M17`, `UIKit` +
-//! `GCController` + 7-day `.mobileprovision` banner) surface integration remain gated
-//! on physical hardware.
+//! Physical Android (`M18`, `android-activity` + SAF picker) surface integration
+//! remains gated on physical hardware.
 
 /// Target mobile UI host shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobilePlatform {
     /// Android `NativeActivity` / `android-activity` shell (`M18`).
     AndroidNativeActivity,
-    /// iOS / iPadOS `UIKit` shell (`M17`).
-    IosUiKit,
 }
 
 impl MobilePlatform {
@@ -29,7 +25,6 @@ impl MobilePlatform {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::AndroidNativeActivity => "Android NativeActivity",
-            Self::IosUiKit => "iOS UIKit",
         }
     }
 }
@@ -73,7 +68,7 @@ impl MobileScreen {
     }
 }
 
-/// Controller button inputs emitted by Android `InputEvent` or iOS `GCController`.
+/// Controller button inputs emitted by Android `InputEvent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobileGamepadButton {
     /// Directional pad up.
@@ -99,7 +94,7 @@ pub enum MobileGamepadButton {
 impl MobileGamepadButton {
     /// Projects a mobile gamepad press directly into [`oot_launcher::Nav`] on targets
     /// where `oot-launcher` is linked into `oot-launcher-ui`.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     pub const fn to_launcher_nav(self) -> oot_launcher::Nav {
         match self {
             Self::DpadUp => oot_launcher::Nav::Up,
@@ -118,7 +113,7 @@ impl MobileGamepadButton {
 /// Configuration for [`MobileShellController`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileShellConfig {
-    /// Active mobile host shell (`AndroidNativeActivity` or `IosUiKit`).
+    /// Active mobile host shell (`AndroidNativeActivity`).
     pub platform: MobilePlatform,
     /// Logical viewport width in points/dp.
     pub viewport_width: u32,
@@ -147,15 +142,6 @@ impl MobileShellConfig {
                 auto_sync_on_resume: true,
                 pause_session_on_background: true,
             },
-            MobilePlatform::IosUiKit => Self {
-                platform,
-                viewport_width: 1179,
-                viewport_height: 2556,
-                safe_area_top: 59,
-                safe_area_bottom: 34,
-                auto_sync_on_resume: true,
-                pause_session_on_background: true,
-            },
         }
     }
 }
@@ -170,13 +156,13 @@ pub enum MobileShellEvent {
         /// Vertical coordinate in logical points/dp.
         y: f32,
     },
-    /// Gamepad button press forwarded from Android `InputEvent` or iOS `GCController`.
+    /// Gamepad button press forwarded from Android `InputEvent`.
     GamepadInput(MobileGamepadButton),
-    /// Host activity/app moved to the background (`onPause` / `applicationWillResignActive`).
+    /// Host activity/app moved to the background (`onPause`).
     LifecyclePause,
-    /// Host activity/app returned to the foreground (`onResume` / `applicationDidBecomeActive`).
+    /// Host activity/app returned to the foreground (`onResume`).
     LifecycleResume,
-    /// Host OS signaled memory pressure (`onLowMemory` / `didReceiveMemoryWarning`).
+    /// Host OS signaled memory pressure (`onLowMemory`).
     LowMemory,
     /// System back gesture or hardware back button pressed.
     BackPressed,

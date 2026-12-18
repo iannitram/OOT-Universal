@@ -19,7 +19,6 @@ pub(super) fn describe_linux_layout_error(
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 pub(super) fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
@@ -62,7 +61,6 @@ pub(super) fn describe_windows_layout_error(
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 fn validate_dir_override(dir: &Path, flag: &'static str) -> Result<(), HeadlessError> {
@@ -129,7 +127,6 @@ fn validate_dir_override(dir: &Path, flag: &'static str) -> Result<(), HeadlessE
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 pub(super) fn validate_user_dir_override(user_dir: &Path) -> Result<(), HeadlessError> {
@@ -430,85 +427,6 @@ pub fn resolve_android_layout_for_config(
     }
 }
 
-/// Formats an [`IosSessionLayoutError`](oot_session::ios_lifecycle::IosSessionLayoutError)
-/// without leaking host filesystem paths (`M10`).
-#[cfg(target_os = "ios")]
-pub(super) fn describe_ios_layout_error(
-    err: &oot_session::ios_lifecycle::IosSessionLayoutError,
-) -> String {
-    redact_host_paths(&err.to_string())
-}
-
-/// Validates iOS `--data-home`, `--state-home`, and `--user-dir` overrides and resolves
-/// the [`oot_session::ios_lifecycle::IosSessionLayout`] when configured or available in env.
-///
-/// Physical iPhone/iPad container provisioning and `AppGroup` entitlement validation remain
-/// gated on `M17` hardware verification.
-#[cfg(target_os = "ios")]
-pub fn resolve_ios_layout_for_config(
-    config: &HeadlessConfig,
-) -> Result<Option<oot_session::ios_lifecycle::IosSessionLayout>, HeadlessError> {
-    use oot_session::ios_lifecycle::IosSessionLayout;
-
-    if let Some(data_home) = config.data_home.as_deref() {
-        validate_dir_override(data_home, "--data-home")?;
-    }
-    if let Some(state_home) = config.state_home.as_deref() {
-        validate_dir_override(state_home, "--state-home")?;
-    }
-    if let Some(user_dir) = config.user_dir.as_deref() {
-        validate_user_dir_override(user_dir)?;
-    }
-
-    if let Some(data_home) = config.data_home.as_deref() {
-        let saves = config
-            .user_dir
-            .clone()
-            .unwrap_or_else(|| data_home.join("OOT-Universal/saves"));
-        let backups = data_home.join("OOT-Universal/save-backups");
-        let state_base = config.state_home.as_deref().unwrap_or(data_home);
-        let state_dir = state_base.join("OOT-Universal");
-        let layout = IosSessionLayout::from_roots(saves, backups, state_dir)
-            .map_err(|e| HeadlessError::Layout(describe_ios_layout_error(&e)))?;
-        return Ok(Some(layout));
-    }
-
-    if let Some(state_home) = config.state_home.as_deref() {
-        return match IosSessionLayout::resolve_from_env() {
-            Ok(base) => {
-                let saves = config.user_dir.clone().unwrap_or(base.saves);
-                let state_dir = state_home.join("OOT-Universal");
-                let layout = IosSessionLayout::from_roots(saves, base.backups, state_dir)
-                    .map_err(|e| HeadlessError::Layout(describe_ios_layout_error(&e)))?;
-                Ok(Some(layout))
-            }
-            Err(err) => {
-                if config.steam_action.is_some()
-                    && !config.trigger_continue
-                    && !config.import_legacy_saves
-                {
-                    Ok(None)
-                } else {
-                    Err(HeadlessError::Layout(describe_ios_layout_error(&err)))
-                }
-            }
-        };
-    }
-
-    match IosSessionLayout::resolve_from_env().ok() {
-        Some(base) => match &config.user_dir {
-            Some(user_dir) => {
-                let layout =
-                    IosSessionLayout::from_roots(user_dir.clone(), base.backups, base.app_support)
-                        .map_err(|e| HeadlessError::Layout(describe_ios_layout_error(&e)))?;
-                Ok(Some(layout))
-            }
-            None => Ok(Some(base)),
-        },
-        None => Ok(None),
-    }
-}
-
 /// Resolves the effective saves directory from `--user-dir` or the active platform save layout.
 pub fn resolve_user_dir_for_config(
     config: &HeadlessConfig,
@@ -521,7 +439,6 @@ pub fn resolve_user_dir_for_config(
     #[cfg(target_os = "android")] android_layout: Option<
         &oot_session::android_lifecycle::AndroidSessionLayout,
     >,
-    #[cfg(target_os = "ios")] ios_layout: Option<&oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Option<PathBuf> {
     if let Some(dir) = &config.user_dir {
@@ -537,10 +454,6 @@ pub fn resolve_user_dir_for_config(
     }
     #[cfg(target_os = "android")]
     if let Some(layout) = android_layout {
-        return Some(layout.saves.clone());
-    }
-    #[cfg(target_os = "ios")]
-    if let Some(layout) = ios_layout {
         return Some(layout.saves.clone());
     }
     #[cfg(windows)]

@@ -2,31 +2,19 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 //! Deterministic macOS `.app` bundle packager, strict allowlist and manifest
-//! verifier, per-user save-backup-gated installer/rollback/uninstaller, and
-//! iOS sideload `.mobileprovision` renewal & 3-step signing retry planner.
+//! verifier, and per-user save-backup-gated installer/rollback/uninstaller.
 //!
 //! Provisional ruling R28: `relink_metal.dylib`, `relink_vk.dylib`, and
 //! `relink-game` are compiled on the owner's device and are never shipped
 //! prebuilt inside an application bundle.
 
 mod install;
-mod ios;
 
 pub use install::{
     install_macos, install_verified_macos_bundle, rollback_macos, status_macos, uninstall_macos,
     MacosFileRecord, MacosInstallError, MacosInstallOptions, MacosInstallOutcome,
     MacosInstallState, MacosInstallStatus, MacosRollbackOutcome, MacosUninstallOptions,
     MacosUninstallOutcome, MacosVersionRecord,
-};
-pub use ios::{
-    build_ios_ipa_bytes, plan_ios_sideload_signing, render_ios_info_plist,
-    resign_ios_with_verified_backup, verify_ios_ipa_bytes, verify_ios_ipa_file, write_ios_ipa_file,
-    IosIpaError, IosIpaInput, IosIpaManifest, IosIpaManifestEntry, IosResignBackupError,
-    IosResignBackupOutcome, IosSideloadAction, IosSideloadError, IosSideloadPlan,
-    IosSideloadPreflightInput, VerifiedIosIpa, DEFAULT_IOS_MIN_OS_VERSION, IOS_BINARY_MEMBER,
-    IOS_ICON_IPAD_MEMBER, IOS_ICON_IPHONE_MEMBER, IOS_INFO_PLIST_MEMBER, IOS_IPA_BUNDLE_PREFIX,
-    IOS_IPA_PACKAGE_FORMAT, IOS_MANIFEST_MEMBER, IOS_MOBILEPROVISION_MEMBER, IOS_NOTICE_MEMBER,
-    IOS_R28_RENDERER_NOTE, MAX_IOS_IPA_BYTES, MAX_IOS_MOBILEPROVISION_BYTES,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

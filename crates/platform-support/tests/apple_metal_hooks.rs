@@ -3,7 +3,7 @@
 //!
 //! These tests validate pure-Rust deterministic flag generation, cache-key canonicalization,
 //! and host-path-free `MetalRuntimeConfig` / `build_metal_runtime_env` invariants; physical
-//! Apple Silicon Metal presentation remains gated on `M16`/`M17`.
+//! Apple Silicon Metal presentation remains gated on `M16`.
 
 use oot_platform_support::apple_metal::{
     build_metal_runtime_env, canonicalize_metal_cache_key, AppleGpuFamily, AppleMetalTarget,
@@ -71,14 +71,13 @@ fn build_metal_runtime_env_exports_deterministic_macos_vars_without_validation_l
 }
 
 #[test]
-fn build_metal_runtime_env_enables_validation_wrapper_and_metal4_flags_when_configured() {
-    let target = AppleMetalTarget::IOs {
-        min_version: "17.0".to_owned(),
+fn build_metal_runtime_env_enables_validation_wrapper_when_configured() {
+    let target = AppleMetalTarget::MacOs {
+        min_version: "15.0".to_owned(),
         gpu_family: AppleGpuFamily::Apple9,
-        metal4_language: true,
     };
     let key = "a".repeat(64);
-    let cfg = MetalRuntimeConfig::new("metal-ios", sample_abs_cache_dir(), key, target)
+    let cfg = MetalRuntimeConfig::new("metal-macos", sample_abs_cache_dir(), key, target)
         .with_validation_layer(true);
     let map: BTreeMap<String, String> = build_metal_runtime_env(&cfg)
         .expect("validation-layer config should succeed")
@@ -88,8 +87,7 @@ fn build_metal_runtime_env_enables_validation_wrapper_and_metal4_flags_when_conf
         map.get(ENV_METAL_DEVICE_WRAPPER_TYPE).map(String::as_str),
         Some("1")
     );
-    assert!(map[ENV_METAL_COMPILE_FLAGS].contains("-std=metal4.0"));
-    assert!(map[ENV_METAL_COMPILE_FLAGS].contains("-mios-version-min=17.0"));
+    assert!(map[ENV_METAL_COMPILE_FLAGS].contains("-mmacosx-version-min=15.0"));
 }
 
 #[test]

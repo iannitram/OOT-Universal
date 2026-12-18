@@ -9,7 +9,7 @@
 //! scratch filesystem & 2 GiB free-space verifier, and symlinkless `.app`
 //! bundle layout auditor.
 //!
-//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`)
+//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`)
 //! - **Implemented today:** Pure-Rust deterministic `metal -c` flag generation, host-path-free
 //!   SHA-256 `MetalCacheKey` canonicalization, validated `U07` Metal runtime environment
 //!   assembly ([`MetalRuntimeConfig`] / [`build_metal_runtime_env`]), 2 GiB APFS scratch-volume
@@ -18,12 +18,12 @@
 //!   1. **Native Rust Metal backend execution (`U07`, `M12`):** Implement the live Metal
 //!      renderer crate/module (SPIR-V -> MSL / `.air` / `.metallib` translation & pipeline
 //!      caching keyed by `MetalCacheKey`, command buffer encoding, resource hazard tracking,
-//!      and `CAMetalLayer` presentation for macOS and iOS/iPadOS).
+//!      and `CAMetalLayer` presentation for macOS).
 //!   2. **MetalFX upscaling integration (`U13`, `M13`):** Wire `MTLFXSpatialScaler` /
 //!      `MTLFXTemporalScaler` into the Apple Metal render graph behind the `U13` upscaler
 //!      settings contract.
-//!   3. **Hardware acceptance (`M16`, `M17`):** Prove first frame and 60 FPS presentation on
-//!      Apple Silicon macOS (no Rosetta) and signed iPhone/iPad builds.
+//!   3. **Hardware acceptance (`M16`):** Prove first frame and 60 FPS presentation on
+//!      Apple Silicon macOS (no Rosetta).
 //! - **Invariants to preserve:** `R28`/`M10` (reject all forbidden ROM/key/save extensions
 //!   and scrub `InstalledDir:`/`Target:` from cache keys), `#![forbid(unsafe_code)]` in this
 //!   planning/auditing module (isolate Objective-C/Metal FFI in a dedicated backend crate).
@@ -35,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 /// Format tag hashed into every Metal compiled-library cache identity.
 pub const METAL_CACHE_FORMAT_TAG: &str = "oot_mtlcache_v1";
 
-/// Deterministic core Metal compiler flags adapted from `ios_metal.py`.
+/// Deterministic core Metal compiler flags adapted from `nxnative`.
 pub const DETERMINISTIC_METAL_FLAGS: [&str; 4] = [
     "-O1",
     "-fmetal-math-mode=relaxed",
@@ -82,11 +82,11 @@ const FORBIDDEN_FILES: [&str; 7] = [
 /// Apple GPU family identifier folded into Metal shader cache keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AppleGpuFamily {
-    /// Apple GPU Family 7 (M1 / A14 baseline).
+    /// Apple GPU Family 7 (M1 baseline).
     Apple7,
-    /// Apple GPU Family 8 (M2 / A15 / A16).
+    /// Apple GPU Family 8 (M2).
     Apple8,
-    /// Apple GPU Family 9 (M3 / M4 / A17 Pro and newer).
+    /// Apple GPU Family 9 (M3 / M4 and newer).
     Apple9,
 }
 
@@ -111,22 +111,6 @@ pub enum AppleMetalTarget {
         /// Target Apple GPU family.
         gpu_family: AppleGpuFamily,
     },
-    /// iOS device SDK (`iphoneos`) with `-mios-version-min=<min_version>`.
-    IOs {
-        /// Minimum iOS deployment target.
-        min_version: String,
-        /// Target Apple GPU family.
-        gpu_family: AppleGpuFamily,
-        /// Whether `-std=metal4.0` is enabled.
-        metal4_language: bool,
-    },
-    /// iOS Simulator SDK (`iphonesimulator`).
-    IOsSimulator {
-        /// Minimum iOS Simulator deployment target.
-        min_version: String,
-        /// Target Apple GPU family.
-        gpu_family: AppleGpuFamily,
-    },
 }
 
 impl AppleMetalTarget {
@@ -134,47 +118,27 @@ impl AppleMetalTarget {
     pub fn sdk_name(&self) -> &'static str {
         match self {
             Self::MacOs { .. } => "macosx",
-            Self::IOs { .. } => "iphoneos",
-            Self::IOsSimulator { .. } => "iphonesimulator",
         }
     }
 
     /// Returns the target Apple GPU family.
     pub fn gpu_family(&self) -> AppleGpuFamily {
         match self {
-            Self::MacOs { gpu_family, .. }
-            | Self::IOs { gpu_family, .. }
-            | Self::IOsSimulator { gpu_family, .. } => *gpu_family,
+            Self::MacOs { gpu_family, .. } => *gpu_family,
         }
     }
 
     /// Builds the deterministic `metal -c` flag vector for this target.
     pub fn compile_flags(&self) -> Vec<String> {
-        let min_flag = match self {
-            Self::MacOs { min_version, .. } => format!("-mmacosx-version-min={min_version}"),
-            Self::IOs { min_version, .. } => format!("-mios-version-min={min_version}"),
-            Self::IOsSimulator { min_version, .. } => {
-                format!("-mios-simulator-version-min={min_version}")
-            }
-        };
-        let mut flags = vec![
+        let Self::MacOs { min_version, .. } = self;
+        vec![
             "-c".to_owned(),
             DETERMINISTIC_METAL_FLAGS[0].to_owned(),
-            min_flag,
+            format!("-mmacosx-version-min={min_version}"),
             DETERMINISTIC_METAL_FLAGS[1].to_owned(),
             DETERMINISTIC_METAL_FLAGS[2].to_owned(),
             DETERMINISTIC_METAL_FLAGS[3].to_owned(),
-        ];
-        if matches!(
-            self,
-            Self::IOs {
-                metal4_language: true,
-                ..
-            }
-        ) {
-            flags.push("-std=metal4.0".to_owned());
-        }
-        flags
+        ]
     }
 }
 
@@ -289,7 +253,7 @@ impl std::error::Error for MetalEnvError {}
 
 /// Validated runtime environment inputs for launching an Apple Metal (`U07`) build.
 ///
-/// Physical Apple Silicon presentation and shader warmup remain gated on `M16`/`M17`.
+/// Physical Apple Silicon presentation and shader warmup remain gated on `M16`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetalRuntimeConfig {
     /// Metal backend identifier exported via [`ENV_METAL_BACKEND`] (for example, `"metal"`).

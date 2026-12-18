@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 #[cfg(any(unix, windows))]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 #[cfg(windows)]
 use std::process::Stdio;
@@ -356,7 +356,7 @@ mod linux_pr295_regressions {
     }
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(all(unix, not(target_os = "android")))]
 fn output_retrying_etxtbsy(cmd: &mut Command) -> std::process::Output {
     for attempt in 0..20 {
         match cmd.output() {
@@ -370,7 +370,7 @@ fn output_retrying_etxtbsy(cmd: &mut Command) -> std::process::Output {
     unreachable!("loop returns on success or final error")
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(all(unix, not(target_os = "android")))]
 #[test]
 fn launcher_delegates_to_sibling_ui_when_graphical_and_honors_headless_flag() {
     use std::os::unix::fs::PermissionsExt;
@@ -1413,7 +1413,7 @@ fn cross_platform_windows_generation_runtime_resolver_prioritizes_relink_game_ex
 
     // 4. Platform-dispatched `resolve_generation_runtime_executable` returns `relink` on Linux/other,
     // `relink-game` (fallback when no macOS binary is present) on macOS, and the resolved Windows executable on Windows.
-    #[cfg(not(any(windows, target_os = "macos", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
     assert_eq!(
         resolve_generation_runtime_executable(&gen_dir),
         gen_dir.join("relink")
@@ -1427,11 +1427,6 @@ fn cross_platform_windows_generation_runtime_resolver_prioritizes_relink_game_ex
     assert_eq!(
         resolve_generation_runtime_executable(&gen_dir),
         gen_dir.join("librelink_game.so")
-    );
-    #[cfg(target_os = "ios")]
-    assert_eq!(
-        resolve_generation_runtime_executable(&gen_dir),
-        gen_dir.join("OOT-Universal")
     );
     #[cfg(windows)]
     assert_eq!(resolve_generation_runtime_executable(&gen_dir), legacy);

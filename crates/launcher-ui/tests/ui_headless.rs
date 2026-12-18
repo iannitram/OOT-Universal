@@ -4,7 +4,7 @@
 //! Saves/Conflict, About) and forwarding of `Nav` + keyboard events without
 //! requiring a display server.
 
-#![cfg(not(any(target_os = "android", target_os = "ios")))]
+#![cfg(not(target_os = "android"))]
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -1000,6 +1000,7 @@ fn steam_ui_controls_emit_remove_and_refresh_effects_and_track_state_transitions
     let win = ctrl.window();
 
     win.invoke_select_page(4); // About
+    assert_eq!(win.get_active_page(), 4);
     assert_eq!(win.get_steam_state().as_str(), "Unknown");
 
     // 1. Refresh Status emits RefreshStatus and transitions to Registered.

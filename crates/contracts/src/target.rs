@@ -1,14 +1,10 @@
 //! Supported architecture and platform target matrix (`TargetProfile`).
 //!
-//! ## Remaining / Implementation Guide (`U02`, `M12`, `M13`, `M17`)
+//! ## Remaining / Implementation Guide (`U02`, `M12`, `M13`)
 //! - **Implemented today:** Validated `(Architecture, TargetPlatform)` pairs,
 //!   `TargetFamily::{Desktop, Mobile}` classification, and authoritative
 //!   `GraphicsBackend` (`Vulkan` vs `Metal`) + `UpscalerCapability` (`FsrVulkan` vs
 //!   `MetalFxSpatial`/`MetalFxTemporal`) mappings (`U13`, `M12`, `M13`).
-//! - **Missing:**
-//!   1. **iOS device vs. simulator distinction (`U11`, `M17`):** Add an explicit target
-//!      environment discriminator (`aarch64-apple-ios` vs `aarch64-apple-ios-sim`) if build
-//!      or packaging callers need a single shared contract for Rust target triples.
 //! - **Invariants to preserve:** Keep `oot-contracts` dependency-free and reject unsupported
 //!   `(Architecture, TargetPlatform)` combinations fail-closed.
 
@@ -25,7 +21,6 @@ pub enum TargetPlatform {
     Linux,
     Windows,
     MacOS,
-    IOS,
     Android,
 }
 
@@ -40,7 +35,7 @@ pub enum TargetFamily {
 pub enum GraphicsBackend {
     /// Vulkan renderer backend (Linux, Windows, Android).
     Vulkan,
-    /// Apple Metal renderer backend (macOS, iOS/iPadOS).
+    /// Apple Metal renderer backend (macOS).
     Metal,
 }
 
@@ -49,17 +44,17 @@ pub enum GraphicsBackend {
 pub enum UpscalerCapability {
     /// AMD FidelityFX Super Resolution (FSR) on Vulkan targets (Linux, Windows, Android).
     FsrVulkan,
-    /// Apple MetalFX spatial upscaling (macOS, iOS/iPadOS).
+    /// Apple MetalFX spatial upscaling (macOS).
     MetalFxSpatial,
-    /// Apple MetalFX temporal upscaling (macOS, iOS/iPadOS).
+    /// Apple MetalFX temporal upscaling (macOS).
     MetalFxTemporal,
 }
 
 /// An architecture/platform pair accepted by the project for development or probes.
 ///
-/// This classification carries no Rust target triple, ABI, simulator/device
-/// distinction, or runtime capability guarantee. Linux ARM64 is a portability
-/// probe target. Choose an explicit compiler target for linking or packaging.
+/// This classification carries no Rust target triple, ABI, or runtime capability
+/// guarantee. Linux ARM64 is a portability probe target. Choose an explicit compiler
+/// target for linking or packaging.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TargetProfile {
     architecture: Architecture,
@@ -97,7 +92,7 @@ impl TargetProfile {
                 matches!(architecture, Architecture::X86_64 | Architecture::Aarch64)
             }
             TargetPlatform::Windows => architecture == Architecture::X86_64,
-            TargetPlatform::MacOS | TargetPlatform::IOS | TargetPlatform::Android => {
+            TargetPlatform::MacOS | TargetPlatform::Android => {
                 architecture == Architecture::Aarch64
             }
         };
@@ -143,13 +138,6 @@ impl TargetProfile {
                 platform: TargetPlatform::MacOS,
             })
         }
-        #[cfg(all(target_arch = "aarch64", target_os = "ios"))]
-        {
-            Some(Self {
-                architecture: Architecture::Aarch64,
-                platform: TargetPlatform::IOS,
-            })
-        }
         #[cfg(all(target_arch = "aarch64", target_os = "android"))]
         {
             Some(Self {
@@ -162,7 +150,6 @@ impl TargetProfile {
             all(target_arch = "aarch64", target_os = "linux"),
             all(target_arch = "x86_64", target_os = "windows"),
             all(target_arch = "aarch64", target_os = "macos"),
-            all(target_arch = "aarch64", target_os = "ios"),
             all(target_arch = "aarch64", target_os = "android"),
         )))]
         {
@@ -186,7 +173,7 @@ impl TargetProfile {
             TargetPlatform::Linux | TargetPlatform::Windows | TargetPlatform::MacOS => {
                 TargetFamily::Desktop
             }
-            TargetPlatform::IOS | TargetPlatform::Android => TargetFamily::Mobile,
+            TargetPlatform::Android => TargetFamily::Mobile,
         }
     }
 
@@ -196,7 +183,7 @@ impl TargetProfile {
             TargetPlatform::Linux | TargetPlatform::Windows | TargetPlatform::Android => {
                 GraphicsBackend::Vulkan
             }
-            TargetPlatform::MacOS | TargetPlatform::IOS => GraphicsBackend::Metal,
+            TargetPlatform::MacOS => GraphicsBackend::Metal,
         }
     }
 
@@ -206,7 +193,7 @@ impl TargetProfile {
             TargetPlatform::Linux | TargetPlatform::Windows | TargetPlatform::Android => {
                 &[UpscalerCapability::FsrVulkan]
             }
-            TargetPlatform::MacOS | TargetPlatform::IOS => &[
+            TargetPlatform::MacOS => &[
                 UpscalerCapability::MetalFxSpatial,
                 UpscalerCapability::MetalFxTemporal,
             ],
@@ -230,17 +217,17 @@ mod tests {
         assert_eq!(linux.platform(), TargetPlatform::Linux);
         assert_eq!(linux.family(), TargetFamily::Desktop);
 
-        let ios = TargetProfile::new(Architecture::Aarch64, TargetPlatform::IOS).unwrap();
-        assert_eq!(ios.family(), TargetFamily::Mobile);
+        let android = TargetProfile::new(Architecture::Aarch64, TargetPlatform::Android).unwrap();
+        assert_eq!(android.family(), TargetFamily::Mobile);
     }
 
     #[test]
     fn rejects_pairs_outside_current_target_matrix() {
         assert_eq!(
-            TargetProfile::new(Architecture::X86_64, TargetPlatform::IOS),
+            TargetProfile::new(Architecture::X86_64, TargetPlatform::MacOS),
             Err(TargetProfileError {
                 architecture: Architecture::X86_64,
-                platform: TargetPlatform::IOS
+                platform: TargetPlatform::MacOS
             })
         );
     }
@@ -264,19 +251,17 @@ mod tests {
             assert!(!target.supports_upscaler(UpscalerCapability::MetalFxTemporal));
         }
 
-        for platform in [TargetPlatform::MacOS, TargetPlatform::IOS] {
-            let target = TargetProfile::new(Architecture::Aarch64, platform).unwrap();
-            assert_eq!(target.graphics_backend(), GraphicsBackend::Metal);
-            assert_eq!(
-                target.supported_upscalers(),
-                &[
-                    UpscalerCapability::MetalFxSpatial,
-                    UpscalerCapability::MetalFxTemporal,
-                ]
-            );
-            assert!(!target.supports_upscaler(UpscalerCapability::FsrVulkan));
-            assert!(target.supports_upscaler(UpscalerCapability::MetalFxSpatial));
-            assert!(target.supports_upscaler(UpscalerCapability::MetalFxTemporal));
-        }
+        let target = TargetProfile::new(Architecture::Aarch64, TargetPlatform::MacOS).unwrap();
+        assert_eq!(target.graphics_backend(), GraphicsBackend::Metal);
+        assert_eq!(
+            target.supported_upscalers(),
+            &[
+                UpscalerCapability::MetalFxSpatial,
+                UpscalerCapability::MetalFxTemporal,
+            ]
+        );
+        assert!(!target.supports_upscaler(UpscalerCapability::FsrVulkan));
+        assert!(target.supports_upscaler(UpscalerCapability::MetalFxSpatial));
+        assert!(target.supports_upscaler(UpscalerCapability::MetalFxTemporal));
     }
 }

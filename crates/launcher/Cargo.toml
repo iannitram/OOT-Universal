@@ -42,10 +42,5 @@ oot-platform-support = { path = "../platform-support" }
 oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 
-[target.'cfg(target_os = "ios")'.dependencies]
-oot-platform-support = { path = "../platform-support" }
-oot-saves = { path = "../saves" }
-oot-session = { path = "../session" }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android", target_os = "ios", windows))'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))'.dev-dependencies]
 sha2 = "=0.10.9"

@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 /// Runs the desktop Slint launcher UI and maps any startup or runtime error to exit code `1`.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 fn main() -> ExitCode {
     match desktop::run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -15,18 +15,17 @@ fn main() -> ExitCode {
 }
 
 /// Exits cleanly with an error code on mobile targets where the desktop UI is unsupported.
-// TODO(remaining: M17 / M18 / G6): Replace this mobile stub with platform app-shell
-// entrypoints: `#[cfg(target_os = "android")]` `android_main(AndroidApp)` using Slint's
-// `android-activity` backend + `android_pad` controller bridge (`M18` / `#198`), and
-// `#[cfg(target_os = "ios")]` UIKit/Slint entrypoint + `GCController` bridge (`M17`).
+// TODO(remaining: M18 / G6): Replace this mobile stub with a `#[cfg(target_os = "android")]`
+// `android_main(AndroidApp)` entrypoint using Slint's `android-activity` backend +
+// `android_pad` controller bridge (`M18` / `#198`).
 // Preserve `M10` host-path redaction and `SaveRootLock` handoff on app pause/background.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
 fn main() -> ExitCode {
     eprintln!("oot-launcher-ui desktop UI is not supported on this target");
     ExitCode::from(1)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 mod desktop {
     use std::cell::RefCell;
     use std::path::PathBuf;
@@ -680,10 +679,10 @@ mod desktop {
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
-                        // TODO(remaining: M17 / M18 / D12 / D13): Wire mobile session Pull
-                        // runners (`android_lifecycle` on Android, `ios_lifecycle` on iOS) and
-                        // pass live `SaveRelayCli` (falling back to `LocalOnlyBackend`) across
-                        // all targets while preserving `SaveRootLock`, `R11`, `R14`, and `M10`.
+                        // TODO(remaining: M18 / D12 / D13): Wire mobile session Pull runner
+                        // (`android_lifecycle` on Android) and pass live `SaveRelayCli`
+                        // (falling back to `LocalOnlyBackend`) across all targets while
+                        // preserving `SaveRootLock`, `R11`, `R14`, and `M10`.
                         let _ = (&paused_for_fx, &session_tx_for_fx);
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PullFailed { operation }));
                     }
@@ -805,8 +804,8 @@ mod desktop {
                     }
                     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                     {
-                        // TODO(remaining: M17 / M18 / D12 / D13): Wire mobile pending-push
-                        // retry runners (`SessionEffect::Push`) under `SaveRootLock` with
+                        // TODO(remaining: M18 / D12 / D13): Wire mobile pending-push
+                        // retry runner (`SessionEffect::Push`) under `SaveRootLock` with
                         // `R14` backup pruning and live `SaveRelayCli` when signed in.
                         ctrl.apply_event(AppEvent::Session(SessionEvent::PushFailed { operation }));
                     }

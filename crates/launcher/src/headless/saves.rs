@@ -1,7 +1,5 @@
 #[cfg(target_os = "android")]
 use super::layout::describe_android_layout_error;
-#[cfg(target_os = "ios")]
-use super::layout::describe_ios_layout_error;
 #[cfg(target_os = "linux")]
 use super::layout::describe_linux_layout_error;
 #[cfg(target_os = "macos")]
@@ -12,7 +10,6 @@ use super::layout::describe_windows_layout_error;
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 use super::layout::is_symlink_or_reparse_meta;
@@ -20,7 +17,6 @@ use super::layout::is_symlink_or_reparse_meta;
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 use super::layout::validate_user_dir_override;
@@ -48,7 +44,6 @@ pub fn read_saves_slots_and_backups(
     #[cfg(target_os = "android")] android_layout: Option<
         &oot_session::android_lifecycle::AndroidSessionLayout,
     >,
-    #[cfg(target_os = "ios")] ios_layout: Option<&oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> (Vec<SaveSlotSummary>, Vec<SaveBackupSummary>) {
     #[cfg(target_os = "linux")]
@@ -133,31 +128,10 @@ pub fn read_saves_slots_and_backups(
         }
         (slots, backups)
     }
-    #[cfg(target_os = "ios")]
-    {
-        let backups = ios_layout.map_or_else(Vec::new, |l| read_backup_summaries_at(&l.backups));
-        let has_backup = !backups.is_empty();
-        let mut slots = Vec::new();
-        let saves_dir = user_dir.or_else(|| ios_layout.map(|l| l.saves.as_path()));
-        if let Some(dir) = saves_dir {
-            if dir_has_regular_file(dir) {
-                slots.push(SaveSlotSummary {
-                    slot_id: "local".to_owned(),
-                    display_name: "Local Save".to_owned(),
-                    progress_summary: String::new(),
-                    last_device: String::new(),
-                    updated_at_utc: String::new(),
-                    has_backup,
-                });
-            }
-        }
-        (slots, backups)
-    }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
         target_os = "android",
-        target_os = "ios",
         windows
     )))]
     {
@@ -178,7 +152,6 @@ pub fn build_saves_view_model(
     #[cfg(target_os = "android")] android_layout: Option<
         &oot_session::android_lifecycle::AndroidSessionLayout,
     >,
-    #[cfg(target_os = "ios")] ios_layout: Option<&oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> SavesViewModel {
     #[cfg(target_os = "linux")]
@@ -217,20 +190,10 @@ pub fn build_saves_view_model(
             .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
         SavesViewModel::new(slots, backups, sync_status)
     }
-    #[cfg(target_os = "ios")]
-    {
-        let (slots, backups) = read_saves_slots_and_backups(user_dir, ios_layout);
-        let sync_status = ios_layout
-            .and_then(|l| oot_saves::read_session_state(&l.session_state).ok())
-            .filter(|s| s.pending_push)
-            .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
-        SavesViewModel::new(slots, backups, sync_status)
-    }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
         target_os = "android",
-        target_os = "ios",
         windows
     )))]
     {
@@ -245,7 +208,6 @@ pub fn build_saves_view_model(
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 fn dir_has_regular_file(dir: &Path) -> bool {
@@ -293,7 +255,6 @@ fn dir_has_regular_file(dir: &Path) -> bool {
     target_os = "linux",
     target_os = "macos",
     target_os = "android",
-    target_os = "ios",
     windows
 ))]
 fn read_backup_summaries_at(backups_dir: &Path) -> Vec<SaveBackupSummary> {
@@ -351,7 +312,6 @@ pub fn execute_saves_effect(
     #[cfg(target_os = "android")] android_layout: Option<
         &oot_session::android_lifecycle::AndroidSessionLayout,
     >,
-    #[cfg(target_os = "ios")] ios_layout: Option<&oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<SavesActionResult, HeadlessError> {
     execute_saves_effect_with_relay(
@@ -364,8 +324,6 @@ pub fn execute_saves_effect(
         macos_layout,
         #[cfg(target_os = "android")]
         android_layout,
-        #[cfg(target_os = "ios")]
-        ios_layout,
         #[cfg(windows)]
         windows_layout,
     )
@@ -386,7 +344,6 @@ pub fn execute_saves_effect_with_relay(
     #[cfg(target_os = "android")] android_layout: Option<
         &oot_session::android_lifecycle::AndroidSessionLayout,
     >,
-    #[cfg(target_os = "ios")] ios_layout: Option<&oot_session::ios_lifecycle::IosSessionLayout>,
     #[cfg(windows)] windows_layout: Option<&oot_session::windows_lifecycle::WindowsSessionLayout>,
 ) -> Result<SavesActionResult, HeadlessError> {
     #[cfg(target_os = "linux")]
@@ -1405,271 +1362,16 @@ pub fn execute_saves_effect_with_relay(
             }
         }
     }
-    #[cfg(target_os = "ios")]
-    {
-        use oot_saves::{
-            back_up, prune_backups, restore, BackupLimits, EntryKind, PersistedSaveRelaySession,
-            RetentionPolicy, RetryOutcome, SaveRootLock, SelectedRelayBackend,
-        };
-        use std::os::unix::fs::DirBuilderExt;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::SystemTime;
-
-        /// Removes a stale staging or rollback entry without following symlinks, propagating non-`NotFound` errors.
-        fn remove_stale_ios_restore_entry(path: &Path) -> Result<(), HeadlessError> {
-            match std::fs::symlink_metadata(path) {
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(HeadlessError::Io(err)),
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    std::fs::remove_file(path).map_err(HeadlessError::Io)
-                }
-                Ok(meta) if meta.file_type().is_dir() => {
-                    std::fs::remove_dir_all(path).map_err(HeadlessError::Io)
-                }
-                Ok(_) => std::fs::remove_file(path).map_err(HeadlessError::Io),
-            }
-        }
-
-        /// Verifies `path` is a real non-symlink directory on iOS.
-        fn verify_ios_real_dir(path: &Path, err_msg: &'static str) -> Result<(), HeadlessError> {
-            let meta = std::fs::symlink_metadata(path).map_err(HeadlessError::Io)?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(HeadlessError::Layout(err_msg.to_owned()));
-            }
-            Ok(())
-        }
-
-        static IOS_RESTORE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-        let Some(layout) = ios_layout else {
-            return Err(HeadlessError::Layout(
-                "missing iOS container layout for save action".to_owned(),
-            ));
-        };
-        validate_user_dir_override(&layout.saves)?;
-        layout
-            .ensure_layout()
-            .map_err(|e| HeadlessError::Layout(describe_ios_layout_error(&e)))?;
-        let limits = BackupLimits::default();
-
-        match effect {
-            SavesEffect::BackupSlot { .. } => {
-                let lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
-                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let receipt = back_up(&layout.saves, &layout.backups, &limits)
-                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                // Best-effort R14 retention pruning of stale update/staging leftovers after verified backup.
-                let policy = RetentionPolicy::default();
-                let _ = prune_backups(
-                    &lock,
-                    &layout.backups,
-                    None,
-                    &[],
-                    &policy,
-                    &limits,
-                    SystemTime::now(),
-                );
-                let files = receipt
-                    .entries
-                    .iter()
-                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
-                    .count();
-                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
-                let (slots, backups) =
-                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
-                Ok(SavesActionResult {
-                    sync_status: current_status,
-                    latest_mtime: mtime,
-                    slots,
-                    backups,
-                    summary: format!("backup:{files}"),
-                })
-            }
-            SavesEffect::RestoreBackup { .. } => {
-                let _lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
-                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let saves_parent = layout
-                    .saves
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .ok_or_else(|| {
-                        HeadlessError::Layout(
-                            "saves directory must have a non-empty parent directory".to_owned(),
-                        )
-                    })?;
-                verify_ios_real_dir(
-                    saves_parent,
-                    "saves parent must be a real non-symlink directory",
-                )?;
-
-                let seq = IOS_RESTORE_SEQ.fetch_add(1, Ordering::Relaxed);
-                let pid = std::process::id();
-                let staging = saves_parent.join(format!(".restore-staging-{pid}-{seq}"));
-                let prev = saves_parent.join(format!(".restore-prev-{pid}-{seq}"));
-                remove_stale_ios_restore_entry(&staging)?;
-                remove_stale_ios_restore_entry(&prev)?;
-
-                let mut builder = std::fs::DirBuilder::new();
-                builder.recursive(false).mode(0o700);
-                builder.create(&staging)?;
-                if let Err(err) = verify_ios_real_dir(
-                    &staging,
-                    "restore staging path must be a real non-symlink directory",
-                ) {
-                    let _ = remove_stale_ios_restore_entry(&staging);
-                    return Err(err);
-                }
-
-                let receipt = match restore(&layout.backups, &staging, &limits) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        let _ = remove_stale_ios_restore_entry(&staging);
-                        return Err(HeadlessError::Saves(redact_host_paths(&err.to_string())));
-                    }
-                };
-                if let Err(err) = verify_ios_real_dir(
-                    &staging,
-                    "restore staging path must be a real non-symlink directory",
-                ) {
-                    let _ = remove_stale_ios_restore_entry(&staging);
-                    return Err(err);
-                }
-
-                let had_saves = match std::fs::symlink_metadata(&layout.saves) {
-                    Ok(meta) => {
-                        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                            let _ = remove_stale_ios_restore_entry(&staging);
-                            return Err(HeadlessError::Layout(
-                                "saves target must be a real non-symlink directory".to_owned(),
-                            ));
-                        }
-                        true
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => false,
-                    Err(err) => {
-                        let _ = remove_stale_ios_restore_entry(&staging);
-                        return Err(HeadlessError::Io(err));
-                    }
-                };
-                if had_saves {
-                    match std::fs::symlink_metadata(&prev) {
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                        Ok(_) => {
-                            let _ = remove_stale_ios_restore_entry(&staging);
-                            return Err(HeadlessError::Layout(
-                                "restore backup staging target already exists".to_owned(),
-                            ));
-                        }
-                        Err(err) => {
-                            let _ = remove_stale_ios_restore_entry(&staging);
-                            return Err(HeadlessError::Io(err));
-                        }
-                    }
-                    if let Err(err) = std::fs::rename(&layout.saves, &prev) {
-                        let _ = remove_stale_ios_restore_entry(&staging);
-                        return Err(HeadlessError::Io(err));
-                    }
-                }
-                if let Err(err) = verify_ios_real_dir(
-                    &staging,
-                    "restore staging path must be a real non-symlink directory",
-                ) {
-                    if had_saves {
-                        let _ = std::fs::rename(&prev, &layout.saves);
-                    }
-                    let _ = remove_stale_ios_restore_entry(&staging);
-                    return Err(err);
-                }
-                if let Err(err) = std::fs::rename(&staging, &layout.saves) {
-                    if had_saves {
-                        let _ = std::fs::rename(&prev, &layout.saves);
-                    }
-                    let _ = remove_stale_ios_restore_entry(&staging);
-                    return Err(HeadlessError::Io(err));
-                }
-                if had_saves {
-                    let _ = remove_stale_ios_restore_entry(&prev);
-                }
-
-                let files = receipt
-                    .entries
-                    .iter()
-                    .filter(|e| matches!(e.kind, EntryKind::File { .. }))
-                    .count();
-                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
-                let (slots, backups) =
-                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
-                Ok(SavesActionResult {
-                    sync_status: current_status,
-                    latest_mtime: mtime,
-                    slots,
-                    backups,
-                    summary: format!("restore:{files}"),
-                })
-            }
-            SavesEffect::RetrySync => {
-                let lock = SaveRootLock::acquire(&layout.lock, &layout.saves)
-                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut sess = PersistedSaveRelaySession::open_locked(
-                    lock,
-                    layout.saves.clone(),
-                    layout.backups.clone(),
-                    layout.session_state.clone(),
-                    limits,
-                )
-                .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let mut backend =
-                    SelectedRelayBackend::from_config(save_relay, &layout.saves, limits)
-                        .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let outcome = sess
-                    .retry_pending_push(&mut backend)
-                    .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
-                let next_status = match outcome {
-                    RetryOutcome::NothingPending
-                    | RetryOutcome::AlreadySynced { .. }
-                    | RetryOutcome::Pushed { .. } => SaveSyncStatus::Synced,
-                    RetryOutcome::DeferredDirtySession => SaveSyncStatus::PendingPush,
-                    RetryOutcome::StillOffline => SaveSyncStatus::OfflineDeferred,
-                    RetryOutcome::PushFailedDeferred => {
-                        SaveSyncStatus::Failed(oot_contracts::SaveSyncFailure::RelayUnavailable)
-                    }
-                    RetryOutcome::Conflict { .. } => SaveSyncStatus::Conflict,
-                };
-                let mtime = read_latest_save_mtime_unix_secs(&layout.saves)?;
-                let (slots, backups) =
-                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
-                Ok(SavesActionResult {
-                    sync_status: next_status,
-                    latest_mtime: mtime,
-                    slots,
-                    backups,
-                    summary: format!("retry:{next_status:?}"),
-                })
-            }
-            SavesEffect::ExitToContinue => {
-                let (slots, backups) =
-                    read_saves_slots_and_backups(Some(&layout.saves), Some(layout));
-                Ok(SavesActionResult {
-                    sync_status: current_status,
-                    latest_mtime: read_latest_save_mtime_unix_secs(&layout.saves)?,
-                    slots,
-                    backups,
-                    summary: "exit".to_owned(),
-                })
-            }
-        }
-    }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
         target_os = "android",
-        target_os = "ios",
         windows
     )))]
     {
         let _ = (effect, current_status, save_relay);
         Err(HeadlessError::Saves(
-            "save actions are only wired on Linux, macOS, Android, iOS, and Windows".to_owned(),
+            "save actions are only wired on Linux, macOS, Android, and Windows".to_owned(),
         ))
     }
 }
