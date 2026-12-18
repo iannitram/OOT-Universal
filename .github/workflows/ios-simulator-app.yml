@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   ios-simulator-app:
@@ -54,3 +55,8 @@ jobs:
           name: oot-abi-ios-simulator-arm64
           path: target/ios-simulator/OotAbiSimulator.app.tar.gz
           if-no-files-found: error
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: ios-simulator-app

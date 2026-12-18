@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   metal-arm64:
@@ -35,3 +36,8 @@ jobs:
 
       - name: Compile and run authored Metal compute and draw probe
         run: bash tools/probes/metal/run.sh
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: metal-arm64

@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   ios-abi-link:
@@ -42,3 +43,8 @@ jobs:
 
       - name: Link and inspect iOS ABI and G2 probes
         run: bash tools/probes/abi/link_ios.sh --g2
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: ios-abi-link

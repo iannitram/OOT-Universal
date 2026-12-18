@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   abi-native:
@@ -50,3 +51,8 @@ jobs:
 
       - name: Link and run native ABI driver
         run: bash tools/probes/abi/run_native.sh
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: abi-native (${{ matrix.name }})

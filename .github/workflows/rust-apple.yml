@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   test:
@@ -20,9 +21,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --all --check
-      - run: cargo test --locked --workspace
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - shell: bash
+        run: bash .github/scripts/run-logged.sh "cargo fmt --all --check" cargo fmt --all --check
+      - shell: bash
+        run: bash .github/scripts/run-logged.sh "cargo test --locked --workspace" cargo test --locked --workspace
+      - shell: bash
+        run: bash .github/scripts/run-logged.sh "cargo clippy --locked --workspace --all-targets -- -D warnings" cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: test (${{ matrix.os }})
   cross-check:
     strategy:
       fail-fast: false
@@ -39,4 +48,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
-      - run: cargo check --locked --workspace --target ${{ matrix.target }}
+      - shell: bash
+        run: bash .github/scripts/run-logged.sh "cargo check --locked --workspace --target ${{ matrix.target }}" cargo check --locked --workspace --target ${{ matrix.target }}
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: cross-check (${{ matrix.target }})

@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   android-arm64-abi-link:
@@ -53,13 +54,13 @@ jobs:
           "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
           ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" \
             ANDROID_API_LEVEL=24 \
-            bash tools/probes/android/build-android-arm64.sh
+            bash .github/scripts/run-logged.sh "build-android-arm64.sh" bash tools/probes/android/build-android-arm64.sh
 
       - name: Link synthetic shared library and explicit-path loader
         run: |
           ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" \
             ANDROID_API_LEVEL=24 \
-            bash tools/probes/android/build-android-shared-library.sh
+            bash .github/scripts/run-logged.sh "build-android-shared-library.sh" bash tools/probes/android/build-android-shared-library.sh
 
       - name: Fetch pinned public emitter imports
         run: |
@@ -68,13 +69,13 @@ jobs:
             fa2cc03aa5c2369dea53856d4b11bdb9d0299b3b
 
       - name: Link generated G2 fixtures for Android ARM64
-        run: bash tools/probes/android/build-android-g2.sh
+        run: bash .github/scripts/run-logged.sh "build-android-g2.sh" bash tools/probes/android/build-android-g2.sh
 
       - name: Package and verify synthetic NativeActivity APK
         run: |
           ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" \
           ANDROID_SDK_ROOT="$ANDROID_HOME" \
-            bash tools/probes/abi/package_android_apk.sh
+            bash .github/scripts/run-logged.sh "package_android_apk.sh" bash tools/probes/abi/package_android_apk.sh
 
       - name: Upload verified synthetic APK
         uses: actions/upload-artifact@v4
@@ -82,3 +83,8 @@ jobs:
           name: oot-abi-android-arm64-apk
           path: target/android-apk/OotAbiProbe.apk
           if-no-files-found: error
+      - name: Post CI failure summary comment
+        if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/ci-failure-comment
+        with:
+          job-label: android-arm64-abi-link
