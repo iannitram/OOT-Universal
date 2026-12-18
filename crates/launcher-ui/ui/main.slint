@@ -44,6 +44,12 @@ export component MainWindow inherits Window {
     in property <int> settings-hos-fps-cap: 0;
     in property <bool> settings-extras-enabled: false;
     in property <bool> settings-dirty: false;
+    in property <string> settings-upscaling-summary: "Auto (Pacing: Auto)";
+    in property <string> settings-upscaler-mode: "Auto";
+    in property <string> settings-upscaler-quality: "Quality";
+    in property <int> settings-upscaler-sharpness: 50;
+    in property <string> settings-frame-pacing: "Auto";
+    in property <string> settings-graphics-backend: "Vulkan";
 
     // Saves / conflict page state
     in property <string> saves-sync-status: "Synced";
@@ -213,6 +219,12 @@ export component MainWindow inherits Window {
                 hos-fps-cap: root.settings-hos-fps-cap;
                 extras-enabled: root.settings-extras-enabled;
                 dirty: root.settings-dirty;
+                settings-upscaling-summary: root.settings-upscaling-summary;
+                settings-upscaler-mode: root.settings-upscaler-mode;
+                settings-upscaler-quality: root.settings-upscaler-quality;
+                settings-upscaler-sharpness: root.settings-upscaler-sharpness;
+                settings-frame-pacing: root.settings-frame-pacing;
+                settings-graphics-backend: root.settings-graphics-backend;
                 activate-target(page, target) => { root.activate-target(page, target); }
             }
 
