@@ -202,6 +202,10 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> settings-frame-pacing: "Auto";
     in property <string> settings-graphics-backend: "Vulkan";
     callback activate-target(int, int);
+    callback cycle-upscaler-mode();
+    callback cycle-upscaler-quality();
+    callback cycle-frame-pacing();
+    callback adjust-upscaler-sharpness(int);
 
     spacing: 12px;
 
@@ -368,6 +372,109 @@ export component SettingsPage inherits VerticalLayout {
                         color: Palette.text-muted;
                         font-size: 12px;
                         wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        u13_mode_btn := Rectangle {
+                            height: 28px;
+                            border-radius: 5px;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Cycle upscaler mode";
+                            Text {
+                                text: "Mode";
+                                color: Palette.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.cycle-upscaler-mode(); }
+                            }
+                        }
+                        u13_quality_btn := Rectangle {
+                            height: 28px;
+                            border-radius: 5px;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Cycle upscaler quality";
+                            Text {
+                                text: "Quality";
+                                color: Palette.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.cycle-upscaler-quality(); }
+                            }
+                        }
+                        u13_sharpness_dec_btn := Rectangle {
+                            height: 28px;
+                            border-radius: 5px;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Decrease upscaler sharpness";
+                            Text {
+                                text: "Sharp -";
+                                color: Palette.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.adjust-upscaler-sharpness(-10); }
+                            }
+                        }
+                        u13_sharpness_inc_btn := Rectangle {
+                            height: 28px;
+                            border-radius: 5px;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Increase upscaler sharpness";
+                            Text {
+                                text: "Sharp +";
+                                color: Palette.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.adjust-upscaler-sharpness(10); }
+                            }
+                        }
+                        u13_pacing_btn := Rectangle {
+                            height: 28px;
+                            border-radius: 5px;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            accessible-role: button;
+                            accessible-label: "Cycle frame pacing";
+                            Text {
+                                text: "Pacing";
+                                color: Palette.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                clicked => { root.cycle-frame-pacing(); }
+                            }
+                        }
                     }
                 }
             }
