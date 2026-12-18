@@ -966,6 +966,16 @@ pub fn prepare_android_session_invocation(
     Ok(invocation)
 }
 
+/// Canonical subdirectory under an Android session layout root for Vulkan shader caches (`M18`).
+pub const ANDROID_SHADER_CACHE_DIR_NAME: &str = "vulkan-shader-cache";
+
+/// Derives the Vulkan shader cache directory inside an Android session layout root
+/// (`<root>/vulkan-shader-cache`) so `OOT_VULKAN_SHADER_CACHE_DIR` stays inside the
+/// validated, symlink-free Android session layout.
+pub fn android_shader_cache_dir(root: &Path) -> PathBuf {
+    root.join(ANDROID_SHADER_CACHE_DIR_NAME)
+}
+
 /// Executes one blocking Android Continue session via [`oot_session::android_lifecycle::run_android_continue`]
 /// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "android")]
@@ -997,12 +1007,17 @@ pub fn run_android_session_blocking_with_relay(
         .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     let cancel = AtomicBool::new(false);
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
+    let shader_cache_dir = if layout.shader_cache.as_os_str().is_empty() {
+        android_shader_cache_dir(&layout.state_dir)
+    } else {
+        layout.shader_cache.clone()
+    };
     Ok(run_android_continue(
         &AndroidContinueConfig {
             layout,
             invocation,
             limits,
-            shader_cache_dir: None,
+            shader_cache_dir: Some(shader_cache_dir.as_path()),
             cancel: &cancel,
         },
         &mut backend,
