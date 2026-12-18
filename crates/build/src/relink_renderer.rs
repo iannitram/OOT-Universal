@@ -18,8 +18,8 @@
 //!   `RX_VK_ONLY=1 RX_RELEASE=1`, ELF64 x86-64 `ET_DYN` + `DT_NEEDED` allowlist verification,
 //!   and Flatpak/direct worker containment.
 //! - **Missing:**
-//!   1. **Metal backend build flags (`U07`, `M12`):** Add an Apple Metal renderer build path
-//!      (macOS `aarch64-apple-darwin` and iOS `aarch64-apple-ios`) that invokes `metal -c` /
+//!   1. **Metal backend build flags (`U07`, `M12`):** Add a macOS Apple Metal renderer build
+//!      path (`aarch64-apple-darwin`) that invokes `metal -c` /
 //!      `metallib` using `oot_platform_support::apple_metal::AppleMetalTarget::compile_flags`,
 //!      validates scratch volume capacity via `assess_scratch_volume` (2 GiB floor, APFS
 //!      redirect), and keys shader libraries with `canonicalize_metal_cache_key`.
