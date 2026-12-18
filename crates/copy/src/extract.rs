@@ -7,16 +7,15 @@
 //! before skipping. Planted symlinks/reparse points and unsafe paths are
 //! refused, and cancellation/errors clean up active `.part` files.
 //!
-//! ## Remaining / Implementation Guide (`U03`, `U12`, `M7`, `M10`, `M17`, `M18`, `O5`)
+//! ## Remaining / Implementation Guide (`U03`, `U12`, `M7`, `M10`, `M18`, `O5`)
 //! - **Implemented today:** Verified atomic NUP extraction (`extract_nup`,
 //!   `verify_extracted_copy_cancellable`) from a `Path`-backed `StableSource`, with per-file
 //!   SHA-256 verification, resume safety, symlink/reparse refusal, and `extract.manifest`.
 //! - **Missing:**
-//!   1. **Mobile SAF / security-scoped FD ingestion (`U12`, `M17`, `M18`):** Support
-//!      constructing a `StableSource` from an already-opened `File` / `OwnedFd` (bridging
-//!      Android Storage Access Framework `content://` descriptors via
-//!      `oot_platform_support::android_saf_copy` and iOS `UIDocumentPickerViewController`
-//!      security-scoped URLs) without requiring a direct filesystem path to the user's NUP.
+//!   1. **Android SAF FD ingestion (`U12`, `M18`):** Support constructing a `StableSource`
+//!      from an already-opened `File` / `OwnedFd` (bridging Android Storage Access Framework
+//!      `content://` descriptors via `oot_platform_support::android_saf_copy`) without
+//!      requiring a direct filesystem path to the user's NUP.
 //!   2. **Host-path redaction (`M10`):** Redact raw host prefixes in
 //!      `ExtractError::SymlinkRefused` before surfacing diagnostics to launcher logs or UI.
 //!   3. **Owner-copy hardware acceptance (`M7`, `O5`):** Verify full NUP acceptance and
