@@ -10,8 +10,6 @@ pub mod android_saf_copy;
 pub mod android_thread_name;
 pub mod apple_cpu;
 pub mod apple_metal;
-pub mod apple_provisioning;
-pub mod apple_signing;
 pub mod desktop_entry;
 pub mod desktop_exec;
 pub mod linux_install;

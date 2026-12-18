@@ -1,13 +1,13 @@
 //! Dependency-free in-memory settings contract (`SETTINGS_SCHEMA_VERSION = 2`).
 //!
-//! ## Remaining / Implementation Guide (`U02`, `U13`, `M8`, `M13`, `M17`, `R29`)
+//! ## Remaining / Implementation Guide (`U02`, `U13`, `M8`, `M13`, `R29`)
 //! - **Implemented today:** Schema v2 `Settings` covering `Resolution`, `FrameCap`
 //!   (`30`/`60` FPS), backward-compatible `Upscaler` (`Off`/`PlatformDefault`/`High`, `R10`),
 //!   `extras_enabled` (default `false`), and `U13` `UpscalingConfig` (`UpscalerMode` for
 //!   FSR-Vulkan and MetalFX spatial/temporal, `UpscalerQuality`, `sharpness` `0..=100`,
 //!   `FramePacingMode`) plus `Settings::validate_for_target`.
 //! - **Missing:**
-//!   1. **Controller mapping contract (`M8`, `M17`, `R29`):** Add a portable, dependency-free
+//!   1. **Controller mapping contract (`M8`, `R29`):** Add a portable, dependency-free
 //!      controller mapping / button-layout override contract covering Steam Deck, Xbox,
 //!      PlayStation, and MFi controllers so launcher settings apply uniformly on every device.
 //! - **Invariants to preserve:** Keep `oot-contracts` dependency-free, reject frame caps
@@ -76,9 +76,9 @@ pub enum UpscalerMode {
     Auto,
     /// AMD FidelityFX Super Resolution 1 (FSR-Vulkan) on Linux/Windows/Android.
     FsrVulkan,
-    /// Apple MetalFX spatial upscaling on macOS/iOS.
+    /// Apple MetalFX spatial upscaling on macOS.
     MetalFxSpatial,
-    /// Apple MetalFX temporal upscaling on macOS/iOS.
+    /// Apple MetalFX temporal upscaling on macOS.
     MetalFxTemporal,
 }
 
@@ -440,7 +440,6 @@ mod tests {
         let windows = TargetProfile::new(Architecture::X86_64, TargetPlatform::Windows).unwrap();
         let android = TargetProfile::new(Architecture::Aarch64, TargetPlatform::Android).unwrap();
         let macos = TargetProfile::new(Architecture::Aarch64, TargetPlatform::MacOS).unwrap();
-        let ios = TargetProfile::new(Architecture::Aarch64, TargetPlatform::IOS).unwrap();
 
         let fsr = Settings::default().with_upscaling_config(
             UpscalingConfig::new(
@@ -461,13 +460,6 @@ mod tests {
                 platform: TargetPlatform::MacOS,
             })
         );
-        assert_eq!(
-            fsr.validate_for_target(ios),
-            Err(SettingsError::IncompatibleUpscaler {
-                mode: UpscalerMode::FsrVulkan,
-                platform: TargetPlatform::IOS,
-            })
-        );
 
         let metalfx = Settings::default().with_upscaling_config(
             UpscalingConfig::new(
@@ -479,7 +471,6 @@ mod tests {
             .unwrap(),
         );
         assert!(metalfx.validate_for_target(macos).is_ok());
-        assert!(metalfx.validate_for_target(ios).is_ok());
         assert_eq!(
             metalfx.validate_for_target(linux),
             Err(SettingsError::IncompatibleUpscaler {
