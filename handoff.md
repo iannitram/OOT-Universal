@@ -1,8 +1,8 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-17  
-**Baseline `main`:** `309fee8e3651a9113229375d901db8c2859973d9` (Waves 2–8A merged)  
-**In-Flight PRs:** PR `#365` (Wave 8B — authored & verified; completing Windows CI pass for squash-merge onto `main`), Wave 9 branch `chore/wave-9-1.0-docs-and-signoff` (Issue `#366`, local commit ready for PR)  
+**Baseline `main`:** `51ba428071d77281ca2ea68cc86fb8ef5fccfe04` (Waves 2–9 merged)  
+**Active Branch:** `chore/wave-10b-292-smoke-and-dossier-sync` (Wave 10B, Issue `#369` — adds `verify_linux_release_manifest.py` + unit tests & syncs Wave 8B/9 merge SHAs; `.github/workflows/*.yml` edits await `workflow`-scoped token push for `#292`)  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
 ## 1. Completed & Merged on `main`
@@ -43,31 +43,31 @@
 - **PR #360** (`442e371fce26aa05d57aa511fb99a9565676172a`, closes `#358`, `U04`/`U07`/`U11`/`M16`): `macos_toolchain.rs` (Apple Silicon M1 floor), `macos_relink_game.rs` (Mach-O `arm64` verifier, C2 progress, C10 keyed receipts, C11 retention), `MacosProductionSetupService` & `MacosRuntimeShaderPrepHook` (`setup_production_macos.rs`), and Metal `U07` invocation hooks (`apple_metal.rs`, `relink_invocation.rs`).
 - **PR #361** (`5114830832f2ccfd07914c703634e031eadf83aa`, closes `#359`, `U11`/`M17`/`M19`): `IosContainerLayout` & flat `.app` bundle verifier (`macos_paths.rs`), 3-step `xcodebuild`/`codesign`/`devicectl` 7-day re-sign runner with `.mobileprovision` rollback (`apple_signing.rs`), `ios_path`/`ios_store` (`oot-settings-codec`), `ios_lifecycle` (`oot-session`), deterministic `.ipa` ZIP packager/verifier & `M19` `resign_ios_with_verified_backup` + `oot-install` `package-ios`/`verify-ios`/`plan-ios-signing`, and `target_os = "ios"` headless launcher wiring.
 
-### Wave 8 — Android ARM64 Build/Runtime/SAF & APK/Mobile UI/Cross-Platform Steam (1/2 Merged, 1 In-Flight)
+### Wave 8 — Android ARM64 Build/Runtime/SAF & APK/Mobile UI/Cross-Platform Steam (2/2 Merged)
 - **PR #364** (`309fee8e3651a9113229375d901db8c2859973d9`, closes `#362`, `U04`/`U10`/`M15`/`M18`/`#198`): `android_toolchain.rs`, `android_relink_game.rs` (ELF64 LE `aarch64` `ET_DYN` verifier, `:compiler` sandbox root boundary `#198`, C10/C11), `AndroidProductionSetupService` & `AndroidRuntimeShaderPrepHook`, `prepare_android_native_library_handoff` (`MainApp`-only `dlopen("librelink_game.so")`), and zero-`unsafe` `SafFdSource` `StableSource` (`crates/copy/src/android_saf.rs`).
-- **PR #365** (*in-flight*, refs `#363`, `U12`/`M15`/`M16`/`M18`): Authored & verified; completing Windows CI pass for squash-merge onto `main`. Adds `crates/package/src/android/apk.rs` (deterministic stored `.apk` ZIP packager/verifier, 4 KiB `.so` alignment, `R28`/`M10` contraband blocklist, `aapt2`/`zipalign`/`apksigner`/`adb` hooks, `M19` `upgrade_android_apk_with_verified_backup`), Windows & macOS Steam discovery + `NativeProcessSteamProbe` (`crates/steam/src/{locate,running,register}.rs`), `MobileShellController` (`crates/launcher-ui/src/mobile.rs`), and sibling `oot-launcher-ui` GUI delegation (`crates/launcher/src/main.rs`).
+- **PR #365** (`24ae49c7b1c7f96e00476a36903c08e9c4ffeed6`, closes `#363`, `U12`/`M15`/`M16`/`M18`): Adds `crates/package/src/android/apk.rs` (deterministic stored `.apk` ZIP packager/verifier, 4 KiB `.so` alignment, `R28`/`M10` contraband blocklist, `aapt2`/`zipalign`/`apksigner`/`adb` hooks, `M19` `upgrade_android_apk_with_verified_backup`), Windows & macOS Steam discovery + `NativeProcessSteamProbe` (`crates/steam/src/{locate,running,register}.rs`), `MobileShellController` (`crates/launcher-ui/src/mobile.rs`), and sibling `oot-launcher-ui` GUI delegation (`crates/launcher/src/main.rs`).
 
-### Wave 9 — 1.0 Docs Reconciliation & Sign-Off Dossier (Local Branch Ready)
-- Branch `chore/wave-9-1.0-docs-and-signoff` (refs `#366`): Reconciles `ROADMAP.md`, `docs/code-map.md` (including the `save-relay` Integration & Easy-Update Guide), `handoff.md`, and creates [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md).
+### Wave 9 — 1.0 Docs Reconciliation & Sign-Off Dossier (Merged)
+- **PR #367** (`51ba428071d77281ca2ea68cc86fb8ef5fccfe04`, closes `#366`): Reconciled `ROADMAP.md`, `docs/code-map.md` (including the `save-relay` Integration & Easy-Update Guide), `handoff.md`, and created [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md).
 
-## 2. Open PRs & Branches
-- **PR #365** (`feat/wave-8b-apk-mobile-steam`, Issue `#363`): Completing Windows CI pass for squash-merge onto `main`.
-- **Local branch `chore/wave-9-1.0-docs-and-signoff`** (Issue `#366`): Documentation-only (4 files, 100% disjoint from PR `#365`); ready for push/PR once reviewed.
+### Wave 10B — `M10`/`R28` Release Manifest Verifier & Dossier Sync (Active Branch, Issue `#369`)
+- Branch `chore/wave-10b-292-smoke-and-dossier-sync` (closes `#369`, refs `#292`):
+  - Adds `tools/probes/build/verify_linux_release_manifest.py` + `tools/probes/build/test_verify_linux_release_manifest.py` (Ruff-clean, 7/7 unit tests passing).
+  - Reconciles `handoff.md` and `docs/validation/1.0-release-signoff-dossier.md` to record Waves 8B (`24ae49c7`) & 9 (`51ba4280`) merged on `main`.
+  - Verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches for `#292` items 1 & 4 locally (ready to apply with a `workflow`-scoped GitHub token).
 
-## 3. Remaining Open Issues & Gates
-- **`#292`** — `chore(ci,session,package): close Completeness Critic Round 1 CI, backup retention, installer, and NOTICE gaps`
-  - Remaining: items 1 & 4 updating `.github/workflows/linux-probes.yml` (wire `test_quiet_host_gate.py`, `test_extract_shot_luma.py`, `test_capture_doc_provenance.py`) and `.github/workflows/build-linux-package.yml` (clean-env installed-binary smoke check); requires a GitHub token with `workflow` OAuth scope.
+## 2. Remaining Open Issues & Gates
+- **`#292`** — Apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches with a `workflow`-scoped token to wire `test_quiet_host_gate`, `test_capture_doc_provenance`, `test_extract_shot_luma`, `test_verify_linux_release_manifest`, `M10` release file-list emission, and clean-env installed-binary smoke check.
 - **`#198`** — `U12: Prove or bound Android compiler execution inside the application sandbox` (physical SM-X840 rerun of hardened `:compiler` APK still owed).
 - **`#169`** — `SteamOS/RADV: Investigate software cooperative-matrix fallback and AMD iGPU GPU frame-time bottlenecks` (quiet-host per-pass profiling owed).
 - **`#159`** — `SteamOS: Fairy illumination strobes during the first Z13 runtime session` (Wayland-native quiet-host capture, fix & visual recheck owed).
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
-- **Owner Release Gates** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M17` (iPhone/iPad sideload & 7-day re-sign), `M18` (Android SM-X840), `R30` (cross-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
+- **Owner Release Gates (All OPEN)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M17` (iPhone/iPad sideload & 7-day re-sign), `M18` (Android SM-X840), `R30` (cross-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–8 software work is verified exclusively against authored fixtures, fake toolchains, and fake runtimes. Physical owner-device acceptance remains open for every platform.
+> **Verification Distinction:** All Waves 2–10B software and CI work is verified exclusively against authored fixtures, fake toolchains, and fake runtimes. Physical owner-device acceptance remains **OPEN** for every platform.
 
-## 4. Immediate Owner Sign-Off Steps
-1. **Merge PR `#365` (Wave 8B)** once its Windows CI pass completes, then merge **Wave 9 (`#366`)** docs/dossier.
-2. **Close `#292` workflow items 1 & 4** using a `workflow`-scoped GitHub token, and confirm both `Rust checks` and `Rust checks (Apple)` (note `R24` macOS runner queue behavior in Section 3 of the dossier) are green on the final `main` commit.
-3. **Execute the physical owner-device checklist** in [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md) (`M15`, `M16`, `M17`, `M18` & `#198`, `#159`, `#169`, `#109`, and live `save-relay` `R30` cross-device round trips).
-4. **Update `save-relay` as needed** via `tools/update-save-relay.sh [<commit-sha>]` (see `docs/code-map.md` § `save-relay Integration & Easy-Update Guide`).
-5. **Sign off `licenses/NOTICE.txt` (`R30`) and `SPEC.md`** before tagging `1.0`.
+## 3. Immediate Owner Sign-Off Steps
+1. **Apply the verified `#292` workflow patches** to `.github/workflows/{linux-probes,build-linux-package}.yml` with a `workflow`-scoped GitHub token and confirm `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
+2. **Execute the physical owner-device checklist** in [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md) (`M15`, `M16`, `M17`, `M18` & `#198`, `#159`, `#169`, `#109`, and live `save-relay` `R30` cross-device round trips).
+3. **Update `save-relay` as needed** via `tools/update-save-relay.sh [<commit-sha>]` (see `docs/code-map.md` § `save-relay Integration & Easy-Update Guide`).
+4. **Sign off `licenses/NOTICE.txt` (`R30`) and `SPEC.md`** before tagging `1.0`.
