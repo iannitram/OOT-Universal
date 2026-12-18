@@ -7,8 +7,8 @@
 //!   (`macos_store`), and Android (`android_store`).
 //! - **Missing:**
 //!   1. **Controller mapping (`M8`, `R29`) schema evolution:** Extend `SettingsDocument` when
-//!   `oot-contracts` adds per-device controller mapping overrides, keeping
-//!   `MAX_SETTINGS_BYTES` bounded and unknown fields rejected.
+//!      `oot-contracts` adds per-device controller mapping overrides, keeping
+//!      `MAX_SETTINGS_BYTES` bounded and unknown fields rejected.
 //! - **Invariants to preserve:** Atomic write-and-rename, symlink/reparse-point refusal on
 //!   parent directories, bounded reads (`MAX_SETTINGS_BYTES`), and `M10` host-path redaction.
 
