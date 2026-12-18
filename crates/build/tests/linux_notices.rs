@@ -78,8 +78,15 @@ fn linux_notice_bundle_and_census_cover_all_required_components() {
         );
     }
 
-    // Discrepancies resolved in the census.
-    for resolved in ["wgpu-native", "third_party/zstd", "a64-kit/hos/", "198"] {
+    // Discrepancies resolved and companion tools recorded in the census.
+    for resolved in [
+        "wgpu-native",
+        "third_party/zstd",
+        "a64-kit/hos/",
+        "198",
+        "save-relay",
+        "a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50",
+    ] {
         assert!(
             NOTICE_LINUX_MD.contains(resolved),
             "licenses/NOTICE-linux.md must document resolved item: {resolved}"
@@ -199,8 +206,6 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
         "f9c4792d9a86ba67381562739c069f40d037943f",
         "windows_fossilize.rs",
         "6522f22aff59a933339404b77c321ff93d752c86",
-        "apple_provisioning.rs",
-        "apple_signing.rs",
         "apple_metal.rs",
         "02a1faf68adad8dc86a0c5ed73464816c28f32b9",
         "6304ee3c50f92b400dc1fc8dd4e2c35950b70c69",

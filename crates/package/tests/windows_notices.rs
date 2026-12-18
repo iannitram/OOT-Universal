@@ -188,6 +188,8 @@ fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
         "renderdoc_app.h",
         "stb_truetype.h",
         "198",
+        "save-relay",
+        "a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50",
     ] {
         assert!(
             NOTICE_WINDOWS_MD.contains(exclusion),
