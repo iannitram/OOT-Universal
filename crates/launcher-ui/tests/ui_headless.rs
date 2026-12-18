@@ -4,7 +4,7 @@
 //! Saves/Conflict, About) and forwarding of `Nav` + keyboard events without
 //! requiring a display server.
 
-#![cfg(not(any(target_os = "android", target_os = "ios")))]
+#![cfg(not(target_os = "android"))]
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -285,8 +285,9 @@ fn saves_conflict_and_about_pages_render_and_forward_keyboard_events() {
 
     // Return toggles LicenseDetails on About.
     let ret: slint::SharedString = Key::Return.into();
-    win.window()
-        .dispatch_event(WindowEvent::KeyPressed { text: ret.clone() });
+    win.window().dispatch_event(WindowEvent::KeyPressed {
+        text: ret.clone(),
+    });
     win.window()
         .dispatch_event(WindowEvent::KeyReleased { text: ret });
     assert!(win.get_about_license_expanded());

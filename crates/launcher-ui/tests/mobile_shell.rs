@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Pure-Rust integration tests for the mobile UI shell entrypoint layer (`mobile.rs`).
 //!
-//! Runs cleanly on Linux, Windows, macOS, Android, and iOS with zero Slint or
-//! hardware dependencies; physical Android (`M18`) and iOS (`M17`) device shells
-//! remain separate hardware gates.
+//! Runs cleanly on Linux, Windows, macOS, and Android with zero Slint or
+//! hardware dependencies; physical Android (`M18`) device shells remain a
+//! separate hardware gate.
 
 use oot_launcher_ui::{
     MobileGamepadButton, MobilePlatform, MobileScreen, MobileShellAction, MobileShellConfig,
@@ -11,23 +11,19 @@ use oot_launcher_ui::{
 };
 
 #[test]
-fn mobile_shell_configs_cover_android_and_ios_defaults() {
+fn mobile_shell_configs_cover_android_defaults() {
     let android = MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity);
     assert_eq!(android.platform, MobilePlatform::AndroidNativeActivity);
     assert_eq!(android.platform.display_name(), "Android NativeActivity");
+    assert!(android.safe_area_top > 0);
+    assert!(android.safe_area_bottom > 0);
     assert!(android.auto_sync_on_resume);
     assert!(android.pause_session_on_background);
-
-    let ios = MobileShellConfig::default_for(MobilePlatform::IosUiKit);
-    assert_eq!(ios.platform, MobilePlatform::IosUiKit);
-    assert_eq!(ios.platform.display_name(), "iOS UIKit");
-    assert!(ios.safe_area_top > 0);
-    assert!(ios.safe_area_bottom > 0);
 }
 
 #[test]
 fn touch_taps_respect_safe_areas_and_dispatch_primary_actions() {
-    let cfg = MobileShellConfig::default_for(MobilePlatform::IosUiKit);
+    let cfg = MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity);
     let mut ctrl = MobileShellController::new(cfg.clone());
 
     // Taps inside top/bottom cutouts or with NaN/out-of-bounds coordinates are ignored.
