@@ -7,10 +7,12 @@
 //! Physical iPhone/iPad UIKit sandbox URL wiring and live `devicectl` install remain gated
 //! on `M17` hardware verification.
 
+#[cfg(not(target_os = "macos"))]
+use oot_platform_support::apple_signing::SystemSigningCommandRunner;
 use oot_platform_support::apple_signing::{
     run_ios_signing_and_install, scrub_signing_diagnostics, AppleSigningFailureKind,
     IosResignRequest, SigningCommandOutput, SigningCommandRequest, SigningCommandRunner,
-    SigningRetryStep, SigningRunnerError, SystemSigningCommandRunner,
+    SigningRetryStep, SigningRunnerError,
 };
 use oot_platform_support::macos_paths::{
     resolve_ios_container_layout, verify_ios_app_bundle_dir, verify_ios_app_bundle_entries,
