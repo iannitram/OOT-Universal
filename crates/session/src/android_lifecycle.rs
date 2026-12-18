@@ -13,6 +13,7 @@
 //! - **Implemented today**: Android app-private layout validation (`OOT_ANDROID_FILES_DIR`,
 //!   `OOT_ANDROID_NO_BACKUP_FILES_DIR`, `OOT_ANDROID_CACHE_DIR`), `SaveRootLock`,
 //!   `PersistedSaveRelaySession`, `LD_*`/`DYLD_*` scrubbing, `OOT_VULKAN_SHADER_CACHE_DIR`,
+//!   validated Android Vulkan FSR upscaling and frame-pacing env propagation (`U13` / `M13`),
 //!   `RELINK_NO_UPDATE_CHECK=1` (`R11`), `R14` backup pruning, `M10` host-path redaction,
 //!   and a POSIX `Command::new` subprocess runner (suitable for Linux host tests and
 //!   non-sandboxed harness verification).
@@ -23,8 +24,6 @@
 //!   `AndroidVulkanRuntimePlan` in `oot_platform_support::android_runtime`, wiring
 //!   Adreno 830 layer-scratch, SPIR-V shuffle-XOR, SAF document URIs, `android_pad`,
 //!   and `android_thread_name`).
-//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime env/flags and frame-pacing
-//!   controls for Android Vulkan beyond base `options.ini` `upscaling_filter` (`0..=2`).
 //! - **Implementation contract (`M18`, `U12`, `U13`, `#198`)**:
 //!   1. Abstract the runtime execution step (step 9 below) behind a host-testable runner
 //!      trait or `#[cfg(target_os = "android")]` JNI bridge so Linux host unit tests
@@ -41,7 +40,12 @@ use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
 use oot_contracts::relink_invocation::RuntimeInvocation;
-use oot_contracts::{SaveSyncFailure, SaveSyncStatus};
+use oot_contracts::{
+    Architecture, RuntimeLaunchConfig, SaveSyncFailure, SaveSyncStatus, SettingsError,
+    TargetPlatform, TargetProfile, ENV_OOT_METALFX_MODE, ENV_OOT_METALFX_QUALITY,
+    ENV_OOT_METALFX_SHARPNESS, ENV_RX_VK_FRAME_PACING, ENV_RX_VK_FSR_QUALITY,
+    ENV_RX_VK_FSR_SHARPNESS, ENV_RX_VK_UPSCALE, MANAGED_UPSCALING_ENV_KEYS, MAX_UPSCALER_SHARPNESS,
+};
 use oot_platform_support::android_paths::{resolve_android_build_root, AndroidBuildPathError};
 use oot_saves::{
     prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
@@ -770,10 +774,10 @@ fn android_session<B, K, V>(
         return abort_before_spawn::<B>(&mut saves, run, launch, AndroidRunError::Cancelled);
     }
 
-    // 8. Build scrubbed child environment (removing LD_*/DYLD_* and invocation.env_remove,
-    //    setting OOT_VULKAN_SHADER_CACHE_DIR, and enforcing RELINK_NO_UPDATE_CHECK=1).
-    // TODO(remaining: U13 / M13): Propagate validated Android Vulkan FSR upscaling env/flags
-    // here before launch while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) forced last.
+    // 8. Build scrubbed child environment (removing LD_*/DYLD_*, stale upscaling vars,
+    //    OOT_METALFX_*, and invocation.env_remove; setting OOT_VULKAN_SHADER_CACHE_DIR;
+    //    propagating validated Android Vulkan FSR upscaling/frame-pacing env vars (`U13`/`M13`);
+    //    and enforcing RELINK_NO_UPDATE_CHECK=1 (`R11`) last).
     let child_env = build_scrubbed_child_env(inherited_env, effective_shader_cache, invocation);
 
     // TODO(remaining: M18 / U12 / #198): Replace direct subprocess `Command::new` on
@@ -869,9 +873,61 @@ fn abort_before_spawn<B: RelayBackend>(
     }
 }
 
+/// Computes validated Android Vulkan FSR upscaling and frame-pacing `(env_set, env_remove)`
+/// bindings from [`RuntimeLaunchConfig`], rejecting non-Vulkan modes such as Apple MetalFX.
+pub fn android_vulkan_upscaling_env(
+    config: &RuntimeLaunchConfig,
+) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+    if let Some(required) = config.upscaler_mode().required_capability() {
+        let supported = TargetProfile::new(Architecture::Aarch64, TargetPlatform::Android)
+            .is_ok_and(|target| target.supports_upscaler(required));
+        if !supported {
+            return Err(SettingsError::IncompatibleUpscaler {
+                mode: config.upscaler_mode(),
+                platform: TargetPlatform::Android,
+            });
+        }
+    }
+    Ok(config.upscaling_env_bindings())
+}
+
 /// Returns `true` for dynamic-linker / loader environment variables that must be scrubbed before launch.
 fn is_scrubbed_loader_var(key: &str) -> bool {
     key.starts_with("LD_") || key.starts_with("DYLD_")
+}
+
+/// Returns `true` for Apple MetalFX environment keys that are never valid on Android Vulkan.
+fn is_non_android_upscaling_var(key: &str) -> bool {
+    matches!(
+        key,
+        ENV_OOT_METALFX_MODE | ENV_OOT_METALFX_QUALITY | ENV_OOT_METALFX_SHARPNESS
+    )
+}
+
+/// Returns `true` when `(key, value)` is a validated Android Vulkan FSR upscaling or
+/// frame-pacing binding (`U13` / `M13`), or when `key` is not a managed upscaling variable.
+fn is_valid_android_upscaling_binding(key: &str, value: &str) -> bool {
+    if is_non_android_upscaling_var(key) {
+        return false;
+    }
+    match key {
+        ENV_RX_VK_UPSCALE => value == "fsr1",
+        ENV_RX_VK_FSR_QUALITY => {
+            matches!(
+                value,
+                "ultra_quality" | "quality" | "balanced" | "performance"
+            )
+        }
+        ENV_RX_VK_FSR_SHARPNESS => {
+            !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && value
+                    .parse::<u8>()
+                    .is_ok_and(|sharpness| sharpness <= MAX_UPSCALER_SHARPNESS)
+        }
+        ENV_RX_VK_FRAME_PACING => matches!(value, "low_latency" | "smooth"),
+        _ => true,
+    }
 }
 
 /// Builds the final scrubbed child `(key, value)` environment pairs for an Android runtime launch.
@@ -890,6 +946,9 @@ where
     for (k, v) in inherited_env {
         let key = k.as_ref();
         if is_scrubbed_loader_var(key) {
+            continue;
+        }
+        if MANAGED_UPSCALING_ENV_KEYS.contains(&key) {
             continue;
         }
         if invocation.env_remove.iter().any(|rem| rem == key) {
@@ -914,6 +973,9 @@ where
     ));
 
     for (key, value) in &invocation.env {
+        if !is_valid_android_upscaling_binding(key, value) {
+            continue;
+        }
         if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == key) {
             *existing = (key.clone(), value.clone());
         } else {
@@ -921,7 +983,8 @@ where
         }
     }
 
-    // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`).
+    // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation
+    // environment entries can disable it.
     if let Some(existing) = env_pairs
         .iter_mut()
         .find(|(ek, _)| ek == ENV_RELINK_NO_UPDATE_CHECK)
@@ -1376,4 +1439,201 @@ fn ensure_dir_no_symlink(target: &Path) -> Result<(), AndroidSessionLayoutError>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot_contracts::{
+        FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
+        UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    };
+
+    fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn fsr_vulkan_and_frame_pacing_propagate_while_r11_stays_forced_last() {
+        let settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::PlatformDefault,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Balanced,
+                75,
+                FramePacingMode::LowLatency,
+            )
+            .expect("valid FSR-Vulkan upscaling config"),
+        );
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&settings).expect("launch config");
+        let (set, remove) =
+            android_vulkan_upscaling_env(&launch_cfg).expect("Android supports FSR-Vulkan");
+        assert!(set.contains(&(ENV_RX_VK_UPSCALE, "fsr1".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_QUALITY, "balanced".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_SHARPNESS, "75".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FRAME_PACING, "low_latency".to_owned())));
+        assert!(remove.contains(&ENV_OOT_METALFX_MODE));
+
+        let mut invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/data/local/oot/relink"),
+            Path::new("/data/local/oot/saves"),
+        )
+        .expect("runtime invocation");
+        // Attempt to defeat R11 via invocation.env; build_scrubbed_child_env must override it.
+        if let Some(entry) = invocation
+            .env
+            .iter_mut()
+            .find(|(k, _)| k == ENV_RELINK_NO_UPDATE_CHECK)
+        {
+            entry.1 = "0".to_owned();
+        }
+
+        let inherited = [
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("OOT_METALFX_MODE", "temporal"),
+            ("RX_VK_FSR_SHARPNESS", "99"),
+            ("RELINK_NO_UPDATE_CHECK", "0"),
+            ("KEEP_ME", "yes"),
+        ];
+        let cache_dir = Path::new("/data/local/oot/cache/vulkan");
+        let child_env = build_scrubbed_child_env(&inherited, cache_dir, &invocation);
+
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), Some("fsr1"));
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FSR_QUALITY),
+            Some("balanced")
+        );
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_SHARPNESS), Some("75"));
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("low_latency")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_VULKAN_SHADER_CACHE_DIR),
+            Some("/data/local/oot/cache/vulkan")
+        );
+        assert_eq!(env_lookup(&child_env, "KEEP_ME"), Some("yes"));
+        assert_eq!(env_lookup(&child_env, "LD_PRELOAD"), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_MODE), None);
+    }
+
+    #[test]
+    fn upscaler_off_scrubs_stale_inherited_upscaling_and_frame_pacing_env() {
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&Settings::default()).expect("config");
+        let invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/data/local/oot/relink"),
+            Path::new("/data/local/oot/saves"),
+        )
+        .expect("invocation");
+
+        let inherited = [
+            (ENV_RX_VK_UPSCALE, "fsr1"),
+            (ENV_RX_VK_FSR_QUALITY, "performance"),
+            (ENV_RX_VK_FSR_SHARPNESS, "80"),
+            (ENV_RX_VK_FRAME_PACING, "smooth"),
+            (ENV_OOT_METALFX_MODE, "spatial"),
+            (ENV_OOT_METALFX_QUALITY, "quality"),
+            (ENV_OOT_METALFX_SHARPNESS, "50"),
+            ("RELINK_NO_UPDATE_CHECK", "0"),
+        ];
+        let child_env = build_scrubbed_child_env(
+            &inherited,
+            Path::new("/data/local/oot/cache/vulkan"),
+            &invocation,
+        );
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert_eq!(
+                env_lookup(&child_env, key),
+                None,
+                "stale managed upscaling key {key} must be scrubbed"
+            );
+        }
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn non_android_metalfx_and_invalid_fsr_values_are_rejected_or_scrubbed() {
+        let metalfx_settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::UltraQuality,
+                60,
+                FramePacingMode::Smooth,
+            )
+            .expect("valid MetalFX config"),
+        );
+        let metalfx_cfg =
+            RuntimeLaunchConfig::from_settings(&metalfx_settings).expect("launch config");
+        assert_eq!(
+            android_vulkan_upscaling_env(&metalfx_cfg),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::MetalFxTemporal,
+                platform: TargetPlatform::Android,
+            })
+        );
+
+        let mut invocation = RuntimeInvocation::new(
+            &metalfx_cfg,
+            Path::new("/data/local/oot/relink"),
+            Path::new("/data/local/oot/saves"),
+        )
+        .expect("invocation");
+        // Inject malformed Vulkan FSR values directly to verify defensive scrubbing.
+        invocation
+            .env
+            .push((ENV_RX_VK_UPSCALE.to_owned(), "dlss".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FSR_QUALITY.to_owned(), "bogus".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FSR_SHARPNESS.to_owned(), "150".to_owned()));
+
+        let child_env = build_scrubbed_child_env(
+            &[("KEEP", "1")],
+            Path::new("/data/local/oot/cache/vulkan"),
+            &invocation,
+        );
+
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_MODE), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_SHARPNESS), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_SHARPNESS), None);
+        // Valid frame pacing from the invocation still propagates, and R11 stays forced.
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("smooth")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
 }

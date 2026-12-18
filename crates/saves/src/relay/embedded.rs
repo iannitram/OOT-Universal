@@ -1,7 +1,7 @@
 //! In-process [`RelayBackend`] adapter directly bridging the pinned upstream `save-relay` crate.
 //!
 //! Uses `save_relay::sync::{status, pull, push}` over any [`save_relay::remote::Remote`]
-//! (pure Rust, no subprocesses), enabling desktop and mobile targets (`M2`, `M17`, `M18`)
+//! (pure Rust, no subprocesses), enabling desktop and mobile targets (`M2`, `M18`)
 //! to share one upstream implementation. See `docs/code-map.md` and `ROADMAP.md` for
 //! architecture and update cadence.
 

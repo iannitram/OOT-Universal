@@ -31,9 +31,9 @@ pub mod android_lifecycle;
 
 #[cfg(target_os = "android")]
 pub use android_lifecycle::{
-    classify_android_exit, redact_host_paths, run_android_continue, run_android_continue_with_env,
-    AndroidContinueConfig, AndroidContinueOutcome, AndroidRunError, AndroidRuntimeExit,
-    AndroidSessionLayout, AndroidSessionLayoutError,
+    android_vulkan_upscaling_env, classify_android_exit, redact_host_paths, run_android_continue,
+    run_android_continue_with_env, AndroidContinueConfig, AndroidContinueOutcome, AndroidRunError,
+    AndroidRuntimeExit, AndroidSessionLayout, AndroidSessionLayoutError,
 };
 
 #[cfg(any(target_os = "linux", windows))]
