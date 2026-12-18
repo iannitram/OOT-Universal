@@ -206,7 +206,7 @@ fn has_graphical_session(
     if no_gui_env.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
         return false;
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = (wayland_display, x11_display);
         false
@@ -216,7 +216,10 @@ fn has_graphical_session(
         let _ = (wayland_display, x11_display);
         true
     }
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+    ))]
     {
         wayland_display.is_some_and(|v| !v.is_empty()) || x11_display.is_some_and(|v| !v.is_empty())
     }
@@ -490,7 +493,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
     #[test]
     fn gui_delegate_target_checks_display_flags_symlinks_and_permissions() {
         use std::os::unix::fs::PermissionsExt;

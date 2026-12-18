@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+#![cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 //! Integration tests for [`AndroidProductionSetupService`] and [`AndroidRuntimeShaderPrepHook`].
 //!
 //! Note: These tests use authored NUP/ELF64 fixtures and fake `:compiler` sandbox toolchains.

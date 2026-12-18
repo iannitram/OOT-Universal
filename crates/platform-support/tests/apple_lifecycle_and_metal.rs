@@ -35,7 +35,11 @@ impl TempAppBundle {
             .duration_since(UNIX_EPOCH)
             .expect("clock past epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        #[cfg(unix)]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let path = base.join(format!(
             "oot-apple-bundle-{}-{nanos}-{seq}.app",
             std::process::id()
         ));

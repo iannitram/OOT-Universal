@@ -525,13 +525,21 @@ mod tests {
     fn probe_exercises_char_device_open_and_rejects_symlinks_and_sockets() {
         use std::os::unix::net::UnixListener;
 
-        let scratch = std::env::temp_dir().join(format!(
-            "oot-udmabuf-unix-{}-{}",
+        // Keep socket directory path short so `UnixListener::bind` stays well below
+        // macOS's 104-byte `sun_path` limit (where `TMPDIR` is `/var/folders/...`).
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let scratch = base.join(format!(
+            "oot-u-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
+                % 1_000_000_000
         ));
         fs::create_dir_all(&scratch).unwrap();
         let limit_ok = scratch.join("limit_ok");
