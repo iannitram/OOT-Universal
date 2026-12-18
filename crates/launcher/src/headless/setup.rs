@@ -2,7 +2,7 @@ use super::*;
 #[cfg(any(target_os = "macos", target_os = "android"))]
 use crate::services::RuntimeShaderPrepHook;
 
-/// Builds a [`ProductionSetupService`] on Linux, macOS, and Windows, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
+/// Builds a [`ProductionSetupService`] on Linux, macOS, Android, and Windows, attaching [`RuntimeShaderPrepHook`] when `--prepare-shaders` is set.
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
@@ -27,13 +27,7 @@ pub fn build_production_setup_service(
     }
 }
 
-/// Returns [`SetupServiceError::UnsupportedOnHost`] on targets other than Linux, macOS, and Windows.
-// TODO(remaining: U04 / M17 / M18 / #198): Replace this catch-all stub with dedicated
-// `#[cfg(target_os = "android")]` (`M18`/`#198`) and `#[cfg(target_os = "ios")]` (`M17`)
-// builders once mobile `services::setup_production_*` modules land.
-// Contract: verify non-symlink patch manifests (`<= 1 MiB`), attach each target's
-// `RuntimeShaderPrepHook` (`R11` `RELINK_NO_UPDATE_CHECK=1`), redact host paths (`M10`), and
-// preserve cross-target clippy cleanliness.
+/// Returns [`SetupServiceError::UnsupportedOnHost`] on targets outside the 4 active 1.0 platforms (Linux, macOS, Android, Windows).
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
@@ -478,8 +472,6 @@ pub fn init_settings_service(
             windows
         )))]
         {
-            // TODO(remaining: M17): Add `#[cfg(target_os = "ios")]` arm mapping `cfg_home`
-            // to `SettingsStore::IosAppContainer(cfg_home.clone())` instead of generic `File`.
             SettingsStore::File(cfg_home.join("oot-universal/settings.json"))
         }
     } else {
@@ -492,8 +484,6 @@ pub fn init_settings_service(
         }
         #[cfg(not(any(target_os = "macos", target_os = "android")))]
         {
-            // TODO(remaining: M17): Include `target_os = "ios"` in the `default_for_host()`
-            // branch above once `SettingsStore::default_for_host()` supports iOS containers.
             return Ok(None);
         }
     };
