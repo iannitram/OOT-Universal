@@ -92,6 +92,11 @@ export component MainWindow inherits Window {
     callback trigger-steam(int);
     callback picker-select(int);
     callback picker-cancel();
+    // Interactive U13 upscaling & frame-pacing callbacks (Settings page)
+    callback cycle-upscaler-mode();
+    callback cycle-upscaler-quality();
+    callback cycle-frame-pacing();
+    callback adjust-upscaler-sharpness(int);
 
     forward-focus: key_scope;
 
@@ -226,6 +231,10 @@ export component MainWindow inherits Window {
                 settings-frame-pacing: root.settings-frame-pacing;
                 settings-graphics-backend: root.settings-graphics-backend;
                 activate-target(page, target) => { root.activate-target(page, target); }
+                cycle-upscaler-mode => { root.cycle-upscaler-mode(); }
+                cycle-upscaler-quality => { root.cycle-upscaler-quality(); }
+                cycle-frame-pacing => { root.cycle-frame-pacing(); }
+                adjust-upscaler-sharpness(delta) => { root.adjust-upscaler-sharpness(delta); }
             }
 
             if root.active-page == 3 : saves_page := SavesPage {
