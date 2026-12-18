@@ -187,7 +187,10 @@ def _parse_ustar_member(data: bytes, offset: int) -> tuple[str, int, bytes, int]
         raise ReleaseManifestError("uid, gid, and mtime must be zero")
     if header[157:257].strip(b"\0") or header[265:329].strip(b"\0"):
         raise ReleaseManifestError("owner names and link targets are forbidden")
-    if any(header[329:345]):
+    if (
+        _octal(header[329:337], "devmajor") != 0
+        or _octal(header[337:345], "devminor") != 0
+    ):
         raise ReleaseManifestError("device metadata is forbidden")
     if any(header[500:512]):
         raise ReleaseManifestError("nonzero reserved header bytes are forbidden")
@@ -264,7 +267,10 @@ def verify_archive_bytes(data: bytes) -> list[ReleaseMember]:
             f"missing required release member(s): {', '.join(missing)}"
         )
 
-    assert manifest_payload is not None
+    if manifest_payload is None:
+        raise ReleaseManifestError(
+            f"missing required release member(s): {MANIFEST_MEMBER}"
+        )
     _check_manifest_host_paths(manifest_payload)
 
     return [members[key] for key in sorted(members)]
@@ -300,15 +306,21 @@ def format_release_manifest(members: list[ReleaseMember]) -> str:
 def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
     """Read a regular file without following symlinks and enforce a strict byte bound."""
     try:
-        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
         fd = os.open(path, flags)
-        metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode):
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ReleaseManifestError("input path must be a regular file")
+            if metadata.st_size > max_bytes:
+                raise ReleaseManifestError("input file exceeds size limit")
+        except BaseException:
             os.close(fd)
-            raise ReleaseManifestError("input path must be a regular file")
-        if metadata.st_size > max_bytes:
-            os.close(fd)
-            raise ReleaseManifestError("input file exceeds size limit")
+            raise
         with os.fdopen(fd, "rb") as stream:
             raw = stream.read(max_bytes + 1)
         if len(raw) > max_bytes:
@@ -317,6 +329,24 @@ def _read_regular_bounded(path: Path, max_bytes: int) -> bytes:
     except OSError as exc:
         raise ReleaseManifestError(
             f"cannot read input file: {exc.strerror or exc}"
+        ) from exc
+
+
+def _write_manifest_file(path: Path, rendered: str) -> None:
+    """Write the verified manifest without following symlinks."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(path, flags, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(rendered)
+    except OSError as exc:
+        raise ReleaseManifestError(
+            f"cannot write manifest file: {exc.strerror or exc}"
         ) from exc
 
 
@@ -346,12 +376,12 @@ def main(argv: list[str] | None = None) -> int:
             raw = _read_regular_bounded(args.file_list, MAX_FILE_LIST_BYTES)
             paths = verify_file_list(raw.decode("utf-8").splitlines())
             rendered = "\n".join(paths) + "\n"
+        if args.emit_manifest is not None:
+            _write_manifest_file(args.emit_manifest, rendered)
     except (ReleaseManifestError, UnicodeDecodeError) as exc:
         print(f"Linux release manifest rejected: {exc}", file=sys.stderr)
         return 1
 
-    if args.emit_manifest is not None:
-        args.emit_manifest.write_text(rendered, encoding="utf-8")
     sys.stdout.write(rendered)
     return 0
 
