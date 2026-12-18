@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """M10/R28 verifier and file-list emitter for Linux application release packages."""
 
 from __future__ import annotations
