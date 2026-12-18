@@ -11,7 +11,7 @@
 //! - Strict save-scope enforcement (never syncing caches, keys, game
 //!   libraries, or reserved `.save-relay-*` entries)
 //!
-//! ## Remaining / Implementation Guide (`U08`, `M2`, `M17`, `M18`, `M19`, `R14`)
+//! ## Remaining / Implementation Guide (`U08`, `M2`, `M18`, `M19`, `R14`)
 //! - **Implemented today:** Trait-backed `SaveRelaySession` (`pre_launch`, `pre_launch_anyway`,
 //!   `finish_session`, `abandon_launch`, `retry_pending_push`, `resolve_conflict`,
 //!   `resolve_conflict_anyway`) with verified pre-overwrite backups and strict save-scope
@@ -21,10 +21,10 @@
 //!      policy hook around `retry_pending_push` (and transient network errors during
 //!      `pre_launch`/`finish_session`) so desktop and mobile launchers can schedule retries
 //!      without blocking gameplay or losing `pending_push` durability.
-//!   2. **Mobile suspend/resume lifecycle hooks (`U08`, `M17`, `M18`):** Wire iOS
-//!      background/foreground transitions and Android `onPause`/`onResume` into verified
-//!      local backup + deferred push flushing while respecting `SaveRootLock` and
-//!      `PersistedSaveRelaySession` serialization.
+//!   2. **Android suspend/resume lifecycle hooks (`U08`, `M18`):** Wire Android
+//!      `onPause`/`onResume` transitions into verified local backup + deferred push
+//!      flushing while respecting `SaveRootLock` and `PersistedSaveRelaySession`
+//!      serialization.
 //! - **Invariants to preserve:** `M19` (always create and verify a local backup via
 //!   `run_after_verified_backup` before mutating saves on `KeepRemote` or pull), `R14`
 //!   (prune old backups after successful cycles via `crate::prune_backups`), and `R28`/`M10`

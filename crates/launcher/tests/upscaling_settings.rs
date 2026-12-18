@@ -314,3 +314,16 @@ fn macos_metal_cache_dir_resolves_inside_app_support_layout() {
     );
     assert_eq!(MACOS_METAL_CACHE_DIR_NAME, "metal-shader-cache");
 }
+
+#[test]
+fn android_shader_cache_dir_resolves_inside_android_layout_root() {
+    use oot_launcher::headless::{android_shader_cache_dir, ANDROID_SHADER_CACHE_DIR_NAME};
+    use std::path::Path;
+
+    let cache_root = Path::new("/data/user/0/org.oot.universal/cache/oot-universal");
+    assert_eq!(
+        android_shader_cache_dir(cache_root),
+        cache_root.join(ANDROID_SHADER_CACHE_DIR_NAME)
+    );
+    assert_eq!(ANDROID_SHADER_CACHE_DIR_NAME, "vulkan-shader-cache");
+}

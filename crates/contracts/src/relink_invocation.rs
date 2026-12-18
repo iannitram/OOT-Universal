@@ -40,13 +40,13 @@
 //! - `RELINK_NO_UPDATE_CHECK=1` keeps the base's own update offer off. With an
 //!   image on argv the runtime skips its update check anyway; this is a guard.
 //!
-//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M17`, `M18`)
+//! ## Remaining / Implementation Guide (`U07`, `U13`, `M12`, `M13`, `M16`, `M18`)
 //! - **Implemented today:** Deterministic translation of `RuntimeLaunchConfig` into pinned
 //!   ProjectReLink `relink_options.ini` (`upscaling=0|1|2`, `resolution`, `frame_generation`),
 //!   `relink_env.txt` (including U13 FSR-Vulkan, MetalFX, and frame-pacing env bindings),
 //!   argv, and scrubbed env.
 //! - **Missing:**
-//!   1. **Apple Metal (`U07`, `M12`, `M16`, `M17`) & Android (`M18`) invocation contract:**
+//!   1. **macOS Apple Metal (`U07`, `M12`, `M16`) & Android (`M18`) invocation contract:**
 //!      Add renderer-backend selection and shader/Metal cache path wiring for non-Vulkan
 //!      Apple hosts and mobile in-process runtime entrypoints (where argv/env files are
 //!      passed structurally rather than spawned via CLI).

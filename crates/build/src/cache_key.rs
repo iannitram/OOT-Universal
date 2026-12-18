@@ -243,7 +243,7 @@ pub enum UpscalingBuildOption {
     Disabled,
     /// AMD FSR-Vulkan native upscaler build hook (Linux / Windows / Android).
     FsrVulkan,
-    /// Apple MetalFX native upscaler build hook (macOS / iOS).
+    /// Apple MetalFX native upscaler build hook (macOS Apple Silicon).
     MetalFx,
 }
 
