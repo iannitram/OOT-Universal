@@ -21,9 +21,9 @@ pub mod macos_lifecycle;
 
 #[cfg(target_os = "macos")]
 pub use macos_lifecycle::{
-    classify_macos_exit, redact_host_paths, run_macos_continue, run_macos_continue_with_env,
-    MacosContinueConfig, MacosContinueOutcome, MacosRunError, MacosRuntimeExit, MacosSessionLayout,
-    MacosSessionLayoutError,
+    classify_macos_exit, macos_metalfx_upscaling_env, redact_host_paths, run_macos_continue,
+    run_macos_continue_with_env, MacosContinueConfig, MacosContinueOutcome, MacosRunError,
+    MacosRuntimeExit, MacosSessionLayout, MacosSessionLayoutError,
 };
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

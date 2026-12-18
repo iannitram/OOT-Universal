@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-18  
-**Baseline `main`:** `e594b217` (Waves 2–12 merged, including Wave 12 PRs `#382` `d017999e`, `#381` `48006dcc`, and `#383` `e594b217`)  
+**Baseline `main`:** `2d0332e3` (Waves 2–14 merged, including Wave 13 PRs `#388` `ed88511d` & `#389` `04cb304d` and Wave 14 PRs `#392` `439ad4ee` & `#393` `2d0332e3`)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -63,8 +63,16 @@
 - **PR #383** (`e594b217`, refs `#379`, Neon): Cleaned residual `cfg!`/test fixtures in `crates/copy` and `crates/saves`, recorded `save-relay` (`v1.0.0-rc.4`) in `licenses/NOTICE-linux.md` and `licenses/NOTICE-windows.md`, and pruned stale assertions in `crates/build/tests/linux_notices.rs`.
 - **PR #381** (`48006dcc`, closes `#380`, Hydrogen): Retired obsolete probe scripts under `tools/probes/abi/` and updated active probe READMEs and validation guides.
 
+### Wave 13 — Android `U13` Env Hardening, Launcher CLI Overrides & macOS Cache Wiring (2/2 Merged)
+- **PR #388** (`ed88511d`, closes `#386`, `U13`/`M13`): Added `android_vulkan_upscaling_env` and `build_scrubbed_child_env` `MANAGED_UPSCALING_ENV_KEYS` scrubbing/validation in `crates/session/src/android_lifecycle.rs` (re-exported in `crates/session/src/lib.rs`), rejecting non-Android MetalFX keys and malformed Vulkan FSR values while keeping `RELINK_NO_UPDATE_CHECK=1` (`R11`) forced last.
+- **PR #389** (`04cb304d`, closes `#387`, `U13`/`M16`): Wired launcher `U13` CLI upscaling overrides and tests (`crates/launcher`), wired macOS `metal_cache_dir` into the macOS session path, and scrubbed remaining `M17`/iOS TODO comments in `crates/launcher` and `crates/launcher-ui`.
+
+### Wave 14 — Slint `U13` UI Bindings, Android Shader Cache Wiring & Non-Monolithic `#379` Scrub (2/2 Merged)
+- **PR #392** (`439ad4ee`, closes `#390`, `U13`/`M13`): Wired `U13` upscaling mode, quality, sharpness, and frame-pacing bindings into the Slint launcher UI (`crates/launcher-ui/src/ui_bridge.rs`, `ui/{main,pages}.slint`) with headless UI test coverage (`crates/launcher-ui/tests/u13_upscaling_ui.rs`).
+- **PR #393** (`2d0332e3`, closes `#391`, refs `#379`, `M18`): Wired Android `shader_cache_dir` in `crates/launcher/src/headless/session.rs` (plus `crates/launcher/tests/upscaling_settings.rs`) and finished the non-monolithic `#379` iOS/`M17` wording scrub across `crates/{build,contracts,copy,platform-support,saves}`.
+
 ## 2. Remaining Open Issues & Gates
-- **`#378` & `#379`** — Remaining oversized local-git updates (`docs/code-map.md`, `licenses/NOTICE.txt` `save-relay` entry, and 3 single-line `cfg!` cleanups in `crates/build/src/*_relink_game.rs`).
+- **`#378` & `#379`** — Remaining oversized local-git updates (`docs/code-map.md`, `licenses/NOTICE.txt` `save-relay` entry, and 3 single-line `cfg!` cleanups in `crates/build/src/*_relink_game.rs`; non-monolithic iOS/`M17` scrub completed in `#393`).
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
 - **`#198`** — `U12: Prove or bound Android compiler execution inside the application sandbox` (physical SM-X840 rerun of hardened `:compiler` APK still owed).
 - **`#169`** — `SteamOS/RADV: Investigate software cooperative-matrix fallback and AMD iGPU GPU frame-time bottlenecks` (quiet-host per-pass profiling owed).
@@ -72,7 +80,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–12 software and CI work is verified exclusively against authored fixtures, fake toolchains, and fake runtimes. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–14 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
