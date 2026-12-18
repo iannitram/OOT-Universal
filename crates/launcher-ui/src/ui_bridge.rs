@@ -12,7 +12,7 @@ use oot_contracts::{
     AboutFocus, AboutSummary, Architecture, FramePacingMode, GraphicsBackend, LaunchMode,
     LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus, SavesViewModel, Settings, SettingsFocus,
     SetupFocus, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
-    UpscalerCapability, UpscalerMode, UpscalerQuality,
+    UpscalerCapability, UpscalerMode, UpscalerQuality, UpscalingConfig, MAX_UPSCALER_SHARPNESS,
 };
 use oot_launcher::file_picker::{FilePicker, PickerEntryKind};
 use oot_launcher::headless::{redact_host_paths, HeadlessConfig, HeadlessError};
@@ -341,6 +341,112 @@ pub const fn format_frame_pacing(mode: FramePacingMode) -> &'static str {
     }
 }
 
+/// Interactive U13 upscaling and frame-pacing settings intents dispatched from Slint callbacks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UiIntent {
+    /// Cycles the platform-native upscaler mode among modes supported on the active target.
+    CycleUpscalerMode,
+    /// Cycles the U13 upscaler quality preset (`UltraQuality -> Quality -> Balanced -> Performance`).
+    CycleUpscalerQuality,
+    /// Cycles the U13 presentation frame-pacing mode (`Auto -> LowLatency -> Smooth`).
+    CycleFramePacing,
+    /// Adjusts U13 upscaler sharpening strength by a signed delta, clamped to `0..=100`.
+    AdjustUpscalerSharpness(i32),
+}
+
+/// Returns the next [`UpscalerMode`] supported on `target`, wrapping back to [`UpscalerMode::Auto`].
+pub fn next_upscaler_mode(current: UpscalerMode, target: Option<TargetProfile>) -> UpscalerMode {
+    let mut modes = vec![UpscalerMode::Auto];
+    match target {
+        Some(profile) => {
+            for cap in profile.supported_upscalers() {
+                modes.push(match cap {
+                    UpscalerCapability::FsrVulkan => UpscalerMode::FsrVulkan,
+                    UpscalerCapability::MetalFxSpatial => UpscalerMode::MetalFxSpatial,
+                    UpscalerCapability::MetalFxTemporal => UpscalerMode::MetalFxTemporal,
+                });
+            }
+        }
+        None => {
+            modes.extend_from_slice(&[
+                UpscalerMode::FsrVulkan,
+                UpscalerMode::MetalFxSpatial,
+                UpscalerMode::MetalFxTemporal,
+            ]);
+        }
+    }
+    match modes.iter().position(|&mode| mode == current) {
+        Some(idx) => modes[(idx + 1) % modes.len()],
+        None => UpscalerMode::Auto,
+    }
+}
+
+/// Returns the next [`UpscalerQuality`] preset in cycle order (`U13`).
+pub const fn next_upscaler_quality(current: UpscalerQuality) -> UpscalerQuality {
+    match current {
+        UpscalerQuality::UltraQuality => UpscalerQuality::Quality,
+        UpscalerQuality::Quality => UpscalerQuality::Balanced,
+        UpscalerQuality::Balanced => UpscalerQuality::Performance,
+        UpscalerQuality::Performance => UpscalerQuality::UltraQuality,
+    }
+}
+
+/// Returns the next [`FramePacingMode`] in cycle order (`U13`).
+pub const fn next_frame_pacing(current: FramePacingMode) -> FramePacingMode {
+    match current {
+        FramePacingMode::Auto => FramePacingMode::LowLatency,
+        FramePacingMode::LowLatency => FramePacingMode::Smooth,
+        FramePacingMode::Smooth => FramePacingMode::Auto,
+    }
+}
+
+/// Adjusts upscaler sharpening strength by `delta`, clamping cleanly to `0..=100` (`U13`).
+pub fn adjust_upscaler_sharpness(current: u8, delta: i32) -> u8 {
+    i32::from(current)
+        .saturating_add(delta)
+        .clamp(0, i32::from(MAX_UPSCALER_SHARPNESS)) as u8
+}
+
+/// Applies one U13 [`UiIntent`] to the open Settings draft on `app`, returning `true` if updated.
+fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
+    let snapshot = app.snapshot();
+    let Some(current) = snapshot.draft_settings else {
+        return false;
+    };
+    let target = target_profile_from_snapshot(&snapshot);
+    let cfg = current.upscaling_config();
+    let (mode, quality, sharpness, frame_pacing) = match intent {
+        UiIntent::CycleUpscalerMode => (
+            next_upscaler_mode(cfg.mode(), target),
+            cfg.quality(),
+            cfg.sharpness(),
+            cfg.frame_pacing(),
+        ),
+        UiIntent::CycleUpscalerQuality => (
+            cfg.mode(),
+            next_upscaler_quality(cfg.quality()),
+            cfg.sharpness(),
+            cfg.frame_pacing(),
+        ),
+        UiIntent::CycleFramePacing => (
+            cfg.mode(),
+            cfg.quality(),
+            cfg.sharpness(),
+            next_frame_pacing(cfg.frame_pacing()),
+        ),
+        UiIntent::AdjustUpscalerSharpness(delta) => (
+            cfg.mode(),
+            cfg.quality(),
+            adjust_upscaler_sharpness(cfg.sharpness(), delta),
+            cfg.frame_pacing(),
+        ),
+    };
+    let Ok(updated_cfg) = UpscalingConfig::new(mode, quality, sharpness, frame_pacing) else {
+        return false;
+    };
+    app.set_draft_settings(current.with_upscaling_config(updated_cfg))
+}
+
 /// Returns the platform-native upscaler labels supported by `target` (`U13`).
 pub fn supported_upscaler_labels(target: TargetProfile) -> Vec<&'static str> {
     target
@@ -602,8 +708,8 @@ pub struct LauncherUiController {
 }
 
 impl LauncherUiController {
-    /// Binds `window` callbacks (`nav`, `select-page`, `activate-target`, `trigger-steam`) to
-    /// `app` and syncs the initial [`Snapshot`].
+    /// Binds `window` callbacks (`nav`, `select-page`, `activate-target`, `trigger-steam`, and
+    /// U13 upscaling/frame-pacing callbacks) to `app` and syncs the initial [`Snapshot`].
     pub fn bind<F>(window: MainWindow, app: App, on_effect: F) -> Self
     where
         F: FnMut(AppEffect) + 'static,
@@ -696,6 +802,87 @@ impl LauncherUiController {
             });
         }
 
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_cycle_upscaler_mode(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::CycleUpscalerMode);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_cycle_upscaler_quality(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::CycleUpscalerQuality);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_cycle_frame_pacing(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::CycleFramePacing);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_adjust_upscaler_sharpness(move |delta| {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated =
+                        apply_ui_intent_on_app(&mut app, UiIntent::AdjustUpscalerSharpness(delta));
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
         Self { window, core }
     }
 
@@ -725,6 +912,21 @@ impl LauncherUiController {
         sync_snapshot_to_window(&self.window, &snapshot);
         self.core.enqueue_and_flush(effect);
         effect
+    }
+
+    /// Dispatches one U13 [`UiIntent`] into the open Settings draft and re-syncs [`MainWindow`].
+    ///
+    /// Returns `true` when the Settings draft was open and updated.
+    pub fn dispatch_intent(&self, intent: UiIntent) -> bool {
+        let (updated, snapshot) = {
+            let mut app = self.core.app.borrow_mut();
+            let updated = apply_ui_intent_on_app(&mut app, intent);
+            (updated, app.snapshot())
+        };
+        if updated {
+            sync_snapshot_to_window(&self.window, &snapshot);
+        }
+        updated
     }
 
     /// Applies one [`AppEvent`] completion, re-syncs [`MainWindow`], and forwards any follow-up effect.
