@@ -1209,7 +1209,12 @@ pub(super) fn run_session_effect(
 }
 
 /// Rejects live Continue session execution on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 pub(super) fn run_session_effect(
     _app: &mut App,
     _pull_operation: OperationId,
@@ -1335,7 +1340,12 @@ pub(super) fn run_session_push_effect(
 }
 
 /// Rejects live session push retries on unsupported hosts with [`HeadlessError::SessionUnsupportedOnHost`].
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 pub(super) fn run_session_push_effect(
     _app: &mut App,
     _push_operation: OperationId,

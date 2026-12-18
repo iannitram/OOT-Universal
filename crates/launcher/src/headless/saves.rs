@@ -6,9 +6,19 @@ use super::layout::describe_linux_layout_error;
 use super::layout::describe_macos_layout_error;
 #[cfg(windows)]
 use super::layout::describe_windows_layout_error;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 use super::layout::is_symlink_or_reparse_meta;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 use super::layout::validate_user_dir_override;
 use super::*;
 
@@ -118,7 +128,12 @@ pub fn read_saves_slots_and_backups(
         }
         (slots, backups)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )))]
     {
         let _ = user_dir;
         (Vec::new(), Vec::new())
@@ -175,7 +190,12 @@ pub fn build_saves_view_model(
             .map_or(SaveSyncStatus::Synced, |_| SaveSyncStatus::OfflineDeferred);
         SavesViewModel::new(slots, backups, sync_status)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )))]
     {
         let _ = user_dir;
         SavesViewModel::new(Vec::new(), Vec::new(), SaveSyncStatus::Synced)
@@ -184,7 +204,12 @@ pub fn build_saves_view_model(
 
 /// Traverses up to 16 directory levels and 1,024 entries in `dir` without following symlinks
 /// or Win32 reparse points and returns `true` if any regular file exists.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 fn dir_has_regular_file(dir: &Path) -> bool {
     const MAX_SCAN_DEPTH: usize = 16;
     const MAX_SCAN_ENTRIES: usize = 1024;
@@ -226,7 +251,12 @@ fn dir_has_regular_file(dir: &Path) -> bool {
 }
 
 /// Reads verified backup receipt metadata from `backups_dir` into [`SaveBackupSummary`] entries.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 fn read_backup_summaries_at(backups_dir: &Path) -> Vec<SaveBackupSummary> {
     let Ok(receipt) = oot_saves::read_receipt(backups_dir, &oot_saves::BackupLimits::default())
     else {
@@ -1332,7 +1362,12 @@ pub fn execute_saves_effect_with_relay(
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )))]
     {
         let _ = (effect, current_status, save_relay);
         Err(HeadlessError::Saves(
