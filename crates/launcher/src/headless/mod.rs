@@ -18,9 +18,10 @@ use oot_contracts::continue_session::{
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
 use oot_contracts::{
-    AboutSummary, Architecture, CopyIdentity, LaunchMode, LauncherPage, LicenseInfo,
-    SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect, SavesViewModel, Settings,
-    SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
+    AboutSummary, Architecture, CopyIdentity, FramePacingMode, LaunchMode, LauncherPage,
+    LicenseInfo, SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect, SavesViewModel,
+    Settings, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
+    UpscalerMode, UpscalerQuality, UpscalingConfig, MAX_UPSCALER_SHARPNESS,
 };
 
 use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
@@ -94,6 +95,14 @@ pub struct HeadlessConfig {
     pub user_dir: Option<PathBuf>,
     /// Optional verified `save-relay` CLI configuration (`D12`/`D13`); falls back to `LocalOnlyBackend` when `None`.
     pub save_relay: Option<oot_saves::RelayBackendConfig>,
+    /// Optional `U13` platform-native upscaler mode override (`--upscaler-mode`).
+    pub upscaler_mode: Option<UpscalerMode>,
+    /// Optional `U13` upscaler quality preset override (`--upscaler-quality`).
+    pub upscaler_quality: Option<UpscalerQuality>,
+    /// Optional `U13` upscaler sharpening strength override (`0..=100`, `--upscaler-sharpness`).
+    pub upscaler_sharpness: Option<u8>,
+    /// Optional `U13` presentation frame-pacing override (`--frame-pacing`).
+    pub frame_pacing: Option<FramePacingMode>,
     pub cli_navs: Vec<Nav>,
 }
 
@@ -119,6 +128,10 @@ impl HeadlessConfig {
             && !self.import_legacy_saves
             && !self.production_setup
             && self.setup_nup.is_none()
+            && self.upscaler_mode.is_none()
+            && self.upscaler_quality.is_none()
+            && self.upscaler_sharpness.is_none()
+            && self.frame_pacing.is_none()
     }
 }
 
@@ -459,6 +472,32 @@ where
                 save_relay_manifest =
                     Some(next_path_value(&mut iter, "--save-relay-manifest", false)?);
             }
+            "--upscaler-mode" => {
+                let raw = next_value(&mut iter, "--upscaler-mode")?;
+                cfg.upscaler_mode = Some(parse_upscaler_mode(&raw)?);
+            }
+            "--upscaler-quality" => {
+                let raw = next_value(&mut iter, "--upscaler-quality")?;
+                cfg.upscaler_quality = Some(parse_upscaler_quality(&raw)?);
+            }
+            "--upscaler-sharpness" => {
+                let raw = next_value(&mut iter, "--upscaler-sharpness")?;
+                let val = raw.parse::<u8>().map_err(|_| {
+                    HeadlessError::Usage(format!(
+                        "invalid --upscaler-sharpness value (expected 0..={MAX_UPSCALER_SHARPNESS}): {raw}"
+                    ))
+                })?;
+                if val > MAX_UPSCALER_SHARPNESS {
+                    return Err(HeadlessError::Usage(format!(
+                        "--upscaler-sharpness must be in 0..={MAX_UPSCALER_SHARPNESS} (got {val})"
+                    )));
+                }
+                cfg.upscaler_sharpness = Some(val);
+            }
+            "--frame-pacing" => {
+                let raw = next_value(&mut iter, "--frame-pacing")?;
+                cfg.frame_pacing = Some(parse_frame_pacing(&raw)?);
+            }
             "--nav" => {
                 let raw = next_value(&mut iter, "--nav")?;
                 cfg.cli_navs.push(parse_nav_command(&raw)?);
@@ -506,6 +545,44 @@ where
         }
     }
     Ok(cfg)
+}
+
+/// Parses a `--upscaler-mode` CLI token (`auto`, `fsr-vulkan`/`fsr1`, `metalfx-spatial`, `metalfx-temporal`).
+fn parse_upscaler_mode(raw: &str) -> Result<UpscalerMode, HeadlessError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(UpscalerMode::Auto),
+        "fsr-vulkan" | "fsr_vulkan" | "fsr1" | "fsr" => Ok(UpscalerMode::FsrVulkan),
+        "metalfx-spatial" | "metalfx_spatial" => Ok(UpscalerMode::MetalFxSpatial),
+        "metalfx-temporal" | "metalfx_temporal" => Ok(UpscalerMode::MetalFxTemporal),
+        _ => Err(HeadlessError::Usage(format!(
+            "invalid --upscaler-mode value (expected auto, fsr-vulkan, metalfx-spatial, or metalfx-temporal): {raw}"
+        ))),
+    }
+}
+
+/// Parses a `--upscaler-quality` CLI token (`ultra-quality`, `quality`, `balanced`, `performance`).
+fn parse_upscaler_quality(raw: &str) -> Result<UpscalerQuality, HeadlessError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ultra-quality" | "ultra_quality" => Ok(UpscalerQuality::UltraQuality),
+        "quality" => Ok(UpscalerQuality::Quality),
+        "balanced" => Ok(UpscalerQuality::Balanced),
+        "performance" => Ok(UpscalerQuality::Performance),
+        _ => Err(HeadlessError::Usage(format!(
+            "invalid --upscaler-quality value (expected ultra-quality, quality, balanced, or performance): {raw}"
+        ))),
+    }
+}
+
+/// Parses a `--frame-pacing` CLI token (`auto`, `low-latency`, `smooth`).
+fn parse_frame_pacing(raw: &str) -> Result<FramePacingMode, HeadlessError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(FramePacingMode::Auto),
+        "low-latency" | "low_latency" => Ok(FramePacingMode::LowLatency),
+        "smooth" => Ok(FramePacingMode::Smooth),
+        _ => Err(HeadlessError::Usage(format!(
+            "invalid --frame-pacing value (expected auto, low-latency, or smooth): {raw}"
+        ))),
+    }
 }
 
 /// Consumes the next non-flag CLI argument for `flag`, returning a usage error if absent.
@@ -696,7 +773,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -777,10 +854,16 @@ fn run_headless_inner(
         None
     };
 
-    let settings_service = init_settings_service(config, effective_user_dir.as_deref())?;
-    let initial_settings = settings_service
+    let mut settings_service = init_settings_service(config, effective_user_dir.as_deref())?;
+    let loaded_settings = settings_service
         .as_ref()
         .map_or_else(Settings::default, SettingsService::current);
+    let initial_settings = apply_cli_upscaling_overrides(
+        config,
+        loaded_settings,
+        settings_service.as_mut(),
+        host_target_profile(),
+    )?;
 
     let saves_vm = build_saves_view_model(
         effective_user_dir.as_deref(),
@@ -973,9 +1056,20 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
         "settings.upscaling_filter={}\n",
         snap.settings_view.upscaling_filter
     ));
-    // TODO(remaining: U13 / M13): Render and accept CLI overrides for platform-aware
-    // Vulkan FSR / MetalFX upscaling mode, sharpness, and frame-pacing settings once
-    // `Settings` / `SettingsView` expose `U13` fields.
+    let upscaling = snap.effective_settings().upscaling_config();
+    out.push_str(&format!("settings.upscaler_mode={:?}\n", upscaling.mode()));
+    out.push_str(&format!(
+        "settings.upscaler_quality={}\n",
+        upscaling.quality().as_env_str()
+    ));
+    out.push_str(&format!(
+        "settings.upscaler_sharpness={}\n",
+        upscaling.sharpness()
+    ));
+    out.push_str(&format!(
+        "settings.frame_pacing={}\n",
+        upscaling.frame_pacing().as_env_str()
+    ));
     out.push_str(&format!(
         "settings.hos_fps_cap={}\n",
         snap.settings_view.hos_fps_cap
@@ -1334,10 +1428,41 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
     }
 }
 
-/// Builds static About-page metadata describing the current binary target and supported copy tuple.
-fn default_about_summary() -> AboutSummary {
-    let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
-        .expect("static supported copy tuple is valid");
+/// Applies optional CLI `U13` upscaling and frame-pacing overrides, validating against `target`
+/// and persisting through `settings_service` when active.
+fn apply_cli_upscaling_overrides(
+    config: &HeadlessConfig,
+    base: Settings,
+    settings_service: Option<&mut SettingsService>,
+    target: TargetProfile,
+) -> Result<Settings, HeadlessError> {
+    if config.upscaler_mode.is_none()
+        && config.upscaler_quality.is_none()
+        && config.upscaler_sharpness.is_none()
+        && config.frame_pacing.is_none()
+    {
+        return Ok(base);
+    }
+    let current = base.upscaling_config();
+    let updated_cfg = UpscalingConfig::new(
+        config.upscaler_mode.unwrap_or(current.mode()),
+        config.upscaler_quality.unwrap_or(current.quality()),
+        config.upscaler_sharpness.unwrap_or(current.sharpness()),
+        config.frame_pacing.unwrap_or(current.frame_pacing()),
+    )
+    .map_err(SettingsServiceError::from)?;
+    let updated = base.with_upscaling_config(updated_cfg);
+    updated
+        .validate_for_target(target)
+        .map_err(SettingsServiceError::from)?;
+    if let Some(svc) = settings_service {
+        svc.apply_for_target(updated, target)?;
+    }
+    Ok(updated)
+}
+
+/// Returns the static [`TargetProfile`] corresponding to the current compile-time host target.
+fn host_target_profile() -> TargetProfile {
     let platform = if cfg!(target_os = "windows") {
         TargetPlatform::Windows
     } else if cfg!(target_os = "macos") {
@@ -1352,11 +1477,17 @@ fn default_about_summary() -> AboutSummary {
     } else {
         Architecture::X86_64
     };
-    let target = TargetProfile::new(arch, platform).expect("static host target profile is valid");
+    TargetProfile::new(arch, platform).expect("static host target profile is valid")
+}
+
+/// Builds static About-page metadata describing the current binary target and supported copy tuple.
+fn default_about_summary() -> AboutSummary {
+    let copy = CopyIdentity::new("0400486024DEC000", "v131072", "E0F3CCFA")
+        .expect("static supported copy tuple is valid");
     AboutSummary::new(
         env!("CARGO_PKG_VERSION"),
         copy,
-        target,
+        host_target_profile(),
         LicenseInfo::gpl_v3_default(),
     )
     .expect("static about metadata is valid")
