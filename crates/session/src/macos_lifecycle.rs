@@ -11,16 +11,14 @@
 //!
 //! - **Implemented today**: Application Support layout validation, `SaveRootLock`,
 //!   `PersistedSaveRelaySession`, `DYLD_*`/`LD_*` scrubbing, optional
-//!   `OOT_METAL_CACHE_DIR` export, `RELINK_NO_UPDATE_CHECK=1` (`R11`), subprocess
+//!   `OOT_METAL_CACHE_DIR` export, validated macOS MetalFX upscaling and frame-pacing
+//!   env propagation (`U13` / `M13`), `RELINK_NO_UPDATE_CHECK=1` (`R11`), subprocess
 //!   spawn/wait, `R14` backup pruning, and `M10` host-path redaction.
 //! - **Missing (`U07` / `M12` / `M16`)**: Full Metal backend runtime configuration
 //!   beyond `OOT_METAL_CACHE_DIR` — specifically Metal device/backend selection env,
 //!   shader library / pipeline cache key canonicalization (using `#325` Apple helpers
 //!   in `oot-platform-support`), and `.app` bundle runtime resolution when launched
 //!   inside a packaged macOS bundle.
-//! - **Missing (`U13` / `M13`)**: MetalFX spatial/temporal upscaling runtime
-//!   environment/flags and frame-pacing controls beyond base `options.ini`
-//!   `upscaling_filter` (`0..=2`).
 //! - **Implementation contract (`U07`, `U13`, `M16`)**:
 //!   1. Extend `MacosContinueConfig` and `build_scrubbed_child_env` to validate and
 //!      export the Metal backend and MetalFX env vars after scrubbing `DYLD_*`/`LD_*`.
@@ -34,7 +32,12 @@ use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
 use oot_contracts::relink_invocation::RuntimeInvocation;
-use oot_contracts::{SaveSyncFailure, SaveSyncStatus};
+use oot_contracts::{
+    Architecture, RuntimeLaunchConfig, SaveSyncFailure, SaveSyncStatus, SettingsError,
+    TargetPlatform, TargetProfile, ENV_OOT_METALFX_MODE, ENV_OOT_METALFX_QUALITY,
+    ENV_OOT_METALFX_SHARPNESS, ENV_RX_VK_FRAME_PACING, ENV_RX_VK_FSR_QUALITY,
+    ENV_RX_VK_FSR_SHARPNESS, ENV_RX_VK_UPSCALE, MANAGED_UPSCALING_ENV_KEYS, MAX_UPSCALER_SHARPNESS,
+};
 use oot_saves::{
     prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
     PostExitOutcome, PreLaunchOutcome, RelayBackend, RetentionPolicy, RetryOutcome, SaveRootLock,
@@ -674,8 +677,9 @@ fn macos_session<B, K, V>(
         return abort_before_spawn::<B>(&mut saves, run, launch, MacosRunError::Cancelled);
     }
 
-    // 8. Build scrubbed child environment (removing DYLD_*/LD_* and invocation.env_remove,
-    //    setting optional OOT_METAL_CACHE_DIR, and enforcing RELINK_NO_UPDATE_CHECK=1).
+    // 8. Build scrubbed child environment (removing DYLD_*/LD_*, stale managed upscaling vars,
+    //    and invocation.env_remove, setting optional OOT_METAL_CACHE_DIR, propagating validated
+    //    macOS MetalFX / frame-pacing vars, and enforcing RELINK_NO_UPDATE_CHECK=1).
     let child_env = build_scrubbed_child_env(inherited_env, config.metal_cache_dir, invocation);
 
     let mut command = Command::new(&invocation.executable);
@@ -765,9 +769,61 @@ fn abort_before_spawn<B: RelayBackend>(
     }
 }
 
+/// Computes validated macOS MetalFX upscaling and frame-pacing `(env_set, env_remove)`
+/// bindings from [`RuntimeLaunchConfig`], rejecting non-MetalFX modes such as Vulkan FSR.
+pub fn macos_metalfx_upscaling_env(
+    config: &RuntimeLaunchConfig,
+) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+    if let Some(required) = config.upscaler_mode().required_capability() {
+        let supported = TargetProfile::new(Architecture::Aarch64, TargetPlatform::MacOS)
+            .is_ok_and(|target| target.supports_upscaler(required));
+        if !supported {
+            return Err(SettingsError::IncompatibleUpscaler {
+                mode: config.upscaler_mode(),
+                platform: TargetPlatform::MacOS,
+            });
+        }
+    }
+    Ok(config.upscaling_env_bindings())
+}
+
 /// Returns `true` for dynamic-linker / loader environment variables that must be scrubbed before launch.
 fn is_scrubbed_loader_var(key: &str) -> bool {
     key.starts_with("DYLD_") || key.starts_with("LD_")
+}
+
+/// Returns `true` for Vulkan FSR environment keys that are never valid on macOS MetalFX.
+fn is_non_macos_upscaling_var(key: &str) -> bool {
+    matches!(
+        key,
+        ENV_RX_VK_UPSCALE | ENV_RX_VK_FSR_QUALITY | ENV_RX_VK_FSR_SHARPNESS
+    )
+}
+
+/// Returns `true` when `(key, value)` is a validated macOS MetalFX upscaling or
+/// frame-pacing binding (`U13` / `M13`), or when `key` is not a managed upscaling variable.
+fn is_valid_macos_upscaling_binding(key: &str, value: &str) -> bool {
+    if is_non_macos_upscaling_var(key) {
+        return false;
+    }
+    match key {
+        ENV_OOT_METALFX_MODE => matches!(value, "spatial" | "temporal"),
+        ENV_OOT_METALFX_QUALITY => {
+            matches!(
+                value,
+                "ultra_quality" | "quality" | "balanced" | "performance"
+            )
+        }
+        ENV_OOT_METALFX_SHARPNESS => {
+            !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && value
+                    .parse::<u8>()
+                    .is_ok_and(|sharpness| sharpness <= MAX_UPSCALER_SHARPNESS)
+        }
+        ENV_RX_VK_FRAME_PACING => matches!(value, "low_latency" | "smooth"),
+        _ => true,
+    }
 }
 
 /// Builds the final scrubbed child `(key, value)` environment pairs for a macOS runtime launch.
@@ -786,6 +842,9 @@ where
     for (k, v) in inherited_env {
         let key = k.as_ref();
         if is_scrubbed_loader_var(key) {
+            continue;
+        }
+        if MANAGED_UPSCALING_ENV_KEYS.contains(&key) {
             continue;
         }
         if invocation.env_remove.iter().any(|rem| rem == key) {
@@ -815,6 +874,9 @@ where
     }
 
     for (key, value) in &invocation.env {
+        if !is_valid_macos_upscaling_binding(key, value) {
+            continue;
+        }
         if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == key) {
             *existing = (key.clone(), value.clone());
         } else {
@@ -1273,4 +1335,286 @@ fn ensure_dir_no_symlink(target: &Path) -> Result<(), MacosSessionLayoutError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot_contracts::{
+        FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
+        UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    };
+
+    fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn metalfx_spatial_and_frame_pacing_propagate_while_r11_stays_forced_last() {
+        let settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::PlatformDefault,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxSpatial,
+                UpscalerQuality::Balanced,
+                75,
+                FramePacingMode::LowLatency,
+            )
+            .expect("valid MetalFX spatial upscaling config"),
+        );
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&settings).expect("launch config");
+        let (set, remove) =
+            macos_metalfx_upscaling_env(&launch_cfg).expect("macOS supports MetalFX spatial");
+        assert!(set.contains(&(ENV_OOT_METALFX_MODE, "spatial".to_owned())));
+        assert!(set.contains(&(ENV_OOT_METALFX_QUALITY, "balanced".to_owned())));
+        assert!(set.contains(&(ENV_OOT_METALFX_SHARPNESS, "75".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FRAME_PACING, "low_latency".to_owned())));
+        assert!(remove.contains(&ENV_RX_VK_UPSCALE));
+        assert!(remove.contains(&ENV_RX_VK_FSR_QUALITY));
+        assert!(remove.contains(&ENV_RX_VK_FSR_SHARPNESS));
+
+        let mut invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/Applications/OOT-Universal.app/Contents/MacOS/relink-game"),
+            Path::new("/Users/tester/Library/Application Support/OOT-Universal/saves"),
+        )
+        .expect("runtime invocation");
+        // Attempt to defeat R11 via invocation.env; build_scrubbed_child_env must override it.
+        if let Some(entry) = invocation
+            .env
+            .iter_mut()
+            .find(|(k, _)| k == ENV_RELINK_NO_UPDATE_CHECK)
+        {
+            entry.1 = "0".to_owned();
+        }
+
+        let inherited = [
+            ("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib"),
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            (ENV_RX_VK_UPSCALE, "fsr1"),
+            (ENV_OOT_METALFX_SHARPNESS, "99"),
+            (ENV_RELINK_NO_UPDATE_CHECK, "0"),
+            ("KEEP_ME", "yes"),
+        ];
+        let cache_dir = Path::new("/Users/tester/Library/Caches/OOT-Universal/metal");
+        let child_env = build_scrubbed_child_env(&inherited, Some(cache_dir), &invocation);
+
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_MODE),
+            Some("spatial")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_QUALITY),
+            Some("balanced")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_SHARPNESS),
+            Some("75")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("low_latency")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_METAL_CACHE_DIR),
+            Some("/Users/tester/Library/Caches/OOT-Universal/metal")
+        );
+        assert_eq!(env_lookup(&child_env, "KEEP_ME"), Some("yes"));
+        assert_eq!(env_lookup(&child_env, "DYLD_INSERT_LIBRARIES"), None);
+        assert_eq!(env_lookup(&child_env, "LD_PRELOAD"), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), None);
+    }
+
+    #[test]
+    fn metalfx_temporal_and_smooth_frame_pacing_propagate() {
+        let settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::UltraQuality,
+                30,
+                FramePacingMode::Smooth,
+            )
+            .expect("valid MetalFX temporal upscaling config"),
+        );
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&settings).expect("launch config");
+        let (set, remove) =
+            macos_metalfx_upscaling_env(&launch_cfg).expect("macOS supports MetalFX temporal");
+        assert!(set.contains(&(ENV_OOT_METALFX_MODE, "temporal".to_owned())));
+        assert!(set.contains(&(ENV_OOT_METALFX_QUALITY, "ultra_quality".to_owned())));
+        assert!(set.contains(&(ENV_OOT_METALFX_SHARPNESS, "30".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FRAME_PACING, "smooth".to_owned())));
+        assert!(remove.contains(&ENV_RX_VK_UPSCALE));
+        assert!(remove.contains(&ENV_RX_VK_FSR_QUALITY));
+        assert!(remove.contains(&ENV_RX_VK_FSR_SHARPNESS));
+
+        let invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/Applications/OOT-Universal.app/Contents/MacOS/relink-game"),
+            Path::new("/Users/tester/Library/Application Support/OOT-Universal/saves"),
+        )
+        .expect("runtime invocation");
+        let child_env = build_scrubbed_child_env(&[("KEEP", "1")], None, &invocation);
+
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_MODE),
+            Some("temporal")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_QUALITY),
+            Some("ultra_quality")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_OOT_METALFX_SHARPNESS),
+            Some("30")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("smooth")
+        );
+        assert_eq!(env_lookup(&child_env, ENV_METAL_CACHE_DIR), None);
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn upscaler_off_scrubs_stale_inherited_upscaling_and_frame_pacing_env() {
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&Settings::default()).expect("config");
+        let (set, remove) =
+            macos_metalfx_upscaling_env(&launch_cfg).expect("macOS accepts default Auto/Off");
+        assert!(set.is_empty());
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert!(
+                remove.contains(&key),
+                "default config must mark managed upscaling key {key} for removal"
+            );
+        }
+
+        let invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/Applications/OOT-Universal.app/Contents/MacOS/relink-game"),
+            Path::new("/Users/tester/Library/Application Support/OOT-Universal/saves"),
+        )
+        .expect("invocation");
+
+        let inherited = [
+            (ENV_RX_VK_UPSCALE, "fsr1"),
+            (ENV_RX_VK_FSR_QUALITY, "performance"),
+            (ENV_RX_VK_FSR_SHARPNESS, "80"),
+            (ENV_RX_VK_FRAME_PACING, "smooth"),
+            (ENV_OOT_METALFX_MODE, "spatial"),
+            (ENV_OOT_METALFX_QUALITY, "quality"),
+            (ENV_OOT_METALFX_SHARPNESS, "50"),
+            (ENV_RELINK_NO_UPDATE_CHECK, "0"),
+        ];
+        let child_env = build_scrubbed_child_env(&inherited, None, &invocation);
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert_eq!(
+                env_lookup(&child_env, key),
+                None,
+                "stale managed upscaling key {key} must be scrubbed"
+            );
+        }
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn non_macos_fsr_vulkan_and_invalid_metalfx_values_are_rejected_or_scrubbed() {
+        let fsr_settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Quality,
+                60,
+                FramePacingMode::Smooth,
+            )
+            .expect("valid FSR-Vulkan config"),
+        );
+        let fsr_cfg = RuntimeLaunchConfig::from_settings(&fsr_settings).expect("launch config");
+        assert_eq!(
+            macos_metalfx_upscaling_env(&fsr_cfg),
+            Err(SettingsError::IncompatibleUpscaler {
+                mode: UpscalerMode::FsrVulkan,
+                platform: TargetPlatform::MacOS,
+            })
+        );
+
+        let mut invocation = RuntimeInvocation::new(
+            &fsr_cfg,
+            Path::new("/Applications/OOT-Universal.app/Contents/MacOS/relink-game"),
+            Path::new("/Users/tester/Library/Application Support/OOT-Universal/saves"),
+        )
+        .expect("invocation");
+        // Inject malformed MetalFX values directly to verify defensive scrubbing.
+        invocation
+            .env
+            .push((ENV_OOT_METALFX_MODE.to_owned(), "dlss".to_owned()));
+        invocation
+            .env
+            .push((ENV_OOT_METALFX_QUALITY.to_owned(), "bogus".to_owned()));
+        invocation
+            .env
+            .push((ENV_OOT_METALFX_SHARPNESS.to_owned(), "150".to_owned()));
+
+        let child_env = build_scrubbed_child_env(&[("KEEP", "1")], None, &invocation);
+
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_SHARPNESS), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_MODE), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_SHARPNESS), None);
+        // Valid frame pacing from the invocation still propagates, and R11 stays forced.
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("smooth")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+
+        // Also verify an invalid frame-pacing token is rejected.
+        let mut bad_pacing = invocation;
+        bad_pacing.env.retain(|(k, _)| k != ENV_RX_VK_FRAME_PACING);
+        bad_pacing
+            .env
+            .push((ENV_RX_VK_FRAME_PACING.to_owned(), "turbo".to_owned()));
+        let bad_pacing_env = build_scrubbed_child_env(&[("KEEP", "1")], None, &bad_pacing);
+        assert_eq!(env_lookup(&bad_pacing_env, ENV_RX_VK_FRAME_PACING), None);
+        assert_eq!(
+            env_lookup(&bad_pacing_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
 }
