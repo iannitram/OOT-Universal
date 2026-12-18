@@ -13,7 +13,8 @@ mod lifecycle;
 
 #[cfg(target_os = "linux")]
 pub use lifecycle::{
-    classify_exit, run_continue, ExitClass, RunError, SessionReport, SessionRequest,
+    classify_exit, linux_vulkan_upscaling_env, run_continue, ExitClass, RunError, SessionReport,
+    SessionRequest,
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

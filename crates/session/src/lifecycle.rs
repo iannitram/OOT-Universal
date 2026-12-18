@@ -24,14 +24,10 @@
 //!
 //! - **Implemented today**: Fixed-order Linux/SteamOS Continue lifecycle (`run_continue`)
 //!   with inherited `SaveRootLock` FDs across `exec`, `PersistedSaveRelaySession`
-//!   pull/push, `R14` best-effort backup pruning, `RELINK_NO_UPDATE_CHECK=1` (`R11`),
-//!   and `spawn_cancellable` via `oot-platform-support`.
-//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime environment/flags,
-//!   upscaler shader/pipeline cache validation, and frame-pacing hooks beyond base
-//!   `options.ini` `upscaling_filter` (`0..=2`). When `U13` contracts land in
-//!   `oot-contracts`, project the validated Vulkan FSR mode/sharpness into
-//!   `RuntimeInvocation` env/args before `spawn_cancellable` without weakening
-//!   `R11` (`RELINK_NO_UPDATE_CHECK=1`) or `M10` host-path redaction.
+//!   pull/push, `R14` best-effort backup pruning, validated Linux/SteamOS Vulkan FSR
+//!   upscaling and frame-pacing env propagation (`U13` / `M13`),
+//!   `RELINK_NO_UPDATE_CHECK=1` (`R11`), and `spawn_cancellable` via
+//!   `oot-platform-support`.
 //! - **Missing (`D12` / `D13` / `M2` / `U08`)**: `run_continue` is already generic over
 //!   `RelayBackend`, but all launcher callers currently pass `LocalOnlyBackend`. Once
 //!   live `SaveRelayCli` is wired in `oot-launcher`, preserve the `SaveRootLock`
@@ -44,7 +40,12 @@ use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
 use oot_contracts::relink_invocation::RuntimeInvocation;
-use oot_contracts::{SaveSyncFailure, SaveSyncStatus};
+use oot_contracts::{
+    Architecture, RuntimeLaunchConfig, SaveSyncFailure, SaveSyncStatus, SettingsError,
+    TargetPlatform, TargetProfile, ENV_OOT_METALFX_MODE, ENV_OOT_METALFX_QUALITY,
+    ENV_OOT_METALFX_SHARPNESS, ENV_RX_VK_FRAME_PACING, ENV_RX_VK_FSR_QUALITY,
+    ENV_RX_VK_FSR_SHARPNESS, ENV_RX_VK_UPSCALE, MANAGED_UPSCALING_ENV_KEYS, MAX_UPSCALER_SHARPNESS,
+};
 use oot_platform_support::linux_launch::{
     spawn_cancellable, LaunchError, LaunchRoute, LaunchSpec, ScopeOptions,
 };
@@ -62,6 +63,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
+
+/// Environment variable always forced to `"1"` on runtime launch (R11).
+pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
 
 /// How the runtime ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -559,6 +563,104 @@ fn user_folder_is(invocation: &RuntimeInvocation, layout: &LinuxSaveLayout) -> b
         .any(|pair| pair[0] == "--user" && pair[1] == layout.saves.as_os_str())
 }
 
+/// Computes validated Linux/SteamOS Vulkan FSR upscaling and frame-pacing `(env_set, env_remove)`
+/// bindings from [`RuntimeLaunchConfig`], rejecting non-Vulkan modes such as Apple MetalFX.
+pub fn linux_vulkan_upscaling_env(
+    config: &RuntimeLaunchConfig,
+) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+    if let Some(required) = config.upscaler_mode().required_capability() {
+        let supported = TargetProfile::new(Architecture::X86_64, TargetPlatform::Linux)
+            .is_ok_and(|target| target.supports_upscaler(required));
+        if !supported {
+            return Err(SettingsError::IncompatibleUpscaler {
+                mode: config.upscaler_mode(),
+                platform: TargetPlatform::Linux,
+            });
+        }
+    }
+    Ok(config.upscaling_env_bindings())
+}
+
+/// Returns `true` for Apple MetalFX environment keys that are never valid on Linux Vulkan.
+fn is_non_linux_upscaling_var(key: &str) -> bool {
+    matches!(
+        key,
+        ENV_OOT_METALFX_MODE | ENV_OOT_METALFX_QUALITY | ENV_OOT_METALFX_SHARPNESS
+    )
+}
+
+/// Returns `true` when `(key, value)` is a validated Linux/SteamOS Vulkan FSR upscaling or
+/// frame-pacing binding (`U13` / `M13`), or when `key` is not a managed upscaling variable.
+fn is_valid_linux_upscaling_binding(key: &str, value: &str) -> bool {
+    if is_non_linux_upscaling_var(key) {
+        return false;
+    }
+    match key {
+        ENV_RX_VK_UPSCALE => value == "fsr1",
+        ENV_RX_VK_FSR_QUALITY => {
+            matches!(
+                value,
+                "ultra_quality" | "quality" | "balanced" | "performance"
+            )
+        }
+        ENV_RX_VK_FSR_SHARPNESS => {
+            !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && value
+                    .parse::<u8>()
+                    .is_ok_and(|sharpness| sharpness <= MAX_UPSCALER_SHARPNESS)
+        }
+        ENV_RX_VK_FRAME_PACING => matches!(value, "low_latency" | "smooth"),
+        _ => true,
+    }
+}
+
+/// Builds the deduplicated `(env_remove, env_set)` lists for a Linux/SteamOS runtime launch:
+/// clears all managed upscaling keys plus `invocation.env_remove` (never removing `R11`),
+/// propagates only validated Linux Vulkan FSR and frame-pacing bindings, and forces
+/// `RELINK_NO_UPDATE_CHECK=1` (`R11`) last.
+fn build_linux_launch_env(
+    invocation: &RuntimeInvocation,
+) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    let mut env_remove: Vec<OsString> =
+        Vec::with_capacity(MANAGED_UPSCALING_ENV_KEYS.len() + invocation.env_remove.len());
+    for key in MANAGED_UPSCALING_ENV_KEYS
+        .iter()
+        .copied()
+        .chain(invocation.env_remove.iter().map(String::as_str))
+    {
+        if key == ENV_RELINK_NO_UPDATE_CHECK {
+            continue;
+        }
+        let os_key = OsString::from(key);
+        if !env_remove.contains(&os_key) {
+            env_remove.push(os_key);
+        }
+    }
+
+    let mut env_set: Vec<(OsString, OsString)> = Vec::with_capacity(invocation.env.len() + 1);
+    for (key, value) in &invocation.env {
+        if key == ENV_RELINK_NO_UPDATE_CHECK || !is_valid_linux_upscaling_binding(key, value) {
+            continue;
+        }
+        let os_key = OsString::from(key);
+        let os_value = OsString::from(value);
+        if let Some(existing) = env_set.iter_mut().find(|(ek, _)| ek == &os_key) {
+            existing.1 = os_value;
+        } else {
+            env_set.push((os_key, os_value));
+        }
+    }
+
+    // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so invocation env cannot disable it.
+    env_set.push((
+        OsString::from(ENV_RELINK_NO_UPDATE_CHECK),
+        OsString::from("1"),
+    ));
+
+    (env_remove, env_set)
+}
+
 /// Writes the runtime's INI/env files, constructs a [`LaunchSpec`] carrying
 /// environment removals, overrides, and inherited `lock_fds`, and spawns the
 /// runtime via [`spawn_cancellable`].
@@ -569,22 +671,14 @@ fn start_runtime(
     let invocation = request.invocation;
     // Persist `relink_options.ini` and `relink_env.txt` atomically before spawning.
     invocation.write_files().map_err(RunError::Config)?;
+    let (env_remove, env_set) = build_linux_launch_env(invocation);
     let spec = LaunchSpec::new(
         invocation.executable.clone(),
         invocation.args.iter().cloned(),
         invocation.cwd.clone(),
     )
-    .and_then(|spec| {
-        spec.with_removed_environment(invocation.env_remove.iter().map(OsString::from))
-    })
-    .and_then(|spec| {
-        spec.with_environment(
-            invocation
-                .env
-                .iter()
-                .map(|(key, value)| (OsString::from(key), OsString::from(value))),
-        )
-    })
+    .and_then(|spec| spec.with_removed_environment(env_remove))
+    .and_then(|spec| spec.with_environment(env_set))
     // Pass open lock descriptors across exec so the lock outlives the launcher if killed.
     .and_then(|spec| spec.with_inherited_fds(lock_fds.iter().copied()))
     .map_err(RunError::Launch)?;
@@ -592,4 +686,233 @@ fn start_runtime(
         request.cancel.load(Ordering::Relaxed)
     })
     .map_err(RunError::Launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot_contracts::{
+        FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
+        UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    };
+
+    fn env_lookup<'a>(env: &'a [(OsString, OsString)], key: &str) -> Option<&'a str> {
+        let os_key = OsString::from(key);
+        env.iter()
+            .find(|(k, _)| k == &os_key)
+            .and_then(|(_, v)| v.to_str())
+    }
+
+    #[test]
+    fn fsr_vulkan_and_frame_pacing_propagate_while_r11_stays_forced_last() {
+        let settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::PlatformDefault,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Balanced,
+                75,
+                FramePacingMode::LowLatency,
+            )
+            .expect("valid FSR-Vulkan upscaling config"),
+        );
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&settings).expect("launch config");
+        let (set, remove) =
+            linux_vulkan_upscaling_env(&launch_cfg).expect("Linux supports FSR-Vulkan");
+        assert!(set.contains(&(ENV_RX_VK_UPSCALE, "fsr1".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_QUALITY, "balanced".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_SHARPNESS, "75".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FRAME_PACING, "low_latency".to_owned())));
+        assert!(remove.contains(&ENV_OOT_METALFX_MODE));
+
+        let mut invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/opt/oot/relink"),
+            Path::new("/home/deck/.local/share/oot/saves"),
+        )
+        .expect("runtime invocation");
+        // Attempt to defeat R11 via both `invocation.env` and `invocation.env_remove`.
+        if let Some(entry) = invocation
+            .env
+            .iter_mut()
+            .find(|(k, _)| k == ENV_RELINK_NO_UPDATE_CHECK)
+        {
+            entry.1 = "0".to_owned();
+        }
+        invocation
+            .env_remove
+            .push(ENV_RELINK_NO_UPDATE_CHECK.to_owned());
+        // Add a custom non-upscaling var after R11 to verify R11 is still forced last.
+        invocation
+            .env
+            .push(("KEEP_ME".to_owned(), "yes".to_owned()));
+
+        let (env_remove, env_set) = build_linux_launch_env(&invocation);
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert!(
+                env_remove.contains(&OsString::from(key)),
+                "managed upscaling key {key} must be cleared before applying overrides"
+            );
+        }
+        assert!(
+            !env_remove.contains(&OsString::from(ENV_RELINK_NO_UPDATE_CHECK)),
+            "R11 must never be placed in env_remove"
+        );
+
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_UPSCALE), Some("fsr1"));
+        assert_eq!(
+            env_lookup(&env_set, ENV_RX_VK_FSR_QUALITY),
+            Some("balanced")
+        );
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_FSR_SHARPNESS), Some("75"));
+        assert_eq!(
+            env_lookup(&env_set, ENV_RX_VK_FRAME_PACING),
+            Some("low_latency")
+        );
+        assert_eq!(env_lookup(&env_set, "KEEP_ME"), Some("yes"));
+        assert_eq!(env_lookup(&env_set, ENV_RELINK_NO_UPDATE_CHECK), Some("1"));
+        assert_eq!(
+            env_set.last(),
+            Some(&(
+                OsString::from(ENV_RELINK_NO_UPDATE_CHECK),
+                OsString::from("1")
+            ))
+        );
+    }
+
+    #[test]
+    fn upscaler_off_marks_all_managed_upscaling_keys_for_removal_and_forces_r11() {
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&Settings::default()).expect("config");
+        let (set, remove) = linux_vulkan_upscaling_env(&launch_cfg).expect("default config valid");
+        assert!(set.is_empty());
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert!(
+                remove.contains(&key),
+                "default config must request removal of {key}"
+            );
+        }
+
+        let invocation = RuntimeInvocation::new(
+            &launch_cfg,
+            Path::new("/opt/oot/relink"),
+            Path::new("/home/deck/.local/share/oot/saves"),
+        )
+        .expect("invocation");
+        let (env_remove, env_set) = build_linux_launch_env(&invocation);
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            let os_key = OsString::from(key);
+            assert_eq!(
+                env_remove.iter().filter(|k| *k == &os_key).count(),
+                1,
+                "managed upscaling key {key} must appear once in env_remove"
+            );
+            assert_eq!(
+                env_lookup(&env_set, key),
+                None,
+                "inactive managed upscaling key {key} must not be set"
+            );
+        }
+        assert_eq!(env_lookup(&env_set, ENV_RELINK_NO_UPDATE_CHECK), Some("1"));
+        assert_eq!(
+            env_set.last(),
+            Some(&(
+                OsString::from(ENV_RELINK_NO_UPDATE_CHECK),
+                OsString::from("1")
+            ))
+        );
+    }
+
+    #[test]
+    fn non_linux_metalfx_and_invalid_fsr_values_are_rejected_or_stripped() {
+        for mode in [UpscalerMode::MetalFxSpatial, UpscalerMode::MetalFxTemporal] {
+            let metalfx_settings = Settings::new(
+                SETTINGS_SCHEMA_VERSION,
+                Resolution::Native,
+                FrameCap::Fps60,
+                Upscaler::High,
+                false,
+            )
+            .expect("valid settings")
+            .with_upscaling_config(
+                UpscalingConfig::new(
+                    mode,
+                    UpscalerQuality::UltraQuality,
+                    60,
+                    FramePacingMode::Smooth,
+                )
+                .expect("valid MetalFX config"),
+            );
+            let metalfx_cfg =
+                RuntimeLaunchConfig::from_settings(&metalfx_settings).expect("launch config");
+            assert_eq!(
+                linux_vulkan_upscaling_env(&metalfx_cfg),
+                Err(SettingsError::IncompatibleUpscaler {
+                    mode,
+                    platform: TargetPlatform::Linux,
+                })
+            );
+        }
+
+        let metalfx_settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::UltraQuality,
+                60,
+                FramePacingMode::Smooth,
+            )
+            .expect("valid MetalFX config"),
+        );
+        let metalfx_cfg =
+            RuntimeLaunchConfig::from_settings(&metalfx_settings).expect("launch config");
+        let mut invocation = RuntimeInvocation::new(
+            &metalfx_cfg,
+            Path::new("/opt/oot/relink"),
+            Path::new("/home/deck/.local/share/oot/saves"),
+        )
+        .expect("invocation");
+        // Inject malformed Vulkan FSR and frame-pacing values to verify defensive stripping.
+        invocation
+            .env
+            .push((ENV_RX_VK_UPSCALE.to_owned(), "dlss".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FSR_QUALITY.to_owned(), "bogus".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FSR_SHARPNESS.to_owned(), "150".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FRAME_PACING.to_owned(), "invalid".to_owned()));
+
+        let (env_remove, env_set) = build_linux_launch_env(&invocation);
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert!(env_remove.contains(&OsString::from(key)));
+        }
+        assert_eq!(env_lookup(&env_set, ENV_OOT_METALFX_MODE), None);
+        assert_eq!(env_lookup(&env_set, ENV_OOT_METALFX_QUALITY), None);
+        assert_eq!(env_lookup(&env_set, ENV_OOT_METALFX_SHARPNESS), None);
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_UPSCALE), None);
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_FSR_QUALITY), None);
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_FSR_SHARPNESS), None);
+        // Valid frame pacing from the invocation still propagates (invalid trailing token is ignored).
+        assert_eq!(env_lookup(&env_set, ENV_RX_VK_FRAME_PACING), Some("smooth"));
+        assert_eq!(env_lookup(&env_set, ENV_RELINK_NO_UPDATE_CHECK), Some("1"));
+    }
 }
