@@ -1,6 +1,6 @@
 # OOT-Universal
 
-The Legend of Zelda: Ocarina of Time (Switch 2 remake) from my own copy, natively on SteamOS, Windows, Mac, iPhone/iPad and Android. No game files, keys or firmware are ever in this repo.
+The Legend of Zelda: Ocarina of Time (Switch 2 remake) from my own copy, natively on SteamOS, Windows, Mac and Android. No game files, keys or firmware are ever in this repo.
 
 **Stage:** see `PIPELINE.md`.
 
