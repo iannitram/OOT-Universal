@@ -27,7 +27,7 @@ remain unclassified, so the probe does not claim physical-GPU validation.
 The hosted workflow requires `uname -m` to report `arm64`, proving that the
 native Apple toolchain compiled and linked this probe on macOS ARM64. A hosted
 runner without a Metal device proves only compilation and linking; it does not
-prove dispatch, readback, presentation, renderer integration, iOS behavior, or
-operation on an owner device. Hosted Apple Paravirtual execution is evidence
-for that virtual device only, not for a physical GPU. No device result is
-inferred from runner architecture.
+prove dispatch, readback, presentation, renderer integration, or operation on
+an owner device. Hosted Apple Paravirtual execution is evidence for that
+virtual device only, not for a physical GPU. No device result is inferred from
+runner architecture.
