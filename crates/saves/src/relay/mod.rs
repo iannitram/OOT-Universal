@@ -1,6 +1,6 @@
 //! Save-relay adapters: envelope codec, authored manifest, CLI subprocess adapter,
 //! in-process upstream `save-relay` bridge, binary verification (`D12`/`D13`),
-//! mobile HTTPS seam (`M17`/`M18`), retry backoff, and [`SelectedRelayBackend`].
+//! mobile HTTPS seam (`M18`), retry backoff, and [`SelectedRelayBackend`].
 
 pub mod cli;
 pub mod embedded;

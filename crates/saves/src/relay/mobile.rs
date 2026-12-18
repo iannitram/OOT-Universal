@@ -1,8 +1,8 @@
 //! Transport-injected in-process HTTPS [`RelayBackend`] seam for mobile targets (`U08`, `M2`,
-//! `M17`, `M18`).
+//! `M18`).
 //!
-//! iOS forbids spawning external binaries and Android API 29+ restricts `exec` from writable
-//! app storage. [`MobileRelayBackend`] speaks the same `save-relay` JSON envelope contract as
+//! Android API 29+ restricts `exec` from writable app storage. [`MobileRelayBackend`] speaks
+//! the same `save-relay` JSON envelope contract as
 //! [`super::cli::SaveRelayCli`] over an injected [`MobileHttpsRelayTransport`], enforcing:
 //! - `https://`-only endpoint validation (no embedded credentials, whitespace, control bytes,
 //!   or `..` traversal);
@@ -147,7 +147,7 @@ impl fmt::Display for MobileRelayError {
 
 impl std::error::Error for MobileRelayError {}
 
-/// Injected HTTPS transport seam for mobile platforms (iOS `URLSession`, Android `HttpURLConnection`/OkHttp,
+/// Injected HTTPS transport seam for mobile platforms (Android `HttpURLConnection`/OkHttp,
 /// or deterministic test doubles).
 pub trait MobileHttpsRelayTransport {
     /// Performs a `status` request for the configured game and save directory.
