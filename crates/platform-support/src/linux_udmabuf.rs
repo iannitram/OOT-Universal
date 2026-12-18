@@ -349,8 +349,8 @@ const fn select_unix_eloop(is_apple: bool) -> i32 {
 }
 
 /// Selects the target-matched `O_NOFOLLOW` flag for Unix `open(2)`, checking Apple Darwin
-/// targets before Linux ARM/AArch64 so `aarch64-apple-darwin` / `aarch64-apple-ios` never
-/// receive `0o100_000` (Darwin `O_EVTONLY`).
+/// targets before Linux ARM/AArch64 so `aarch64-apple-darwin` never receives `0o100_000`
+/// (Darwin `O_EVTONLY`).
 #[cfg_attr(not(any(unix, test)), allow(dead_code))]
 const fn select_unix_o_nofollow(is_apple: bool, is_arm_family: bool) -> i32 {
     if is_apple {
