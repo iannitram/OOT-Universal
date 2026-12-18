@@ -1,6 +1,6 @@
 # Spec
 
-**1.0 means:** I finish The Legend of Zelda: Ocarina of Time (Switch 2 remake) at 100% completion from my own copy on my AMD handheld, play it on my Strix Halo tablet, RTX 3090 Ti desktop, Mac, iPhone or iPad with a controller, and an Adreno Android device with a controller, and the same save loads on every one of them through save-relay.
+**1.0 means:** I finish The Legend of Zelda: Ocarina of Time (Switch 2 remake) at 100% completion from my own copy on my AMD handheld, play it on my Strix Halo tablet, RTX 3090 Ti desktop, Mac, and an Adreno Android device with a controller, and the same save loads on every one of them through save-relay.
 
 **Approved by me:** not yet
 
@@ -39,10 +39,10 @@ Our delta is most of the project:
 | Delta | Upstream? |
 |---|---|
 | Our runtime in Rust, replacing the base's C++ runtime (M11) | rewritten, so the base's runtime stops syncing from upstream |
-| Our renderer in Rust on each platform's native API: Vulkan on Windows, SteamOS and Android; Metal on macOS, iPhone and iPad (M12) | rewritten, so the base's renderer stops syncing from upstream |
+| Our renderer in Rust on each platform's native API: Vulkan on Windows, SteamOS and Android; Metal on macOS (M12) | rewritten, so the base's renderer stops syncing from upstream |
 | Continue screen launcher, Rust, controller-first (M5) | keep on ours |
 | Each device builds its game library from my copy, no build hubs in 1.0 (M6) | keep on ours |
-| Mac, iPhone/iPad and Android builds (M16 to M18): no peer has them yet (see PEERS.md) | our own work |
+| Mac and Android builds (M16 and M18): no peer has them yet (see PEERS.md) | our own work |
 | Shared saves through save-relay (M2) | keep on ours |
 | Steam shortcut and artwork for the handhelds (M14) | keep on ours |
 | Correctness fixes (crashes, renderer bugs found on my devices) | bug reports upstream only at my word |
@@ -56,9 +56,9 @@ Device checks are `needs-owner-device`: they need my machines and my copy.
 | # | Must | Done looks like | Check |
 |---|---|---|---|
 | M1 | The game is finished at 100% completion on the AMD handheld | All main dungeons are done, Ganon is defeated, the credits roll, and every side quest, collectible and Gold Skulltula is collected, with no crash or hang | a playthrough log (`playthrough.jsonl`) across the whole run; needs-owner-device |
-| M2 | One save everywhere | A save made on one device loads on each of the other five after a restart; the launcher pulls the save before the game starts and pushes it after it quits, syncing only the game's save folder | save-relay manifest tests; the round trip on all six devices |
+| M2 | One save everywhere | A save made on one device loads on each of the other four after a restart; the launcher pulls the save before the game starts and pushes it after it quits, syncing only the game's save folder | save-relay manifest tests; the round trip on all five devices |
 | M3 | Frame rate on the handhelds | 60 FPS on the AMD handheld and the Strix Halo tablet at their own screen size; 30 FPS is the fallback and never the normal state | frame stats over a 30-minute soak |
-| M4 | Every merge is verified in CI | `cargo test` passes on Linux, Windows and macOS for each merge to `main`; the Apple and Android targets cross-build; CI never holds game files, so it builds the runtime and the launcher, never the game library | CI green |
+| M4 | Every merge is verified in CI | `cargo test` passes on Linux, Windows and macOS for each merge to `main`; the Android target cross-builds; CI never holds game files, so it builds the runtime and the launcher, never the game library | CI green |
 | M5 | A controller-first Continue screen on every device | The launcher shows the latest save, its file name, how far it is, the device it was played on and when, with one button to sync and play; first run is a setup driven by the controller; Settings, Saves and About are one button away | view-model tests with fake saves; on each device |
 | M6 | Each device builds from my copy | On first setup each device builds its own game library from my copy of the game; no device takes a finished library from another | core test with a fake copy; one real build per device |
 | M7 | Only the supported version runs | My copy is accepted only if it is program `0400486024DEC000`, update `v131072`, build `e0f3ccfa`; any other copy is refused before anything installs, with a plain message | core tests with fake copies |
@@ -66,12 +66,11 @@ Device checks are `needs-owner-device`: they need my machines and my copy.
 | M9 | Known play-breaking bugs are fixed | Each crash or hang that the chosen base lists as open at approval is fixed here or upstream, or ruled not reproducible on my devices, one by one | each issue's own check |
 | M10 | No game files, ever | Nothing from my copy, my keys, the compiled game library or game-binary analysis is in the repo, a release, a log, CI or an issue | review of every PR; the release file list |
 | M11 | Our code is Rust | The launcher, the tools and the runtime ship as Rust; the base's recompiler stays as it is and emits C that calls the Rust runtime through a C ABI | `git ls-files` of our folders shows no shipped C or Python of ours outside the recompiler; the game boots at each step |
-| M12 | A native renderer on each platform | Vulkan on Windows, SteamOS and Android; Metal on macOS, iPhone and iPad; each through Rust bindings | the game boots and draws on each device |
-| M13 | Upscaling on each platform | FSR runs in the Rust renderer on the Vulkan platforms; the Apple platforms use MetalFX | a session on each Vulkan device; a session on the Mac |
+| M12 | A native renderer on each platform | Vulkan on Windows, SteamOS and Android; Metal on macOS; each through Rust bindings | the game boots and draws on each device |
+| M13 | Upscaling on each platform | FSR runs in the Rust renderer on the Vulkan platforms; macOS uses MetalFX | a session on each Vulkan device; a session on the Mac |
 | M14 | ON the AMD handheld and the Strix Halo tablet, THE LAUNCHER SHALL add itself to Steam with the game's artwork, so Game Mode opens the Continue screen, and THE GAME SHALL play on the built-in controls | Steam's library shows the artwork; an hour from Game Mode with no crash on each | on each handheld |
 | M15 | ON the RTX 3090 Ti desktop, THE GAME SHALL play from the launcher on Windows with a controller | An hour of play, no crash | on the device |
 | M16 | ON my Mac, THE LAUNCHER SHALL build and run the game natively on Apple silicon, with no Rosetta | The game plays on the Mac | on the device |
-| M17 | ON an iPhone or iPad, THE APP SHALL install over a cable with my free Apple ID, play with an Xbox, PlayStation or MFi controller with every button mapped, and say when the 7-day signature is close to running out and re-sign in one step | The app installs and starts, a session plays on a controller, and it is re-signed after 7 days | on the device |
 | M18 | ON an Adreno Android device, THE LAUNCHER SHALL build the game from my copy and play with a controller | A session with no crash | on the device |
 | M19 | WHEN I update the launcher or the port, THE LAUNCHER SHALL back up my saves first and keep them | Saves intact after an update | core test with a fake build; on one device |
 
@@ -81,6 +80,7 @@ Touch controls are not a Must in 1.0: phones and tablets play with a paired cont
 
 - Any game data, keys, firmware or the compiled game library in this repo, its releases, CI, logs or issues, ever.
 - Game versions other than program `0400486024DEC000`, update `v131072`, build `e0f3ccfa`.
+- iOS (iPhone and iPad) builds.
 - Online play, multiplayer and netplay.
 - Build hubs, pairing a device to another for its build, or a fleet view: each device builds from my copy.
 - Touch controls on phones and tablets.
@@ -95,17 +95,17 @@ The upstream and the peer list are in [`PEERS.md`](PEERS.md) at the repo root.
 
 ## Problem
 
-I want to play Ocarina of Time on the devices I actually use. The two PC recompilations run on Windows, and Longshot also on Linux; neither has a Mac, iPhone, iPad or Android build. A save made on one machine does not follow me to another. *(My draft from the facts; the reason in my own words is still to come.)*
+I want to play Ocarina of Time on the devices I actually use. The two PC recompilations run on Windows, and Longshot also on Linux; neither has a Mac or Android build. A save made on one machine does not follow me to another. *(My draft from the facts; the reason in my own words is still to come.)*
 
 ## Solution
 
-One Rust launcher and runtime on each of my six devices, opening on a Continue screen, in front of the chosen base's recompiled game. Each device builds its game library from my own copy. save-relay keeps one save across all of them.
+One Rust launcher and runtime on each of my five devices, opening on a Continue screen, in front of the chosen base's recompiled game. Each device builds its game library from my own copy. save-relay keeps one save across all of them.
 
 ## User stories
 
 1. As the owner, I want to pick up any of my devices and continue the same save, so that I never copy saves by hand.
 2. As the owner, I want to start the game from Game Mode on my handhelds, so that I never need the desktop.
-3. As the owner, I want to play on my iPhone, iPad or Android device with a controller, so that I can play away from home.
+3. As the owner, I want to play on my Android device with a controller, so that I can play away from home.
 4. As the owner, I want one button on any device to put me back where I left Link.
 5. As a contributor, I want one language for everything of ours, so that a fix is a fix, and I can read the whole launcher.
 
@@ -113,8 +113,8 @@ One Rust launcher and runtime on each of my six devices, opening on a Continue s
 
 - **Base** ProjectReLink at the revision pinned under Base.
 - **Rust:** the launcher, the tools and the runtime are Rust, behind a C ABI that the base's recompiler's C calls. The recompiler stays C++/Python.
-- **Renderer:** native per platform through Rust bindings: Vulkan on Windows, SteamOS and Android; Metal on macOS, iPhone and iPad.
-- **Upscaler:** FSR written in the Rust renderer on Vulkan platforms. On Apple platforms, MetalFX. *(MetalFX is my draft pick; the interview did not cover Metal.)*
+- **Renderer:** native per platform through Rust bindings: Vulkan on Windows, SteamOS and Android; Metal on macOS.
+- **Upscaler:** FSR written in the Rust renderer on Vulkan platforms. On macOS, MetalFX. *(MetalFX is my draft pick; the interview did not cover Metal.)*
 - **Frame rate:** 60 FPS target on the handhelds; 30 FPS as the fallback.
 - **Builds:** each device builds its game library from my copy. No build hubs, no pairing, no fleet in 1.0.
 - **Saves:** a save-relay manifest for the game names the game's save folder for each platform, so a save moves unchanged between devices.
@@ -130,14 +130,14 @@ One Rust launcher and runtime on each of my six devices, opening on a Continue s
 
 ## Platforms
 
-| | SteamOS | Windows | macOS | iPhone / iPad | Android |
-|---|---|---|---|---|---|
-| 1.0 device | AMD handheld, Strix Halo tablet | RTX 3090 Ti desktop | a Mac with Apple silicon | an iPhone or iPad with a controller | an Adreno device with a controller |
-| Game build | from my copy, on the device | from my copy, on the device | from my copy, on the device | from my copy, with the Apple toolchain on the Mac | from my copy, on the device |
-| Renderer | Vulkan | Vulkan | Metal | Metal | Vulkan |
-| Upscaler | FSR (Rust renderer) | FSR (Rust renderer) | MetalFX | MetalFX | FSR (Rust renderer) |
-| Launcher | Rust, controller-first | Rust | Rust | the app itself | Rust |
-| Signing | none | none | none | free Apple ID, every 7 days | not decided |
+| | SteamOS | Windows | macOS | Android |
+|---|---|---|---|---|
+| 1.0 device | AMD handheld, Strix Halo tablet | RTX 3090 Ti desktop | a Mac with Apple silicon | an Adreno device with a controller |
+| Game build | from my copy, on the device | from my copy, on the device | from my copy, on the device | from my copy, on the device |
+| Renderer | Vulkan | Vulkan | Metal | Vulkan |
+| Upscaler | FSR (Rust renderer) | FSR (Rust renderer) | MetalFX | FSR (Rust renderer) |
+| Launcher | Rust, controller-first | Rust | Rust | Rust |
+| Signing | none | none | none | not decided |
 
 ## Supported versions
 
@@ -158,8 +158,8 @@ The project spec remains open for approval.
 5. **Upscaler:** native Vulkan FSR in the Rust renderer.
 6. **Touch:** controller only in 1.0.
 7. **Shared pieces:** reuse them from the other -Universal repos where they exist.
-8. Earlier rounds: versions Relink's only; all five platforms in 1.0; saves through save-relay; Rust all the way, runtime included; each device builds from my copy; the six device families of the sibling repos; a Rust launcher, controller-first; the base's recompiler stays and its output calls the Rust runtime; native graphics per platform; a free Apple ID with a 7-day re-sign; 60 FPS on the handhelds with a 30 FPS fallback.
+8. Earlier rounds: versions Relink's only; all five platforms in 1.0; saves through save-relay; Rust all the way, runtime included; each device builds from my copy; the six device families of the sibling repos; a Rust launcher, controller-first; the base's recompiler stays and its output calls the Rust runtime; native graphics per platform; a free Apple ID with a 7-day re-sign; 60 FPS on the handhelds with a 30 FPS fallback. *(Superseded on 2026-12-17: iOS/iPhone/iPad removed from 1.0 scope.)*
 
 ## Further notes
 
-Mac, iPhone/iPad and Android are all in 1.0 with no peer build to start from; that is the largest risk in this spec and the Roadmap starts there.
+Mac and Android are both in 1.0 with no peer build to start from; that is the largest risk in this spec and the Roadmap starts there.
