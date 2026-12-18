@@ -448,7 +448,6 @@ fn open_source(path: &Path, link_metadata: &fs::Metadata) -> Result<FileSource, 
 pub(crate) fn nofollow_flag() -> Option<i32> {
     if cfg!(any(
         target_os = "macos",
-        target_os = "ios",
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
@@ -486,7 +485,6 @@ pub(crate) fn nofollow_flag() -> Option<i32> {
 fn open_flags() -> Option<i32> {
     let nonblock = if cfg!(any(
         target_os = "macos",
-        target_os = "ios",
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
