@@ -67,19 +67,13 @@ pub mod setup_production {
     //!
     //! ## Remaining / Implementation Guide
     //!
-    //! - **Implemented today**: Linux (`setup_production.rs`), Windows
-    //!   (`setup_production_windows.rs`), and macOS Apple Silicon (`setup_production_macos.rs`;
-    //!   physical Apple Silicon hardware acceptance remains gated on `M16`) wire
-    //!   `ProductionSetupService` and `RuntimeShaderPrepHook`. All other targets hit this stub
-    //!   returning `SetupServiceError::UnsupportedOnHost` and export no `RuntimeShaderPrepHook`.
-    //! - **Missing (`U04` / `M17` / `M18` / `U11` / `U12` / `#198`)**:
-    //!   1. **iOS / iPadOS (`M17` / `U11`)**: On-device C++ compilation is not used;
-    //!      wire Mac-built / cable-provisioned artifact verification and `.mobileprovision`
-    //!      7-day renewal/re-sign flow (`#325` helpers) instead of a local compiler step.
-    //!   2. **Android (`M18` / `U12` / `#198`)**: Add `setup_production_android.rs`
-    //!      exporting `AndroidProductionSetupService` and `AndroidRuntimeShaderPrepHook`
-    //!      invoking the app-local compiler (`:compiler` / NDK sandboxed pipeline) to
-    //!      produce `librelink_game.so`, verified via `validate_android_elf_aarch64`.
+    //! - **Implemented today**: All 4 active 1.0 platforms wire `ProductionSetupService`
+    //!   and `RuntimeShaderPrepHook`: Linux (`setup_production.rs`), Windows
+    //!   (`setup_production_windows.rs`, hardware gate `M15`), macOS Apple Silicon
+    //!   (`setup_production_macos.rs`, hardware gate `M16`), and Android ARM64
+    //!   (`setup_production_android.rs`, hardware gates `M18` / `#198`). Unsupported hosts
+    //!   hit this stub returning `SetupServiceError::UnsupportedOnHost` and export no
+    //!   `RuntimeShaderPrepHook`.
     //! - **Invariants to preserve**:
     //!   - Redact all host paths (`M10`) in `SetupServiceError` and progress messages.
     //!   - Enforce `RELINK_NO_UPDATE_CHECK=1` (`R11`) during any shader warmup launch.

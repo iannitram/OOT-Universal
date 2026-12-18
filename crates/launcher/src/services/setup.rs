@@ -188,7 +188,7 @@ pub trait SetupService {
     ) -> Result<SetupOutcome, SetupServiceError>;
 }
 
-/// Deterministic outcome scenarios for [`SyntheticSetupService`].
+/// Deterministic outcome cases for [`SyntheticSetupService`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyntheticScenario {
     Succeed,

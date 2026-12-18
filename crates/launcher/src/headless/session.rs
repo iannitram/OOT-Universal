@@ -671,6 +671,16 @@ pub fn prepare_macos_session_invocation(
     Ok(invocation)
 }
 
+/// Canonical subdirectory under a macOS `app_support` layout root for Metal shader caches (`M16`).
+pub const MACOS_METAL_CACHE_DIR_NAME: &str = "metal-shader-cache";
+
+/// Derives the Metal shader cache directory inside a macOS `app_support` root
+/// (`<app_support>/metal-shader-cache`) so `OOT_METAL_CACHE_DIR` stays inside the
+/// validated, symlink-free macOS session layout.
+pub fn macos_metal_cache_dir(app_support: &Path) -> PathBuf {
+    app_support.join(MACOS_METAL_CACHE_DIR_NAME)
+}
+
 /// Executes one blocking macOS Continue session via [`oot_session::macos_lifecycle::run_macos_continue`]
 /// using the default offline [`oot_saves::LocalOnlyBackend`] selection.
 #[cfg(target_os = "macos")]
@@ -702,15 +712,13 @@ pub fn run_macos_session_blocking_with_relay(
         .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
     let cancel = AtomicBool::new(false);
     let mut flow = ContinueSession::idle_starting_at(pull_operation);
+    let metal_cache_dir = macos_metal_cache_dir(&layout.app_support);
     Ok(run_macos_continue(
         &MacosContinueConfig {
             layout,
             invocation,
             limits,
-            // TODO(remaining: U07 / U13 / M16): Wire `metal_cache_dir` from the macOS
-            // Caches layout (`~/Library/Caches/OOT-Universal/metal-shader-cache`) and
-            // pass validated Metal backend (`U07`) / MetalFX (`U13`) config here.
-            metal_cache_dir: None,
+            metal_cache_dir: Some(metal_cache_dir.as_path()),
             cancel: &cancel,
         },
         &mut backend,
