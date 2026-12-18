@@ -195,6 +195,12 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> hos-fps-cap: 0;
     in property <bool> extras-enabled: false;
     in property <bool> dirty: false;
+    in property <string> settings-upscaling-summary: "Auto (Pacing: Auto)";
+    in property <string> settings-upscaler-mode: "Auto";
+    in property <string> settings-upscaler-quality: "Quality";
+    in property <int> settings-upscaler-sharpness: 50;
+    in property <string> settings-frame-pacing: "Auto";
+    in property <string> settings-graphics-backend: "Vulkan";
     callback activate-target(int, int);
 
     spacing: 12px;
@@ -322,6 +328,47 @@ export component SettingsPage inherits VerticalLayout {
                 }
                 TouchArea {
                     clicked => { root.activate-target(2, 3); }
+                }
+            }
+
+            u13_upscaling_summary := Rectangle {
+                border-radius: 6px;
+                background: Palette.surface-alt;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Upscaling & Frame Pacing (U13)";
+                            color: Palette.text-primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        StatusBadge {
+                            text: root.settings-graphics-backend;
+                            badge-color: Palette.surface;
+                        }
+                    }
+                    u13_summary_text := Text {
+                        text: root.settings-upscaling-summary;
+                        color: Palette.focus-ring;
+                        font-size: 13px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    u13_detail_text := Text {
+                        text: "Mode: " + root.settings-upscaler-mode
+                            + " | Quality: " + root.settings-upscaler-quality
+                            + " | Sharpness: " + root.settings-upscaler-sharpness + "%"
+                            + " | Pacing: " + root.settings-frame-pacing;
+                        color: Palette.text-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }

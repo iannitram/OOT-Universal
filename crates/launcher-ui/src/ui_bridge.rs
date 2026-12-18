@@ -9,10 +9,10 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::{AttemptId, SetupEvent, SetupFailure, SetupStage, SetupState};
 use oot_contracts::{
-    AboutFocus, AboutSummary, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage,
-    LicenseInfo, SaveSyncStatus, SavesFocus, SavesViewModel, Settings, SettingsFocus, SetupFocus,
-    SteamAction, SteamShortcutState, TargetProfile, ToolchainConsent, UpscalerCapability,
-    UpscalerMode, UpscalerQuality,
+    AboutFocus, AboutSummary, Architecture, FramePacingMode, GraphicsBackend, LaunchMode,
+    LauncherPage, LicenseInfo, SaveSyncStatus, SavesFocus, SavesViewModel, Settings, SettingsFocus,
+    SetupFocus, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
+    UpscalerCapability, UpscalerMode, UpscalerQuality,
 };
 use oot_launcher::file_picker::{FilePicker, PickerEntryKind};
 use oot_launcher::headless::{redact_host_paths, HeadlessConfig, HeadlessError};
@@ -383,6 +383,36 @@ pub fn format_upscaling_summary(snapshot: &Snapshot, target: Option<TargetProfil
     }
 }
 
+/// Derives the [`TargetProfile`] projected into `snapshot.about.platform`, falling back to
+/// [`TargetProfile::current_host`] when the platform summary is empty or unrecognized.
+fn target_profile_from_snapshot(snapshot: &Snapshot) -> Option<TargetProfile> {
+    let platform_str = snapshot.about.platform.as_str();
+    let platform = if platform_str.starts_with("Linux") {
+        Some(TargetPlatform::Linux)
+    } else if platform_str.starts_with("Windows") {
+        Some(TargetPlatform::Windows)
+    } else if platform_str.starts_with("MacOS") {
+        Some(TargetPlatform::MacOS)
+    } else if platform_str.starts_with("Android") {
+        Some(TargetPlatform::Android)
+    } else {
+        None
+    };
+    let arch = if platform_str.contains("X86_64") {
+        Some(Architecture::X86_64)
+    } else if platform_str.contains("Aarch64") {
+        Some(Architecture::Aarch64)
+    } else {
+        None
+    };
+    if let (Some(arch), Some(platform)) = (arch, platform) {
+        if let Ok(profile) = TargetProfile::new(arch, platform) {
+            return Some(profile);
+        }
+    }
+    TargetProfile::current_host()
+}
+
 /// Projects one [`Snapshot`] onto all properties of [`MainWindow`].
 pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_fullscreen(snapshot.launch_mode == LaunchMode::GameMode);
@@ -418,17 +448,26 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_setup_is_ready(matches!(snapshot.setup, SetupState::Ready { .. }));
     window.set_setup_focus(index_from_setup_focus(setup.focus));
 
-    // Settings page
-    // Platform-aware U13 upscaling summary/labels are projected via
-    // `format_upscaling_summary` and `supported_upscaler_labels` once `ui/pages.slint`
-    // exposes dedicated U13 property bindings on `MainWindow`.
+    // Settings page (provisional R10 + U13 upscaling & frame-pacing projection)
     let settings = &snapshot.settings_view;
+    let target = target_profile_from_snapshot(snapshot);
+    let upscaling = snapshot.upscaling_snapshot(target);
+    let upscaling_summary = format_upscaling_summary(snapshot, target);
+    let graphics_backend = upscaling
+        .graphics_backend
+        .map_or("Vulkan", format_graphics_backend);
     window.set_settings_focus(index_from_settings_focus(settings.focus));
     window.set_settings_resolution_scale(i32::from(settings.resolution_scale));
     window.set_settings_upscaling_filter(i32::from(settings.upscaling_filter));
     window.set_settings_hos_fps_cap(settings.hos_fps_cap as i32);
     window.set_settings_extras_enabled(settings.extras_enabled);
     window.set_settings_dirty(settings.dirty);
+    window.set_settings_upscaling_summary(upscaling_summary.into());
+    window.set_settings_upscaler_mode(format_upscaler_mode(upscaling.mode).into());
+    window.set_settings_upscaler_quality(format_upscaler_quality(upscaling.quality).into());
+    window.set_settings_upscaler_sharpness(i32::from(upscaling.sharpness));
+    window.set_settings_frame_pacing(format_frame_pacing(upscaling.frame_pacing).into());
+    window.set_settings_graphics_backend(graphics_backend.into());
 
     // Saves / conflict page
     let saves = &snapshot.saves;
