@@ -10,15 +10,16 @@
 //!
 //! - **Implemented today**: Windows x86_64 Continue lifecycle (`run_windows_continue`),
 //!   `SaveRootLock` across runtime lifetime, Steam Fossilize launch-env sanitization
-//!   (`build_sanitized_child_env`), `RELINK_NO_UPDATE_CHECK=1` (`R11`), `R14` backup
-//!   pruning, and `M10` host-path redaction.
-//! - **Missing (`U13` / `M13`)**: Vulkan FSR upscaling runtime env/flags, upscaler
-//!   cache validation, and frame-pacing controls beyond base `options.ini`
-//!   `upscaling_filter` (`0..=2`).
+//!   (`build_sanitized_child_env`), validated Windows Vulkan FSR upscaling and
+//!   frame-pacing env propagation (`U13` / `M13`), `RELINK_NO_UPDATE_CHECK=1` (`R11`),
+//!   `R14` backup pruning, and `M10` host-path redaction.
+//! - **Missing (`U13` / `M13` / `M15`)**: Upscaler shader-cache validation and
+//!   physical Windows 11 / RTX 3090 Ti hardware verification.
 //! - **Implementation contract (`U13`)**:
 //!   1. Thread validated FSR settings from `RuntimeInvocation` / `WindowsSessionRequest`
 //!      through `build_sanitized_child_env` so Fossilize scrubbing does not strip
-//!      required `OOT_*` upscaler variables.
+//!      required Vulkan FSR upscaler variables while rejecting non-Windows MetalFX
+//!      and malformed `RX_VK_*` tokens.
 //!   2. Keep `RELINK_NO_UPDATE_CHECK=1` (`R11`) forced last, keep `SaveRootLock` held
 //!      through `finish_session` and `R14` pruning, preserve `#![forbid(unsafe_code)]`,
 //!      `#![deny(missing_docs)]`, and `M10` path redaction.
@@ -27,7 +28,12 @@ use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
 use oot_contracts::relink_invocation::RuntimeInvocation;
-use oot_contracts::{SaveSyncFailure, SaveSyncStatus};
+use oot_contracts::{
+    Architecture, RuntimeLaunchConfig, SaveSyncFailure, SaveSyncStatus, SettingsError,
+    TargetPlatform, TargetProfile, ENV_OOT_METALFX_MODE, ENV_OOT_METALFX_QUALITY,
+    ENV_OOT_METALFX_SHARPNESS, ENV_RX_VK_FRAME_PACING, ENV_RX_VK_FSR_QUALITY,
+    ENV_RX_VK_FSR_SHARPNESS, ENV_RX_VK_UPSCALE, MANAGED_UPSCALING_ENV_KEYS, MAX_UPSCALER_SHARPNESS,
+};
 use oot_platform_support::windows_fossilize::{
     compute_fossilize_overlay, sanitize_windows_launch_env, FossilizeCallerPolicy,
     FossilizeSanitizedOverlay, NvidiaCacheObservation,
@@ -50,6 +56,9 @@ pub const SESSION_STATE_FILE_NAME: &str = "save-session.json";
 
 /// Canonical filename for the cross-process save lock inside `state_dir`.
 pub const SAVE_LOCK_FILE_NAME: &str = "save.lock";
+
+/// Environment variable always forced to `"1"` on runtime launch (R11).
+pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
 
 /// Validation and filesystem creation errors for [`WindowsSessionLayout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -693,9 +702,71 @@ fn abort_before_spawn<B: RelayBackend>(
     }
 }
 
+/// Computes validated Windows Vulkan FSR upscaling and frame-pacing `(env_set, env_remove)`
+/// bindings from [`RuntimeLaunchConfig`], rejecting non-Windows modes such as Apple MetalFX.
+pub fn windows_vulkan_upscaling_env(
+    config: &RuntimeLaunchConfig,
+) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+    if let Some(required) = config.upscaler_mode().required_capability() {
+        let supported = TargetProfile::new(Architecture::X86_64, TargetPlatform::Windows)
+            .is_ok_and(|target| target.supports_upscaler(required));
+        if !supported {
+            return Err(SettingsError::IncompatibleUpscaler {
+                mode: config.upscaler_mode(),
+                platform: TargetPlatform::Windows,
+            });
+        }
+    }
+    Ok(config.upscaling_env_bindings())
+}
+
+/// Returns `true` when `key` matches any managed upscaling or frame-pacing variable
+/// case-insensitively (matching Windows environment-variable semantics).
+fn is_managed_upscaling_env_key(key: &str) -> bool {
+    MANAGED_UPSCALING_ENV_KEYS
+        .iter()
+        .any(|managed| managed.eq_ignore_ascii_case(key))
+}
+
+/// Returns `true` for Apple MetalFX environment keys that are never valid on Windows Vulkan
+/// (matched case-insensitively).
+fn is_non_windows_upscaling_var(key: &str) -> bool {
+    key.eq_ignore_ascii_case(ENV_OOT_METALFX_MODE)
+        || key.eq_ignore_ascii_case(ENV_OOT_METALFX_QUALITY)
+        || key.eq_ignore_ascii_case(ENV_OOT_METALFX_SHARPNESS)
+}
+
+/// Returns `true` when `(key, value)` is a validated Windows Vulkan FSR upscaling or
+/// frame-pacing binding (`U13` / `M13`), or when `key` is not a managed upscaling variable.
+fn is_valid_windows_upscaling_binding(key: &str, value: &str) -> bool {
+    if is_non_windows_upscaling_var(key) {
+        return false;
+    }
+    if key.eq_ignore_ascii_case(ENV_RX_VK_UPSCALE) {
+        value == "fsr1"
+    } else if key.eq_ignore_ascii_case(ENV_RX_VK_FSR_QUALITY) {
+        matches!(
+            value,
+            "ultra_quality" | "quality" | "balanced" | "performance"
+        )
+    } else if key.eq_ignore_ascii_case(ENV_RX_VK_FSR_SHARPNESS) {
+        !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && value
+                .parse::<u8>()
+                .is_ok_and(|sharpness| sharpness <= MAX_UPSCALER_SHARPNESS)
+    } else if key.eq_ignore_ascii_case(ENV_RX_VK_FRAME_PACING) {
+        matches!(value, "low_latency" | "smooth")
+    } else {
+        true
+    }
+}
+
 /// Builds the [`FossilizeSanitizedOverlay`] and final child `(key, value)` environment pairs,
-/// applying `sanitize_windows_launch_env`, removing `invocation.env_remove` case-insensitively,
-/// and applying `invocation.env` overrides last so launcher settings always win.
+/// applying `sanitize_windows_launch_env`, scrubbing stale managed upscaling variables and
+/// `invocation.env_remove` case-insensitively, propagating validated Windows Vulkan FSR /
+/// frame-pacing overrides (`U13` / `M13`), and unconditionally forcing `RELINK_NO_UPDATE_CHECK=1`
+/// (`R11`) last.
 fn build_sanitized_child_env<K, V>(
     inherited_env: &[(K, V)],
     fossilize_policy: FossilizeCallerPolicy,
@@ -710,8 +781,13 @@ where
     let sanitized = sanitize_windows_launch_env(inherited_env, fossilize_policy, nvidia_cache);
 
     let mut env_pairs: Vec<(String, String)> =
-        Vec::with_capacity(sanitized.len() + invocation.env.len());
+        Vec::with_capacity(sanitized.len() + invocation.env.len() + 1);
     for (key, value) in sanitized {
+        if is_managed_upscaling_env_key(&key)
+            || key.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK)
+        {
+            continue;
+        }
         let removed_by_invocation = invocation
             .env_remove
             .iter()
@@ -733,6 +809,9 @@ where
         }
     }
     for (key, value) in &invocation.env {
+        if !is_valid_windows_upscaling_binding(key, value) {
+            continue;
+        }
         if let Some(existing) = env_pairs
             .iter_mut()
             .find(|(ek, _)| ek.eq_ignore_ascii_case(key))
@@ -742,6 +821,18 @@ where
             env_pairs.push((key.clone(), value.clone()));
         }
     }
+
+    // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation
+    // environment entries (in any ASCII case) can disable it.
+    if let Some(existing) = env_pairs
+        .iter_mut()
+        .find(|(ek, _)| ek.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK))
+    {
+        *existing = (ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned());
+    } else {
+        env_pairs.push((ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()));
+    }
+
     (overlay, env_pairs)
 }
 
@@ -1077,4 +1168,254 @@ fn ensure_dir_no_reparse(target: &Path) -> Result<(), WindowsSessionLayoutError>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oot_contracts::{
+        FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
+        UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    };
+    use oot_platform_support::windows_fossilize::{
+        ENV_DISABLE_FOSSILIZE, ENV_ENABLE_FOSSILIZE, ENV_STEAM_DISABLE_PRECACHE,
+    };
+
+    fn env_lookup<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        env.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn test_paths() -> (&'static Path, &'static Path) {
+        if cfg!(windows) {
+            (
+                Path::new(r"C:\OOT\relink-game.exe"),
+                Path::new(r"C:\OOT\saves"),
+            )
+        } else {
+            (Path::new("/oot/relink-game.exe"), Path::new("/oot/saves"))
+        }
+    }
+
+    #[test]
+    fn fsr_vulkan_and_frame_pacing_propagate_with_fossilize_sanitization_and_r11_last() {
+        let settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::PlatformDefault,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::FsrVulkan,
+                UpscalerQuality::Balanced,
+                75,
+                FramePacingMode::LowLatency,
+            )
+            .expect("valid FSR-Vulkan upscaling config"),
+        );
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&settings).expect("launch config");
+        let (set, remove) =
+            windows_vulkan_upscaling_env(&launch_cfg).expect("Windows supports FSR-Vulkan");
+        assert!(set.contains(&(ENV_RX_VK_UPSCALE, "fsr1".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_QUALITY, "balanced".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FSR_SHARPNESS, "75".to_owned())));
+        assert!(set.contains(&(ENV_RX_VK_FRAME_PACING, "low_latency".to_owned())));
+        assert!(remove.contains(&ENV_OOT_METALFX_MODE));
+
+        let (exe, saves) = test_paths();
+        let mut invocation =
+            RuntimeInvocation::new(&launch_cfg, exe, saves).expect("runtime invocation");
+        // Attempt to defeat R11 via mixed-case invocation.env; build_sanitized_child_env must override it.
+        if let Some(entry) = invocation
+            .env
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK))
+        {
+            *entry = ("relink_no_update_check".to_owned(), "0".to_owned());
+        }
+
+        let inherited = [
+            ("SteamAppId", "12345"),
+            (ENV_ENABLE_FOSSILIZE, "1"),
+            ("Oot_Metalfx_Mode", "temporal"),
+            ("rx_vk_fsr_sharpness", "99"),
+            ("relink_no_update_check", "0"),
+            ("KEEP_ME", "yes"),
+        ];
+        let (_overlay, child_env) = build_sanitized_child_env(
+            &inherited,
+            FossilizeCallerPolicy::SuppressUnderSteam,
+            NvidiaCacheObservation::ColdOrAbsent,
+            &invocation,
+        );
+
+        assert_eq!(env_lookup(&child_env, ENV_ENABLE_FOSSILIZE), Some("0"));
+        assert_eq!(env_lookup(&child_env, ENV_DISABLE_FOSSILIZE), Some("1"));
+        assert_eq!(
+            env_lookup(&child_env, ENV_STEAM_DISABLE_PRECACHE),
+            Some("1")
+        );
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), Some("fsr1"));
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FSR_QUALITY),
+            Some("balanced")
+        );
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_SHARPNESS), Some("75"));
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("low_latency")
+        );
+        assert_eq!(env_lookup(&child_env, "KEEP_ME"), Some("yes"));
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_MODE), None);
+
+        let r11_entries: Vec<&(String, String)> = child_env
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK))
+            .collect();
+        assert_eq!(
+            r11_entries,
+            vec![&(ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn upscaler_off_scrubs_stale_inherited_managed_upscaling_keys_case_insensitively() {
+        let launch_cfg = RuntimeLaunchConfig::from_settings(&Settings::default()).expect("config");
+        let (set, remove) =
+            windows_vulkan_upscaling_env(&launch_cfg).expect("Windows accepts default Auto/Off");
+        assert!(set.is_empty());
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert!(
+                remove.contains(&key),
+                "default config must mark managed upscaling key {key} for removal"
+            );
+        }
+
+        let (exe, saves) = test_paths();
+        let invocation = RuntimeInvocation::new(&launch_cfg, exe, saves).expect("invocation");
+
+        let inherited = [
+            ("rx_vk_upscale", "fsr1"),
+            ("Rx_Vk_Fsr_Quality", "performance"),
+            ("RX_VK_FSR_SHARPNESS", "80"),
+            ("rx_vk_frame_pacing", "smooth"),
+            ("Oot_Metalfx_Mode", "spatial"),
+            ("oot_metalfx_quality", "quality"),
+            ("OOT_METALFX_SHARPNESS", "50"),
+            ("relink_no_update_check", "0"),
+        ];
+        let (_overlay, child_env) = build_sanitized_child_env(
+            &inherited,
+            FossilizeCallerPolicy::SuppressUnderSteam,
+            NvidiaCacheObservation::ColdOrAbsent,
+            &invocation,
+        );
+
+        for key in MANAGED_UPSCALING_ENV_KEYS {
+            assert_eq!(
+                env_lookup(&child_env, key),
+                None,
+                "stale managed upscaling key {key} must be scrubbed"
+            );
+        }
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn non_windows_metalfx_and_malformed_fsr_tokens_are_rejected_or_stripped() {
+        for mode in [UpscalerMode::MetalFxSpatial, UpscalerMode::MetalFxTemporal] {
+            let metalfx_settings = Settings::new(
+                SETTINGS_SCHEMA_VERSION,
+                Resolution::Native,
+                FrameCap::Fps60,
+                Upscaler::High,
+                false,
+            )
+            .expect("valid settings")
+            .with_upscaling_config(
+                UpscalingConfig::new(
+                    mode,
+                    UpscalerQuality::UltraQuality,
+                    60,
+                    FramePacingMode::Smooth,
+                )
+                .expect("valid MetalFX config"),
+            );
+            let metalfx_cfg =
+                RuntimeLaunchConfig::from_settings(&metalfx_settings).expect("launch config");
+            assert_eq!(
+                windows_vulkan_upscaling_env(&metalfx_cfg),
+                Err(SettingsError::IncompatibleUpscaler {
+                    mode,
+                    platform: TargetPlatform::Windows,
+                })
+            );
+        }
+
+        let metalfx_settings = Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            Resolution::Native,
+            FrameCap::Fps60,
+            Upscaler::High,
+            false,
+        )
+        .expect("valid settings")
+        .with_upscaling_config(
+            UpscalingConfig::new(
+                UpscalerMode::MetalFxTemporal,
+                UpscalerQuality::UltraQuality,
+                60,
+                FramePacingMode::Smooth,
+            )
+            .expect("valid MetalFX config"),
+        );
+        let metalfx_cfg =
+            RuntimeLaunchConfig::from_settings(&metalfx_settings).expect("launch config");
+
+        let (exe, saves) = test_paths();
+        let mut invocation = RuntimeInvocation::new(&metalfx_cfg, exe, saves).expect("invocation");
+        // Inject malformed Vulkan FSR and mixed-case MetalFX values directly to verify defensive scrubbing.
+        invocation
+            .env
+            .push(("rx_vk_upscale".to_owned(), "dlss".to_owned()));
+        invocation
+            .env
+            .push(("Rx_Vk_Fsr_Quality".to_owned(), "bogus".to_owned()));
+        invocation
+            .env
+            .push((ENV_RX_VK_FSR_SHARPNESS.to_owned(), "150".to_owned()));
+        invocation
+            .env
+            .push(("Oot_Metalfx_Mode".to_owned(), "spatial".to_owned()));
+
+        let (_overlay, child_env) = build_sanitized_child_env(
+            &[("KEEP", "1")],
+            FossilizeCallerPolicy::SuppressUnderSteam,
+            NvidiaCacheObservation::ColdOrAbsent,
+            &invocation,
+        );
+
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_MODE), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_OOT_METALFX_SHARPNESS), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_UPSCALE), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_QUALITY), None);
+        assert_eq!(env_lookup(&child_env, ENV_RX_VK_FSR_SHARPNESS), None);
+        // Valid frame pacing from the invocation still propagates, and R11 stays forced.
+        assert_eq!(
+            env_lookup(&child_env, ENV_RX_VK_FRAME_PACING),
+            Some("smooth")
+        );
+        assert_eq!(
+            env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
+            Some("1")
+        );
+    }
 }
