@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-18  
-**Baseline `main`:** `2d0332e3` (Waves 2–14 merged, including Wave 13 PRs `#388` `ed88511d` & `#389` `04cb304d` and Wave 14 PRs `#392` `439ad4ee` & `#393` `2d0332e3`)  
+**Baseline `main`:** `301f19b6` (Waves 2–15 merged, including Wave 14 PRs `#392` `439ad4ee` & `#393` `2d0332e3` and Wave 15 PRs `#396` `0e9fb84a` & `#397` `301f19b6`)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -71,6 +71,10 @@
 - **PR #392** (`439ad4ee`, closes `#390`, `U13`/`M13`): Wired `U13` upscaling mode, quality, sharpness, and frame-pacing bindings into the Slint launcher UI (`crates/launcher-ui/src/ui_bridge.rs`, `ui/{main,pages}.slint`) with headless UI test coverage (`crates/launcher-ui/tests/u13_upscaling_ui.rs`).
 - **PR #393** (`2d0332e3`, closes `#391`, refs `#379`, `M18`): Wired Android `shader_cache_dir` in `crates/launcher/src/headless/session.rs` (plus `crates/launcher/tests/upscaling_settings.rs`) and finished the non-monolithic `#379` iOS/`M17` wording scrub across `crates/{build,contracts,copy,platform-support,saves}`.
 
+### Wave 15 — Interactive Slint `U13` Controls & macOS MetalFX Env Hardening (2/2 Merged)
+- **PR #396** (`0e9fb84a`, closes `#394`, `U13`/`M13`): Interactive `U13` upscaling & frame-pacing Slint controls (`SettingsPage` 5-button row, `MainWindow` callback forwarding, `UiIntent` + `LauncherUiController::dispatch_intent`/`bind`, and 3 headless Slint interactive tests).
+- **PR #397** (`301f19b6`, closes `#395`, `U13`/`M13`/`M16`): macOS `U13` MetalFX env hardening (`macos_metalfx_upscaling_env`, `build_scrubbed_child_env` `MANAGED_UPSCALING_ENV_KEYS` scrubbing/validation, `R11` forced last, 4 unit tests) and Wave 14 sign-off docs sync.
+
 ## 2. Remaining Open Issues & Gates
 - **`#378` & `#379`** — Remaining oversized local-git updates (`docs/code-map.md`, `licenses/NOTICE.txt` `save-relay` entry, and 3 single-line `cfg!` cleanups in `crates/build/src/*_relink_game.rs`; non-monolithic iOS/`M17` scrub completed in `#393`).
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
@@ -80,7 +84,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–14 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–15 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
