@@ -1,13 +1,23 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 pub use oot_platform_support::windows_paths::resolve_windows_game_executable;
 
 /// Resolves the on-device compiled Windows ProjectReLink game executable inside `generation_dir`
 /// in pinned ProjectReLink priority order (`relink-game.exe`, `bin/relink-game.exe`, `relink.exe`),
 /// rejecting empty, NUL, `..`, symlink, or non-regular candidates with [`io::ErrorKind::InvalidInput`].
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 pub fn resolve_windows_game_executable(generation_dir: &Path) -> Result<PathBuf, io::Error> {
     let raw = generation_dir.as_os_str().as_encoded_bytes();
     if raw.is_empty() || raw.contains(&0) {

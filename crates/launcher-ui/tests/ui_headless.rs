@@ -285,9 +285,8 @@ fn saves_conflict_and_about_pages_render_and_forward_keyboard_events() {
 
     // Return toggles LicenseDetails on About.
     let ret: slint::SharedString = Key::Return.into();
-    win.window().dispatch_event(WindowEvent::KeyPressed {
-        text: ret.clone(),
-    });
+    win.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ret.clone() });
     win.window()
         .dispatch_event(WindowEvent::KeyReleased { text: ret });
     assert!(win.get_about_license_expanded());
@@ -1001,6 +1000,7 @@ fn steam_ui_controls_emit_remove_and_refresh_effects_and_track_state_transitions
     let win = ctrl.window();
 
     win.invoke_select_page(4); // About
+    assert_eq!(win.get_active_page(), 4);
     assert_eq!(win.get_steam_state().as_str(), "Unknown");
 
     // 1. Refresh Status emits RefreshStatus and transitions to Registered.

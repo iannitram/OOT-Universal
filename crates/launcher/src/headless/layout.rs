@@ -15,7 +15,12 @@ pub(super) fn describe_linux_layout_error(
 }
 
 /// Returns `true` when `meta` is a symlink or carries Win32 `FILE_ATTRIBUTE_REPARSE_POINT`.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 pub(super) fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -52,7 +57,12 @@ pub(super) fn describe_windows_layout_error(
 
 /// Validates a programmatic or CLI directory override (`--user-dir`, `--data-home`, `--state-home`):
 /// non-empty, non-root, absolute, free of `..` or control bytes, and free of symlinks or reparse points.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 fn validate_dir_override(dir: &Path, flag: &'static str) -> Result<(), HeadlessError> {
     let bytes = dir.as_os_str().as_encoded_bytes();
     if bytes.is_empty()
@@ -113,7 +123,12 @@ fn validate_dir_override(dir: &Path, flag: &'static str) -> Result<(), HeadlessE
 }
 
 /// Validates a programmatic or CLI `--user-dir` override (absolute, no `..` or control bytes, non-root, non-symlink).
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 pub(super) fn validate_user_dir_override(user_dir: &Path) -> Result<(), HeadlessError> {
     validate_dir_override(user_dir, "--user-dir")
 }
