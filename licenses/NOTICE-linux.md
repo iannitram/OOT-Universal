@@ -102,7 +102,8 @@ Prepared on the host by [`tools/probes/steamos/prepare_cpm.sh`](../tools/probes/
 | `glibc` (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `ld-linux-x86-64.so.2`) | Dynamic `DT_NEEDED` closure verified by `relink_renderer.rs` (`DEFAULT_ALLOWED_NEEDED`). | `LGPL-2.1-or-later` | System provided; not bundled. |
 | `libstdc++` / `libgcc` | Statically linked into `relink_vk.so` via `-static-libstdc++ -static-libgcc`. | `GPL-3.0-with-GCC-exception` | Runtime library exception applies. |
 | `libamd_fidelityfx_vk.so` | Optional runtime `dlopen` in `gpu/vk/vk_fsr.cpp`. | `MIT` | Not linked or bundled by `nx2/build.py` on Linux. |
-| `save-relay` (`v1.0.0-rc.4`, `iannitram/save-relay` @ `a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50`) | Optional companion CLI invoked out-of-process by `oot-saves` (`crates/saves`) for cross-device save sync when configured. | `MIT` | Optional companion binary; not statically linked into `relink` or `relink_vk.so`. Retain MIT attribution in `licenses/NOTICE.txt` (pending R30 sign-off). |
+| `save-relay` (`v1.0.0-rc.4`, `iannitram/save-relay` @ `fe0615c703a27c59b9ec7abd56fe958af761978a`) | Embedded pure-Rust library via `oot-saves` and optional companion binary (`bin/save-relay` + `bin/save-relay.sha256`). | `MIT` | Optional companion binary wired in `oot-package` / `oot-install`; MIT attribution recorded in `licenses/NOTICE.txt`. |
+| Wave 18 adapted `oot-platform-support` modules | `vk_readback_early.rs`, `vk_rt_fetch.rs`, `deck_haptics.rs` (`MagicBeanDev/Longshot`, `valve-steamcontroller-Zlib.txt`), `linux_apu_memory.rs`, `release_tag.rs` (`pixl27/ProjectReLink`), `audio_knee.rs` (`Sacrappy/HeyListen`), `apple_metal.rs` (`nxnative`/`ocarina`), `android_driver_file.rs`, `android_adpf.rs`, `no_game_data.rs` (`universal-libs`). | `GPL-3.0-or-later`, `GPL-3.0`, `Zlib`, `MIT` | Full attributions and pinned commit SHAs recorded in `licenses/NOTICE.txt`. |
 
 ---
 
