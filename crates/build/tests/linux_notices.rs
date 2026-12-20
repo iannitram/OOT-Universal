@@ -131,6 +131,16 @@ fn linux_notice_bundle_and_census_cover_all_required_components() {
         "af07b1df5bdb8aeff76c8bcfd816be4295d5e06f",
         "metal_pin.rs",
         "90f2e6e22654aee88d3df09bcbcab86af4633dfd",
+        "gpu_caps.rs",
+        "81cd7fda540e3465b7228b7c5c29c3ee91744a35",
+        "cpu_level.rs",
+        "screen_fit.rs",
+        "b7cc8f74405e32454a227ebd36d80239091b688a",
+        "BelmanteGu",
+        "android_screen.rs",
+        "android_fold.rs",
+        "metal_texview_cache.rs",
+        "bd3a19fdd8e214c75d4abe62822a2f0127d2f4df",
     ] {
         assert!(
             NOTICE_TXT.contains(marker),

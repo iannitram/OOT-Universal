@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-19  
-**Baseline `main`:** `ba925612fbca04dd785cf75199c771636d210cf8` (Waves 2–18 merged, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, and Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`; Wave 19 `#415`–`#419` via PR `#421` + PR `#422` in integration)  
+**Baseline `main`:** `ba925612fbca04dd785cf75199c771636d210cf8` (Waves 2–18 merged, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, and Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`; Wave 19 `#415`–`#419` via PR `#421` + PR `#422` and Wave 20 `#423`–`#427` in integration)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -23,7 +23,7 @@
 ### Wave 3 — Windows x86_64 Session, Launcher, Packaging & `U04` Build Orchestration (5/5 Merged)
 - **PR #338** (`7e3511d5b47c2bf81b9d95d5fa8604d9f0d8a94c`, closes `#335`): `oot_session::windows_lifecycle`, Steam Fossilize Vulkan env cleanup (`windows_fossilize`), and Windows `oot-launcher` / `oot-launcher-ui` `Continue`/`Saves`/`SettingsStore::WindowsLocalAppData` wiring.
 - **PR #337** (`48947db5bd34ded6b71982997bacc46136017d3b`, closes `#336`): `oot_package::windows` deterministic release-directory packager (`oot-universal.windows-app.v1`), `WindowsReleaseAllowlist`, zero-privilege `current/` installer, `M19` save-backup-gated updater/rollback, `--purge-builds` uninstaller, and `oot-install *-windows`.
-- **PR #342** (`633bba52b24c1ed3603851823709fc24095e011a`, closes `#339`): Cross-platform worker (`worker.rs`), `RX_CPM` git-SHA provisioning (`prepare_cpm.rs`), `probe_windows_toolchain`, pure-Rust `PE32+` verifier (`validate_windows_pe`), `relink_vk.dll` & `build_windows_relink_game` orchestration (C10/C11).
+- **PR #342** (`633bba52b24c1ed3603851823f09fc24095e011a`, closes `#339`): Cross-platform worker (`worker.rs`), `RX_CPM` git-SHA provisioning (`prepare_cpm.rs`), `probe_windows_toolchain`, pure-Rust `PE32+` verifier (`validate_windows_pe`), `relink_vk.dll` & `build_windows_relink_game` orchestration (C10/C11).
 - **PR #343** (`7b3b8e084d034307988f9587a1d88006555a6715`, closes `#340`): File-level Windows licence census (`licenses/NOTICE-windows.md`, `licenses/NOTICE.txt` Section 14, `windows_notices.rs`), `R28`/`M10` contraband rejection, and fail-closed `resolve_windows_game_executable`.
 - **PR #344** (`193c275b3f844dc82292100cfc63a2a576c85550`, closes `#341`): End-to-end `WindowsProductionSetupService` & `WindowsRuntimeShaderPrepHook` parity.
 
@@ -96,6 +96,11 @@
 - **`#415` & `#417` (Neon track)**: `pad_layout.rs` (`universal-libs` @ `b9766eba18fad132cf24f34225b66f62abd141dc` + `droidplay-core` @ `f73b0bbb65450b7c45ec4fe28cbc085d934960df`, MIT), `frame_pacing.rs` (`universal-libs`, MIT), and `vk_image_budget.rs` (`droidplay-core` @ `5dd44f1ac221c082858aab8dd2ffbd2646420a88`, MIT).
 - **`#416` & `#418` (Helium track)**: `metal_rt_lossy.rs` (`RedSolos/ocarina` @ `af07b1df5bdb8aeff76c8bcfd816be4295d5e06f`, MIT), `metal_pin.rs` (`LNPANDY/NX2Apple` @ `90f2e6e22654aee88d3df09bcbcab86af4633dfd`, MIT), and `oot-package` preflight verifier wiring (`no_game_data`, Android ELF64 16 KiB `PT_LOAD`, macOS arm64 `LC_BUILD_VERSION`, plus `crates/package/tests/preflight_verifiers.rs`).
 - **`#419` (Carbon review & closure)**: Tightened truncated Mach-O 64-bit fail-closed check in `crates/package/src/macos/mod.rs`; synced `licenses/NOTICE.txt`, `licenses/NOTICE-linux.md`, `licenses/NOTICE-windows.md`, `linux_notices.rs`, `windows_notices.rs`, `PEERS.md`, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
+### Wave 20 — GPU/CPU/Screen-Fit Classifiers, Android Screen/Fold/Extended Preflight & Metal View Cache (In Integration)
+- **`#423` & `#424` (Neon track)**: `gpu_caps.rs` (`universal-libs` `v0.4.0` GPU facts & `#169` cooperative-matrix shape picker + `ProjectReLink` `81cd7fda540e3465b7228b7c5c29c3ee91744a35` AMD non-OOM `VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT` retry), `cpu_level.rs` (`x86-64-v1`/`v2`/`v3` & ARMv8.1 `atomics`), and `screen_fit.rs` (4-platform `1280x800` scaler, SteamOS `game_mode`, `sdl_video_driver_hint`, `fit_aspect_viewport`).
+- **`#425` & `#426` (Helium track)**: `android_screen.rs` (600 dp orientation, 20–500 Hz refresh rate, `ANativeWindow_setFrameRate` gate), `android_fold.rs` (`FoldState` & hinge-safe `safe_game_viewport`), `metal_texview_cache.rs` (`RedSolos/ocarina` `bd3a19fdd8e214c75d4abe62822a2f0127d2f4df` secondary Metal view cache), and `plan_android_extended_vulkan_runtime` in `android_runtime.rs`.
+- **`#427` (Carbon review & closure)**: Fixed `VB_MAX` single-entry eviction & backward frame-reset handling in `metal_texview_cache.rs`, added dual ELF64 `ET_DYN` + 16 KiB `PT_LOAD` validation in `android_runtime.rs`, added non-finite scale guard in `screen_fit.rs`, and synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
 
 ## 2. Remaining Open Issues & Gates
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
