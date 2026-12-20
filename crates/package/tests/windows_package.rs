@@ -905,3 +905,37 @@ fn windows_manifest_parser_rejects_malformed_headers_and_unsorted_entries() {
         Err(WindowsPackageError::InvalidManifest(_))
     ));
 }
+
+#[test]
+fn windows_release_bundles_save_relay_and_rejects_tampered_sidecar() {
+    use sha2::{Digest, Sha256};
+    let scratch = WinScratch::new("save-relay-win");
+    let out = scratch.root.join("release");
+    let relay_bytes = b"MZ-fake-save-relay-windows".to_vec();
+    let input = WindowsPackageInput::new("1.2.3", b"MZ-launcher".to_vec())
+        .with_save_relay_exe(relay_bytes.clone());
+    let verified = stage_windows_release_dir(&input, &out).expect("stage windows release");
+    let bin_member = verified
+        .member(oot_package::windows::WINDOWS_SAVE_RELAY_MEMBER)
+        .expect("save-relay.exe member");
+    assert_eq!(bin_member.bytes, relay_bytes);
+    let sidecar = verified
+        .member(oot_package::windows::WINDOWS_SAVE_RELAY_SHA256_MEMBER)
+        .expect("save-relay.exe.sha256 member");
+    let expected = format!("{}\n", bin_member.sha256);
+    assert_eq!(sidecar.bytes, expected.as_bytes());
+
+    // Tamper sidecar contents and re-sign manifest entry to isolate the sidecar contract check.
+    let bad_sidecar = format!("{}\n", "0".repeat(64));
+    let sidecar_path = out.join(oot_package::windows::WINDOWS_SAVE_RELAY_SHA256_MEMBER);
+    std::fs::write(&sidecar_path, bad_sidecar.as_bytes()).unwrap();
+    let manifest_path = out.join(oot_package::MANIFEST_MEMBER);
+    let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
+    let bad_sha = format!("{:x}", Sha256::digest(bad_sidecar.as_bytes()));
+    let updated_manifest = manifest_text.replace(&sidecar.sha256, &bad_sha);
+    std::fs::write(&manifest_path, updated_manifest).unwrap();
+    assert!(matches!(
+        verify_windows_release(&out),
+        Err(WindowsPackageError::DigestMismatch { .. })
+    ));
+}

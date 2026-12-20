@@ -596,3 +596,37 @@ fn oot_install_cli_macos_subcommands_roundtrip() {
     assert!(un.status.success());
     assert!(String::from_utf8_lossy(&un.stdout).contains("removed_versions: 2"));
 }
+
+#[test]
+fn macos_bundle_stages_save_relay_with_resources_sidecar_and_rejects_tamper() {
+    use sha2::{Digest, Sha256};
+    let scratch = MacScratch::new("save-relay-macos");
+    let out = scratch.root.join("OOT-Universal.app");
+    let relay_bytes = b"\xcf\xfa\xed\xfe-fake-save-relay-macos".to_vec();
+    let input = MacosPackageInputs::new("1.2.3", b"\xcf\xfa\xed\xfe-launcher".to_vec())
+        .with_save_relay_bin(relay_bytes.clone());
+    let verified = stage_macos_app_bundle(&input, &out).expect("stage macos bundle");
+    let bin_member = verified
+        .member(oot_package::macos::MACOS_SAVE_RELAY_MEMBER)
+        .expect("Contents/MacOS/save-relay member");
+    assert_eq!(bin_member.bytes, relay_bytes);
+    let sidecar = verified
+        .member(oot_package::macos::MACOS_SAVE_RELAY_SHA256_MEMBER)
+        .expect("Contents/Resources/save-relay.sha256 member");
+    assert!(!out.join("Contents/MacOS/save-relay.sha256").exists());
+    let expected = format!("{}\n", bin_member.sha256);
+    assert_eq!(sidecar.bytes, expected.as_bytes());
+
+    let bad_sidecar = format!("{}\n", "f".repeat(64));
+    let sidecar_path = out.join(oot_package::macos::MACOS_SAVE_RELAY_SHA256_MEMBER);
+    std::fs::write(&sidecar_path, bad_sidecar.as_bytes()).unwrap();
+    let manifest_path = out.join(oot_package::macos::MACOS_MANIFEST_MEMBER);
+    let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
+    let bad_sha = format!("{:x}", Sha256::digest(bad_sidecar.as_bytes()));
+    let updated_manifest = manifest_text.replace(&sidecar.sha256, &bad_sha);
+    std::fs::write(&manifest_path, updated_manifest).unwrap();
+    assert!(matches!(
+        verify_macos_app_bundle(&out),
+        Err(MacosPackageError::DigestMismatch { .. })
+    ));
+}

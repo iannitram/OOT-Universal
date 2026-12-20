@@ -551,3 +551,30 @@ fn scrub_helper_redacts_windows_and_unix_paths_and_pass_flags() {
     assert!(!scrubbed.contains("mypass"));
     assert!(!scrubbed.contains("other"));
 }
+
+#[test]
+fn apk_bundles_save_relay_lib_with_16kib_page_alignment() {
+    assert_eq!(APK_NATIVE_LIB_ALIGNMENT, 16384);
+    let relay_bytes = b"\x7fELF-fake-libsave-relay-apk".to_vec();
+    let input = AndroidApkInput::new(
+        "1.2.3",
+        b"dex\n035\0fake-dex".to_vec(),
+        b"\x7fELF-launcher".to_vec(),
+    )
+    .with_save_relay_lib(relay_bytes.clone());
+    let apk_bytes = build_unsigned_android_apk_bytes(&input).expect("build unsigned APK");
+    let verified = verify_android_apk_bytes(&apk_bytes).expect("verify unsigned APK");
+    let relay_member = verified
+        .member(oot_package::android::ANDROID_SAVE_RELAY_LIB_MEMBER)
+        .expect("lib/arm64-v8a/libsave_relay.so in APK");
+    assert_eq!(relay_member.bytes, relay_bytes);
+    let relay_offset = apk_bytes
+        .windows(relay_bytes.len())
+        .position(|w| w == relay_bytes.as_slice())
+        .expect("libsave_relay.so payload present in APK");
+    assert_eq!(
+        relay_offset % 16384,
+        0,
+        "libsave_relay.so offset {relay_offset} must be 16 KiB aligned"
+    );
+}
