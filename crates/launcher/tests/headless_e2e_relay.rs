@@ -97,6 +97,101 @@ fn cli_and_env_parsing_for_save_relay_flags() {
     assert!(matches!(partial_err, HeadlessError::Usage(_)));
 }
 
+#[test]
+fn bundled_save_relay_auto_discovery_covers_all_desktop_layouts_and_fail_closed() {
+    use oot_launcher::headless::try_resolve_bundled_save_relay;
+    use oot_saves::sha256_hex_bytes;
+
+    // 1. Linux: bin/save-relay + bin/save-relay.sha256
+    let linux_dir = TempDir::new("auto-linux");
+    let linux_bin = linux_dir.0.join("bin");
+    fs::create_dir_all(&linux_bin).unwrap();
+    let linux_launcher = linux_bin.join("oot-universal");
+    let linux_relay = linux_bin.join("save-relay");
+    let linux_bytes = b"linux-bundled-relay";
+    let linux_sha = sha256_hex_bytes(linux_bytes);
+    fs::write(&linux_launcher, b"launcher").unwrap();
+    fs::write(&linux_relay, linux_bytes).unwrap();
+    fs::write(
+        linux_bin.join("save-relay.sha256"),
+        format!("{linux_sha}  save-relay\n"),
+    )
+    .unwrap();
+    let mut cfg = HeadlessConfig::default();
+    try_resolve_bundled_save_relay(&mut cfg, Some(&linux_launcher)).unwrap();
+    assert_eq!(
+        cfg.save_relay.as_ref().map(|r| r.binary_path.as_path()),
+        Some(linux_relay.as_path())
+    );
+    assert_eq!(
+        cfg.save_relay.as_ref().map(|r| r.expected_sha256.as_str()),
+        Some(linux_sha.as_str())
+    );
+
+    // 2. Windows: oot-universal.exe -> save-relay.exe + save-relay.exe.sha256
+    let win_dir = TempDir::new("auto-win");
+    let win_launcher = win_dir.0.join("oot-universal.exe");
+    let win_relay = win_dir.0.join("save-relay.exe");
+    let win_bytes = b"windows-bundled-relay";
+    let win_sha = sha256_hex_bytes(win_bytes);
+    fs::write(&win_launcher, b"launcher").unwrap();
+    fs::write(&win_relay, win_bytes).unwrap();
+    fs::write(
+        win_dir.0.join("save-relay.exe.sha256"),
+        format!("{win_sha}  save-relay.exe\n"),
+    )
+    .unwrap();
+    let mut win_cfg = HeadlessConfig::default();
+    try_resolve_bundled_save_relay(&mut win_cfg, Some(&win_launcher)).unwrap();
+    assert_eq!(
+        win_cfg.save_relay.as_ref().map(|r| r.binary_path.as_path()),
+        Some(win_relay.as_path())
+    );
+
+    // 3. macOS: Contents/MacOS/save-relay + Contents/Resources/save-relay.sha256
+    let mac_dir = TempDir::new("auto-mac");
+    let mac_macos = mac_dir.0.join("OOT Universal.app/Contents/MacOS");
+    let mac_res = mac_dir.0.join("OOT Universal.app/Contents/Resources");
+    fs::create_dir_all(&mac_macos).unwrap();
+    fs::create_dir_all(&mac_res).unwrap();
+    let mac_launcher = mac_macos.join("oot-universal");
+    let mac_relay = mac_macos.join("save-relay");
+    let mac_bytes = b"macos-bundled-relay";
+    let mac_sha = sha256_hex_bytes(mac_bytes);
+    fs::write(&mac_launcher, b"launcher").unwrap();
+    fs::write(&mac_relay, mac_bytes).unwrap();
+    fs::write(
+        mac_res.join("save-relay.sha256"),
+        format!("{mac_sha}  ../MacOS/save-relay\n"),
+    )
+    .unwrap();
+    let mut mac_cfg = HeadlessConfig::default();
+    try_resolve_bundled_save_relay(&mut mac_cfg, Some(&mac_launcher)).unwrap();
+    assert_eq!(
+        mac_cfg.save_relay.as_ref().map(|r| r.binary_path.as_path()),
+        Some(mac_relay.as_path())
+    );
+
+    // 4. Tampered binary fails closed with M10 host-path redaction
+    let tamper_dir = TempDir::new("auto-tamper");
+    let tamper_launcher = tamper_dir.0.join("oot-universal");
+    let tamper_relay = tamper_dir.0.join("save-relay");
+    fs::write(&tamper_launcher, b"launcher").unwrap();
+    fs::write(&tamper_relay, b"tampered-bytes").unwrap();
+    fs::write(
+        tamper_dir.0.join("save-relay.sha256"),
+        format!("{linux_sha}  save-relay\n"),
+    )
+    .unwrap();
+    let mut tamper_cfg = HeadlessConfig::default();
+    let err = try_resolve_bundled_save_relay(&mut tamper_cfg, Some(&tamper_launcher)).unwrap_err();
+    assert!(matches!(err, HeadlessError::Saves(_)));
+    assert!(
+        !err.to_string().contains(tamper_dir.0.to_str().unwrap()),
+        "M10 violation: raw host path leaked in error: {err}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod linux_e2e {
     use super::*;

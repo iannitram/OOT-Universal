@@ -176,3 +176,50 @@ fn lifecycle_pause_resume_and_low_memory_handling() {
     assert!(!ctrl.is_session_active());
     assert!(!ctrl.is_session_paused());
 }
+
+#[test]
+fn relay_sync_status_and_lifecycle_transitions() {
+    use oot_launcher_ui::MobileRelaySyncStatus;
+
+    let cfg = MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity);
+    let mut ctrl = MobileShellController::new(cfg);
+    assert_eq!(ctrl.relay_sync_status(), MobileRelaySyncStatus::Disabled);
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::LifecycleDestroy),
+        MobileShellAction::None
+    );
+
+    // Enable relay sync and verify pause -> CheckpointPending, resume -> Syncing, destroy -> BoundedFinalPush.
+    ctrl.set_relay_sync_status(MobileRelaySyncStatus::Ready);
+    ctrl.set_session_active(true);
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::LifecyclePause),
+        MobileShellAction::PauseSession
+    );
+    assert_eq!(
+        ctrl.relay_sync_status(),
+        MobileRelaySyncStatus::CheckpointPending
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::LifecycleResume),
+        MobileShellAction::ResumeSession
+    );
+    assert_eq!(ctrl.relay_sync_status(), MobileRelaySyncStatus::Syncing);
+
+    // Offline fallback notice redacts host paths (M10).
+    ctrl.set_relay_sync_status(MobileRelaySyncStatus::OfflineFallback);
+    ctrl.set_relay_notice(Some("sync failed: /data/user/0/app/saves/relay.json"));
+    assert_eq!(
+        ctrl.relay_last_notice(),
+        Some("sync failed: <redacted path>")
+    );
+
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::LifecycleDestroy),
+        MobileShellAction::BoundedFinalPush
+    );
+    assert_eq!(
+        ctrl.relay_sync_status(),
+        MobileRelaySyncStatus::FinalPushPending
+    );
+}

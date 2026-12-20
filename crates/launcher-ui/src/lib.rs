@@ -28,8 +28,8 @@
 pub mod mobile;
 
 pub use mobile::{
-    MobileGamepadButton, MobilePlatform, MobileScreen, MobileShellAction, MobileShellConfig,
-    MobileShellController, MobileShellEvent,
+    MobileGamepadButton, MobilePlatform, MobileRelaySyncStatus, MobileScreen, MobileShellAction,
+    MobileShellConfig, MobileShellController, MobileShellEvent,
 };
 
 #[cfg(not(target_os = "android"))]

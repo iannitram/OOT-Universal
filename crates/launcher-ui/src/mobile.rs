@@ -164,6 +164,8 @@ pub enum MobileShellEvent {
     LifecycleResume,
     /// Host OS signaled memory pressure (`onLowMemory`).
     LowMemory,
+    /// Host activity is being destroyed (`onDestroy`), triggering bounded final save push.
+    LifecycleDestroy,
     /// System back gesture or hardware back button pressed.
     BackPressed,
 }
@@ -177,12 +179,31 @@ pub enum MobileShellAction {
     OpenSettings,
     /// Trigger a save-sync check or upload/download cycle.
     TriggerSaveSync,
-    /// Pause the running game session cleanly.
+    /// Pause the running game session cleanly and request a local checkpoint.
     PauseSession,
     /// Resume a previously paused game session.
     ResumeSession,
+    /// Run a bounded final `save-relay` push before teardown (never blocks offline).
+    BoundedFinalPush,
     /// Event was handled internally with no external adapter action required.
     None,
+}
+
+/// User-facing `save-relay` readiness and sync status mirrored by [`MobileShellController`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobileRelaySyncStatus {
+    /// Save sync is turned off or `libsave_relay.so` is not configured.
+    Disabled,
+    /// Sync could not reach the remote host; local saves remain playable offline.
+    OfflineFallback,
+    /// Local and remote saves are ready/in sync.
+    Ready,
+    /// A pull/remark sync is currently in progress.
+    Syncing,
+    /// A background checkpoint (`onPause`) is pending or queued.
+    CheckpointPending,
+    /// A bounded final push (`onDestroy`) is pending or deferred for next launch.
+    FinalPushPending,
 }
 
 /// Stateful pure-Rust controller bridging mobile lifecycle, touch, and gamepad events
@@ -197,10 +218,42 @@ pub struct MobileShellController {
     session_paused: bool,
     low_memory_warnings: u32,
     pending_save_sync: bool,
+    relay_sync_status: MobileRelaySyncStatus,
+    relay_last_notice: Option<String>,
 }
 
 /// Number of focusable primary items on the Continue screen (Launch, Settings, Saves).
 const CONTINUE_FOCUS_SLOTS: usize = 3;
+
+/// Redacts host path syntax from a mobile relay notice string (`M10`).
+fn redact_mobile_notice(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_path = trimmed
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'));
+    if !has_path {
+        return trimmed.to_owned();
+    }
+    let mut safe_prefixes = Vec::new();
+    for segment in trimmed.split(": ") {
+        if segment
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
+            || segment.len() > 96
+        {
+            break;
+        }
+        safe_prefixes.push(segment);
+    }
+    if safe_prefixes.is_empty() {
+        "<redacted path>".to_owned()
+    } else {
+        format!("{}: <redacted path>", safe_prefixes.join(": "))
+    }
+}
 
 impl MobileShellController {
     /// Creates a new mobile shell controller starting on [`MobileScreen::Continue`] in the foreground.
@@ -214,6 +267,8 @@ impl MobileShellController {
             session_paused: false,
             low_memory_warnings: 0,
             pending_save_sync: false,
+            relay_sync_status: MobileRelaySyncStatus::Disabled,
+            relay_last_notice: None,
         }
     }
 
@@ -252,6 +307,26 @@ impl MobileShellController {
         self.low_memory_warnings
     }
 
+    /// Returns the current `save-relay` readiness/sync status.
+    pub const fn relay_sync_status(&self) -> MobileRelaySyncStatus {
+        self.relay_sync_status
+    }
+
+    /// Updates the `save-relay` readiness/sync status.
+    pub fn set_relay_sync_status(&mut self, status: MobileRelaySyncStatus) {
+        self.relay_sync_status = status;
+    }
+
+    /// Returns the most recent `M10`-redacted `save-relay` status notice, if any.
+    pub fn relay_last_notice(&self) -> Option<&str> {
+        self.relay_last_notice.as_deref()
+    }
+
+    /// Records a path-redacted `save-relay` status notice (`M10`).
+    pub fn set_relay_notice(&mut self, notice: Option<&str>) {
+        self.relay_last_notice = notice.map(redact_mobile_notice);
+    }
+
     /// Updates whether a game session is currently active (e.g. after session exit).
     pub fn set_session_active(&mut self, active: bool) {
         self.session_active = active;
@@ -272,6 +347,9 @@ impl MobileShellController {
                     && self.config.pause_session_on_background
                 {
                     self.session_paused = true;
+                    if self.relay_sync_status != MobileRelaySyncStatus::Disabled {
+                        self.relay_sync_status = MobileRelaySyncStatus::CheckpointPending;
+                    }
                     MobileShellAction::PauseSession
                 } else {
                     MobileShellAction::None
@@ -281,10 +359,27 @@ impl MobileShellController {
                 self.foreground = true;
                 if self.session_active && self.session_paused {
                     self.session_paused = false;
+                    if self.relay_sync_status == MobileRelaySyncStatus::CheckpointPending
+                        || self.relay_sync_status == MobileRelaySyncStatus::OfflineFallback
+                    {
+                        self.relay_sync_status = MobileRelaySyncStatus::Syncing;
+                    }
                     MobileShellAction::ResumeSession
                 } else if self.config.auto_sync_on_resume || self.pending_save_sync {
                     self.pending_save_sync = false;
+                    if self.relay_sync_status != MobileRelaySyncStatus::Disabled {
+                        self.relay_sync_status = MobileRelaySyncStatus::Syncing;
+                    }
                     MobileShellAction::TriggerSaveSync
+                } else {
+                    MobileShellAction::None
+                }
+            }
+            MobileShellEvent::LifecycleDestroy => {
+                self.foreground = false;
+                if self.relay_sync_status != MobileRelaySyncStatus::Disabled {
+                    self.relay_sync_status = MobileRelaySyncStatus::FinalPushPending;
+                    MobileShellAction::BoundedFinalPush
                 } else {
                     MobileShellAction::None
                 }

@@ -15,19 +15,20 @@ use crate::relay::cli::{RelayCliError, SaveRelayCli, DEFAULT_TIMEOUT};
 use crate::relay::embedded::{EmbeddedRelayError, EmbeddedSaveRelayBackend};
 use crate::relay::manifest::{provisional, Manifest};
 use crate::relay::provision::{
-    is_symlink_or_reparse, validate_absolute_no_traversal, verify_save_relay_binary,
-    ProvisionError, SaveRelayBinarySpec,
+    is_symlink_or_reparse, normalize_sha256_hex, validate_absolute_no_traversal,
+    verify_save_relay_binary, ProvisionError, SaveRelayBinarySpec,
 };
 use crate::session::{RelayBackend, RemoteState, TransferMode, TransferResult};
 use crate::snapshot::BackupLimits;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_MANIFEST_FILE_BYTES: u64 = 64 * 1024;
+const MAX_SIDECAR_BYTES: u64 = 4096;
 const AUTO_MANIFEST_FILE_NAME: &str = ".oot-save-relay-manifest.json";
 
 /// Configuration for selecting and verifying a live `save-relay` CLI backend.
@@ -266,4 +267,273 @@ fn load_verified_manifest(path: &Path) -> Result<Manifest, ProvisionError> {
         });
     }
     Ok(Manifest::parse(&bytes)?)
+}
+
+/// Discovers and verifies a bundled sibling `save-relay` binary relative to `launcher_exe`.
+///
+/// - When no bundled binary is present (`ErrorKind::NotFound`), returns `Ok(None)` so the
+///   launcher cleanly falls back to [`LocalOnlyBackend`].
+/// - On Windows (or when `launcher_exe` has an ASCII-case-insensitive `.exe` extension),
+///   probes `save-relay.exe` and `save-relay.exe.sha256` beside `launcher_exe`.
+/// - On Unix, probes `save-relay` and `save-relay.sha256` beside `launcher_exe`; when
+///   `launcher_exe` lives in a macOS `.app` bundle's `Contents/MacOS/` directory and the
+///   sibling sidecar is absent, falls back to `Contents/Resources/save-relay.sha256`.
+/// - Fails closed with a path-free [`ProvisionError`] (`M10`) if the binary or sidecar is
+///   a symlink/reparse point, not a regular file, missing its sidecar, contains an invalid
+///   digest, or fails [`verify_save_relay_binary`].
+pub fn discover_bundled_save_relay(
+    launcher_exe: &Path,
+) -> Result<Option<RelayBackendConfig>, ProvisionError> {
+    let Some(exe_dir) = launcher_exe
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+    else {
+        return Ok(None);
+    };
+    validate_absolute_no_traversal(exe_dir)?;
+
+    let is_windows_layout = cfg!(windows)
+        || launcher_exe
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let bin_name = if is_windows_layout {
+        "save-relay.exe"
+    } else {
+        "save-relay"
+    };
+    let candidate_bin = exe_dir.join(bin_name);
+
+    let meta = match fs::symlink_metadata(&candidate_bin) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(ProvisionError::Io(err.kind())),
+    };
+    if is_symlink_or_reparse(&meta) {
+        return Err(ProvisionError::SymlinkOrReparsePoint);
+    }
+    if !meta.is_file() {
+        return Err(ProvisionError::NotRegularFile);
+    }
+
+    let sibling_sidecar = exe_dir.join(format!("{bin_name}.sha256"));
+    let digest = match read_verified_sidecar_digest(&sibling_sidecar) {
+        Ok(digest) => digest,
+        Err(ProvisionError::Io(io::ErrorKind::NotFound))
+            if exe_dir.file_name() == Some(OsStr::new("MacOS")) =>
+        {
+            let Some(contents_dir) = exe_dir.parent() else {
+                return Err(ProvisionError::Io(io::ErrorKind::NotFound));
+            };
+            let resources_sidecar = contents_dir.join("Resources").join("save-relay.sha256");
+            read_verified_sidecar_digest(&resources_sidecar)?
+        }
+        Err(err) => return Err(err),
+    };
+
+    let spec = SaveRelayBinarySpec::new(&candidate_bin, &digest);
+    let verified = verify_save_relay_binary(&spec)?;
+    Ok(Some(RelayBackendConfig::new(
+        verified.path(),
+        verified.sha256_hex(),
+    )))
+}
+
+/// Reads a bounded `.sha256` sidecar file (rejecting symlinks/reparse points and non-regular
+/// files) and validates its first whitespace-delimited token as a 64-char ASCII hex SHA-256 digest.
+fn read_verified_sidecar_digest(sidecar_path: &Path) -> Result<String, ProvisionError> {
+    validate_absolute_no_traversal(sidecar_path)?;
+    let meta = fs::symlink_metadata(sidecar_path).map_err(|e| ProvisionError::Io(e.kind()))?;
+    if is_symlink_or_reparse(&meta) {
+        return Err(ProvisionError::SymlinkOrReparsePoint);
+    }
+    if !meta.is_file() {
+        return Err(ProvisionError::NotRegularFile);
+    }
+    if meta.len() > MAX_SIDECAR_BYTES {
+        return Err(ProvisionError::TooLarge {
+            actual: meta.len(),
+            max: MAX_SIDECAR_BYTES,
+        });
+    }
+    let file = File::open(sidecar_path).map_err(|e| ProvisionError::Io(e.kind()))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_SIDECAR_BYTES) as usize);
+    file.take(MAX_SIDECAR_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ProvisionError::Io(e.kind()))?;
+    if bytes.len() as u64 > MAX_SIDECAR_BYTES {
+        return Err(ProvisionError::TooLarge {
+            actual: bytes.len() as u64,
+            max: MAX_SIDECAR_BYTES,
+        });
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| ProvisionError::InvalidExpectedDigest)?;
+    let token = text
+        .split_whitespace()
+        .next()
+        .ok_or(ProvisionError::InvalidExpectedDigest)?;
+    normalize_sha256_hex(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay::provision::sha256_hex_bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(label: &str) -> Self {
+            let base =
+                fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+            let dir = base.join(format!(
+                "oot-relay-discover-{label}-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn discover_returns_none_when_no_bundled_binary_exists() {
+        let dir = ScratchDir::new("absent");
+        let launcher = dir.0.join("oot-universal");
+        fs::write(&launcher, b"launcher").unwrap();
+        assert_eq!(discover_bundled_save_relay(&launcher).unwrap(), None);
+    }
+
+    #[test]
+    fn discover_linux_sibling_layout_and_upper_hex_sidecar() {
+        let dir = ScratchDir::new("linux");
+        let bin_dir = dir.0.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let launcher = bin_dir.join("oot-universal");
+        let relay = bin_dir.join("save-relay");
+        let payload = b"fake-save-relay-linux";
+        let digest = sha256_hex_bytes(payload);
+        fs::write(&launcher, b"launcher").unwrap();
+        fs::write(&relay, payload).unwrap();
+        fs::write(
+            bin_dir.join("save-relay.sha256"),
+            format!("{}  save-relay\n", digest.to_ascii_uppercase()),
+        )
+        .unwrap();
+
+        let discovered = discover_bundled_save_relay(&launcher)
+            .unwrap()
+            .expect("bundled relay should be discovered");
+        assert_eq!(discovered.binary_path, relay);
+        assert_eq!(discovered.expected_sha256, digest);
+    }
+
+    #[test]
+    fn discover_windows_exe_layout_on_any_host() {
+        let dir = ScratchDir::new("windows");
+        let launcher = dir.0.join("oot-universal.exe");
+        let relay = dir.0.join("save-relay.exe");
+        let payload = b"fake-save-relay-win";
+        let digest = sha256_hex_bytes(payload);
+        fs::write(&launcher, b"launcher").unwrap();
+        fs::write(&relay, payload).unwrap();
+        fs::write(
+            dir.0.join("save-relay.exe.sha256"),
+            format!("{digest}  save-relay.exe\n"),
+        )
+        .unwrap();
+
+        let discovered = discover_bundled_save_relay(&launcher)
+            .unwrap()
+            .expect("windows bundled relay should be discovered");
+        assert_eq!(discovered.binary_path, relay);
+        assert_eq!(discovered.expected_sha256, digest);
+    }
+
+    #[test]
+    fn discover_macos_app_bundle_uses_resources_sidecar() {
+        let dir = ScratchDir::new("macos");
+        let macos_dir = dir.0.join("OOT Universal.app/Contents/MacOS");
+        let resources_dir = dir.0.join("OOT Universal.app/Contents/Resources");
+        fs::create_dir_all(&macos_dir).unwrap();
+        fs::create_dir_all(&resources_dir).unwrap();
+        let launcher = macos_dir.join("oot-universal");
+        let relay = macos_dir.join("save-relay");
+        let payload = b"fake-save-relay-macos";
+        let digest = sha256_hex_bytes(payload);
+        fs::write(&launcher, b"launcher").unwrap();
+        fs::write(&relay, payload).unwrap();
+        fs::write(
+            resources_dir.join("save-relay.sha256"),
+            format!("{digest}  ../MacOS/save-relay\n"),
+        )
+        .unwrap();
+
+        let discovered = discover_bundled_save_relay(&launcher)
+            .unwrap()
+            .expect("macOS bundled relay should be discovered");
+        assert_eq!(discovered.binary_path, relay);
+        assert_eq!(discovered.expected_sha256, digest);
+    }
+
+    #[test]
+    fn discover_fails_closed_on_missing_sidecar_bad_digest_tamper_and_symlink() {
+        let dir = ScratchDir::new("fail-closed");
+        let launcher = dir.0.join("oot-universal");
+        let relay = dir.0.join("save-relay");
+        let sidecar = dir.0.join("save-relay.sha256");
+        fs::write(&launcher, b"launcher").unwrap();
+        fs::write(&relay, b"original-relay").unwrap();
+
+        // Missing sidecar -> fail closed (M10 path-free).
+        let err = discover_bundled_save_relay(&launcher).unwrap_err();
+        assert!(matches!(err, ProvisionError::Io(io::ErrorKind::NotFound)));
+        assert!(!err
+            .to_string()
+            .contains(&dir.0.to_string_lossy().to_string()));
+
+        // Malformed sidecar -> InvalidExpectedDigest.
+        fs::write(&sidecar, "not-a-valid-sha256  save-relay\n").unwrap();
+        let err = discover_bundled_save_relay(&launcher).unwrap_err();
+        assert!(matches!(err, ProvisionError::InvalidExpectedDigest));
+
+        // Tampered binary vs digest -> DigestMismatch.
+        let wrong_digest = sha256_hex_bytes(b"different-bytes");
+        fs::write(&sidecar, format!("{wrong_digest}  save-relay\n")).unwrap();
+        let err = discover_bundled_save_relay(&launcher).unwrap_err();
+        assert!(matches!(err, ProvisionError::DigestMismatch { .. }));
+        assert!(!err
+            .to_string()
+            .contains(&dir.0.to_string_lossy().to_string()));
+
+        // Symlink binary -> SymlinkOrReparsePoint.
+        #[cfg(unix)]
+        {
+            let real_bin = dir.0.join("real-save-relay");
+            fs::rename(&relay, &real_bin).unwrap();
+            std::os::unix::fs::symlink(&real_bin, &relay).unwrap();
+            let valid_digest = sha256_hex_bytes(b"original-relay");
+            fs::write(&sidecar, format!("{valid_digest}  save-relay\n")).unwrap();
+            let err = discover_bundled_save_relay(&launcher).unwrap_err();
+            assert!(matches!(err, ProvisionError::SymlinkOrReparsePoint));
+
+            // Regular binary with symlink sidecar -> SymlinkOrReparsePoint.
+            fs::remove_file(&relay).unwrap();
+            fs::rename(&real_bin, &relay).unwrap();
+            let real_sidecar = dir.0.join("real.sha256");
+            fs::rename(&sidecar, &real_sidecar).unwrap();
+            std::os::unix::fs::symlink(&real_sidecar, &sidecar).unwrap();
+            let err = discover_bundled_save_relay(&launcher).unwrap_err();
+            assert!(matches!(err, ProvisionError::SymlinkOrReparsePoint));
+        }
+    }
 }

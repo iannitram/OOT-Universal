@@ -46,3 +46,6 @@ pub use windows_lifecycle::{
     WindowsRunError, WindowsSessionLayout, WindowsSessionLayoutError, WindowsSessionReport,
     WindowsSessionRequest,
 };
+
+/// Validated `(env_set, env_remove)` environment overlay bindings for upscaling and frame pacing.
+pub type UpscalingEnvOverlay = (Vec<(&'static str, String)>, Vec<&'static str>);

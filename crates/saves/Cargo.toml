@@ -8,6 +8,6 @@ description = "Local verified backup probe for authored fake save directories"
 [dependencies]
 # Pinned upstream save-relay crate (pure Rust, default-features = false).
 # Bump `rev` and run `cargo update -p save-relay` (or `tools/update-save-relay.sh`) to pull updates.
-save-relay = { git = "https://github.com/iannitram/save-relay", rev = "a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50", default-features = false }
+save-relay = { git = "https://github.com/iannitram/save-relay", rev = "fe0615c703a27c59b9ec7abd56fe958af761978a", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
