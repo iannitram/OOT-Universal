@@ -292,21 +292,34 @@ pub fn discover_bundled_save_relay(
     };
     validate_absolute_no_traversal(exe_dir)?;
 
-    let is_windows_layout = cfg!(windows)
-        || launcher_exe
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-    let bin_name = if is_windows_layout {
-        "save-relay.exe"
+    let has_exe_ext = launcher_exe
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let (bin_name, candidate_bin, meta) = if has_exe_ext {
+        let name = "save-relay.exe";
+        let candidate = exe_dir.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => (name, candidate, meta),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(ProvisionError::Io(err.kind())),
+        }
     } else {
-        "save-relay"
-    };
-    let candidate_bin = exe_dir.join(bin_name);
-
-    let meta = match fs::symlink_metadata(&candidate_bin) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(ProvisionError::Io(err.kind())),
+        let name = "save-relay";
+        let candidate = exe_dir.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => (name, candidate, meta),
+            Err(err) if err.kind() == io::ErrorKind::NotFound && cfg!(windows) => {
+                let win_name = "save-relay.exe";
+                let win_candidate = exe_dir.join(win_name);
+                match fs::symlink_metadata(&win_candidate) {
+                    Ok(meta) => (win_name, win_candidate, meta),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(ProvisionError::Io(e.kind())),
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(ProvisionError::Io(err.kind())),
+        }
     };
     if is_symlink_or_reparse(&meta) {
         return Err(ProvisionError::SymlinkOrReparsePoint);
@@ -386,6 +399,9 @@ mod tests {
 
     impl ScratchDir {
         fn new(label: &str) -> Self {
+            #[cfg(windows)]
+            let base = std::env::temp_dir();
+            #[cfg(not(windows))]
             let base =
                 fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
             let dir = base.join(format!(
