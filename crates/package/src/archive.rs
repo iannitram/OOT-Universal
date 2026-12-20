@@ -13,7 +13,8 @@ use crate::{
     EMBEDDED_NOTICE, INSTALL_BIN_MEMBER, LAUNCHER_MEMBER, LAUNCHER_UI_BIN_MEMBER, MANIFEST_MEMBER,
     MAX_ARCHIVE_BYTES, MAX_HELPER_BIN_BYTES, MAX_ICON_BYTES, MAX_LAUNCHER_BYTES,
     MAX_MANIFEST_BYTES, MAX_NOTICE_BYTES, NOTICE_MEMBER, PACKAGE_ARTIFACT_ID,
-    PACKAGE_FORMAT_VERSION, R28_RENDERER_NOTE, STEAM_BIN_MEMBER,
+    PACKAGE_FORMAT_VERSION, R28_RENDERER_NOTE, SAVE_RELAY_BIN_MEMBER, SAVE_RELAY_SHA256_MEMBER,
+    STEAM_BIN_MEMBER,
 };
 
 const BLOCK: usize = 512;
@@ -44,9 +45,14 @@ pub(crate) fn member_rule(path: &str) -> Option<MemberRule> {
             max_bytes: MAX_LAUNCHER_BYTES,
             icon_size: None,
         }),
-        STEAM_BIN_MEMBER | INSTALL_BIN_MEMBER => Some(MemberRule {
+        STEAM_BIN_MEMBER | INSTALL_BIN_MEMBER | SAVE_RELAY_BIN_MEMBER => Some(MemberRule {
             mode: 0o755,
             max_bytes: MAX_HELPER_BIN_BYTES,
+            icon_size: None,
+        }),
+        SAVE_RELAY_SHA256_MEMBER => Some(MemberRule {
+            mode: 0o644,
+            max_bytes: 65,
             icon_size: None,
         }),
         _ => {
@@ -124,6 +130,15 @@ pub(crate) fn build_package_bytes(input: &PackageInput) -> Result<Vec<u8>, Packa
     if let Some(install_bin) = &input.install_bin {
         check_payload_bounds(INSTALL_BIN_MEMBER, install_bin, MAX_HELPER_BIN_BYTES)?;
         payload.insert(INSTALL_BIN_MEMBER.to_owned(), (0o755, install_bin.clone()));
+    }
+    if let Some(save_relay_bin) = &input.save_relay_bin {
+        check_payload_bounds(SAVE_RELAY_BIN_MEMBER, save_relay_bin, MAX_HELPER_BIN_BYTES)?;
+        let sidecar = format!("{}\n", sha256_hex(save_relay_bin)).into_bytes();
+        payload.insert(
+            SAVE_RELAY_BIN_MEMBER.to_owned(),
+            (0o755, save_relay_bin.clone()),
+        );
+        payload.insert(SAVE_RELAY_SHA256_MEMBER.to_owned(), (0o644, sidecar));
     }
 
     let mut seen_icons = Vec::new();
@@ -523,13 +538,17 @@ fn parse_ustar_member(
             limit: rule.max_bytes,
         });
     }
-    if (name == LAUNCHER_MEMBER || name == STEAM_BIN_MEMBER || name == INSTALL_BIN_MEMBER)
+    if (name == LAUNCHER_MEMBER
+        || name == STEAM_BIN_MEMBER
+        || name == INSTALL_BIN_MEMBER
+        || name == SAVE_RELAY_BIN_MEMBER)
         && size == 0
     {
         return Err(PackageError::EmptyPayload(match name.as_str() {
             LAUNCHER_MEMBER => LAUNCHER_MEMBER,
             STEAM_BIN_MEMBER => STEAM_BIN_MEMBER,
-            _ => INSTALL_BIN_MEMBER,
+            INSTALL_BIN_MEMBER => INSTALL_BIN_MEMBER,
+            _ => SAVE_RELAY_BIN_MEMBER,
         }));
     }
 

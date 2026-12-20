@@ -53,6 +53,12 @@ pub const MACOS_LAUNCHER_UI_MEMBER: &str = "Contents/MacOS/oot-launcher-ui";
 /// Relative path of the optional `oot-install` CLI binary inside the `.app` bundle.
 pub const MACOS_INSTALL_MEMBER: &str = "Contents/MacOS/oot-install";
 
+/// Relative path of the optional `save-relay` companion binary inside the `.app` bundle.
+pub const MACOS_SAVE_RELAY_MEMBER: &str = "Contents/MacOS/save-relay";
+
+/// Relative path of the optional `save-relay.sha256` sidecar inside `Contents/Resources/`.
+pub const MACOS_SAVE_RELAY_SHA256_MEMBER: &str = "Contents/Resources/save-relay.sha256";
+
 /// Relative path of the embedded third-party `NOTICE.txt` inside the `.app` bundle.
 pub const MACOS_NOTICE_MEMBER: &str = "Contents/Resources/NOTICE.txt";
 
@@ -227,6 +233,8 @@ pub struct MacosPackageInputs {
     pub launcher_ui_bin: Option<Vec<u8>>,
     /// Optional installer CLI bytes for `Contents/MacOS/oot-install`.
     pub install_bin: Option<Vec<u8>>,
+    /// Optional companion `save-relay` bytes for `Contents/MacOS/save-relay`.
+    pub save_relay_bin: Option<Vec<u8>>,
     /// Optional `.icns` icon asset bytes for `Contents/Resources/AppIcon.icns`.
     pub app_icon_icns: Option<Vec<u8>>,
 }
@@ -241,6 +249,7 @@ impl MacosPackageInputs {
             launcher_bin,
             launcher_ui_bin: None,
             install_bin: None,
+            save_relay_bin: None,
             app_icon_icns: None,
         }
     }
@@ -266,6 +275,12 @@ impl MacosPackageInputs {
     /// Attaches optional `Contents/MacOS/oot-install` bytes.
     pub fn with_install_bin(mut self, install_bin: Vec<u8>) -> Self {
         self.install_bin = Some(install_bin);
+        self
+    }
+
+    /// Attaches optional `Contents/MacOS/save-relay` bytes.
+    pub fn with_save_relay_bin(mut self, save_relay_bin: Vec<u8>) -> Self {
+        self.save_relay_bin = Some(save_relay_bin);
         self
     }
 
@@ -499,7 +514,8 @@ fn macos_member_limit(path: &str) -> Option<usize> {
         MACOS_INFO_PLIST_MEMBER => Some(MAX_INFO_PLIST_BYTES),
         MACOS_NOTICE_MEMBER => Some(MAX_NOTICE_BYTES),
         MACOS_LAUNCHER_MEMBER | MACOS_LAUNCHER_UI_MEMBER => Some(MAX_LAUNCHER_BYTES),
-        MACOS_INSTALL_MEMBER => Some(MAX_HELPER_BIN_BYTES),
+        MACOS_INSTALL_MEMBER | MACOS_SAVE_RELAY_MEMBER => Some(MAX_HELPER_BIN_BYTES),
+        MACOS_SAVE_RELAY_SHA256_MEMBER => Some(65),
         MACOS_ICON_MEMBER => Some(MAX_ICON_BYTES),
         _ => None,
     }
@@ -879,6 +895,14 @@ pub fn stage_macos_app_bundle(
             MAX_HELPER_BIN_BYTES,
         )?;
     }
+    if let Some(relay) = &input.save_relay_bin {
+        check_macos_payload_bounds(
+            MACOS_SAVE_RELAY_MEMBER,
+            MACOS_SAVE_RELAY_MEMBER,
+            relay,
+            MAX_HELPER_BIN_BYTES,
+        )?;
+    }
     if let Some(icns) = &input.app_icon_icns {
         check_macos_payload_bounds(MACOS_ICON_MEMBER, MACOS_ICON_MEMBER, icns, MAX_ICON_BYTES)?;
     }
@@ -946,6 +970,20 @@ pub fn stage_macos_app_bundle(
     }
     if let Some(inst) = &input.install_bin {
         staged_files.insert(MACOS_INSTALL_MEMBER.to_owned(), (inst.as_slice(), 0o755));
+    }
+    let save_relay_sidecar: Option<Vec<u8>> = input
+        .save_relay_bin
+        .as_deref()
+        .map(|relay| format!("{}\n", sha256_hex(relay)).into_bytes());
+    if let (Some(relay), Some(sidecar)) = (&input.save_relay_bin, &save_relay_sidecar) {
+        staged_files.insert(
+            MACOS_SAVE_RELAY_MEMBER.to_owned(),
+            (relay.as_slice(), 0o755),
+        );
+        staged_files.insert(
+            MACOS_SAVE_RELAY_SHA256_MEMBER.to_owned(),
+            (sidecar.as_slice(), 0o644),
+        );
     }
     if let Some(icns) = &input.app_icon_icns {
         staged_files.insert(MACOS_ICON_MEMBER.to_owned(), (icns.as_slice(), 0o644));
@@ -1092,6 +1130,25 @@ pub fn verify_macos_app_bundle(
                 bytes,
             },
         );
+    }
+
+    if let Some(bin_member) = members.get(MACOS_SAVE_RELAY_MEMBER) {
+        let sidecar_member =
+            members
+                .get(MACOS_SAVE_RELAY_SHA256_MEMBER)
+                .ok_or(MacosPackageError::InvalidManifest(
+                "Contents/MacOS/save-relay requires Contents/Resources/save-relay.sha256 sidecar",
+            ))?;
+        let expected_sidecar = format!("{}\n", sha256_hex(&bin_member.bytes));
+        if sidecar_member.bytes.as_slice() != expected_sidecar.as_bytes() {
+            return Err(MacosPackageError::DigestMismatch {
+                name: MACOS_SAVE_RELAY_SHA256_MEMBER.to_owned(),
+            });
+        }
+    } else if members.contains_key(MACOS_SAVE_RELAY_SHA256_MEMBER) {
+        return Err(MacosPackageError::InvalidManifest(
+            "Contents/Resources/save-relay.sha256 sidecar present without Contents/MacOS/save-relay",
+        ));
     }
 
     Ok(VerifiedMacosBundle {

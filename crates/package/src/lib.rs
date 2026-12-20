@@ -47,6 +47,10 @@ pub const LAUNCHER_UI_BIN_MEMBER: &str = "bin/oot-launcher-ui";
 pub const STEAM_BIN_MEMBER: &str = "bin/oot-steam";
 /// Archive path of the optional `oot-install` helper binary.
 pub const INSTALL_BIN_MEMBER: &str = "bin/oot-install";
+/// Archive path of the optional `save-relay` companion binary (`bin/save-relay`).
+pub const SAVE_RELAY_BIN_MEMBER: &str = "bin/save-relay";
+/// Archive path of the optional `save-relay` SHA-256 sidecar (`bin/save-relay.sha256`).
+pub const SAVE_RELAY_SHA256_MEMBER: &str = "bin/save-relay.sha256";
 
 /// Maximum total archive size (512 MiB).
 pub const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
@@ -192,6 +196,8 @@ pub struct PackageInput {
     pub steam_bin: Option<Vec<u8>>,
     /// Optional executable payload bytes for `bin/oot-install`.
     pub install_bin: Option<Vec<u8>>,
+    /// Optional executable payload bytes for `bin/save-relay`.
+    pub save_relay_bin: Option<Vec<u8>>,
     /// Hicolor PNG icons `(size, png_bytes)`.
     pub icons: Vec<(u32, Vec<u8>)>,
 }
@@ -209,6 +215,7 @@ impl PackageInput {
             launcher_ui_bin: None,
             steam_bin: None,
             install_bin: None,
+            save_relay_bin: None,
             icons,
         }
     }
@@ -216,6 +223,12 @@ impl PackageInput {
     /// Attaches optional `bin/oot-launcher-ui` executable bytes to this package input.
     pub fn with_launcher_ui_bin(mut self, launcher_ui_bin: Vec<u8>) -> Self {
         self.launcher_ui_bin = Some(launcher_ui_bin);
+        self
+    }
+
+    /// Attaches optional `bin/save-relay` executable bytes to this package input.
+    pub fn with_save_relay_bin(mut self, save_relay_bin: Vec<u8>) -> Self {
+        self.save_relay_bin = Some(save_relay_bin);
         self
     }
 }
