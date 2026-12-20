@@ -15,31 +15,28 @@ path = "src/main.rs"
 [dependencies]
 oot-contracts = { path = "../contracts" }
 oot-copy = { path = "../copy" }
+oot-saves = { path = "../saves" }
 oot-settings-codec = { path = "../settings-codec" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
-oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 oot-steam = { path = "../steam" }
 
 [target.'cfg(windows)'.dependencies]
 oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
-oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
-oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 oot-build-probe = { path = "../build" }
 oot-platform-support = { path = "../platform-support" }
-oot-saves = { path = "../saves" }
 oot-session = { path = "../session" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android", windows))'.dev-dependencies]

@@ -448,7 +448,7 @@ where
             exit: None,
             post_exit: None,
             sync_status: SaveSyncStatus::Syncing,
-            events: Vec<Event>,
+            events: Vec::new(),
             error: None,
         },
     };
