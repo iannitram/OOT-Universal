@@ -4,7 +4,9 @@
 //! Adapted from GPL-3.0-or-later `Sacrappy/HeyListen` (`engine/host/hos_main.c` at commit
 //! `06860a060e4d738fbd4d42b36d11e164472768cd`, snapshot `ebb33f6f309652627bb715c10f0cbff6cab2f530`)
 //! together with pinned `pixl27/ProjectReLink` (`host/hos_main.c` at commit
-//! `16cba0845075868d211c63674156fa37401d852e`, requiring `/sys/module/udmabuf/parameters/size_limit_mb > 0`).
+//! `16cba0845075868d211c63674156fa37401d852e`, requiring `/sys/module/udmabuf/parameters/size_limit_mb > 0`)
+//! and `MagicBeanDev/Longshot` (`host/hos_main.c` `udmabuf_usable` at commit
+//! `2e9affb42c731a9af1195d33cd8ab6c92377382b`, PR `#4308`, author `klimovich008`, 64 MiB container sysfs fallback).
 //! See `crates/platform-support/licenses/heylisten-NOTICE.md` and `PEERS.md`.
 
 use std::fmt;
@@ -22,6 +24,10 @@ pub const DEFAULT_DEV_UDMABUF_PATH: &str = "/dev/udmabuf";
 
 /// Canonical Linux kernel module parameter file governing maximum `udmabuf` allocation size in MiB.
 pub const DEFAULT_UDMABUF_SIZE_LIMIT_PATH: &str = "/sys/module/udmabuf/parameters/size_limit_mb";
+
+/// Default assumed `udmabuf` limit (64 MiB) when `/dev/udmabuf` is accessible inside a container
+/// (such as Flatpak or SteamOS Pressure Vessel) that hides `/sys/module/udmabuf/parameters/size_limit_mb`.
+pub const DEFAULT_CONTAINER_UDMABUF_SIZE_LIMIT_MB: u64 = 64;
 
 /// Filesystem paths inspected by [`probe_udmabuf_at`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,7 +129,7 @@ impl UdmabufStatus {
         match self {
             Self::Ready { .. } => None,
             Self::DeviceMissing => Some(
-                "Linux /dev/udmabuf is missing; load the kernel module (`sudo modprobe udmabuf`) before launching.",
+                "Linux /dev/udmabuf is missing; load the kernel module (`sudo modprobe udmabuf`) or expose `/dev/udmabuf` into your container before launching.",
             ),
             Self::PermissionDenied => Some(
                 "Linux /dev/udmabuf permission denied; grant udev uaccess/kvm device permissions (for example `sudo usermod -aG kvm $USER` or a udev TAG+=\"uaccess\" rule for udmabuf) and re-login.",
@@ -318,18 +324,44 @@ fn observe_udmabuf_at(paths: &UdmabufProbePaths) -> UdmabufObservation {
 }
 
 /// Reads and parses a bounded unsigned integer from `size_limit_path` without following a leaf symlink.
+///
+/// When `/sys/module/udmabuf/parameters/size_limit_mb` is missing or unreadable due to container
+/// sysfs masking (`NotFound` / `PermissionDenied`, e.g., Flatpak or SteamOS Pressure Vessel) while
+/// `/dev/udmabuf` itself opened cleanly, returns `Some(DEFAULT_CONTAINER_UDMABUF_SIZE_LIMIT_MB)`.
 #[cfg(unix)]
 fn read_size_limit_mb(size_limit_path: &Path) -> Option<u64> {
     use std::os::unix::fs::OpenOptionsExt;
-    let meta = fs::symlink_metadata(size_limit_path).ok()?;
+    let meta = match fs::symlink_metadata(size_limit_path) {
+        Ok(meta) => meta,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Some(DEFAULT_CONTAINER_UDMABUF_SIZE_LIMIT_MB);
+        }
+        Err(_) => return None,
+    };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return None;
     }
-    let file = OpenOptions::new()
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(unix_o_nofollow() | unix_o_nonblock())
         .open(size_limit_path)
-        .ok()?;
+    {
+        Ok(file) => file,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Some(DEFAULT_CONTAINER_UDMABUF_SIZE_LIMIT_MB);
+        }
+        Err(_) => return None,
+    };
     if !file.metadata().ok()?.file_type().is_file() {
         return None;
     }
@@ -578,6 +610,14 @@ mod tests {
                     "/dev/null",
                     scratch.join("missing_limit")
                 )),
+                UdmabufStatus::Ready {
+                    size_limit_mb: DEFAULT_CONTAINER_UDMABUF_SIZE_LIMIT_MB
+                }
+            );
+            let limit_bad = scratch.join("limit_bad");
+            fs::write(&limit_bad, "not-a-number\n").unwrap();
+            assert_eq!(
+                probe_udmabuf_at(&UdmabufProbePaths::new("/dev/null", &limit_bad)),
                 UdmabufStatus::SizeLimitUnavailable
             );
         }
