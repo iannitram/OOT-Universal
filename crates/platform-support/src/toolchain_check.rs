@@ -927,19 +927,37 @@ mod tests {
 
     #[test]
     fn find_tool_and_probe_tool_work_in_temp_dir() {
+        let colon_env = ToolEnv::from_vars(
+            BuildHostOs::Linux,
+            Some("/opt/oot-a/bin:/opt/oot-b/bin"),
+            None,
+            None,
+            None,
+            None,
+            "ID=debian",
+        );
+        assert_eq!(
+            colon_env.path,
+            vec![
+                PathBuf::from("/opt/oot-a/bin"),
+                PathBuf::from("/opt/oot-b/bin"),
+            ]
+        );
+
         let dir = temp_dir("find-tool");
         let bin = dir.join("bin");
         let fake_git = bin.join("git");
         touch(&fake_git);
         let env = ToolEnv::from_vars(
             BuildHostOs::Linux,
-            Some(bin.to_str().unwrap()),
+            None,
             Some(dir.clone()),
             None,
             None,
             None,
             "ID=debian",
-        );
+        )
+        .with_extra_dirs([bin.clone()]);
         assert_eq!(find_tool(&env, "git"), Some(fake_git.clone()));
         assert_eq!(prefix_of(&bin), Some(dir.clone()));
         assert!(probe_tool(&env, "git", &|_: &OsStr, args: &[&OsStr]| {
