@@ -4,7 +4,7 @@
 //! Saves/Conflict, About) and forwarding of `Nav` + keyboard events without
 //! requiring a display server.
 
-#![cfg(not(target_os = "android"))]
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
