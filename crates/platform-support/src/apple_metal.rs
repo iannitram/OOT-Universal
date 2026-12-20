@@ -876,7 +876,7 @@ pub fn rewrite_discard_late(msl: &str) -> DiscardLateOutcome {
     }
     let Some((head, end)) = find_main0_body(msl) else {
         return unchanged(msl);
-    }
+    };
     let body = match msl.get(head..end) {
         Some(s) => s,
         None => return unchanged(msl),
