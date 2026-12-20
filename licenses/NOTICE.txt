@@ -95,7 +95,7 @@ you modify it: responsibilities to respect the freedom of others.
 
   For example, if you distribute copies of such a program, whether
 gratis or for a fee, you must pass on to the recipients the same
-freedoms that you received.  You must make sure that they, too, receive
+freoms that you received.  You must make sure that they, too, receive
 or can get the source code.  And you must show them these terms so they
 know their rights.
 
@@ -667,7 +667,7 @@ THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY
 GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE
 USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF
 DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD
-PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
+PArTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
 EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGES.
 
@@ -1504,6 +1504,39 @@ Adapted peer code compiled into `oot-platform-support` (linked by
   `crates/platform-support/src/android_adpf.rs`, and
   `crates/platform-support/src/no_game_data.rs`:
   Licence: MIT
+- Wave 19 adapted `oot-platform-support` modules (`#415`–`#417`):
+  - `crates/platform-support/src/pad_layout.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/pad/layout.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026
+    universal-libs contributors) and `enjoyerofslop/droidplay-core`
+    `dm/android/front_android.c` @
+    `f73b0bbb65450b7c45ec4fe28cbc085d934960df` (Copyright (c) 2026
+    enjoyerofslop, DeathKhan, and droidplay-core contributors.; Copyright (c)
+    2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`,
+    `crates/platform-support/licenses/droidplay-core-MIT.txt`)
+  - `crates/platform-support/src/frame_pacing.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/pacing/{frame_cap,vblank,slow_presents}.rs`
+    @ `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/vk_image_budget.rs` from
+    `enjoyerofslop/droidplay-core` `dm/android/{img_evict.h,gfx_vk_evict.inc}`
+    and `dm/tools/tests/test_img_evict.py` @
+    `5dd44f1ac221c082858aab8dd2ffbd2646420a88` (Copyright (c) 2026
+    enjoyerofslop, DeathKhan, and droidplay-core contributors.; Copyright (c)
+    2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/droidplay-core-MIT.txt`)
+  - `crates/platform-support/src/metal_rt_lossy.rs` from `RedSolos/ocarina`
+    `dm/gfx/nvn/nvn_mtl.m` and `dm/gfx/tests/t_rt_lossy.m` @
+    `af07b1df5bdb8aeff76c8bcfd816be4295d5e06f` (Copyright (c) 2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+  - `crates/platform-support/src/metal_pin.rs` from `LNPANDY/NX2Apple`
+    `frontend/Sources/NXCore/MetalPin.swift` @
+    `90f2e6e22654aee88d3df09bcbcab86af4633dfd` (Copyright (c) 2026 seedds;
+    Copyright (c) 2026 jhaizhou; Copyright (c) 2026 LNPANDY and NX2Apple
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/nx2apple-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
