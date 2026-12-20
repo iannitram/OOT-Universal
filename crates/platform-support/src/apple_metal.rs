@@ -843,3 +843,598 @@ mod tests {
         );
     }
 }
+
+/// Outcome of attempting the MSL `discard_late` fragment-kill defer rewrite.
+///
+/// Adapted from `seedds/nxnative` (`dmsh_rewrite.py`, commit
+/// `b8b5b5f3282b1684e81481ea444b1daf2cee7b0b`, MIT,
+/// `Copyright (c) 2026 seedds`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscardLateOutcome {
+    /// Rewritten MSL source (identical to input when `moved_discards == 0`).
+    pub source: String,
+    /// Number of interior `discard_fragment();` statements deferred.
+    pub moved_discards: usize,
+}
+
+/// Defers interior `discard_fragment();` calls in a single-exit `main0_out main0(...)`
+/// fragment shader to a single trailing `if (dm_late) { discard_fragment(); return out; }`.
+///
+/// Leaves shaders unchanged (`moved_discards == 0`) when any safety guard fails:
+/// - No `discard_fragment();`, already uses `dm_late`, or uses `goto`.
+/// - `main0` does not return `main0_out`, or has more than one `return`.
+/// - Writes memory (non-`const` `device` buffer, `access::write`/`access::read_write`
+///   texture, or non-`dm_pool_mark` atomic store).
+/// - Uses subgroup/quad-vote/helper-lane queries (`simd_*`, `simd_is_helper_thread`,
+///   `quad_all`/`quad_any`/`quad_ballot`/`quad_is_`/`quad_vote`, `spvSubgroup*`).
+/// - No `out.` write after the first discard, or a discard already immediately
+///   precedes `return out;`.
+/// - `return out;` sits under an unbraced control-flow statement.
+pub fn rewrite_discard_late(msl: &str) -> DiscardLateOutcome {
+    if !msl.contains("discard_fragment();") {
+        return unchanged(msl);
+    }
+    let Some((head, end)) = find_main0_body(msl) else {
+        return unchanged(msl);
+    }
+    let body = match msl.get(head..end) {
+        Some(s) => s,
+        None => return unchanged(msl),
+    };
+    let masked_body = strip_comments_preserve_newlines(body);
+    let masked_full = strip_comments_preserve_newlines(msl);
+
+    if contains_word(&masked_body, "goto") || contains_word(&masked_body, "dm_late") {
+        return unchanged(msl);
+    }
+    if has_unsafe_lane_query(&masked_full) || writes_memory(&masked_full) {
+        return unchanged(msl);
+    }
+
+    let raw_lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let masked_lines: Vec<&str> = masked_body.split_inclusive('\n').collect();
+    if raw_lines.len() != masked_lines.len() {
+        return unchanged(msl);
+    }
+
+    let decl = masked_lines
+        .iter()
+        .position(|l| l.trim_end_matches(['\r', '\n', ' ', '\t']) == "    main0_out out = {};");
+    let Some(decl) = decl else {
+        return unchanged(msl);
+    };
+
+    let mut calls = Vec::new();
+    for (idx, line) in masked_lines.iter().enumerate() {
+        if line.contains("discard_fragment") {
+            if line.trim() != "discard_fragment();" {
+                return unchanged(msl);
+            }
+            calls.push(idx);
+        }
+    }
+    let Some(&first_call) = calls.first() else {
+        return unchanged(msl);
+    };
+    if first_call < decl {
+        return unchanged(msl);
+    }
+    let has_out_after = masked_lines
+        .get(first_call..)
+        .is_some_and(|tail| tail.iter().any(|l| l.contains("out.")));
+    if !has_out_after {
+        return unchanged(msl);
+    }
+    for &c in &calls {
+        let next_nonempty = masked_lines
+            .get(c + 1..)
+            .and_then(|s| s.iter().map(|l| l.trim()).find(|t| !t.is_empty()));
+        if next_nonempty == Some("return out;") {
+            return unchanged(msl);
+        }
+    }
+
+    let rets: Vec<usize> = masked_lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| contains_word(l, "return").then_some(i))
+        .collect();
+    if rets.len() != 1 {
+        return unchanged(msl);
+    }
+    let ret_idx = rets[0];
+    if masked_lines.get(ret_idx).map(|l| l.trim()) != Some("return out;") {
+        return unchanged(msl);
+    }
+
+    let mut insert = ret_idx;
+    let mut prev = ret_idx.checked_sub(1);
+    while let Some(p) = prev {
+        if !masked_lines.get(p).is_some_and(|l| l.trim().is_empty()) {
+            break;
+        }
+        prev = p.checked_sub(1);
+    }
+    if let Some(p) = prev {
+        if masked_lines.get(p).map(|l| l.trim()) == Some("dm_blend0(out, dm_blend);") {
+            insert = p;
+            prev = p.checked_sub(1);
+            while let Some(q) = prev {
+                if !masked_lines.get(q).is_some_and(|l| l.trim().is_empty()) {
+                    break;
+                }
+                prev = q.checked_sub(1);
+            }
+        }
+    }
+    let Some(prev_idx) = prev else {
+        return unchanged(msl);
+    };
+    let prev_trimmed = masked_lines
+        .get(prev_idx)
+        .map(|l| l.trim())
+        .unwrap_or_default();
+    if !prev_trimmed.ends_with([';', '{', '}', ':']) {
+        return unchanged(msl);
+    }
+
+    let ret_raw = raw_lines.get(ret_idx).copied().unwrap_or_default();
+    let ind_len = ret_raw.len().saturating_sub(ret_raw.trim_start().len());
+    let ind = ret_raw.get(..ind_len).unwrap_or_default();
+
+    let mut rebuilt_body = String::with_capacity(body.len() + 128);
+    for (i, line) in raw_lines.iter().enumerate() {
+        if i == insert {
+            rebuilt_body.push_str(&format!(
+                "{ind}if (dm_late)\n{ind}{{\n{ind}    discard_fragment();\n{ind}    return out;\n{ind}}}\n"
+            ));
+        }
+        if calls.contains(&i) {
+            rebuilt_body.push_str(&line.replacen("discard_fragment();", "dm_late = true;", 1));
+        } else {
+            rebuilt_body.push_str(line);
+        }
+        if i == decl {
+            rebuilt_body.push_str("    bool dm_late = false;\n");
+        }
+    }
+
+    let mut out = String::with_capacity(msl.len() + 128);
+    if let Some(prefix) = msl.get(..head) {
+        out.push_str(prefix);
+    }
+    out.push_str(&rebuilt_body);
+    if let Some(suffix) = msl.get(end..) {
+        out.push_str(suffix);
+    }
+    DiscardLateOutcome {
+        source: out,
+        moved_discards: calls.len(),
+    }
+}
+
+fn unchanged(msl: &str) -> DiscardLateOutcome {
+    DiscardLateOutcome {
+        source: msl.to_owned(),
+        moved_discards: 0,
+    }
+}
+
+fn find_main0_body(msl: &str) -> Option<(usize, usize)> {
+    let marker = "fragment main0_out main0(";
+    let start = msl.find(marker)?;
+    let open_brace = msl.get(start..)?.find('{')? + start;
+    let bytes = msl.as_bytes();
+    let mut depth = 0usize;
+    for i in open_brace..bytes.len() {
+        match bytes.get(i).copied() {
+            Some(b'{') => depth = depth.saturating_add(1),
+            Some(b'}') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((open_brace + 1, i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_comments_preserve_newlines(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'/') && bytes.get(i + 1) == Some(&b'/') {
+            out.push_str("  ");
+            i += 2;
+            while i < bytes.len() && bytes.get(i) != Some(&b'\n') {
+                out.push(' ');
+                i += 1;
+            }
+        } else if bytes.get(i) == Some(&b'/') && bytes.get(i + 1) == Some(&b'*') {
+            out.push_str("  ");
+            i += 2;
+            while i < bytes.len() {
+                if bytes.get(i) == Some(&b'*') && bytes.get(i + 1) == Some(&b'/') {
+                    out.push_str("  ");
+                    i += 2;
+                    break;
+                }
+                if bytes.get(i) == Some(&b'\n') {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+                i += 1;
+            }
+        } else if let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = haystack.get(from..).and_then(|s| s.find(needle)) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0
+            || haystack
+                .as_bytes()
+                .get(start - 1)
+                .is_none_or(|&b| !is_ident_char(b));
+        let right_ok = haystack
+            .as_bytes()
+            .get(end)
+            .is_none_or(|&b| !is_ident_char(b));
+        if left_ok && right_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+fn has_unsafe_lane_query(code: &str) -> bool {
+    code.contains("simd_")
+        || code.contains("spvSubgroup")
+        || code.contains("quad_all(")
+        || code.contains("quad_any(")
+        || code.contains("quad_ballot(")
+        || code.contains("quad_is_")
+        || code.contains("quad_vote")
+}
+
+fn writes_memory(code: &str) -> bool {
+    if code.contains("access::write") || code.contains("access::read_write") {
+        return true;
+    }
+    if code.contains(".write(") || code.contains(".atomic_") {
+        return true;
+    }
+    // Strip dm_pool_mark helper body before checking atomic_* calls.
+    let without_pool_mark = strip_dm_pool_mark(code);
+    if without_pool_mark.contains("atomic_") {
+        return true;
+    }
+    // Check for non-const `device` pointers/references.
+    let mut from = 0usize;
+    while let Some(rel) = without_pool_mark.get(from..).and_then(|s| s.find("device")) {
+        let start = from + rel;
+        let end = start + "device".len();
+        let left_ok = start == 0
+            || without_pool_mark
+                .as_bytes()
+                .get(start - 1)
+                .is_none_or(|&b| !is_ident_char(b));
+        let right_ok = without_pool_mark
+            .as_bytes()
+            .get(end)
+            .is_none_or(|&b| !is_ident_char(b));
+        if left_ok && right_ok {
+            let before = without_pool_mark
+                .get(..start)
+                .unwrap_or_default()
+                .trim_end();
+            let after = without_pool_mark
+                .get(end..)
+                .unwrap_or_default()
+                .trim_start();
+            let is_const_before = before.ends_with("const")
+                && before
+                    .as_bytes()
+                    .get(before.len().saturating_sub(6))
+                    .is_none_or(|&b| !is_ident_char(b));
+            let is_const_after = after.starts_with("const")
+                && after.as_bytes().get(5).is_none_or(|&b| !is_ident_char(b));
+            if !is_const_before && !is_const_after {
+                return true;
+            }
+        }
+        from = end;
+    }
+    false
+}
+
+fn strip_dm_pool_mark(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(pos) = rest.find("dm_pool_mark(") {
+        let line_start = rest
+            .get(..pos)
+            .and_then(|s| s.rfind('\n'))
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        if let Some(prefix) = rest.get(..line_start) {
+            out.push_str(prefix);
+        }
+        let body_open = rest.get(pos..).and_then(|s| s.find('{')).map(|p| pos + p);
+        let Some(open) = body_open else {
+            out.push_str(rest.get(line_start..).unwrap_or_default());
+            return out;
+        };
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for i in open..rest.len() {
+            match rest.as_bytes().get(i).copied() {
+                Some(b'{') => depth = depth.saturating_add(1),
+                Some(b'}') => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = (i + 1).min(rest.len());
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = rest.get(end..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Filenames (relative to `pso_archive/`) scheduled for removal when a Metal
+/// binary pipeline archive file is refused by the OS (e.g., after a macOS major
+/// version upgrade).
+///
+/// Adapted from `RedSolos/ocarina` (`nvn_mtl.m`, commit
+/// `dd45d89768dbed6df98a32f0d48ec2b0a09a54fc`, MIT,
+/// `Copyright (c) 2026 seedds`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedArchiveCleanupPlan {
+    /// Archive filenames (e.g. `p00009.mtl4a`) refused by Metal.
+    pub refused_archives: Vec<String>,
+    /// All relative filenames to delete (refused archives, their `.keys`
+    /// companion indexes, and `prebuilt.tsv` if any refused archive is a
+    /// prebuild file starting with `'p'`).
+    pub files_to_remove: Vec<String>,
+    /// Whether `prebuilt.tsv` must be removed so prebuild runs again.
+    pub invalidates_prebuild_stamp: bool,
+}
+
+/// Computes which relative filenames inside `pso_archive/` must be removed when
+/// the given archive filenames are refused/unusable by Metal.
+///
+/// Non-prebuild refused archives remove only `<name>` and `<stem>.keys`. Any
+/// refused prebuild archive (`p*.mtl4a`) additionally removes `prebuilt.tsv`.
+pub fn plan_refused_archive_cleanup(refused_names: &[&str]) -> RefusedArchiveCleanupPlan {
+    let mut refused_archives = Vec::new();
+    let mut files_to_remove = Vec::new();
+    let mut invalidates_prebuild_stamp = false;
+
+    for &name in refused_names {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+            continue;
+        }
+        refused_archives.push(name.to_owned());
+        files_to_remove.push(name.to_owned());
+        let stem = name.strip_suffix(".mtl4a").unwrap_or(name);
+        files_to_remove.push(format!("{stem}.keys"));
+        if name.starts_with('p') {
+            invalidates_prebuild_stamp = true;
+        }
+    }
+    if invalidates_prebuild_stamp {
+        files_to_remove.push("prebuilt.tsv".to_owned());
+    }
+
+    RefusedArchiveCleanupPlan {
+        refused_archives,
+        files_to_remove,
+        invalidates_prebuild_stamp,
+    }
+}
+
+/// Executes a [`RefusedArchiveCleanupPlan`] inside `archive_dir`, removing any
+/// listed files that exist and ignoring `NotFound`.
+///
+/// Returns the number of files deleted without exposing raw host paths in errors.
+pub fn apply_refused_archive_cleanup(
+    archive_dir: &std::path::Path,
+    plan: &RefusedArchiveCleanupPlan,
+) -> std::io::Result<usize> {
+    let mut removed = 0usize;
+    for rel in &plan.files_to_remove {
+        let target = archive_dir.join(rel);
+        match std::fs::remove_file(&target) {
+            Ok(()) => removed = removed.saturating_add(1),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("failed to remove refused archive artifact {rel}"),
+                ));
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod wave18_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    const BASIC_DISCARD_MSL: &str = r#"
+struct main0_out { float4 col [[color(0)]]; };
+fragment main0_out main0(constant float4& c [[buffer(0)]])
+{
+    main0_out out = {};
+    if (c.x < 0.0)
+    {
+        discard_fragment();
+    }
+    out.col = c;
+    return out;
+}
+"#;
+
+    #[test]
+    fn discard_late_rewrites_single_exit_and_is_idempotent() {
+        let first = rewrite_discard_late(BASIC_DISCARD_MSL);
+        assert_eq!(first.moved_discards, 1);
+        assert!(first.source.contains("bool dm_late = false;"));
+        assert!(first.source.contains("dm_late = true;"));
+        assert!(first.source.contains(
+            "if (dm_late)\n    {\n        discard_fragment();\n        return out;\n    }\n"
+        ));
+
+        let second = rewrite_discard_late(&first.source);
+        assert_eq!(second.moved_discards, 0);
+        assert_eq!(second.source, first.source);
+    }
+
+    #[test]
+    fn discard_late_places_check_before_dm_blend0() {
+        let msl = r#"
+struct main0_out { float4 col [[color(0)]]; };
+fragment main0_out main0(constant float4& c [[buffer(0)]], constant uint& dm_blend [[buffer(1)]])
+{
+    main0_out out = {};
+    if (c.x < 0.0)
+    {
+        discard_fragment();
+    }
+    out.col = c;
+    dm_blend0(out, dm_blend);
+
+    return out;
+}
+"#;
+        let res = rewrite_discard_late(msl);
+        assert_eq!(res.moved_discards, 1);
+        let late_pos = res.source.find("if (dm_late)").expect("dm_late block");
+        let blend_pos = res.source.find("dm_blend0(out, dm_blend);").expect("blend");
+        assert!(late_pos < blend_pos);
+    }
+
+    #[test]
+    fn discard_late_skips_unsafe_patterns() {
+        // Writable device buffer
+        let writable = BASIC_DISCARD_MSL.replace(
+            "constant float4& c [[buffer(0)]]",
+            "device float4* c [[buffer(0)]]",
+        );
+        assert_eq!(rewrite_discard_late(&writable).moved_discards, 0);
+
+        // Read-only const device buffer IS allowed
+        let readonly = BASIC_DISCARD_MSL.replace(
+            "constant float4& c [[buffer(0)]]",
+            "const device float4* c [[buffer(0)]]",
+        );
+        assert_eq!(rewrite_discard_late(&readonly).moved_discards, 1);
+
+        // Subgroup / helper-lane query
+        let lane = BASIC_DISCARD_MSL.replace(
+            "out.col = c;",
+            "out.col = simd_is_helper_thread() ? float4(0) : c;",
+        );
+        assert_eq!(rewrite_discard_late(&lane).moved_discards, 0);
+
+        // Access::write texture
+        let tex_write = BASIC_DISCARD_MSL.replace(
+            "constant float4& c [[buffer(0)]]",
+            "texture2d<float, access::write> t [[texture(0)]]",
+        );
+        assert_eq!(rewrite_discard_late(&tex_write).moved_discards, 0);
+
+        // Non-POOL_MARK atomic store
+        let atom = BASIC_DISCARD_MSL.replace(
+            "out.col = c;",
+            "atomic_fetch_add_explicit(0, 1u, memory_order_relaxed);\n    out.col = c;",
+        );
+        assert_eq!(rewrite_discard_late(&atom).moved_discards, 0);
+
+        // Multiple returns
+        let multi_ret = BASIC_DISCARD_MSL.replace(
+            "    if (c.x < 0.0)\n    {\n        discard_fragment();\n    }",
+            "    if (c.x < 0.0)\n    {\n        discard_fragment();\n        return out;\n    }",
+        );
+        assert_eq!(rewrite_discard_late(&multi_ret).moved_discards, 0);
+
+        // Unbraced if before return
+        let unbraced = r#"
+struct main0_out { float4 col [[color(0)]]; };
+fragment main0_out main0(constant float4& c [[buffer(0)]])
+{
+    main0_out out = {};
+    if (c.x < 0.0)
+    {
+        discard_fragment();
+    }
+    out.col = c;
+    if (c.y > 0.0)
+        return out;
+}
+"#;
+        assert_eq!(rewrite_discard_late(unbraced).moved_discards, 0);
+    }
+
+    #[test]
+    fn refused_archive_cleanup_removes_companion_keys_and_prebuilt_stamp() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("oot_pso_refused_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        for f in [
+            "p00009.mtl4a",
+            "p00009.keys",
+            "p00010.mtl4a",
+            "p00010.keys",
+            "prebuilt.tsv",
+        ] {
+            std::fs::write(dir.join(f), b"stub").expect("write");
+        }
+
+        let plan = plan_refused_archive_cleanup(&["p00009.mtl4a"]);
+        assert!(plan.invalidates_prebuild_stamp);
+        assert_eq!(
+            plan.files_to_remove,
+            vec!["p00009.mtl4a", "p00009.keys", "prebuilt.tsv"]
+        );
+
+        let removed = apply_refused_archive_cleanup(&dir, &plan).expect("cleanup");
+        assert_eq!(removed, 3);
+        assert!(!dir.join("p00009.mtl4a").exists());
+        assert!(!dir.join("p00009.keys").exists());
+        assert!(!dir.join("prebuilt.tsv").exists());
+        assert!(dir.join("p00010.mtl4a").exists());
+        assert!(dir.join("p00010.keys").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,7 +1,10 @@
 //! Platform-specific paths, packaging helpers, and runtime support modules.
 
 pub mod adreno_layer_scratch;
+pub mod android_adpf;
 pub mod android_cpu;
+pub mod android_driver_file;
+pub mod android_driver_trial;
 pub mod android_pack;
 pub mod android_pad;
 pub mod android_paths;
@@ -10,15 +13,25 @@ pub mod android_saf_copy;
 pub mod android_thread_name;
 pub mod apple_cpu;
 pub mod apple_metal;
+pub mod audio_knee;
+pub mod deck_haptics;
 pub mod desktop_entry;
 pub mod desktop_exec;
+pub mod linux_apu_memory;
 pub mod linux_install;
 #[cfg(target_os = "linux")]
 pub mod linux_launch;
 pub mod linux_paths;
+pub mod linux_pressure;
 pub mod linux_udmabuf;
+pub mod macos_build_platform;
 pub mod macos_links;
 pub mod macos_paths;
+pub mod no_game_data;
+pub mod pad_choice;
+pub mod release_tag;
 pub mod spirv_shuffle_xor;
+pub mod vk_readback_early;
+pub mod vk_rt_fetch;
 pub mod windows_fossilize;
 pub mod windows_paths;
