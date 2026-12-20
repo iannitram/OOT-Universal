@@ -448,7 +448,7 @@ where
             exit: None,
             post_exit: None,
             sync_status: SaveSyncStatus::Syncing,
-            events: Vec::new(),
+            events: Vec<Event>,
             error: None,
         },
     };
@@ -706,7 +706,7 @@ fn abort_before_spawn<B: RelayBackend>(
 /// bindings from [`RuntimeLaunchConfig`], rejecting non-Windows modes such as Apple MetalFX.
 pub fn windows_vulkan_upscaling_env(
     config: &RuntimeLaunchConfig,
-) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+) -> Result<crate::UpscalingEnvOverlay, SettingsError> {
     if let Some(required) = config.upscaler_mode().required_capability() {
         let supported = TargetProfile::new(Architecture::X86_64, TargetPlatform::Windows)
             .is_ok_and(|target| target.supports_upscaler(required));
