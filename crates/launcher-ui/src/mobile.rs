@@ -94,7 +94,7 @@ pub enum MobileGamepadButton {
 impl MobileGamepadButton {
     /// Projects a mobile gamepad press directly into [`oot_launcher::Nav`] on targets
     /// where `oot-launcher` is linked into `oot-launcher-ui`.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub const fn to_launcher_nav(self) -> oot_launcher::Nav {
         match self {
             Self::DpadUp => oot_launcher::Nav::Up,

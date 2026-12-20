@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 /// Runs the desktop Slint launcher UI and maps any startup or runtime error to exit code `1`.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main() -> ExitCode {
     match desktop::run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -19,13 +19,13 @@ fn main() -> ExitCode {
 // `android_main(AndroidApp)` entrypoint using Slint's `android-activity` backend +
 // `android_pad` controller bridge (`M18` / `#198`).
 // Preserve `M10` host-path redaction and `SaveRootLock` handoff on app pause/background.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn main() -> ExitCode {
     eprintln!("oot-launcher-ui desktop UI is not supported on this target");
     ExitCode::from(1)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use std::cell::RefCell;
     use std::path::PathBuf;

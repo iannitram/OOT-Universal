@@ -3,7 +3,7 @@
 //! Uses synthetic `gilrs::EventType` and `GamepadInput` values — no physical
 //! controller is required.
 
-#![cfg(not(target_os = "android"))]
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::time::Duration;
 
