@@ -269,10 +269,25 @@ fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
         "metal_framegen_cadence.rs",
         "80d92a13282b07a49d2592119c0135dcdfdc4334",
         "342c94ed",
+        "android_gpu.rs",
+        "e878a30806f77968fd2a72ff43f97d4f664cc291",
+        "device_targets.rs",
+        "4bdfc1aac0d6ca476216d51ee42db6c4516c44b6",
+        "potn-dev#384",
+        "android_thermal.rs",
+        "34c044be346e1a7e271c9aec1c7d81fff3b43943",
+        "cesar527/ACNHRecomp",
+        "vblank_pacing.rs",
+        "windows_timing.rs",
+        "3b52cf8ee1042862d30210016441cfd4258321d7",
+        "37d70d33315fb87366830254307a64bbe146e2a2",
+        "compile_budget.rs",
+        "oot_build_probe::job_budget",
+        "ac5ebddf2aeca7b3f6c97aab997cc1179ec525ee",
     ] {
         assert!(
             EMBEDDED_NOTICE.contains(marker),
-            "licenses/NOTICE.txt missing Wave 17.3/18/19/20/21/22 attribution: {marker}"
+            "licenses/NOTICE.txt missing Wave 17.3/18/19/20/21/22/23 attribution: {marker}"
         );
     }
     for marker in [
@@ -283,10 +298,23 @@ fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
         "toolchain_check.rs",
         "metal_framegen_cadence.rs",
         "80d92a13282b07a49d2592119c0135dcdfdc4334",
+        "android_gpu.rs",
+        "e878a30806f77968fd2a72ff43f97d4f664cc291",
+        "device_targets.rs",
+        "4bdfc1aac0d6ca476216d51ee42db6c4516c44b6",
+        "android_thermal.rs",
+        "34c044be346e1a7e271c9aec1c7d81fff3b43943",
+        "vblank_pacing.rs",
+        "windows_timing.rs",
+        "3b52cf8ee1042862d30210016441cfd4258321d7",
+        "37d70d33315fb87366830254307a64bbe146e2a2",
+        "compile_budget.rs",
+        "oot_build_probe::job_budget",
+        "ac5ebddf2aeca7b3f6c97aab997cc1179ec525ee",
     ] {
         assert!(
             NOTICE_WINDOWS_MD.contains(marker),
-            "licenses/NOTICE-windows.md missing Wave 22 attribution: {marker}"
+            "licenses/NOTICE-windows.md missing Wave 22/23 attribution: {marker}"
         );
     }
     assert!(!EMBEDDED_NOTICE.contains("apple_provisioning.rs"));
