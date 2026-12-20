@@ -1068,6 +1068,119 @@ pub fn plan_android_thread_placement_and_adpf_target(
     }
 }
 
+/// Composed Wave 23 Android GPU preflight, form-factor default target, and
+/// opt-in thermal governor snapshot (`#443` + `#444`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AndroidDevicePreflightPlan {
+    /// Classified Android form factor (`Phone`, `Foldable`, or `Tablet`).
+    pub android_device_class: crate::device_targets::AndroidDeviceClass,
+    /// Cross-platform device class derived from [`crate::device_targets::classify`].
+    pub device_class: crate::device_targets::DeviceClass,
+    /// Default frame-rate and vertical render-height target for `device_class`.
+    pub default_target: crate::device_targets::Target,
+    /// Coarse GPU tier classified from `gpu.name`.
+    pub gpu_tier: crate::android_gpu::GpuTier,
+    /// Vertical render-row ceiling after combining `default_target` and `gpu_tier`.
+    pub max_rows: u32,
+    /// Even-dimensioned `(width, height)` render target for the current window.
+    pub render_size: (u32, u32),
+    /// Whether automatic driver selection should keep the system Vulkan driver.
+    pub keep_system_driver: bool,
+    /// Preflight rejection message, or `None` when `gpu` satisfies `needs`.
+    pub preflight_error: Option<String>,
+    /// Selected opt-in thermal mode (from `game_mode_raw` or `Balanced` fallback).
+    pub thermal_mode: crate::android_thermal::ThermalMode,
+    /// Current dynamic render scale reported by the supplied [`crate::android_thermal::ThermalGovernor`].
+    pub thermal_render_scale: f32,
+}
+
+/// Parameters for [`plan_android_device_preflight_and_thermal`].
+#[derive(Debug)]
+pub struct AndroidDevicePreflightInput<'a> {
+    /// Vulkan physical-device properties collected at startup.
+    pub gpu: &'a crate::android_gpu::GpuInfo,
+    /// Minimum Vulkan capabilities required by the renderer.
+    pub needs: crate::android_gpu::Needs,
+    /// Driver hardware family key (e.g., `"adreno"` or `"mali"`).
+    pub vulkan_hardware: &'a str,
+    /// `Configuration.smallestScreenWidthDp`.
+    pub smallest_dp: i32,
+    /// Whether the device reports `android.hardware.sensor.hinge_angle`.
+    pub hinge: bool,
+    /// Presentation window width in pixels.
+    pub screen_w: u32,
+    /// Presentation window height in pixels.
+    pub screen_h: u32,
+    /// Optional user render-scale override in `[0.25, 1.0]`.
+    pub user_scale: Option<f32>,
+    /// Raw Android `GameManager` mode integer.
+    pub game_mode_raw: i32,
+    /// Optional opt-in thermal governor state to evaluate for this tick.
+    pub thermal: Option<&'a mut crate::android_thermal::ThermalGovernor>,
+    /// Completed frame window paired with `thermal`.
+    pub thermal_window: Option<&'a crate::android_thermal::FrameWindow>,
+    /// Monotonic timestamp in nanoseconds paired with `thermal`.
+    pub now_ns: u64,
+    /// ADPF thermal headroom reading paired with `thermal`.
+    pub thermal_headroom: f32,
+    /// Whether dynamic resolution scaling is enabled inside `thermal`.
+    pub dyn_res_on: bool,
+}
+
+/// Evaluates Android GPU preflight, [`crate::device_targets`] default targets,
+/// render-size budgeting, and an optional opt-in [`crate::android_thermal::ThermalGovernor`]
+/// decision step (`#443` + `#444`).
+pub fn plan_android_device_preflight_and_thermal(
+    input: AndroidDevicePreflightInput<'_>,
+) -> AndroidDevicePreflightPlan {
+    let android_device_class =
+        crate::device_targets::classify_android(input.smallest_dp, input.hinge);
+    let device_class = crate::device_targets::classify(
+        crate::device_targets::TargetOs::Android,
+        crate::device_targets::Signals::Android {
+            smallest_dp: input.smallest_dp,
+            hinge: input.hinge,
+        },
+    );
+    let default_target = crate::device_targets::target(device_class);
+    let gpu_tier = crate::android_gpu::gpu_tier(&input.gpu.name);
+    let max_rows = gpu_tier.max_rows(default_target.render_height);
+    let render_size =
+        crate::android_gpu::render_size(input.screen_w, input.screen_h, max_rows, input.user_scale);
+    let keep_system_driver =
+        crate::android_gpu::auto_keeps_system_driver(input.vulkan_hardware, &input.gpu.name);
+    let preflight_error = crate::android_gpu::preflight_reason(input.gpu, &input.needs);
+    let thermal_mode = crate::android_thermal::ThermalMode::from_game_mode(input.game_mode_raw)
+        .unwrap_or(crate::android_thermal::ThermalMode::Balanced);
+    let thermal_render_scale = match (input.thermal, input.thermal_window) {
+        (Some(gov), Some(window)) => {
+            let _ = gov.decide(
+                thermal_mode.spec(),
+                window,
+                input.now_ns,
+                input.thermal_headroom,
+                input.dyn_res_on,
+            );
+            gov.render_scale()
+        }
+        (Some(gov), None) => gov.render_scale(),
+        (None, _) => 1.0,
+    };
+
+    AndroidDevicePreflightPlan {
+        android_device_class,
+        device_class,
+        default_target,
+        gpu_tier,
+        max_rows,
+        render_size,
+        keep_system_driver,
+        preflight_error,
+        thermal_mode,
+        thermal_render_scale,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
