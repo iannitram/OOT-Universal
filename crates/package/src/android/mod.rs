@@ -54,7 +54,9 @@ use std::fs;
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use oot_platform_support::android_driver_trial::verify_android_elf64_16k_alignment;
 use oot_platform_support::linux_install::{validate_version, LinuxInstallError};
+use oot_platform_support::no_game_data::{scan_bytes_for_game_data, ContrabandKind};
 use serde::{Deserialize, Serialize};
 
 use crate::fs_util::{is_safe_relative_ascii_path, read_regular_bounded, write_atomic_regular};
@@ -1315,6 +1317,33 @@ pub fn verify_android_apk_bundle(
         }
         if rel_path == ANDROID_MANIFEST_XML_MEMBER {
             validate_android_manifest_xml_bytes(&bytes, &manifest)?;
+        }
+        if let Some(kind) = scan_bytes_for_game_data(&bytes) {
+            let rule = match kind {
+                ContrabandKind::ForbiddenFilename(r)
+                | ContrabandKind::ForbiddenExtension(r)
+                | ContrabandKind::ForbiddenMagic(r) => r,
+            };
+            return Err(AndroidPackageError::ForbiddenContraband {
+                path: rel_path.clone(),
+                reason: rule,
+            });
+        }
+        if rel_path.starts_with("lib/")
+            && rel_path.ends_with(".so")
+            && bytes.starts_with(b"\x7fELF")
+        {
+            if let Some(phnum_bytes) = bytes.get(0x38..0x3a) {
+                let phnum = u16::from_le_bytes([phnum_bytes[0], phnum_bytes[1]]);
+                if phnum > 0 {
+                    verify_android_elf64_16k_alignment(&bytes).map_err(|_| {
+                        AndroidPackageError::ForbiddenContraband {
+                            path: rel_path.clone(),
+                            reason: "ELF64 PT_LOAD segment failed AArch64 16 KiB alignment check",
+                        }
+                    })?;
+                }
+            }
         }
         members.insert(
             rel_path.clone(),
