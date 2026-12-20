@@ -41,9 +41,11 @@ pub const REQUIRED_MACOS_RELEASE_FILES: [&str; 4] = [
 ];
 
 /// Default optional companion binaries and icon assets permitted inside a macOS `.app` bundle.
-pub const OPTIONAL_MACOS_RELEASE_FILES: [&str; 3] = [
+pub const OPTIONAL_MACOS_RELEASE_FILES: [&str; 5] = [
     "Contents/MacOS/oot-launcher-ui",
     "Contents/MacOS/oot-install",
+    "Contents/MacOS/save-relay",
+    "Contents/Resources/save-relay.sha256",
     "Contents/Resources/AppIcon.icns",
 ];
 
@@ -816,5 +818,16 @@ fn probe_regular_macos_exe_candidate(candidate: &Path) -> io::Result<bool> {
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod save_relay_allowlist_tests {
+    use super::OPTIONAL_MACOS_RELEASE_FILES;
+
+    #[test]
+    fn macos_allowlist_includes_save_relay_binary_and_resources_sidecar() {
+        assert!(OPTIONAL_MACOS_RELEASE_FILES.contains(&"Contents/MacOS/save-relay"));
+        assert!(OPTIONAL_MACOS_RELEASE_FILES.contains(&"Contents/Resources/save-relay.sha256"));
     }
 }
