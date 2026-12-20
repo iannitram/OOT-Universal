@@ -28,8 +28,9 @@ use super::{
     is_valid_android_application_id, redact_host_path, render_android_manifest_xml,
     resolve_android_layout, AndroidManifestEntry, AndroidPackageError, VerifiedAndroidMember,
     ANDROID_INSTALL_LIB_MEMBER, ANDROID_LAUNCHER_LIB_MEMBER, ANDROID_MANIFEST_XML_MEMBER,
-    ANDROID_PACKAGE_FORMAT, ANDROID_R28_RENDERER_NOTE, DEFAULT_ANDROID_APPLICATION_ID,
-    DEFAULT_ANDROID_MIN_SDK, DEFAULT_ANDROID_TARGET_SDK, DEFAULT_ANDROID_VERSION_CODE,
+    ANDROID_PACKAGE_FORMAT, ANDROID_R28_RENDERER_NOTE, ANDROID_SAVE_RELAY_LIB_MEMBER,
+    DEFAULT_ANDROID_APPLICATION_ID, DEFAULT_ANDROID_MIN_SDK, DEFAULT_ANDROID_TARGET_SDK,
+    DEFAULT_ANDROID_VERSION_CODE,
 };
 use crate::fs_util::{is_safe_relative_ascii_path, read_regular_bounded, write_atomic_regular};
 use crate::{
@@ -49,9 +50,9 @@ pub const ANDROID_APK_MANIFEST_MEMBER: &str = "assets/package.manifest";
 /// Canonical format identifier embedded in `assets/package.manifest` inside an `.apk`.
 pub const ANDROID_APK_FORMAT_ID: &str = ANDROID_PACKAGE_FORMAT;
 
-/// Page alignment boundary (4 KiB) required for stored `.so` entries when
-/// `android:extractNativeLibs="false"`.
-pub const APK_NATIVE_LIB_ALIGNMENT: usize = 4096;
+/// Page alignment boundary (16 KiB) required for stored `.so` entries when
+/// `android:extractNativeLibs="false"` on Android 15+ (`targetSdk 35`).
+pub const APK_NATIVE_LIB_ALIGNMENT: usize = 16384;
 
 /// Maximum accepted byte size for `AndroidManifest.xml` inside an `.apk` (64 KiB).
 const MAX_APK_MANIFEST_XML_BYTES: usize = 64 * 1024;
@@ -96,7 +97,7 @@ const REQUIRED_APK_MEMBERS: [&str; 5] = [
 ];
 
 /// Optional non-`META-INF` members permitted inside an `.apk` archive.
-const OPTIONAL_APK_MEMBERS: [&str; 1] = [ANDROID_INSTALL_LIB_MEMBER];
+const OPTIONAL_APK_MEMBERS: [&str; 2] = [ANDROID_INSTALL_LIB_MEMBER, ANDROID_SAVE_RELAY_LIB_MEMBER];
 
 /// Forbidden lowercase file extensions for signing keys and keystores (`M10`).
 const FORBIDDEN_SIGNING_KEY_EXTS: [&str; 9] = [
@@ -336,6 +337,8 @@ pub struct AndroidApkInput {
     pub launcher_lib: Vec<u8>,
     /// Optional ARM64 installer helper shared library (`lib/arm64-v8a/liboot_install.so`).
     pub install_lib: Option<Vec<u8>>,
+    /// Optional ARM64 `save-relay` shared library (`lib/arm64-v8a/libsave_relay.so`).
+    pub save_relay_lib: Option<Vec<u8>>,
     /// Optional `META-INF/` signature metadata entries (e.g. `META-INF/MANIFEST.MF`).
     pub meta_inf_entries: BTreeMap<String, Vec<u8>>,
 }
@@ -353,6 +356,7 @@ impl AndroidApkInput {
             classes_dex,
             launcher_lib,
             install_lib: None,
+            save_relay_lib: None,
             meta_inf_entries: BTreeMap::new(),
         }
     }
@@ -390,6 +394,12 @@ impl AndroidApkInput {
     /// Attaches optional `lib/arm64-v8a/liboot_install.so` bytes.
     pub fn with_install_lib(mut self, install_lib: Vec<u8>) -> Self {
         self.install_lib = Some(install_lib);
+        self
+    }
+
+    /// Attaches optional `lib/arm64-v8a/libsave_relay.so` bytes.
+    pub fn with_save_relay_lib(mut self, save_relay_lib: Vec<u8>) -> Self {
+        self.save_relay_lib = Some(save_relay_lib);
         self
     }
 
@@ -738,7 +748,7 @@ fn apk_member_limit(path: &str) -> Option<usize> {
         ANDROID_APK_DEX_MEMBER => Some(MAX_APK_DEX_BYTES),
         ANDROID_APK_NOTICE_MEMBER => Some(MAX_NOTICE_BYTES),
         ANDROID_LAUNCHER_LIB_MEMBER => Some(MAX_LAUNCHER_BYTES),
-        ANDROID_INSTALL_LIB_MEMBER => Some(MAX_HELPER_BIN_BYTES),
+        ANDROID_INSTALL_LIB_MEMBER | ANDROID_SAVE_RELAY_LIB_MEMBER => Some(MAX_HELPER_BIN_BYTES),
         _ => None,
     }
 }
@@ -784,6 +794,7 @@ fn check_apk_contraband(rel_path: &str) -> Result<(), AndroidApkError> {
     if lower.ends_with(".so")
         && rel_path != ANDROID_LAUNCHER_LIB_MEMBER
         && rel_path != ANDROID_INSTALL_LIB_MEMBER
+        && rel_path != ANDROID_SAVE_RELAY_LIB_MEMBER
         && (lower.contains("relink") || lower.contains("game") || lower.contains("renderer"))
     {
         return Err(AndroidApkError::ForbiddenContraband {
@@ -864,7 +875,7 @@ fn validate_apk_android_manifest(
 }
 
 /// Computes the ZIP extra-field padding bytes needed so a stored `.so` payload begins
-/// on a 4 KiB boundary (`APK_NATIVE_LIB_ALIGNMENT`).
+/// on a 16 KiB boundary (`APK_NATIVE_LIB_ALIGNMENT`).
 fn compute_alignment_extra(current_offset: usize, name_len: usize, align: usize) -> Vec<u8> {
     let base_data_offset = current_offset + 30 + name_len;
     let rem = base_data_offset % align;
@@ -885,7 +896,7 @@ fn compute_alignment_extra(current_offset: usize, name_len: usize, align: usize)
 }
 
 /// Encodes a deterministic stored (method 0) ZIP archive from sorted `(path, bytes)` entries,
-/// aligning `lib/arm64-v8a/*.so` payloads to 4 KiB boundaries.
+/// aligning `lib/arm64-v8a/*.so` payloads to 16 KiB boundaries.
 fn encode_deterministic_stored_zip(
     entries: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, AndroidApkError> {
@@ -1208,6 +1219,14 @@ pub fn build_unsigned_android_apk_bytes(
             MAX_HELPER_BIN_BYTES,
         )?;
     }
+    if let Some(relay) = &input.save_relay_lib {
+        check_apk_payload_bounds(
+            ANDROID_SAVE_RELAY_LIB_MEMBER,
+            ANDROID_SAVE_RELAY_LIB_MEMBER,
+            relay,
+            MAX_HELPER_BIN_BYTES,
+        )?;
+    }
     check_apk_payload_bounds(
         ANDROID_APK_NOTICE_MEMBER,
         ANDROID_APK_NOTICE_MEMBER,
@@ -1256,6 +1275,9 @@ pub fn build_unsigned_android_apk_bytes(
     );
     if let Some(inst) = &input.install_lib {
         pinned.insert(ANDROID_INSTALL_LIB_MEMBER.to_owned(), inst.clone());
+    }
+    if let Some(relay) = &input.save_relay_lib {
+        pinned.insert(ANDROID_SAVE_RELAY_LIB_MEMBER.to_owned(), relay.clone());
     }
     pinned.insert(
         ANDROID_APK_NOTICE_MEMBER.to_owned(),

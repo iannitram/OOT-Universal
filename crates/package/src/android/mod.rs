@@ -79,6 +79,9 @@ pub const ANDROID_LAUNCHER_LIB_MEMBER: &str = "lib/arm64-v8a/liboot_launcher.so"
 /// Relative path of the optional ARM64 installer helper shared library inside a staged Android APK bundle.
 pub const ANDROID_INSTALL_LIB_MEMBER: &str = "lib/arm64-v8a/liboot_install.so";
 
+/// Relative path of the optional ARM64 `save-relay` shared library inside a staged Android APK bundle.
+pub const ANDROID_SAVE_RELAY_LIB_MEMBER: &str = "lib/arm64-v8a/libsave_relay.so";
+
 /// Relative path of the embedded third-party `NOTICE.txt` inside a staged Android APK bundle.
 pub const ANDROID_NOTICE_MEMBER: &str = "assets/licenses/NOTICE.txt";
 
@@ -124,7 +127,8 @@ const REQUIRED_ANDROID_FILES: [&str; 4] = [
 ];
 
 /// Optional files permitted inside a staged Android ARM64 APK bundle.
-const OPTIONAL_ANDROID_FILES: [&str; 1] = [ANDROID_INSTALL_LIB_MEMBER];
+const OPTIONAL_ANDROID_FILES: [&str; 2] =
+    [ANDROID_INSTALL_LIB_MEMBER, ANDROID_SAVE_RELAY_LIB_MEMBER];
 
 /// Directories permitted inside a staged Android ARM64 APK bundle.
 const ALLOWED_ANDROID_DIRS: [&str; 4] = ["lib", "lib/arm64-v8a", "assets", "assets/licenses"];
@@ -344,6 +348,8 @@ pub struct AndroidPackageInputs {
     pub launcher_lib: Vec<u8>,
     /// Optional ARM64 installer helper shared library bytes (`lib/arm64-v8a/liboot_install.so`).
     pub install_lib: Option<Vec<u8>>,
+    /// Optional ARM64 `save-relay` shared library bytes (`lib/arm64-v8a/libsave_relay.so`).
+    pub save_relay_lib: Option<Vec<u8>>,
 }
 
 impl AndroidPackageInputs {
@@ -357,6 +363,7 @@ impl AndroidPackageInputs {
             target_sdk: DEFAULT_ANDROID_TARGET_SDK,
             launcher_lib,
             install_lib: None,
+            save_relay_lib: None,
         }
     }
 
@@ -387,6 +394,12 @@ impl AndroidPackageInputs {
     /// Attaches optional `lib/arm64-v8a/liboot_install.so` bytes.
     pub fn with_install_lib(mut self, install_lib: Vec<u8>) -> Self {
         self.install_lib = Some(install_lib);
+        self
+    }
+
+    /// Attaches optional `lib/arm64-v8a/libsave_relay.so` bytes.
+    pub fn with_save_relay_lib(mut self, save_relay_lib: Vec<u8>) -> Self {
+        self.save_relay_lib = Some(save_relay_lib);
         self
     }
 }
@@ -567,7 +580,7 @@ fn android_member_limit(path: &str) -> Option<usize> {
         ANDROID_MANIFEST_XML_MEMBER => Some(MAX_ANDROID_MANIFEST_XML_BYTES),
         ANDROID_NOTICE_MEMBER => Some(MAX_NOTICE_BYTES),
         ANDROID_LAUNCHER_LIB_MEMBER => Some(MAX_LAUNCHER_BYTES),
-        ANDROID_INSTALL_LIB_MEMBER => Some(MAX_HELPER_BIN_BYTES),
+        ANDROID_INSTALL_LIB_MEMBER | ANDROID_SAVE_RELAY_LIB_MEMBER => Some(MAX_HELPER_BIN_BYTES),
         _ => None,
     }
 }
@@ -1040,6 +1053,14 @@ pub fn stage_android_apk_bundle(
             MAX_HELPER_BIN_BYTES,
         )?;
     }
+    if let Some(relay) = &input.save_relay_lib {
+        check_android_payload_bounds(
+            ANDROID_SAVE_RELAY_LIB_MEMBER,
+            ANDROID_SAVE_RELAY_LIB_MEMBER,
+            relay,
+            MAX_HELPER_BIN_BYTES,
+        )?;
+    }
     check_android_payload_bounds(
         ANDROID_NOTICE_MEMBER,
         ANDROID_NOTICE_MEMBER,
@@ -1112,6 +1133,12 @@ pub fn stage_android_apk_bundle(
         staged_files.insert(
             ANDROID_INSTALL_LIB_MEMBER.to_owned(),
             (inst.as_slice(), 0o755),
+        );
+    }
+    if let Some(relay) = &input.save_relay_lib {
+        staged_files.insert(
+            ANDROID_SAVE_RELAY_LIB_MEMBER.to_owned(),
+            (relay.as_slice(), 0o755),
         );
     }
     staged_files.insert(

@@ -26,10 +26,12 @@ pub const REQUIRED_WINDOWS_RELEASE_FILES: [&str; 3] = [
 ];
 
 /// Default optional companion binaries, runtime DLLs, and icon assets permitted.
-pub const OPTIONAL_WINDOWS_RELEASE_FILES: [&str; 10] = [
+pub const OPTIONAL_WINDOWS_RELEASE_FILES: [&str; 12] = [
     "oot-install.exe",
     "oot-steam.exe",
     "oot-launcher-ui.exe",
+    "save-relay.exe",
+    "save-relay.exe.sha256",
     "SDL2.dll",
     "SDL3.dll",
     "licenses/LICENSE.txt",
@@ -840,5 +842,16 @@ fn probe_regular_windows_exe_candidate(candidate: &Path) -> Result<bool, io::Err
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod save_relay_allowlist_tests {
+    use super::OPTIONAL_WINDOWS_RELEASE_FILES;
+
+    #[test]
+    fn windows_allowlist_includes_save_relay_binary_and_sidecar() {
+        assert!(OPTIONAL_WINDOWS_RELEASE_FILES.contains(&"save-relay.exe"));
+        assert!(OPTIONAL_WINDOWS_RELEASE_FILES.contains(&"save-relay.exe.sha256"));
     }
 }

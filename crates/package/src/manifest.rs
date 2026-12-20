@@ -88,7 +88,7 @@ impl PackageManifest {
         let count_str = parse_kv(lines.next(), "file_count")?;
         let file_count = parse_canonical_decimal(count_str)
             .ok_or(PackageError::InvalidManifest("invalid file_count"))?;
-        if !(2..=9).contains(&file_count) {
+        if !(2..=11).contains(&file_count) {
             return Err(PackageError::InvalidManifest(
                 "file_count out of allowed range",
             ));
@@ -258,6 +258,21 @@ pub(crate) fn verify_manifest_matches_members(
                 bytes: bytes.clone(),
             },
         );
+    }
+    if let Some((_, bin_bytes)) = members.get(crate::SAVE_RELAY_BIN_MEMBER) {
+        let (_, sidecar_bytes) = members.get(crate::SAVE_RELAY_SHA256_MEMBER).ok_or(
+            PackageError::MissingRequiredMember(crate::SAVE_RELAY_SHA256_MEMBER),
+        )?;
+        let expected_sidecar = format!("{}\n", sha256_hex(bin_bytes));
+        if sidecar_bytes.as_slice() != expected_sidecar.as_bytes() {
+            return Err(PackageError::DigestMismatch {
+                name: crate::SAVE_RELAY_SHA256_MEMBER.to_owned(),
+            });
+        }
+    } else if members.contains_key(crate::SAVE_RELAY_SHA256_MEMBER) {
+        return Err(PackageError::MissingRequiredMember(
+            crate::SAVE_RELAY_BIN_MEMBER,
+        ));
     }
     Ok(verified)
 }

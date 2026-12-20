@@ -34,25 +34,25 @@ use oot_steam::AUTHORED_HICOLOR_ICONS;
 /// CLI usage text printed on `--help` or argument errors.
 const USAGE: &str = "\
 usage:
-  oot-install package --version VER --launcher FILE --output FILE [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--icon SIZE=FILE]...
+  oot-install package --version VER --launcher FILE --output FILE [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--save-relay-bin FILE] [--icon SIZE=FILE]...
   oot-install verify --archive FILE
   oot-install install --archive FILE [--xdg-data-home DIR] [--home DIR]
   oot-install rollback [--xdg-data-home DIR] [--home DIR]
   oot-install uninstall [--xdg-data-home DIR] [--home DIR] [--steam-root DIR] [--steam-home DIR] [--user ID] [--allow-running] [--purge-builds]
   oot-install status [--xdg-data-home DIR] [--home DIR]
-  oot-install package-windows --version VER --launcher FILE --output DIR [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--ico FILE] [--icon SIZE=FILE]...
+  oot-install package-windows --version VER --launcher FILE --output DIR [--launcher-ui-bin FILE] [--steam-bin FILE] [--install-bin FILE] [--save-relay-bin FILE] [--ico FILE] [--icon SIZE=FILE]...
   oot-install verify-windows --release-dir DIR
   oot-install install-windows --release-dir DIR [--local-appdata DIR] [--appdata DIR]
   oot-install rollback-windows [--local-appdata DIR] [--appdata DIR]
   oot-install uninstall-windows [--local-appdata DIR] [--appdata DIR] [--purge-builds]
   oot-install status-windows [--local-appdata DIR] [--appdata DIR]
-  oot-install package-macos --version VER --launcher FILE --output DIR [--bundle-id ID] [--min-macos VER] [--launcher-ui-bin FILE] [--install-bin FILE] [--icns FILE]
+  oot-install package-macos --version VER --launcher FILE --output DIR [--bundle-id ID] [--min-macos VER] [--launcher-ui-bin FILE] [--install-bin FILE] [--save-relay-bin FILE] [--icns FILE]
   oot-install verify-macos --bundle-dir DIR
   oot-install install-macos --bundle-dir DIR [--home DIR] [--sync-applications]
   oot-install rollback-macos [--home DIR]
   oot-install uninstall-macos [--home DIR] [--purge-builds]
   oot-install status-macos [--home DIR]
-  oot-install package-android --version VER --launcher-lib FILE --output DIR [--application-id ID] [--version-code NUM] [--min-sdk NUM] [--target-sdk NUM] [--install-lib FILE]
+  oot-install package-android --version VER --launcher-lib FILE --output DIR [--application-id ID] [--version-code NUM] [--min-sdk NUM] [--target-sdk NUM] [--install-lib FILE] [--save-relay-lib FILE]
   oot-install verify-android --bundle-dir DIR
   oot-install install-android --bundle-dir DIR [--files-dir DIR]
   oot-install rollback-android [--files-dir DIR]
@@ -76,6 +76,8 @@ enum Command {
         steam_bin: Option<PathBuf>,
         /// Path to optional `bin/oot-install` binary input.
         install_bin: Option<PathBuf>,
+        /// Path to optional `bin/save-relay` binary input.
+        save_relay_bin: Option<PathBuf>,
         /// Custom `(size, png_path)` icon overrides.
         icons: Vec<(u32, PathBuf)>,
     },
@@ -138,6 +140,8 @@ enum Command {
         steam_bin: Option<PathBuf>,
         /// Path to optional `oot-install.exe` binary input.
         install_bin: Option<PathBuf>,
+        /// Path to optional `save-relay.exe` binary input.
+        save_relay_bin: Option<PathBuf>,
         /// Path to optional `icons/oot-universal.ico` input.
         ico: Option<PathBuf>,
         /// Custom `(size, png_path)` icon overrides.
@@ -194,6 +198,8 @@ enum Command {
         launcher_ui_bin: Option<PathBuf>,
         /// Path to optional `Contents/MacOS/oot-install` binary input.
         install_bin: Option<PathBuf>,
+        /// Path to optional `Contents/MacOS/save-relay` binary input.
+        save_relay_bin: Option<PathBuf>,
         /// Path to optional `Contents/Resources/AppIcon.icns` input.
         icns: Option<PathBuf>,
         /// Output `.app` bundle directory path.
@@ -246,6 +252,8 @@ enum Command {
         target_sdk: Option<u32>,
         /// Path to optional `lib/arm64-v8a/liboot_install.so` shared library input.
         install_lib: Option<PathBuf>,
+        /// Path to optional `lib/arm64-v8a/libsave_relay.so` shared library input.
+        save_relay_lib: Option<PathBuf>,
         /// Output staged APK bundle directory path.
         output: PathBuf,
     },
@@ -302,7 +310,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
     match sub.as_str() {
         "package" => {
             let (mut version, mut launcher, mut output) = (None, None, None);
-            let (mut launcher_ui_bin, mut steam_bin, mut install_bin) = (None, None, None);
+            let (mut launcher_ui_bin, mut steam_bin, mut install_bin, mut save_relay_bin) =
+                (None, None, None, None);
             let mut icons = Vec::new();
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
@@ -321,6 +330,10 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--install-bin" => {
                         install_bin = Some(PathBuf::from(take_val(&mut raw, "--install-bin")?))
                     }
+                    "--save-relay-bin" => {
+                        save_relay_bin =
+                            Some(PathBuf::from(take_val(&mut raw, "--save-relay-bin")?))
+                    }
                     "--icon" => {
                         let spec = take_val(&mut raw, "--icon")?;
                         icons.push(parse_icon_spec(&spec)?);
@@ -335,6 +348,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 output: output.ok_or("--output is required")?,
                 steam_bin,
                 install_bin,
+                save_relay_bin,
                 icons,
             })
         }
@@ -432,8 +446,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
         }
         "package-windows" => {
             let (mut version, mut launcher, mut output) = (None, None, None);
-            let (mut launcher_ui_bin, mut steam_bin, mut install_bin, mut ico) =
-                (None, None, None, None);
+            let (mut launcher_ui_bin, mut steam_bin, mut install_bin, mut save_relay_bin, mut ico) =
+                (None, None, None, None, None);
             let mut icons = Vec::new();
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
@@ -453,6 +467,9 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--install-bin" | "--install-exe" => {
                         install_bin = Some(PathBuf::from(take_val(&mut raw, &flag)?))
                     }
+                    "--save-relay-bin" | "--save-relay-exe" => {
+                        save_relay_bin = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
                     "--ico" => ico = Some(PathBuf::from(take_val(&mut raw, "--ico")?)),
                     "--icon" => {
                         let spec = take_val(&mut raw, "--icon")?;
@@ -468,6 +485,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 output: output.ok_or("--output is required")?,
                 steam_bin,
                 install_bin,
+                save_relay_bin,
                 ico,
                 icons,
             })
@@ -554,7 +572,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
         "package-macos" => {
             let (mut version, mut launcher, mut output) = (None, None, None);
             let (mut bundle_id, mut min_macos) = (None, None);
-            let (mut launcher_ui_bin, mut install_bin, mut icns) = (None, None, None);
+            let (mut launcher_ui_bin, mut install_bin, mut save_relay_bin, mut icns) =
+                (None, None, None, None);
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
                     "--version" => version = Some(take_val(&mut raw, "--version")?),
@@ -570,6 +589,10 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--install-bin" => {
                         install_bin = Some(PathBuf::from(take_val(&mut raw, "--install-bin")?))
                     }
+                    "--save-relay-bin" => {
+                        save_relay_bin =
+                            Some(PathBuf::from(take_val(&mut raw, "--save-relay-bin")?))
+                    }
                     "--icns" => icns = Some(PathBuf::from(take_val(&mut raw, "--icns")?)),
                     "--output" | "--output-dir" => {
                         output = Some(PathBuf::from(take_val(&mut raw, &flag)?))
@@ -584,6 +607,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 min_macos,
                 launcher_ui_bin,
                 install_bin,
+                save_relay_bin,
                 icns,
                 output: output.ok_or("--output is required")?,
             })
@@ -658,7 +682,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 mut min_sdk,
                 mut target_sdk,
                 mut install_lib,
-            ) = (None, None, None, None, None);
+                mut save_relay_lib,
+            ) = (None, None, None, None, None, None);
             while let Some(flag) = raw.next() {
                 match flag.as_str() {
                     "--version" => version = Some(take_val(&mut raw, "--version")?),
@@ -695,6 +720,9 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--install-lib" | "--install-bin" => {
                         install_lib = Some(PathBuf::from(take_val(&mut raw, &flag)?))
                     }
+                    "--save-relay-lib" | "--save-relay-bin" => {
+                        save_relay_lib = Some(PathBuf::from(take_val(&mut raw, &flag)?))
+                    }
                     "--output" | "--output-dir" => {
                         output = Some(PathBuf::from(take_val(&mut raw, &flag)?))
                     }
@@ -709,6 +737,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 min_sdk,
                 target_sdk,
                 install_lib,
+                save_relay_lib,
                 output: output.ok_or("--output is required")?,
             })
         }
@@ -896,6 +925,7 @@ fn run(cmd: Command) -> Result<(), String> {
             output,
             steam_bin,
             install_bin,
+            save_relay_bin,
             icons,
         } => {
             let launcher_bytes = read_input_file(&launcher, MAX_LAUNCHER_BYTES)?;
@@ -908,6 +938,9 @@ fn run(cmd: Command) -> Result<(), String> {
             }
             if let Some(p) = install_bin {
                 input.install_bin = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = save_relay_bin {
+                input.save_relay_bin = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
             }
             if !icons.is_empty() {
                 let mut custom = Vec::with_capacity(icons.len());
@@ -1059,6 +1092,7 @@ fn run(cmd: Command) -> Result<(), String> {
             output,
             steam_bin,
             install_bin,
+            save_relay_bin,
             ico,
             icons,
         } => {
@@ -1072,6 +1106,9 @@ fn run(cmd: Command) -> Result<(), String> {
             }
             if let Some(p) = install_bin {
                 input.install_exe = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = save_relay_bin {
+                input.save_relay_exe = Some(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
             }
             if let Some(p) = ico {
                 input.ico_bytes = Some(read_input_file(&p, MAX_ICON_BYTES)?);
@@ -1181,6 +1218,7 @@ fn run(cmd: Command) -> Result<(), String> {
             min_macos,
             launcher_ui_bin,
             install_bin,
+            save_relay_bin,
             icns,
             output,
         } => {
@@ -1197,6 +1235,9 @@ fn run(cmd: Command) -> Result<(), String> {
             }
             if let Some(p) = install_bin {
                 input = input.with_install_bin(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = save_relay_bin {
+                input = input.with_save_relay_bin(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
             }
             if let Some(p) = icns {
                 input = input.with_app_icon_icns(read_input_file(&p, MAX_ICON_BYTES)?);
@@ -1290,6 +1331,7 @@ fn run(cmd: Command) -> Result<(), String> {
             min_sdk,
             target_sdk,
             install_lib,
+            save_relay_lib,
             output,
         } => {
             let launcher_bytes = read_input_file(&launcher_lib, MAX_LAUNCHER_BYTES)?;
@@ -1308,6 +1350,9 @@ fn run(cmd: Command) -> Result<(), String> {
             }
             if let Some(p) = install_lib {
                 input = input.with_install_lib(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
+            }
+            if let Some(p) = save_relay_lib {
+                input = input.with_save_relay_lib(read_input_file(&p, MAX_HELPER_BIN_BYTES)?);
             }
             let verified = stage_android_apk_bundle(&input, &output).map_err(|e| e.to_string())?;
             println!("package_id: {}", verified.package_id);

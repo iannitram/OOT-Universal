@@ -48,6 +48,12 @@ pub const WINDOWS_STEAM_MEMBER: &str = "oot-steam.exe";
 /// Relative path of the optional `oot-install.exe` helper binary.
 pub const WINDOWS_INSTALL_MEMBER: &str = "oot-install.exe";
 
+/// Relative path of the optional `save-relay.exe` companion binary.
+pub const WINDOWS_SAVE_RELAY_MEMBER: &str = "save-relay.exe";
+
+/// Relative path of the optional `save-relay.exe.sha256` sidecar.
+pub const WINDOWS_SAVE_RELAY_SHA256_MEMBER: &str = "save-relay.exe.sha256";
+
 /// Relative path of the optional Windows `.ico` icon bundle.
 pub const WINDOWS_ICO_MEMBER: &str = "icons/oot-universal.ico";
 
@@ -230,6 +236,8 @@ pub struct WindowsPackageInput {
     pub steam_exe: Option<Vec<u8>>,
     /// Optional installer CLI bytes for `oot-install.exe`.
     pub install_exe: Option<Vec<u8>>,
+    /// Optional companion `save-relay.exe` bytes.
+    pub save_relay_exe: Option<Vec<u8>>,
     /// Optional `.ico` icon bundle bytes for `icons/oot-universal.ico`.
     pub ico_bytes: Option<Vec<u8>>,
     /// Square PNG icons `(size, png_bytes)` for `icons/oot-universal-{48,128,256}.png`.
@@ -250,6 +258,7 @@ impl WindowsPackageInput {
             launcher_ui_exe: None,
             steam_exe: None,
             install_exe: None,
+            save_relay_exe: None,
             ico_bytes: None,
             png_icons,
         }
@@ -270,6 +279,12 @@ impl WindowsPackageInput {
     /// Attaches optional `oot-install.exe` bytes to this package input.
     pub fn with_install_exe(mut self, install_exe: Vec<u8>) -> Self {
         self.install_exe = Some(install_exe);
+        self
+    }
+
+    /// Attaches optional `save-relay.exe` bytes to this package input.
+    pub fn with_save_relay_exe(mut self, save_relay_exe: Vec<u8>) -> Self {
+        self.save_relay_exe = Some(save_relay_exe);
         self
     }
 
@@ -519,12 +534,18 @@ fn windows_member_rule(path: &str) -> Option<WindowsMemberRule> {
             max_bytes: MAX_LAUNCHER_BYTES,
             png_icon_size: None,
         }),
-        WINDOWS_STEAM_MEMBER | WINDOWS_INSTALL_MEMBER | "SDL2.dll" | "SDL3.dll" => {
-            Some(WindowsMemberRule {
-                max_bytes: MAX_HELPER_BIN_BYTES,
-                png_icon_size: None,
-            })
-        }
+        WINDOWS_STEAM_MEMBER
+        | WINDOWS_INSTALL_MEMBER
+        | WINDOWS_SAVE_RELAY_MEMBER
+        | "SDL2.dll"
+        | "SDL3.dll" => Some(WindowsMemberRule {
+            max_bytes: MAX_HELPER_BIN_BYTES,
+            png_icon_size: None,
+        }),
+        WINDOWS_SAVE_RELAY_SHA256_MEMBER => Some(WindowsMemberRule {
+            max_bytes: 65,
+            png_icon_size: None,
+        }),
         WINDOWS_ICO_MEMBER => Some(WindowsMemberRule {
             max_bytes: MAX_ICON_BYTES,
             png_icon_size: None,
@@ -781,6 +802,14 @@ pub fn stage_windows_release_dir(
             MAX_HELPER_BIN_BYTES,
         )?;
     }
+    if let Some(relay) = &input.save_relay_exe {
+        check_windows_payload_bounds(
+            WINDOWS_SAVE_RELAY_MEMBER,
+            WINDOWS_SAVE_RELAY_MEMBER,
+            relay,
+            MAX_HELPER_BIN_BYTES,
+        )?;
+    }
     if let Some(ico) = &input.ico_bytes {
         check_windows_payload_bounds(WINDOWS_ICO_MEMBER, WINDOWS_ICO_MEMBER, ico, MAX_ICON_BYTES)?;
     }
@@ -857,6 +886,20 @@ pub fn stage_windows_release_dir(
     }
     if let Some(inst) = &input.install_exe {
         staged_files.insert(WINDOWS_INSTALL_MEMBER.to_owned(), (inst.as_slice(), 0o755));
+    }
+    let save_relay_sidecar: Option<Vec<u8>> = input
+        .save_relay_exe
+        .as_deref()
+        .map(|relay| format!("{}\n", sha256_hex(relay)).into_bytes());
+    if let (Some(relay), Some(sidecar)) = (&input.save_relay_exe, &save_relay_sidecar) {
+        staged_files.insert(
+            WINDOWS_SAVE_RELAY_MEMBER.to_owned(),
+            (relay.as_slice(), 0o755),
+        );
+        staged_files.insert(
+            WINDOWS_SAVE_RELAY_SHA256_MEMBER.to_owned(),
+            (sidecar.as_slice(), 0o644),
+        );
     }
     if let Some(ico) = &input.ico_bytes {
         staged_files.insert(WINDOWS_ICO_MEMBER.to_owned(), (ico.as_slice(), 0o644));
@@ -1009,6 +1052,24 @@ pub fn verify_windows_release(
                 bytes,
             },
         );
+    }
+
+    if let Some(bin_member) = members.get(WINDOWS_SAVE_RELAY_MEMBER) {
+        let sidecar_member = members.get(WINDOWS_SAVE_RELAY_SHA256_MEMBER).ok_or(
+            WindowsPackageError::InvalidManifest(
+                "save-relay.exe requires save-relay.exe.sha256 sidecar",
+            ),
+        )?;
+        let expected_sidecar = format!("{}\n", sha256_hex(&bin_member.bytes));
+        if sidecar_member.bytes.as_slice() != expected_sidecar.as_bytes() {
+            return Err(WindowsPackageError::DigestMismatch {
+                name: WINDOWS_SAVE_RELAY_SHA256_MEMBER.to_owned(),
+            });
+        }
+    } else if members.contains_key(WINDOWS_SAVE_RELAY_SHA256_MEMBER) {
+        return Err(WindowsPackageError::InvalidManifest(
+            "save-relay.exe.sha256 sidecar present without save-relay.exe",
+        ));
     }
 
     Ok(VerifiedWindowsRelease {

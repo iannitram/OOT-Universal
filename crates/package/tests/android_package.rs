@@ -688,3 +688,17 @@ fn oot_install_android_cli_round_trip() {
     assert!(layout.saves_dir.join("hero.sav").exists());
     assert!(!layout.builds_dir.join("librelink_game.so").exists());
 }
+
+#[test]
+fn android_bundle_stages_optional_save_relay_lib() {
+    let scratch = AndroidScratch::new("save-relay-android");
+    let out = scratch.root.join("bundle");
+    let relay_bytes = b"\x7fELF-fake-libsave-relay-arm64".to_vec();
+    let input = AndroidPackageInputs::new("1.2.3", b"\x7fELF-launcher".to_vec())
+        .with_save_relay_lib(relay_bytes.clone());
+    let verified = stage_android_apk_bundle(&input, &out).expect("stage android bundle");
+    let lib_member = verified
+        .member(oot_package::android::ANDROID_SAVE_RELAY_LIB_MEMBER)
+        .expect("lib/arm64-v8a/libsave_relay.so member");
+    assert_eq!(lib_member.bytes, relay_bytes);
+}

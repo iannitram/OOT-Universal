@@ -518,3 +518,27 @@ fn oot_install_cli_packages_and_installs_launcher_ui_bin_with_0755_mode() {
         "oot-universal"
     );
 }
+
+#[test]
+fn linux_package_bundles_save_relay_and_verifies_sha256_sidecar() {
+    let relay_bytes = b"\x7fELF-fake-save-relay-linux".to_vec();
+    let input = PackageInput::new("1.2.3", b"launcher-bytes".to_vec())
+        .with_save_relay_bin(relay_bytes.clone());
+    let archive = build_package_bytes(&input).expect("build linux package with save-relay");
+    let verified = verify_package_bytes(&archive).expect("verify linux package with save-relay");
+
+    let bin_member = verified
+        .member(oot_package::SAVE_RELAY_BIN_MEMBER)
+        .expect("bin/save-relay member");
+    assert_eq!(bin_member.mode, 0o755);
+    assert_eq!(bin_member.bytes, relay_bytes);
+
+    let sidecar_member = verified
+        .member(oot_package::SAVE_RELAY_SHA256_MEMBER)
+        .expect("bin/save-relay.sha256 member");
+    assert_eq!(sidecar_member.mode, 0o644);
+    assert_eq!(
+        sidecar_member.bytes,
+        format!("{}\n", bin_member.sha256).into_bytes()
+    );
+}
