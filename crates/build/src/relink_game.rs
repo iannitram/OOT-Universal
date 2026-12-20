@@ -1161,12 +1161,28 @@ impl GameGenerationLock {
             Ok(()) => {
                 // Re-verify after acquiring the shared lock so we never hold a lock on
                 // a generation that was concurrently evicted or unlinked.
-                check_real_dir_no_symlink(&canon_gen)?;
-                let lock_meta = fs::symlink_metadata(&lock_path)?;
-                let opened_meta = file.metadata()?;
+                if let Err(error) = check_real_dir_no_symlink(&canon_gen) {
+                    let _ = file.unlock();
+                    return Err(error);
+                }
+                let lock_meta = match fs::symlink_metadata(&lock_path) {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        let _ = file.unlock();
+                        return Err(error.into());
+                    }
+                };
+                let opened_meta = match file.metadata() {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        let _ = file.unlock();
+                        return Err(error.into());
+                    }
+                };
                 if lock_meta.file_type().is_symlink()
                     || (opened_meta.dev(), opened_meta.ino()) != (lock_meta.dev(), lock_meta.ino())
                 {
+                    let _ = file.unlock();
                     return Err(GameRetentionError::GenerationInUse(canon_gen));
                 }
                 Ok(Self {
@@ -1188,6 +1204,15 @@ impl GameGenerationLock {
     /// Return the path of the sibling advisory `.lock` file.
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
+    }
+}
+
+impl Drop for GameGenerationLock {
+    fn drop(&mut self) {
+        // Explicitly release the advisory `flock` before closing the FD so a concurrent
+        // sibling test thread in the `fork()..execve()` window cannot keep `LOCK_SH`
+        // alive via an inherited duplicate file descriptor.
+        let _ = self._file.unlock();
     }
 }
 
@@ -1340,7 +1365,10 @@ fn is_lock_held(
     let lock_path = sibling_lock_path(canon_root, gen_name);
     match open_lock_file(&lock_path, false) {
         Ok(file) => match file.try_lock() {
-            Ok(()) => Ok(false),
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(error)) => Err(GameRetentionError::Io(error)),
         },
@@ -1450,10 +1478,15 @@ pub fn evict_relink_game_generation(
 
     let (held_lock, lock_path) =
         acquire_exclusive_lock_for_evict(&canon_root, &target_name, &target_path)?;
-    check_real_dir_no_symlink(&target_path)?;
-    let freed = remove_verified_real_tree(&target_path)?;
-    let _ = fs::remove_file(lock_path);
+    let result = (|| -> Result<u64, GameRetentionError> {
+        check_real_dir_no_symlink(&target_path)?;
+        let freed = remove_verified_real_tree(&target_path)?;
+        let _ = fs::remove_file(lock_path);
+        Ok(freed)
+    })();
+    let _ = held_lock.unlock();
     drop(held_lock);
+    let freed = result?;
     Ok(freed)
 }
 
@@ -1622,10 +1655,15 @@ pub fn prune_relink_game_generations(
     for candidate in to_evict {
         match acquire_exclusive_lock_for_evict(&canon_root, &candidate.name, &candidate.path) {
             Ok((held_lock, lock_path)) => {
-                check_real_dir_no_symlink(&candidate.path)?;
-                let freed = remove_verified_real_tree(&candidate.path)?;
-                let _ = fs::remove_file(lock_path);
+                let res = (|| -> Result<u64, GameRetentionError> {
+                    check_real_dir_no_symlink(&candidate.path)?;
+                    let freed = remove_verified_real_tree(&candidate.path)?;
+                    let _ = fs::remove_file(lock_path);
+                    Ok(freed)
+                })();
+                let _ = held_lock.unlock();
                 drop(held_lock);
+                let freed = res?;
                 report.freed_bytes = report.freed_bytes.saturating_add(freed);
                 report.removed.push(candidate.path);
             }
