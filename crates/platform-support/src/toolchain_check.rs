@@ -473,7 +473,16 @@ impl ToolEnv {
             .map(PathBuf::from);
         let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
         let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-        let homebrew_prefix = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
+        let homebrew_prefix = std::env::var_os("HOMEBREW_PREFIX")
+            .map(PathBuf::from)
+            .or_else(|| {
+                (os == BuildHostOs::Mac).then(|| {
+                    HOMEBREW_PREFIXES
+                        .iter()
+                        .map(PathBuf::from)
+                        .find(|p| p.is_dir())
+                })?
+            });
         let os_release = if os == BuildHostOs::Linux {
             std::fs::read_to_string("/etc/os-release").unwrap_or_default()
         } else {
@@ -517,17 +526,11 @@ impl ToolEnv {
                 if let Some(prefix) = &self.homebrew_prefix {
                     dirs.push(prefix.join("bin"));
                 }
-                for prefix in HOMEBREW_PREFIXES {
-                    dirs.push(Path::new(prefix).join("bin"));
-                }
-                dirs.push(PathBuf::from("/usr/bin"));
             }
             BuildHostOs::Linux => {
                 if let Some(home) = &self.home {
                     dirs.push(home.join(".local").join("bin"));
                 }
-                dirs.push(PathBuf::from("/usr/local/bin"));
-                dirs.push(PathBuf::from("/usr/bin"));
             }
             BuildHostOs::Windows | BuildHostOs::Android | BuildHostOs::Ios => {}
         }
@@ -539,32 +542,18 @@ impl ToolEnv {
         find_tool(self, name)
     }
 
-    /// Returns candidate library search prefixes (Homebrew, `/usr/local`, `/usr`).
+    /// Returns candidate library search prefixes derived from `homebrew_prefix`, `PATH`, and `extra_dirs`.
     pub fn prefixes(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        match self.os {
-            BuildHostOs::Mac => {
-                if let Some(prefix) = &self.homebrew_prefix {
-                    out.push(prefix.clone());
-                }
-                for prefix in HOMEBREW_PREFIXES {
-                    let p = PathBuf::from(prefix);
-                    if !out.contains(&p) {
-                        out.push(p);
-                    }
-                }
+        if self.os == BuildHostOs::Mac {
+            if let Some(prefix) = &self.homebrew_prefix {
+                out.push(prefix.clone());
             }
-            BuildHostOs::Linux => {
-                out.push(PathBuf::from("/usr/local"));
-                out.push(PathBuf::from("/usr"));
-            }
-            BuildHostOs::Windows | BuildHostOs::Android | BuildHostOs::Ios => {}
         }
-        for dir in &self.extra_dirs {
-            if let Some(prefix) = prefix_of(dir) {
-                if !out.contains(&prefix) {
-                    out.push(prefix);
-                }
+        for dir in self.extra_dirs.iter().chain(self.path.iter()) {
+            let prefix = prefix_of(dir).unwrap_or_else(|| dir.clone());
+            if !out.contains(&prefix) {
+                out.push(prefix);
             }
         }
         out
@@ -650,10 +639,7 @@ pub fn homebrew_prefix(env: &ToolEnv) -> Option<PathBuf> {
             return Some(parent);
         }
     }
-    HOMEBREW_PREFIXES
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_dir())
+    None
 }
 
 /// Checks whether a Homebrew formula's library file is installed under the active prefix.
@@ -689,9 +675,6 @@ pub fn has_msvc_tools(env: &ToolEnv, probe: &dyn Probe) -> bool {
 pub fn has_xcode(env: &ToolEnv, probe: &dyn Probe) -> bool {
     if env.os != BuildHostOs::Mac {
         return false;
-    }
-    if Path::new(COMMAND_LINE_TOOLS).is_dir() {
-        return true;
     }
     probe
         .run(OsStr::new("xcode-select"), &[OsStr::new("-p")])

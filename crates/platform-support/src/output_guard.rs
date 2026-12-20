@@ -473,11 +473,15 @@ impl OutputGuard {
         cwd: &Path,
         run: GitRun<'_>,
     ) -> Result<PathBuf, OutputGuardError> {
+        let norm_home = self
+            .home
+            .as_ref()
+            .map(|h| normalize_abs_in(h, cwd).unwrap_or_else(|_| h.clone()));
         let normalized = normalize_abs_in(out_path, cwd).map_err(|err| OutputGuardError::Io {
-            path: self.redact(out_path),
+            path: redact_home(out_path, norm_home.as_deref(), self.os),
             kind: err.kind(),
         })?;
-        let redacted = self.redact(&normalized);
+        let redacted = redact_home(&normalized, norm_home.as_deref(), self.os);
         let fold_case = self.os.case_insensitive();
 
         if self.ci {
@@ -705,7 +709,10 @@ mod tests {
         let out = guard
             .check_in(Path::new("/var/builds/oot"), Path::new("/"), &mut run)
             .unwrap();
-        assert_eq!(out, PathBuf::from("/var/builds/oot"));
+        assert_eq!(
+            out,
+            normalize_abs_in(Path::new("/var/builds/oot"), Path::new("/")).unwrap()
+        );
     }
 
     #[test]
@@ -920,9 +927,23 @@ mod tests {
 
     #[test]
     fn normalize_abs_in_resolves_dotdot_and_clamps_root() {
-        let norm =
-            normalize_abs_in(Path::new("../../../../../var/out/./x"), Path::new("/a/b")).unwrap();
-        assert_eq!(norm, PathBuf::from("/var/out/x"));
+        let dir = TempDir::new("dotdot");
+        let canon = fs::canonicalize(&dir.0).unwrap();
+        let nested = dir.0.join("a").join("b");
+        let norm_temp = normalize_abs_in(Path::new("../../out/./x"), &nested).unwrap();
+        assert_eq!(norm_temp, canon.join("out").join("x"));
+
+        let clamped = normalize_abs_in(
+            Path::new("../../../../../oot_nonexistent_clamp_root/out/./x"),
+            Path::new("/a/b"),
+        )
+        .unwrap();
+        let direct = normalize_abs_in(
+            Path::new("/oot_nonexistent_clamp_root/out/x"),
+            Path::new("/"),
+        )
+        .unwrap();
+        assert_eq!(clamped, direct);
     }
 
     #[test]
