@@ -1428,15 +1428,13 @@ Adapted peer code compiled into `oot-platform-support` (linked by
   `host/steam_shader_env.h` commit `6522f22aff59a933339404b77c321ff93d752c86`):
   Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
   Copyright (c) ProjectReLink contributors
-- nxnative and NX2Apple adapted Apple target, Mach-O, provisioning, signing,
-  and Metal helpers (`crates/platform-support/src/apple_cpu.rs` from
+- nxnative and NX2Apple adapted Apple target, Mach-O, and Metal helpers
+  (`crates/platform-support/src/apple_cpu.rs` from
   `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`,
   `crates/platform-support/src/apple_metal.rs` from
-  `6304ee3c50f92b400dc1fc8dd4e2c35950b70c69` (`a886c5a19464`, `d589b0f25d07`),
+  `6304ee3c50f92b400dc1fc8dd4e2c35950b70c69` (`a886c5a19464`, `d589b0f25d07`), and
   `crates/platform-support/src/macos_links.rs` from
-  `8aad909bb5d0bfee39583dabf1d15d924b9f156c`, and
-  `crates/platform-support/src/apple_provisioning.rs` and
-  `crates/platform-support/src/apple_signing.rs` from
+  `8aad909bb5d0bfee39583dabf1d15d924b9f156c`; reference pin
   `02a1faf68adad8dc86a0c5ed73464816c28f32b9`; see
   `crates/platform-support/licenses/nxnative-MIT.txt` and
   `crates/platform-support/licenses/nx2apple-MIT.txt`):
@@ -1444,6 +1442,68 @@ Adapted peer code compiled into `oot-platform-support` (linked by
   Copyright (c) 2026 seedds
   Copyright (c) 2026 jhaizhou
   Copyright (c) 2026 LNPANDY and NX2Apple contributors
+- `save-relay` (`v1.0.0-rc.4`, `iannitram/save-relay` @
+  `fe0615c703a27c59b9ec7abd56fe958af761978a`, embedded pure-Rust library via
+  `oot-saves` and optional companion binary/library `bin/save-relay`,
+  `save-relay.exe`, `Contents/MacOS/save-relay`, and
+  `lib/arm64-v8a/libsave_relay.so`) and transitive `craft-atomic`
+  (`iannitram/craft-libs` @ `9735436ab8299e2631bec99bb497d420a0b4ad6e`):
+  Licence: MIT
+  Copyright (c) 2026 iannitram and save-relay / craft-libs contributors
+- `universal-libs` (`v0.4.0`, `iannitram/universal-libs` @
+  `b9766eba18fad132cf24f34225b66f62abd141dc`; see
+  `crates/platform-support/licenses/universal-libs-MIT.txt`) for
+  `crates/platform-support/src/android_driver_trial.rs`,
+  `crates/platform-support/src/pad_choice.rs`, and
+  `crates/platform-support/src/macos_build_platform.rs`:
+  Licence: MIT
+  Copyright (c) 2026 iannitram and universal-libs contributors
+- `MagicBeanDev/Longshot` adapted Linux Vulkan pressure and udmabuf sysfs
+  helpers (`crates/platform-support/src/linux_pressure.rs` from
+  `gpu/vk/linux_pressure.h` @ `bda37021b27156a4d1815ca3be342aacd6788919`,
+  author `charleszard`; `crates/platform-support/src/linux_udmabuf.rs`
+  container sysfs fallback from `host/hos_main.c` @
+  `2e9affb42c731a9af1195d33cd8ab6c92377382b`, author `klimovich008`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (c) MagicBeanDev/Longshot contributors
+- `MagicBeanDev/Longshot` Wave 18 adapted Vulkan & Steam Deck haptics modules:
+  - `crates/platform-support/src/vk_readback_early.rs` from
+    `gpu/vk/readback_early.h` and `gpu/vk/tests/late/late_defer.cpp` @
+    `bda37021b27156a4d1815ca3be342aacd6788919` (PR #4025, author `charleszard`)
+  - `crates/platform-support/src/vk_rt_fetch.rs` from `gpu/vk/rt_fetch_rule.h`
+    @ `3c8fcf6b923e8b7ee598cdd9102a62543b50f390` (PR #3896, author `neotoxic`)
+    and `crash_facts.rs` @ `8283a504fe51615bffe6a881122428d58ae2cc71`
+    (PR #4346, author `dyst`)
+  - `crates/platform-support/src/deck_haptics.rs` from `deck_haptics.rs` and
+    `deck_haptics_tests.rs` @ `7fb87115b2963d8733b975080c78a45c937ae0f1`
+    (PR #4205, author `HumanBean`), retaining Valve Corporation's
+    `MsgTriggerHaptic` struct-layout notice in
+    `crates/platform-support/licenses/valve-steamcontroller-Zlib.txt`
+    (Copyright (c) 2020 Valve Corporation, Licence: Zlib)
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above) and Zlib
+  for Valve's struct-layout notice
+- `pixl27/ProjectReLink` Wave 18 adapted helpers:
+  - `crates/platform-support/src/linux_apu_memory.rs` @
+    `aef56ca7ff1061f6dad7001f099a246d331dba7e`
+  - `crates/platform-support/src/release_tag.rs` @
+    `3ad0178f8febfa24ba17f3e79eb346f512c871da` and
+    `54c76d55c8182a9eaca0db82a12c438842236038`
+  Licence: GPL-3.0 (see Section 1 full GNU GPL v3 text above)
+- `Sacrappy/HeyListen` Wave 18 adapted audio knee limiter
+  (`crates/platform-support/src/audio_knee.rs` @
+  `5fb84a88a5ff39772358020f42421e7851a8360c`):
+  Licence: GPL-3.0 (see Section 1 full GNU GPL v3 text above)
+- `seedds/nxnative` and `RedSolos/ocarina` Wave 18 Metal additions
+  (`crates/platform-support/src/apple_metal.rs` `discard_late` @
+  `b8b5b5f3282b1684e81481ea444b1daf2cee7b0b` and Metal pipeline archive
+  invalidation @ `dd45d89768dbed6df98a32f0d48ec2b0a09a54fc`):
+  Licence: MIT
+- `universal-libs` (`v0.4.0`, `iannitram/universal-libs` @
+  `b9766eba18fad132cf24f34225b66f62abd141dc`) Wave 18 modules:
+  `crates/platform-support/src/android_driver_file.rs`,
+  `crates/platform-support/src/android_adpf.rs`, and
+  `crates/platform-support/src/no_game_data.rs`:
+  Licence: MIT
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):

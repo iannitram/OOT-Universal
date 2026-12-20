@@ -2286,7 +2286,7 @@ fn same_opened_file(
 
 #[cfg(unix)]
 fn unix_o_nofollow() -> i32 {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
+    if cfg!(target_vendor = "apple") {
         0x0100
     } else if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
         0o100_000
@@ -2297,7 +2297,7 @@ fn unix_o_nofollow() -> i32 {
 
 #[cfg(unix)]
 fn is_unix_eloop(raw_os_error: Option<i32>) -> bool {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
+    if cfg!(target_vendor = "apple") {
         raw_os_error == Some(62)
     } else {
         raw_os_error == Some(40)

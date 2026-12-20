@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
-**Last updated:** 2026-12-18  
-**Baseline `main`:** `301f19b6` (Waves 2–15 merged, including Wave 14 PRs `#392` `439ad4ee` & `#393` `2d0332e3` and Wave 15 PRs `#396` `0e9fb84a` & `#397` `301f19b6`)  
+**Last updated:** 2026-12-19  
+**Baseline `main`:** `ad55ff211ce75c0cca165f0cb2ab36924ccd00cf` (Waves 2–16 merged, including Wave 14 PRs `#392` `439ad4ee` & `#393` `2d0332e3`, Wave 15 PRs `#396` `0e9fb84a` & `#397` `301f19b6`, and Wave 16 `#400` / `#401`; Wave 17 `#378`, `#379`, `#402`, `#403`, `#404` in integration)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -44,7 +44,7 @@
 
 ### Wave 8 — Android ARM64 Build/Runtime/SAF & APK/Mobile UI/Cross-Platform Steam (2/2 Merged)
 - **PR #364** (`309fee8e3651a9113229375d901db8c2859973d9`, closes `#362`, `U04`/`U10`/`M15`/`M18`/`#198`): `android_toolchain.rs`, `android_relink_game.rs` (ELF64 LE `aarch64` `ET_DYN` verifier, `:compiler` sandbox root boundary `#198`, C10/C11), `AndroidProductionSetupService` & `AndroidRuntimeShaderPrepHook`, `prepare_android_native_library_handoff` (`MainApp`-only `dlopen("librelink_game.so")`), and zero-`unsafe` `SafFdSource` `StableSource` (`crates/copy/src/android_saf.rs`).
-- **PR #365** (`24ae49c7b1c7f96e00476a36903c08e9c4ffeed6`, closes `#363`, `U12`/`M15`/`M16`/`M18`): Adds `crates/package/src/android/apk.rs` (deterministic stored `.apk` ZIP packager/verifier, 4 KiB `.so` alignment, `R28`/`M10` contraband blocklist, `aapt2`/`zipalign`/`apksigner`/`adb` hooks, `M19` `upgrade_android_apk_with_verified_backup`), Windows & macOS Steam discovery + `NativeProcessSteamProbe` (`crates/steam/src/{locate,running,register}.rs`), `MobileShellController` (`crates/launcher-ui/src/mobile.rs`, Android `NativeActivity` after Wave 11 `#376`), and sibling `oot-launcher-ui` GUI delegation (`crates/launcher/src/main.rs`).
+- **PR #365** (`24ae49c7b1c7f96e00476a36903c08e9c4ffeed6`, closes `#363`, `U12`/`M15`/`M16`/`M18`): Adds `crates/package/src/android/apk.rs` (deterministic stored `.apk` ZIP packager/verifier, 4 KiB `.so` alignment, `R28`/`M10` contraband blocklist, `aapt2`/`zipalign`/`apksigner`/`adb` runner hooks, `M19` `upgrade_android_apk_with_verified_backup`), Windows & macOS Steam discovery + `NativeProcessSteamProbe` (`crates/steam/src/{locate,running,register}.rs`), `MobileShellController` (`crates/launcher-ui/src/mobile.rs`, Android `NativeActivity` after Wave 11 `#376`), and sibling `oot-launcher-ui` GUI delegation (`crates/launcher/src/main.rs`).
 
 ### Wave 9 — 1.0 Docs Reconciliation & Sign-Off Dossier (Merged)
 - **PR #367** (`51ba428071d77281ca2ea68cc86fb8ef5fccfe04`, closes `#366`): Reconciled `ROADMAP.md`, `docs/code-map.md` (including the `save-relay` Integration & Easy-Update Guide), `handoff.md`, and created [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md).
@@ -75,8 +75,24 @@
 - **PR #396** (`0e9fb84a`, closes `#394`, `U13`/`M13`): Interactive `U13` upscaling & frame-pacing Slint controls (`SettingsPage` 5-button row, `MainWindow` callback forwarding, `UiIntent` + `LauncherUiController::dispatch_intent`/`bind`, and 3 headless Slint interactive tests).
 - **PR #397** (`301f19b6`, closes `#395`, `U13`/`M13`/`M16`): macOS `U13` MetalFX env hardening (`macos_metalfx_upscaling_env`, `build_scrubbed_child_env` `MANAGED_UPSCALING_ENV_KEYS` scrubbing/validation, `R11` forced last, 4 unit tests) and Wave 14 sign-off docs sync.
 
+### Wave 16 — Merged
+- **Wave 16 (`#400`, `#401`)** (`ad55ff211ce75c0cca165f0cb2ab36924ccd00cf`).
+
+### Wave 17 — All-Platform `save-relay`, `universal-libs` & `Longshot` Ports, and Docs Sync (In Integration)
+- **`#402` (Wave 17.2)**: Bumped `save-relay` to `fe0615c703a27c59b9ec7abd56fe958af761978a` (`v1.0.0-rc.4`, picking up `#844` Google Drive `headRevisionId` etag fix & `#842` Linux `/etc/hostname` hardening); added `discover_bundled_save_relay` (Linux/Windows/macOS), fail-closed `try_resolve_env_defaults` in `oot-launcher` and `oot-launcher-ui`, and Android `libsave_relay.so` lifecycle hooks (`on_pause`/`on_resume`/`on_destroy`) + `MobileRelaySyncStatus`.
+- **`#403` (Wave 17.4)**: Adapted `iannitram/universal-libs` @ `b9766eba18fad132cf24f34225b66f62abd141dc` (`MIT`) pure-Rust modules into `crates/platform-support`: `android_driver_trial.rs`, `pad_choice.rs`, `macos_build_platform.rs` (license retained in `crates/platform-support/licenses/universal-libs-MIT.txt`).
+- **`#404` (Wave 17.4)**: Ported `MagicBeanDev/Longshot` `linux_pressure.rs` (`/proc/meminfo` pressure monitor & hysteresis policy, commit `bda37021b27156a4d1815ca3be342aacd6788919`, PR `#4025`) and `linux_udmabuf.rs` 64 MiB container sysfs fallback (commit `2e9affb42c731a9af1195d33cd8ab6c92377382b`, PR `#4308`).
+- **`#378` & `#379` (Wave 17.5)**: Synced `PEERS.md`, `docs/code-map.md`, `ROADMAP.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
+### Wave 18 — Peer Hardening, Apple Metal, Android ADPF/DriverFile & `R28` Contraband Scanner (In Integration)
+- **`#405`–`#407` (Neon track)**: `vk_readback_early`, `vk_rt_fetch`, and `deck_haptics` modules in `crates/platform-support` plus license notice sync.
+- **`#408` (Wave 18.3, Helium)**: `linux_apu_memory.rs` (AMD APU unified-VRAM preflight accounting, `ProjectReLink`) and `release_tag.rs` (up-to-4-segment prerelease comparator & `R11` `RELINK_NO_UPDATE_CHECK=1` gate).
+- **`#409` (Wave 18.3, Helium)**: `audio_knee.rs` (`HeyListen` bit-identical hard clamp `<= 100%` + monotonic `tanh` soft-saturation knee `> 100%`).
+- **`#410` (Wave 18.4, Helium)**: Extended `apple_metal.rs` with pure-Rust MSL `rewrite_discard_late` (`nxnative`) and refused Metal binary pipeline archive invalidation planner (`ocarina`).
+- **`#411` (Wave 18.4, Helium)**: `android_driver_file.rs` (ELF64 `ET_DYN` validator & collision-safe `.so` selector), `android_adpf.rs` (ADPF API tiers, CPU cluster affinity, `GameModeHint`, frame budget), and `no_game_data.rs` + `tests/repo_no_game_data.rs` (`R28`/`M10`).
+- **Wave 18.5**: Synced `PEERS.md`, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
 ## 2. Remaining Open Issues & Gates
-- **`#378` & `#379`** — Remaining oversized local-git updates (`docs/code-map.md`, `licenses/NOTICE.txt` `save-relay` entry, and 3 single-line `cfg!` cleanups in `crates/build/src/*_relink_game.rs`; non-monolithic iOS/`M17` scrub completed in `#393`).
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
 - **`#198`** — `U12: Prove or bound Android compiler execution inside the application sandbox` (physical SM-X840 rerun of hardened `:compiler` APK still owed).
 - **`#169`** — `SteamOS/RADV: Investigate software cooperative-matrix fallback and AMD iGPU GPU frame-time bottlenecks` (quiet-host per-pass profiling owed).
@@ -84,7 +100,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–15 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–17 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.

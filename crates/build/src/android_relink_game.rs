@@ -1783,7 +1783,7 @@ fn open_lock_file(path: &Path, create: bool) -> Result<File, AndroidGameRetentio
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let o_nofollow = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        let o_nofollow = if cfg!(target_vendor = "apple") {
             0x0100
         } else if cfg!(any(target_arch = "arm", target_arch = "aarch64")) {
             0o100_000

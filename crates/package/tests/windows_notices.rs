@@ -189,13 +189,51 @@ fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
         "stb_truetype.h",
         "198",
         "save-relay",
-        "a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50",
+        "fe0615c703a27c59b9ec7abd56fe958af761978a",
     ] {
         assert!(
             NOTICE_WINDOWS_MD.contains(exclusion),
             "licenses/NOTICE-windows.md must document Windows exclusion/count: {exclusion}"
         );
     }
+
+    for marker in [
+        "save-relay",
+        "fe0615c703a27c59b9ec7abd56fe958af761978a",
+        "universal-libs",
+        "b9766eba18fad132cf24f34225b66f62abd141dc",
+        "linux_pressure.rs",
+        "bda37021b27156a4d1815ca3be342aacd6788919",
+        "2e9affb42c731a9af1195d33cd8ab6c92377382b",
+        "vk_readback_early.rs",
+        "vk_rt_fetch.rs",
+        "3c8fcf6b923e8b7ee598cdd9102a62543b50f390",
+        "8283a504fe51615bffe6a881122428d58ae2cc71",
+        "deck_haptics.rs",
+        "7fb87115b2963d8733b975080c78a45c937ae0f1",
+        "valve-steamcontroller-Zlib.txt",
+        "Copyright (c) 2020 Valve Corporation",
+        "linux_apu_memory.rs",
+        "aef56ca7ff1061f6dad7001f099a246d331dba7e",
+        "release_tag.rs",
+        "3ad0178f8febfa24ba17f3e79eb346f512c871da",
+        "54c76d55c8182a9eaca0db82a12c438842236038",
+        "audio_knee.rs",
+        "5fb84a88a5ff39772358020f42421e7851a8360c",
+        "discard_late",
+        "b8b5b5f3282b1684e81481ea444b1daf2cee7b0b",
+        "dd45d89768dbed6df98a32f0d48ec2b0a09a54fc",
+        "android_driver_file.rs",
+        "android_adpf.rs",
+        "no_game_data.rs",
+    ] {
+        assert!(
+            EMBEDDED_NOTICE.contains(marker),
+            "licenses/NOTICE.txt missing Wave 17.3/18 attribution: {marker}"
+        );
+    }
+    assert!(!EMBEDDED_NOTICE.contains("apple_provisioning.rs"));
+    assert!(!EMBEDDED_NOTICE.contains("apple_signing.rs"));
 }
 
 #[test]
