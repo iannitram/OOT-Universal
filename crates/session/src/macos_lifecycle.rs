@@ -773,7 +773,7 @@ fn abort_before_spawn<B: RelayBackend>(
 /// bindings from [`RuntimeLaunchConfig`], rejecting non-MetalFX modes such as Vulkan FSR.
 pub fn macos_metalfx_upscaling_env(
     config: &RuntimeLaunchConfig,
-) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+) -> Result<crate::UpscalingEnvOverlay, SettingsError> {
     if let Some(required) = config.upscaler_mode().required_capability() {
         let supported = TargetProfile::new(Architecture::Aarch64, TargetPlatform::MacOS)
             .is_ok_and(|target| target.supports_upscaler(required));
