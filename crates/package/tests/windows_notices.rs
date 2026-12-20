@@ -226,10 +226,19 @@ fn windows_notice_census_and_embedded_bundle_cover_all_required_components() {
         "android_driver_file.rs",
         "android_adpf.rs",
         "no_game_data.rs",
+        "pad_layout.rs",
+        "f73b0bbb65450b7c45ec4fe28cbc085d934960df",
+        "frame_pacing.rs",
+        "vk_image_budget.rs",
+        "5dd44f1ac221c082858aab8dd2ffbd2646420a88",
+        "metal_rt_lossy.rs",
+        "af07b1df5bdb8aeff76c8bcfd816be4295d5e06f",
+        "metal_pin.rs",
+        "90f2e6e22654aee88d3df09bcbcab86af4633dfd",
     ] {
         assert!(
             EMBEDDED_NOTICE.contains(marker),
-            "licenses/NOTICE.txt missing Wave 17.3/18 attribution: {marker}"
+            "licenses/NOTICE.txt missing Wave 17.3/18/19 attribution: {marker}"
         );
     }
     assert!(!EMBEDDED_NOTICE.contains("apple_provisioning.rs"));

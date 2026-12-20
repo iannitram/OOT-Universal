@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use oot_platform_support::linux_install::{validate_version, ICON_SIZES};
+use oot_platform_support::no_game_data::{scan_bytes_for_game_data, ContrabandKind};
 
 use crate::fs_util::{is_safe_relative_ascii_path, read_regular_bounded, write_atomic_regular};
 use crate::manifest::{verify_manifest_matches_members, ManifestEntry, PackageManifest};
@@ -277,6 +278,14 @@ pub(crate) fn verify_package_bytes(data: &[u8]) -> Result<VerifiedPackage, Packa
                 }
             }
             prev_payload_name = Some(name.clone());
+        }
+        if let Some(kind) = scan_bytes_for_game_data(&payload) {
+            let rule = match kind {
+                ContrabandKind::ForbiddenFilename(r)
+                | ContrabandKind::ForbiddenExtension(r)
+                | ContrabandKind::ForbiddenMagic(r) => r,
+            };
+            return Err(PackageError::ForbiddenGameData { name, rule });
         }
         raw_members.insert(name, (mode, payload));
         offset = next_offset;

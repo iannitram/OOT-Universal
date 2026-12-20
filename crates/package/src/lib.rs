@@ -84,6 +84,10 @@ pub enum PackageError {
     ForbiddenLinkOrSpecial(&'static str),
     PathTraversal(String),
     ForbiddenPrebuiltRenderer(String),
+    ForbiddenGameData {
+        name: String,
+        rule: &'static str,
+    },
     UnexpectedMember(String),
     DuplicateMember(String),
     MissingRequiredMember(&'static str),
@@ -128,6 +132,9 @@ impl fmt::Display for PackageError {
                 f,
                 "forbidden prebuilt renderer `{name}` ({R28_RENDERER_NOTE})"
             ),
+            Self::ForbiddenGameData { name, rule } => {
+                write!(f, "forbidden game data detected in `{name}` ({rule}, R28)")
+            }
             Self::UnexpectedMember(name) => write!(f, "unlisted package member `{name}`"),
             Self::DuplicateMember(name) => write!(f, "duplicate package member `{name}`"),
             Self::MissingRequiredMember(name) => {
