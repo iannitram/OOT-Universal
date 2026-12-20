@@ -20,6 +20,7 @@ pub mod desktop_exec;
 pub mod frame_pacing;
 pub mod linux_apu_memory;
 pub mod linux_install;
+#[cfg(target_os = "linux")]
 pub mod linux_launch;
 pub mod linux_paths;
 pub mod linux_pressure;
