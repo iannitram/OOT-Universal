@@ -858,6 +858,168 @@ pub fn prepare_android_native_library_handoff(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Extended Android ARM64 Vulkan runtime preflight planner (`#426`, Wave 20.4)
+// ---------------------------------------------------------------------------
+
+/// Preflight decision for an optional custom Android Vulkan driver `.so` (`#426`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CustomDriverVerdict {
+    /// No custom driver payload was supplied; use the system Vulkan driver.
+    UseSystemDefault,
+    /// Custom driver passed ELF64 `ET_DYN` `EM_AARCH64` and 16 KiB `PT_LOAD` alignment checks
+    /// and is not blocked by a failed crash trial.
+    LoadCustom,
+    /// Custom driver passed ELF64 checks, but [`crate::android_driver_trial::DriverTrial`]
+    /// flagged it as blocked after repeated startup crashes.
+    SkippedFailedTrial,
+    /// Custom driver payload failed ELF64 `ET_DYN` `EM_AARCH64` or 16 KiB `PT_LOAD` validation.
+    RejectedInvalidElf,
+}
+
+/// Extended caller-supplied preflight observations composing Waves 17–20 Android policies
+/// (`pad_choice`, `pad_layout`, `frame_pacing`, `android_screen`, `android_fold`, `android_adpf`,
+/// `android_driver_file`, and `android_driver_trial`) without breaking [`AndroidVulkanRuntimeInput`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AndroidExtendedRuntimeInput<'a> {
+    /// Baseline Android Vulkan runtime preflight input.
+    pub base: AndroidVulkanRuntimeInput<'a>,
+    /// Observed Android `ro.build.version.sdk` API level (`33+` enables ADPF).
+    pub sdk_int: i32,
+    /// Live open controller samples evaluated by [`crate::pad_choice::PadChoice`].
+    pub live_pads: &'a [crate::pad_choice::Pad],
+    /// Monotonic sample timestamp in milliseconds for [`crate::pad_choice::PadChoice::choose`].
+    pub pad_sample_time_ms: u64,
+    /// Active face-button layout (`Nintendo` vs `Xbox`) from [`crate::pad_layout::FaceLayout`].
+    pub face_layout: crate::pad_layout::FaceLayout,
+    /// `Configuration.smallestScreenWidthDp` for [`crate::android_screen::orientation_for`].
+    pub smallest_width_dp: i32,
+    /// `Display.getRefreshRate()` in Hz for [`crate::android_screen::refresh_rate_hz`].
+    pub display_refresh_rate: f32,
+    /// `ANativeWindow_setFrameRate` setting string (`"auto"`, `"off"`, etc.).
+    pub window_frame_rate_mode: &'a str,
+    /// Target game frame rate (`30` or `60` FPS).
+    pub target_fps: u32,
+    /// Current foldable posture from [`crate::android_fold::Fold`].
+    pub fold: crate::android_fold::Fold,
+    /// Current window width in physical pixels.
+    pub window_width_px: u32,
+    /// Current window height in physical pixels.
+    pub window_height_px: u32,
+    /// Android `PowerManager` thermal status (`0` = none/light .. `>= 4` = critical/emergency).
+    pub adpf_thermal_status: i32,
+    /// Raw `GameManager.getGameMode()` integer (`0..=4`).
+    pub game_mode_raw: i32,
+    /// `true` when [`crate::android_driver_trial::DriverTrial`] blocked the custom driver after
+    /// startup crashes.
+    pub custom_driver_trial_blocked: bool,
+    /// Optional raw bytes of the candidate custom Vulkan driver `.so` for ELF64 preflight.
+    pub custom_driver_elf: Option<&'a [u8]>,
+}
+
+/// Composed Android ARM64 Vulkan runtime plan returned by
+/// [`plan_android_extended_vulkan_runtime`] (`#426`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidExtendedRuntimePlan<'a> {
+    /// Baseline runtime plan (`adreno_layer_scratch`, `spirv_shuffle_xor`, `player_one`, thread name).
+    pub base: AndroidVulkanRuntimePlan<'a>,
+    /// Selected ADPF capability tier for `sdk_int`.
+    pub adpf_path: crate::android_adpf::AdpfPath,
+    /// Mapped Android Game Mode performance/battery hint.
+    pub game_mode_hint: crate::android_adpf::GameModeHint,
+    /// Effective worker count after applying thermal status clamping (`>= 1`).
+    pub effective_workers: usize,
+    /// Active live controller identifier selected by [`crate::pad_choice::PadChoice`] (`0` if none).
+    pub active_pad_id: u32,
+    /// Resolved face-button layout preset.
+    pub face_layout: crate::pad_layout::FaceLayout,
+    /// Requested Android `ActivityInfo` screen orientation constant (`13` full user or `6` landscape).
+    pub requested_orientation: i32,
+    /// Validated whole-Hz panel refresh rate (`20..=500 Hz`), if valid.
+    pub panel_refresh_rate_hz: Option<u32>,
+    /// Panel vblank budget in nanoseconds from [`crate::android_adpf::frame_budget_ns`], if valid.
+    pub panel_frame_budget_ns: Option<u64>,
+    /// Whether `ANativeWindow_setFrameRate` should be called.
+    pub set_window_frame_rate: bool,
+    /// Target frame interval in nanoseconds (`16_666_666` for 60 FPS; defaults to 60 FPS if `0`).
+    pub target_frame_interval_ns: u64,
+    /// Hinge-safe game presentation viewport inside the current window.
+    pub safe_viewport: crate::android_fold::Bounds,
+    /// Custom Vulkan driver `.so` preflight verdict.
+    pub custom_driver_verdict: CustomDriverVerdict,
+}
+
+/// Evaluates [`plan_android_vulkan_runtime`] together with Waves 17–20 controller deduplication,
+/// screen/foldable layout, frame-pacing, ADPF thermal throttling, and custom driver ELF64 `ET_DYN`
+/// + 16 KiB `PT_LOAD` alignment checks (`#426`).
+pub fn plan_android_extended_vulkan_runtime<'a>(
+    input: &AndroidExtendedRuntimeInput<'a>,
+) -> Result<AndroidExtendedRuntimePlan<'a>, AndroidRuntimePlanError> {
+    let base = plan_android_vulkan_runtime(&input.base)?;
+    let adpf_path = crate::android_adpf::AdpfPath::select(input.sdk_int);
+    let game_mode_hint = crate::android_adpf::GameModeHint::from_android_mode(input.game_mode_raw);
+
+    // Clamp worker concurrency under sustained thermal pressure or battery Game Mode, never < 1.
+    let mut effective_workers = base.recommended_workers.max(1);
+    if input.adpf_thermal_status >= 4 {
+        effective_workers = 1;
+    } else if input.adpf_thermal_status >= 2
+        || matches!(game_mode_hint, crate::android_adpf::GameModeHint::Battery)
+    {
+        effective_workers = (effective_workers / 2).max(1);
+    }
+
+    let mut pad_choice = crate::pad_choice::PadChoice::new();
+    let active_pad_id = pad_choice.choose(input.live_pads, input.pad_sample_time_ms);
+
+    let requested_orientation = crate::android_screen::orientation_for(input.smallest_width_dp);
+    let panel_refresh_rate_hz = crate::android_screen::refresh_rate_hz(input.display_refresh_rate);
+    let panel_frame_budget_ns = crate::android_adpf::frame_budget_ns(input.display_refresh_rate);
+    let set_window_frame_rate =
+        crate::android_screen::should_set_window_frame_rate(input.window_frame_rate_mode);
+    let target_frame_interval_ns =
+        crate::frame_pacing::frame_interval_ns(input.target_fps).unwrap_or(16_666_666);
+    let safe_viewport = input
+        .fold
+        .safe_game_viewport(input.window_width_px, input.window_height_px);
+
+    let custom_driver_verdict = match input.custom_driver_elf {
+        None => CustomDriverVerdict::UseSystemDefault,
+        Some(elf_bytes) => {
+            let mut cursor = std::io::Cursor::new(elf_bytes);
+            let is_valid_so = crate::android_driver_file::is_aarch64_shared_object(
+                &mut cursor,
+                elf_bytes.len() as u64,
+            );
+            let is_16k_aligned =
+                crate::android_driver_trial::verify_android_elf64_16k_alignment(elf_bytes).is_ok();
+            if !is_valid_so || !is_16k_aligned {
+                CustomDriverVerdict::RejectedInvalidElf
+            } else if input.custom_driver_trial_blocked {
+                CustomDriverVerdict::SkippedFailedTrial
+            } else {
+                CustomDriverVerdict::LoadCustom
+            }
+        }
+    };
+
+    Ok(AndroidExtendedRuntimePlan {
+        base,
+        adpf_path,
+        game_mode_hint,
+        effective_workers,
+        active_pad_id,
+        face_layout: input.face_layout,
+        requested_orientation,
+        panel_refresh_rate_hz,
+        panel_frame_budget_ns,
+        set_window_frame_rate,
+        target_frame_interval_ns,
+        safe_viewport,
+        custom_driver_verdict,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
