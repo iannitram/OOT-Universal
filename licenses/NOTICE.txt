@@ -235,7 +235,7 @@ and control, on terms that prohibit them from making any copies of
 your copyrighted material outside their relationship with you.
 
   Conveying under any other circumstances is permitted solely under
-the conditions stated below.  Sublicensing is not allowed; section 10
+ the conditions stated below.  Sublicensing is not allowed; section 10
 makes it unnecessary.
 
   3. Protecting Users' Legal Rights From Anti-Circumvention Law.
@@ -1537,6 +1537,39 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     Copyright (c) 2026 jhaizhou; Copyright (c) 2026 LNPANDY and NX2Apple
     contributors):
     Licence: MIT (`crates/platform-support/licenses/nx2apple-MIT.txt`)
+- Wave 20 adapted `oot-platform-support` modules (`#423`–`#426`):
+  - `crates/platform-support/src/gpu_caps.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/gpu.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026 iannitram
+    and universal-libs contributors; Licence: MIT,
+    `crates/platform-support/licenses/universal-libs-MIT.txt`) and
+    `pixl27/ProjectReLink` `gpu/vk/vk_draw.cpp` @
+    `81cd7fda540e3465b7228b7c5c29c3ee91744a35` (Copyright (c) 2026
+    ProjectReLink contributors; Licence: GPL-3.0, Section 1 above)
+  - `crates/platform-support/src/cpu_level.rs` and
+    `crates/platform-support/src/screen_fit.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/{cpu_level,screen_fit}.rs`,
+    `crates/android/src/cpu.rs`, and `crates/linux/src/lib.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`
+    and `Nycolazs/ACNHRecomp` (Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_screen.rs` and
+    `crates/platform-support/src/android_fold.rs` from
+    `iannitram/universal-libs` `crates/android/src/{screen,fold}.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_texview_cache.rs` from
+    `RedSolos/ocarina` `dm/gfx/nvn/nvn_mtl.m` and `dm/gfx/tests/t_view_cache.m`
+    @ `bd3a19fdd8e214c75d4abe62822a2f0127d2f4df` (cherry-picked from
+    `seedds/nxnative` @ `ac55c6b430166aa701ce9506b37d6ef937617949`; Copyright
+    (c) 2026 seedds and ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
