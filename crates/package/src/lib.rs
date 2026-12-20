@@ -22,6 +22,7 @@ use std::fmt;
 use std::path::Path;
 
 use oot_platform_support::linux_install::LinuxInstallError;
+use oot_platform_support::output_guard::{host_git, GitRun, OutputGuard, OutputGuardError};
 
 /// Embedded Linux third-party notice bundle (`licenses/NOTICE.txt`).
 pub const EMBEDDED_NOTICE: &str = include_str!("../../../licenses/NOTICE.txt");
@@ -106,6 +107,8 @@ pub enum PackageError {
         actual: usize,
     },
     NoticeMismatch,
+    /// Output destination violated `output_guard` safety policy (`M10`-redacted).
+    UnsafeOutputDestination(OutputGuardError),
 }
 
 impl fmt::Display for PackageError {
@@ -161,16 +164,18 @@ impl fmt::Display for PackageError {
             Self::NoticeMismatch => {
                 f.write_str("package licenses/NOTICE.txt does not match embedded NOTICE bundle")
             }
+            Self::UnsafeOutputDestination(e) => write!(f, "unsafe package output destination: {e}"),
         }
     }
 }
 
 impl std::error::Error for PackageError {
-    /// Returns the underlying I/O or version-validation error when wrapped.
+    /// Returns the underlying I/O, version-validation, or output-guard error when wrapped.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
             Self::InvalidVersion(e) => Some(e),
+            Self::UnsafeOutputDestination(e) => Some(e),
             _ => None,
         }
     }
@@ -187,6 +192,13 @@ impl From<LinuxInstallError> for PackageError {
     /// Converts a Linux install layout/version error into `PackageError::InvalidVersion`.
     fn from(error: LinuxInstallError) -> Self {
         Self::InvalidVersion(error)
+    }
+}
+
+impl From<OutputGuardError> for PackageError {
+    /// Converts an `OutputGuardError` into `PackageError::UnsafeOutputDestination`.
+    fn from(error: OutputGuardError) -> Self {
+        Self::UnsafeOutputDestination(error)
     }
 }
 
@@ -332,4 +344,25 @@ pub fn verify_package_bytes(data: &[u8]) -> Result<VerifiedPackage, PackageError
 /// Strictly verifies an on-disk USTAR package archive without executing it.
 pub fn verify_package_file(path: &Path) -> Result<VerifiedPackage, PackageError> {
     archive::verify_package_file(path)
+}
+
+/// Validates that a package output destination satisfies [`OutputGuard`] policy
+/// (refusing git work trees, `.git` dirs, game folders, data roots, synced cloud folders,
+/// and non-`RUNNER_TEMP` CI destinations) with `M10`-redacted diagnostics.
+pub fn verify_package_output_destination(
+    out_path: &Path,
+    guard: &OutputGuard,
+    git: GitRun<'_>,
+) -> Result<(), PackageError> {
+    guard.check_out_location(out_path, git)?;
+    Ok(())
+}
+
+/// Validates a package output destination using the host `git` binary via [`host_git`].
+pub fn verify_host_package_output_destination(
+    out_path: &Path,
+    guard: &OutputGuard,
+) -> Result<(), PackageError> {
+    let mut run = host_git;
+    verify_package_output_destination(out_path, guard, &mut run)
 }
