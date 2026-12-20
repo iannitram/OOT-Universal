@@ -567,7 +567,7 @@ fn user_folder_is(invocation: &RuntimeInvocation, layout: &LinuxSaveLayout) -> b
 /// bindings from [`RuntimeLaunchConfig`], rejecting non-Vulkan modes such as Apple MetalFX.
 pub fn linux_vulkan_upscaling_env(
     config: &RuntimeLaunchConfig,
-) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+) -> Result<crate::UpscalingEnvOverlay, SettingsError> {
     if let Some(required) = config.upscaler_mode().required_capability() {
         let supported = TargetProfile::new(Architecture::X86_64, TargetPlatform::Linux)
             .is_ok_and(|target| target.supports_upscaler(required));

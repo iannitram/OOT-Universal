@@ -20,7 +20,7 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::setup_progress::SetupState;
 use oot_launcher::headless::{
     parse_args, parse_nav_script, render_legacy_import_summary, render_state, render_steam_summary,
-    resolve_env_defaults, run_headless, HeadlessConfig, HeadlessError,
+    run_headless, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
 };
 
 /// Upper bound on scripted `Nav` input read from `--stdin` (1 MiB).
@@ -355,7 +355,7 @@ fn read_bounded_script<R: Read>(
 /// Parses CLI arguments, delegates to sibling `oot-launcher-ui` when graphical, or runs headless execution.
 fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
     let mut config = parse_args(std::env::args().skip(1))?;
-    resolve_env_defaults(&mut config);
+    try_resolve_env_defaults(&mut config)?;
 
     if let Some(code) = try_delegate_to_sibling_gui(raw_args, &config) {
         return Ok(RunOutcome::Delegated(code));

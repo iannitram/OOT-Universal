@@ -9,7 +9,7 @@
 //! ## Remaining / Implementation Guide
 //!
 //! - **Implemented today**: Desktop Slint UI + `gilrs` gamepad polling (`input`,
-//!   `ui_bridge`) gated under `#[cfg(not(target_os = "android"))]`,
+//!   `ui_bridge`) gated under `#[cfg(not(any(target_os = "android", target_os = "ios")))]`,
 //!   plus the pure-Rust cross-platform mobile shell entrypoint controller (`mobile`) compiled
 //!   unconditionally on desktop and Android. `DESKTOP_UI_SUPPORTED` is `false` on mobile.
 //! - **Missing (`M18` / `G6` / `U09`)**:
@@ -28,17 +28,17 @@
 pub mod mobile;
 
 pub use mobile::{
-    MobileGamepadButton, MobilePlatform, MobileScreen, MobileShellAction, MobileShellConfig,
-    MobileShellController, MobileShellEvent,
+    MobileGamepadButton, MobilePlatform, MobileRelaySyncStatus, MobileScreen, MobileShellAction,
+    MobileShellConfig, MobileShellController, MobileShellEvent,
 };
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod input;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod ui_bridge;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use ui_bridge::{
     adjust_upscaler_sharpness, apply_completed_session_batch, apply_production_setup_error,
     build_app_from_config, code_from_nav, code_from_steam_action, format_frame_pacing,
@@ -50,4 +50,4 @@ pub use ui_bridge::{
 };
 
 /// Whether the desktop Slint + `gilrs` UI is enabled for the active target.
-pub const DESKTOP_UI_SUPPORTED: bool = !cfg!(target_os = "android");
+pub const DESKTOP_UI_SUPPORTED: bool = !cfg!(any(target_os = "android", target_os = "ios"));

@@ -27,7 +27,8 @@ pub use relay::retry::{
     is_retryable_mobile_error, is_retryable_relay_error, RetryBackoffPolicy, RetryDecision,
 };
 pub use relay::{
-    RelayBackendConfig, RelayBackendSelection, SelectedRelayBackend, SelectedRelayError,
+    discover_bundled_save_relay, RelayBackendConfig, RelayBackendSelection, SelectedRelayBackend,
+    SelectedRelayError,
 };
 pub use retention::{
     prune_backups, RetentionError, RetentionPolicy, RetentionReport, DEFAULT_KEEP_NEWEST,

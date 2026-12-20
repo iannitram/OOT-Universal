@@ -877,7 +877,7 @@ fn abort_before_spawn<B: RelayBackend>(
 /// bindings from [`RuntimeLaunchConfig`], rejecting non-Vulkan modes such as Apple MetalFX.
 pub fn android_vulkan_upscaling_env(
     config: &RuntimeLaunchConfig,
-) -> Result<(Vec<(&'static str, String)>, Vec<&'static str>), SettingsError> {
+) -> Result<crate::UpscalingEnvOverlay, SettingsError> {
     if let Some(required) = config.upscaler_mode().required_capability() {
         let supported = TargetProfile::new(Architecture::Aarch64, TargetPlatform::Android)
             .is_ok_and(|target| target.supports_upscaler(required));
@@ -1635,5 +1635,243 @@ mod tests {
             env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
             Some("1")
         );
+    }
+
+    #[test]
+    fn android_save_relay_native_lib_resolution_and_lifecycle_hooks() {
+        struct TempDir(PathBuf);
+        impl TempDir {
+            fn new(prefix: &str) -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "oot-{prefix}-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir::new("relay-native-lib");
+        let native_dir = dir.0.join("lib").join("arm64-v8a");
+        std::fs::create_dir_all(&native_dir).unwrap();
+        let expected_lib = native_dir.join(ANDROID_SAVE_RELAY_LIB_NAME);
+
+        // Missing file still resolves canonical path (readiness checked separately at load time).
+        assert_eq!(
+            AndroidSessionLayout::resolve_save_relay_native_lib(&native_dir).unwrap(),
+            expected_lib
+        );
+
+        // Symlink at libsave_relay.so is rejected.
+        let other = dir.0.join("other.so");
+        std::fs::write(&other, b"so").unwrap();
+        std::os::unix::fs::symlink(&other, &expected_lib).unwrap();
+        let sym_err = AndroidSessionLayout::resolve_save_relay_native_lib(&native_dir).unwrap_err();
+        assert!(matches!(sym_err, AndroidSessionLayoutError::Symlink(_)));
+        assert!(!sym_err.to_string().contains(dir.0.to_str().unwrap()));
+
+        // Regular file passes.
+        std::fs::remove_file(&expected_lib).unwrap();
+        std::fs::write(&expected_lib, b"so").unwrap();
+        assert_eq!(
+            AndroidSessionLayout::resolve_save_relay_native_lib(&native_dir).unwrap(),
+            expected_lib
+        );
+
+        // Deterministic lifecycle hooks matching save-relay/docs/android.md:
+        // onPause -> checkpoint (keep open-elsewhere mark)
+        // onResume -> remark only when mark_waiting is set
+        // onDestroy -> bounded final push (3000 ms) with offline fallback
+        let mut state = AndroidRelayLifecycleState::new(true);
+        assert_eq!(
+            state.on_event(AndroidRelayLifecycleEvent::OnResume),
+            AndroidRelayHookAction::None
+        );
+        assert_eq!(
+            state.on_event(AndroidRelayLifecycleEvent::OnPause),
+            AndroidRelayHookAction::CheckpointLocalAndKeepMark
+        );
+        state.record_checkpoint_failure("network down at /data/user/0/app/relay-data");
+        assert!(state.mark_waiting);
+        assert!(state.offline_fallback);
+        assert!(!state
+            .last_error_redacted
+            .as_deref()
+            .unwrap()
+            .contains("/data/user/0"));
+        assert_eq!(
+            state.on_event(AndroidRelayLifecycleEvent::OnResume),
+            AndroidRelayHookAction::RetryMarkIfWaiting
+        );
+        state.record_remark_cleared();
+        assert!(!state.mark_waiting);
+        assert!(!state.offline_fallback);
+
+        assert_eq!(
+            state.on_event(AndroidRelayLifecycleEvent::OnDestroy),
+            AndroidRelayHookAction::BoundedFinalPush {
+                timeout_ms: ANDROID_FINAL_PUSH_TIMEOUT_MS
+            }
+        );
+        assert!(state.push_waiting);
+        state.record_final_push_late_or_offline("offline: /data/user/0/app/saves");
+        assert!(state.push_waiting);
+        assert!(state.offline_fallback);
+        assert!(!state
+            .last_error_redacted
+            .as_deref()
+            .unwrap()
+            .contains("/data/user/0"));
+        state.record_final_push_done();
+        assert!(!state.push_waiting);
+        assert!(!state.offline_fallback);
+        assert!(state.last_error_redacted.is_none());
+
+        // Disabled sync emits no relay actions.
+        let mut disabled = AndroidRelayLifecycleState::new(false);
+        assert_eq!(
+            disabled.on_event(AndroidRelayLifecycleEvent::OnPause),
+            AndroidRelayHookAction::None
+        );
+        assert_eq!(
+            disabled.on_event(AndroidRelayLifecycleEvent::OnDestroy),
+            AndroidRelayHookAction::None
+        );
+    }
+}
+
+/// Bundled native shared-library filename for `save-relay` on Android (`arm64-v8a`).
+pub const ANDROID_SAVE_RELAY_LIB_NAME: &str = "libsave_relay.so";
+
+/// Default bounded final-push wait on Android `onDestroy` (`save-relay/docs/android.md`).
+pub const ANDROID_FINAL_PUSH_TIMEOUT_MS: u64 = 3000;
+
+impl AndroidSessionLayout {
+    /// Resolves `<native_lib_dir>/libsave_relay.so`, validating that `native_lib_dir` is an
+    /// absolute traversal-free path and refusing any symlink or non-regular entry if present.
+    pub fn resolve_save_relay_native_lib(
+        native_lib_dir: &Path,
+    ) -> Result<PathBuf, AndroidSessionLayoutError> {
+        validate_layout_root(native_lib_dir)?;
+        let candidate = native_lib_dir.join(ANDROID_SAVE_RELAY_LIB_NAME);
+        check_existing_file_no_symlink(&candidate)?;
+        Ok(candidate)
+    }
+}
+
+/// Android Activity lifecycle events that drive `save-relay` hooks (`save-relay/docs/android.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidRelayLifecycleEvent {
+    /// App moved to the background (`onPause` / `APP_CMD_PAUSE`).
+    OnPause,
+    /// App returned to the foreground (`onResume`).
+    OnResume,
+    /// Game exited or Activity is being destroyed (`onDestroy`).
+    OnDestroy,
+}
+
+/// Action requested from the Android `save-relay` bridge for a lifecycle transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AndroidRelayHookAction {
+    /// Run `checkpoint` off the main thread, uploading local saves while keeping `playing.json`.
+    CheckpointLocalAndKeepMark,
+    /// Run `remark` off the main thread to retry writing `playing.json` after a failed checkpoint.
+    RetryMarkIfWaiting,
+    /// Run `pushBounded` with the given timeout so shutdown never hangs indefinitely.
+    BoundedFinalPush {
+        /// Maximum milliseconds to wait for the final push worker before continuing offline.
+        timeout_ms: u64,
+    },
+    /// No relay network operation is required for this event.
+    None,
+}
+
+/// Deterministic state tracker for Android `save-relay` lifecycle hooks and offline fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidRelayLifecycleState {
+    /// Whether save sync is enabled for this session.
+    pub sync_enabled: bool,
+    /// True when a prior checkpoint could not restore this device's open-elsewhere mark.
+    pub mark_waiting: bool,
+    /// True when a final push has started or finished late/offline and awaits retry on next start.
+    pub push_waiting: bool,
+    /// True when the most recent relay operation fell back to local-only persistence.
+    pub offline_fallback: bool,
+    /// Most recent `M10`-redacted error summary, if any.
+    pub last_error_redacted: Option<String>,
+}
+
+impl AndroidRelayLifecycleState {
+    /// Creates a new lifecycle hook tracker with sync enabled or disabled.
+    pub const fn new(sync_enabled: bool) -> Self {
+        Self {
+            sync_enabled,
+            mark_waiting: false,
+            push_waiting: false,
+            offline_fallback: false,
+            last_error_redacted: None,
+        }
+    }
+
+    /// Maps an [`AndroidRelayLifecycleEvent`] to the corresponding [`AndroidRelayHookAction`].
+    pub fn on_event(&mut self, event: AndroidRelayLifecycleEvent) -> AndroidRelayHookAction {
+        if !self.sync_enabled {
+            return AndroidRelayHookAction::None;
+        }
+        match event {
+            AndroidRelayLifecycleEvent::OnPause => {
+                AndroidRelayHookAction::CheckpointLocalAndKeepMark
+            }
+            AndroidRelayLifecycleEvent::OnResume => {
+                if self.mark_waiting {
+                    AndroidRelayHookAction::RetryMarkIfWaiting
+                } else {
+                    AndroidRelayHookAction::None
+                }
+            }
+            AndroidRelayLifecycleEvent::OnDestroy => {
+                self.push_waiting = true;
+                AndroidRelayHookAction::BoundedFinalPush {
+                    timeout_ms: ANDROID_FINAL_PUSH_TIMEOUT_MS,
+                }
+            }
+        }
+    }
+
+    /// Records a failed background checkpoint, setting `mark_waiting` and offline fallback (`M10`).
+    pub fn record_checkpoint_failure(&mut self, raw_error: &str) {
+        self.mark_waiting = true;
+        self.offline_fallback = true;
+        self.last_error_redacted = Some(redact_host_paths(raw_error));
+    }
+
+    /// Clears `mark_waiting` after `remark` succeeds on resume.
+    pub fn record_remark_cleared(&mut self) {
+        self.mark_waiting = false;
+        self.offline_fallback = false;
+        self.last_error_redacted = None;
+    }
+
+    /// Records a `late` or offline final push so `push_waiting` stays durable without blocking exit.
+    pub fn record_final_push_late_or_offline(&mut self, raw_error: &str) {
+        self.push_waiting = true;
+        self.offline_fallback = true;
+        self.last_error_redacted = Some(redact_host_paths(raw_error));
+    }
+
+    /// Clears pending flags after a clean final push completes within its timeout.
+    pub fn record_final_push_done(&mut self) {
+        self.push_waiting = false;
+        self.mark_waiting = false;
+        self.offline_fallback = false;
+        self.last_error_redacted = None;
     }
 }

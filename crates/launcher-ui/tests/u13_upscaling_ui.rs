@@ -7,7 +7,7 @@
 //! to `0..=100`, update `MainWindow`, and commit cleanly on Apply without
 //! requiring a display server.
 
-#![cfg(not(target_os = "android"))]
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

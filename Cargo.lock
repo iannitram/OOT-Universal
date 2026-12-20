@@ -3801,7 +3801,7 @@ dependencies = [
 [[package]]
 name = "save-relay"
 version = "1.0.0-rc.4"
-source = "git+https://github.com/iannitram/save-relay?rev=a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50#a6ce1ee948a9e9f5a61065b1f1ed95fdb0eeee50"
+source = "git+https://github.com/iannitram/save-relay?rev=fe0615c703a27c59b9ec7abd56fe958af761978a#fe0615c703a27c59b9ec7abd56fe958af761978a"
 dependencies = [
  "caseless",
  "craft-atomic",
