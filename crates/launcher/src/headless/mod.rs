@@ -729,20 +729,59 @@ pub fn resolve_save_relay_env_from(
     }
 }
 
-/// Resolves Game Mode (`SteamDeck=1`), CLI Steam-home, and `OOT_SAVE_RELAY_*` defaults from the host environment.
-pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
+/// Automatically discovers and verifies a bundled sibling `save-relay` binary beside
+/// `launcher_exe` when neither CLI flags nor `OOT_SAVE_RELAY_*` environment variables
+/// configured `config.save_relay`.
+///
+/// Fails closed with [`HeadlessError::Saves`] (path-free per `M10`) if a bundled binary
+/// is present but missing its `.sha256` sidecar, tampered with, or symlinked.
+pub fn try_resolve_bundled_save_relay(
+    config: &mut HeadlessConfig,
+    launcher_exe: Option<&Path>,
+) -> Result<(), HeadlessError> {
+    if config.save_relay.is_some() {
+        return Ok(());
+    }
+    let Some(exe) = launcher_exe else {
+        return Ok(());
+    };
+    if let Some(relay_cfg) = oot_saves::discover_bundled_save_relay(exe).map_err(|err| {
+        HeadlessError::Saves(redact_host_paths(&format!(
+            "bundled save-relay verification failed: {err}"
+        )))
+    })? {
+        config.save_relay = Some(relay_cfg);
+    }
+    Ok(())
+}
+
+/// Resolves Game Mode (`SteamDeck=1`), CLI Steam-home, `OOT_SAVE_RELAY_*` environment overrides,
+/// and bundled sibling `save-relay` auto-discovery from the host environment.
+///
+/// Fails closed on malformed/partial `OOT_SAVE_RELAY_*` variables or tampered bundled binaries.
+pub fn try_resolve_env_defaults(config: &mut HeadlessConfig) -> Result<(), HeadlessError> {
     let steam_deck = std::env::var_os("SteamDeck");
     let home = std::env::var_os("HOME");
     resolve_env_defaults_from(config, steam_deck.as_deref(), home.as_deref());
     let relay_bin = std::env::var_os("OOT_SAVE_RELAY_BIN");
     let relay_sha = std::env::var_os("OOT_SAVE_RELAY_SHA256");
     let relay_manifest = std::env::var_os("OOT_SAVE_RELAY_MANIFEST");
-    let _ = resolve_save_relay_env_from(
+    resolve_save_relay_env_from(
         config,
         relay_bin.as_deref(),
         relay_sha.as_deref(),
         relay_manifest.as_deref(),
-    );
+    )?;
+    let current_exe = std::env::current_exe().ok();
+    try_resolve_bundled_save_relay(config, current_exe.as_deref())
+}
+
+/// Resolves Game Mode (`SteamDeck=1`), CLI Steam-home, and `OOT_SAVE_RELAY_*` defaults from the host environment.
+///
+/// Prefer [`try_resolve_env_defaults`] so malformed `OOT_SAVE_RELAY_*` variables or tampered
+/// bundled `save-relay` binaries fail closed instead of being ignored.
+pub fn resolve_env_defaults(config: &mut HeadlessConfig) {
+    let _ = try_resolve_env_defaults(config);
 }
 
 /// Validates `--cpm-base-url` on the CLI (`https://`, `http://`, or `file:///`, without traversal or control bytes).

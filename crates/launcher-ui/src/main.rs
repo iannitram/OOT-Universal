@@ -46,8 +46,8 @@ mod desktop {
     use oot_launcher::headless::{
         build_production_setup_service, build_saves_view_model, execute_saves_effect_with_relay,
         execute_steam_effect, init_settings_service, parse_args, redact_host_paths,
-        resolve_env_defaults, resolve_generation_runtime_executable, resolve_user_dir_for_config,
-        run_legacy_save_import, HeadlessConfig, HeadlessError,
+        resolve_generation_runtime_executable, resolve_user_dir_for_config, run_legacy_save_import,
+        try_resolve_env_defaults, HeadlessConfig, HeadlessError,
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
@@ -220,7 +220,7 @@ mod desktop {
     pub fn run() -> Result<(), String> {
         let mut config =
             parse_args(std::env::args().skip(1)).map_err(|e| redact_host_paths(&e.to_string()))?;
-        resolve_env_defaults(&mut config);
+        try_resolve_env_defaults(&mut config).map_err(|e| redact_host_paths(&e.to_string()))?;
 
         #[cfg(target_os = "linux")]
         let linux_layout = resolve_linux_layout_for_config(&config)
