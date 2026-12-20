@@ -659,8 +659,7 @@ pub fn has_msvc_tools(env: &ToolEnv, probe: &dyn Probe) -> bool {
     }
     let Some(pf86) = &env.program_files_x86 else {
         return false;
-    }
-    ;
+    };
     let vswhere = vswhere_path(pf86);
     if !vswhere.is_file() {
         return false;
