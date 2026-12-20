@@ -24,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oot_platform_support::linux_install::{validate_version, LinuxInstallError};
+use oot_platform_support::macos_build_platform::verify_macos_arm64_build_version;
 use oot_platform_support::macos_paths::{
     verify_macos_release_dir, MacosReleaseAllowlist, MacosReleaseVerifyError,
 };
+use oot_platform_support::no_game_data::{scan_bytes_for_game_data, ContrabandKind};
 
 use crate::fs_util::{is_safe_relative_ascii_path, read_regular_bounded, write_atomic_regular};
 use crate::{
@@ -132,6 +134,20 @@ pub enum MacosPackageError {
     },
     /// `Contents/Resources/NOTICE.txt` differed from the embedded `NOTICE.txt` bundle.
     NoticeMismatch,
+    /// A bundle member matched a forbidden Switch ROM/key byte signature (`R28`).
+    ForbiddenGameData {
+        /// Relative member path inside the `.app` bundle.
+        name: String,
+        /// Matched `no_game_data` rule tag.
+        rule: &'static str,
+    },
+    /// A Mach-O executable in `Contents/MacOS/` failed arm64 `PLATFORM_MACOS` verification (`M16`).
+    InvalidMachOBinary {
+        /// Relative executable path inside the `.app` bundle.
+        name: String,
+        /// Path-free diagnostic detail.
+        detail: String,
+    },
 }
 
 impl fmt::Display for MacosPackageError {
@@ -180,6 +196,15 @@ impl fmt::Display for MacosPackageError {
             Self::DigestMismatch { name } => write!(f, "SHA-256 mismatch for `{name}`"),
             Self::NoticeMismatch => {
                 f.write_str("macOS Contents/Resources/NOTICE.txt does not match embedded NOTICE")
+            }
+            Self::ForbiddenGameData { name, rule } => {
+                write!(
+                    f,
+                    "forbidden game data detected in macOS member `{name}` ({rule}, R28)"
+                )
+            }
+            Self::InvalidMachOBinary { name, detail } => {
+                write!(f, "invalid macOS Mach-O executable `{name}`: {detail}")
             }
         }
     }
@@ -1120,6 +1145,28 @@ pub fn verify_macos_app_bundle(
         }
         if rel_path == MACOS_INFO_PLIST_MEMBER {
             validate_info_plist_bytes(&bytes, &manifest.app_version)?;
+        }
+        if let Some(kind) = scan_bytes_for_game_data(&bytes) {
+            let rule = match kind {
+                ContrabandKind::ForbiddenFilename(r)
+                | ContrabandKind::ForbiddenExtension(r)
+                | ContrabandKind::ForbiddenMagic(r) => r,
+            };
+            return Err(MacosPackageError::ForbiddenGameData {
+                name: rel_path.clone(),
+                rule,
+            });
+        }
+        if rel_path.starts_with("Contents/MacOS/")
+            && (bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+                || bytes.starts_with(&[0xfe, 0xed, 0xfa, 0xcf]))
+        {
+            verify_macos_arm64_build_version(&bytes).map_err(|err| {
+                MacosPackageError::InvalidMachOBinary {
+                    name: rel_path.clone(),
+                    detail: err.to_string(),
+                }
+            })?;
         }
         members.insert(
             rel_path.clone(),

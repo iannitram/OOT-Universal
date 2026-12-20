@@ -599,11 +599,34 @@ fn oot_install_cli_macos_subcommands_roundtrip() {
 
 #[test]
 fn macos_bundle_stages_save_relay_with_resources_sidecar_and_rejects_tamper() {
+    use oot_platform_support::macos_build_platform::{
+        CPU_TYPE_ARM64, LC_BUILD_VERSION, PLATFORM_MACOS,
+    };
     use sha2::{Digest, Sha256};
+
+    fn synthetic_macos_arm64_stub(tag: u32) -> Vec<u8> {
+        let mut cmd = vec![0u8; 24];
+        cmd[0..4].copy_from_slice(&LC_BUILD_VERSION.to_le_bytes());
+        cmd[4..8].copy_from_slice(&24u32.to_le_bytes());
+        cmd[8..12].copy_from_slice(&PLATFORM_MACOS.to_le_bytes());
+        cmd[12..16].copy_from_slice(&((14u32 << 16) | (2u32 << 8)).to_le_bytes());
+        cmd[16..20].copy_from_slice(&(15u32 << 16).to_le_bytes());
+
+        let mut out = vec![0u8; 32];
+        out[0..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        out[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+        out[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
+        out[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
+        out[20..24].copy_from_slice(&(cmd.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cmd);
+        out.extend_from_slice(&tag.to_le_bytes());
+        out
+    }
+
     let scratch = MacScratch::new("save-relay-macos");
     let out = scratch.root.join("OOT-Universal.app");
-    let relay_bytes = b"\xcf\xfa\xed\xfe-fake-save-relay-macos".to_vec();
-    let input = MacosPackageInputs::new("1.2.3", b"\xcf\xfa\xed\xfe-launcher".to_vec())
+    let relay_bytes = synthetic_macos_arm64_stub(2);
+    let input = MacosPackageInputs::new("1.2.3", synthetic_macos_arm64_stub(1))
         .with_save_relay_bin(relay_bytes.clone());
     let verified = stage_macos_app_bundle(&input, &out).expect("stage macos bundle");
     let bin_member = verified

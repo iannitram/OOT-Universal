@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oot_platform_support::linux_install::{validate_version, LinuxInstallError};
+use oot_platform_support::no_game_data::{scan_bytes_for_game_data, ContrabandKind};
 use oot_platform_support::windows_paths::{
     has_win32_reparse_attribute, verify_windows_release_dir, WindowsAppLayout, WindowsPathError,
     WindowsReleaseAllowlist, WindowsReleaseVerifyError, WINDOWS_APP_DIR_NAME,
@@ -127,6 +128,13 @@ pub enum WindowsPackageError {
     },
     /// `licenses/NOTICE.txt` differed from the embedded `NOTICE.txt` bundle.
     NoticeMismatch,
+    /// A release member matched a forbidden Switch ROM/key byte signature (`R28`).
+    ForbiddenGameData {
+        /// Relative member path.
+        name: String,
+        /// Matched `no_game_data` rule tag.
+        rule: &'static str,
+    },
 }
 
 impl fmt::Display for WindowsPackageError {
@@ -185,6 +193,12 @@ impl fmt::Display for WindowsPackageError {
             Self::DigestMismatch { name } => write!(f, "SHA-256 mismatch for `{name}`"),
             Self::NoticeMismatch => {
                 f.write_str("Windows licenses/NOTICE.txt does not match embedded NOTICE bundle")
+            }
+            Self::ForbiddenGameData { name, rule } => {
+                write!(
+                    f,
+                    "forbidden game data detected in Windows member `{name}` ({rule}, R28)"
+                )
             }
         }
     }
@@ -1042,6 +1056,17 @@ pub fn verify_windows_release(
             if !is_square_png(&bytes, size) {
                 return Err(WindowsPackageError::InvalidIcon(size));
             }
+        }
+        if let Some(kind) = scan_bytes_for_game_data(&bytes) {
+            let rule = match kind {
+                ContrabandKind::ForbiddenFilename(r)
+                | ContrabandKind::ForbiddenExtension(r)
+                | ContrabandKind::ForbiddenMagic(r) => r,
+            };
+            return Err(WindowsPackageError::ForbiddenGameData {
+                name: rel_path.clone(),
+                rule,
+            });
         }
         members.insert(
             rel_path.clone(),
