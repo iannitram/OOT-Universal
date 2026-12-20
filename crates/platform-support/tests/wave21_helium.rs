@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use oot_platform_support::metal_shared_page_guard::{
     HostPageState, PoolRange, SharedPageDirtyTracker, GUEST_POOL_ALIGN, HOST_PAGE_BYTES,
 };
-use oot_platform_support::output_guard::{OutputGuard, OutputGuardError, OutputGuardOs};
+use oot_platform_support::output_guard::{
+    normalize_abs_in, OutputGuard, OutputGuardError, OutputGuardOs,
+};
 
 fn outside_git(_args: &[&str]) -> Option<(bool, String, String)> {
     Some((
@@ -46,7 +48,7 @@ fn output_guard_integration_blocks_cloud_and_ci_and_allows_safe_temp() {
                 &mut run
             )
             .unwrap(),
-        PathBuf::from("/var/runner-tmp/pkg-out")
+        normalize_abs_in(Path::new("/var/runner-tmp/pkg-out"), Path::new("/")).unwrap()
     );
 
     // Outside RUNNER_TEMP is rejected in CI.
