@@ -383,4 +383,15 @@ fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
             "packaged NOTICE.txt missing Wave 24 entry: {marker}"
         );
     }
+    for marker in [
+        "cli_scanner.rs",
+        "game_root.rs",
+        "player_assemble.rs",
+        "spdx_licences.rs",
+    ] {
+        assert!(
+            packaged_notice.contains(marker),
+            "packaged NOTICE.txt missing Wave 25 entry: {marker}"
+        );
+    }
 }
