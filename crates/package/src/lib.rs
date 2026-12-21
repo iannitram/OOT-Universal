@@ -12,10 +12,12 @@ mod fs_util;
 #[cfg(unix)]
 pub mod install;
 pub mod macos;
+pub mod macos_bundle_preflight;
 pub mod manifest;
 pub mod toolchain_preflight;
 #[cfg(unix)]
 pub mod uninstall;
+pub mod version_preflight;
 pub mod windows;
 
 use std::collections::BTreeMap;

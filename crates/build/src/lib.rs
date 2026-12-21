@@ -187,6 +187,8 @@ mod win32 {
     }
 }
 
+/// Build-stage stamp tracking and generated C FFI header symbol auditing.
+pub mod abi_and_stage;
 /// Android ARM64 (`aarch64-linux-android24+`) ELF64 verification, game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
 pub mod android_relink_game;
