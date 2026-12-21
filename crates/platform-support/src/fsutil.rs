@@ -56,7 +56,7 @@ impl FsutilError {
     fn custom(operation: &'static str, kind: io::ErrorKind, detail: impl Into<String>) -> Self {
         Self {
             operation,
-            kind: err.kind(),
+            kind,
             detail: detail.into(),
         }
     }
