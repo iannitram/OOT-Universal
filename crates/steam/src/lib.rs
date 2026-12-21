@@ -17,13 +17,15 @@ pub use locate::{
     SteamUserdata, MAX_LOGINUSERS_BYTES, MAX_USERDATA_ENTRIES,
 };
 pub use register::{
-    register, status, unregister, RegisterError, RegisterReport, Registration, ShortcutState,
+    compat_shortcut_for, in_linux_game_mode, register, status, unregister,
+    verify_user_shortcuts_vdf_compat, RegisterError, RegisterReport, Registration, ShortcutState,
     StatusReport, UnregisterReport, UserRegistration, UserRemoval, UserStatus, APP_NAME,
 };
 pub use running::{
-    guard_vdf_write, is_steam_running_in_process_list, steam_process_names_for_platform,
-    steam_running, FsSteamProbe, ProcessListSteamProbe, RunningError, RunningPolicy, SteamProbe,
-    WriteClearance,
+    close_steam_remediation, close_steam_steps_for_platform, guard_vdf_write,
+    host_steam_running_compat, is_steam_running_in_process_list, steam_process_names_for_platform,
+    steam_running, CompatSteamProbe, FsSteamProbe, ProcessListSteamProbe, RunningError,
+    RunningPolicy, SteamProbe, WriteClearance,
 };
 #[cfg(any(target_os = "macos", windows))]
 pub use running::{probe_native_steam_running, NativeProcessSteamProbe};

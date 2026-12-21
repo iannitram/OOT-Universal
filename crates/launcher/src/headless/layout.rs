@@ -462,3 +462,68 @@ pub fn resolve_user_dir_for_config(
     }
     None
 }
+
+/// Resolves canonical `app_dirs` directories for the active launcher configuration.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+pub fn resolve_app_dirs_for_config(
+    config: &HeadlessConfig,
+) -> Result<
+    crate::services::app_dirs_settings::CanonicalAppDirs,
+    crate::services::app_dirs_settings::AppDirsSettingsError,
+> {
+    if let (Some(cfg), Some(data)) = (&config.config_home, &config.data_home) {
+        return Ok(crate::services::app_dirs_settings::CanonicalAppDirs {
+            config: cfg.join(crate::services::app_dirs_settings::APP_SLUG),
+            data: data.join(crate::services::app_dirs_settings::APP_SLUG),
+        });
+    }
+    crate::services::app_dirs_settings::resolve_canonical_app_dirs()
+}
+
+/// Non-1.0 fallback stub for `resolve_app_dirs_for_config`.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
+pub fn resolve_app_dirs_for_config(
+    config: &HeadlessConfig,
+) -> Result<
+    crate::services::app_dirs_settings::CanonicalAppDirs,
+    crate::services::app_dirs_settings::AppDirsSettingsError,
+> {
+    let _ = config;
+    crate::services::app_dirs_settings::resolve_canonical_app_dirs()
+}
+
+/// Returns the canonical logs directory for `config`, falling back to `state_home/oot-universal/logs`.
+pub fn resolve_logs_dir_for_config(config: &HeadlessConfig) -> Option<PathBuf> {
+    resolve_app_dirs_for_config(config)
+        .ok()
+        .map(|dirs| dirs.logs())
+        .or_else(|| {
+            config.state_home.as_ref().map(|dir| {
+                dir.join(crate::services::app_dirs_settings::APP_SLUG)
+                    .join("logs")
+            })
+        })
+}
+
+/// Returns the canonical backups directory for `config`, falling back to `data_home/oot-universal/backups`.
+pub fn resolve_backups_dir_for_config(config: &HeadlessConfig) -> Option<PathBuf> {
+    resolve_app_dirs_for_config(config)
+        .ok()
+        .map(|dirs| dirs.backups())
+        .or_else(|| {
+            config.data_home.as_ref().map(|dir| {
+                dir.join(crate::services::app_dirs_settings::APP_SLUG)
+                    .join("backups")
+            })
+        })
+}

@@ -154,6 +154,16 @@ pub struct RegisterReport {
     pub users: Vec<UserRegistration>,
 }
 
+impl RegisterReport {
+    /// Returns the `steam://rungameid/<id>` launch URI derived via [`crate::vdf_compat::rungameid`].
+    pub fn launch_uri(&self) -> String {
+        format!(
+            "steam://rungameid/{}",
+            crate::vdf_compat::rungameid(self.app_id)
+        )
+    }
+}
+
 /// One account's outcome of [`unregister`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserRemoval {
@@ -172,6 +182,16 @@ pub struct UnregisterReport {
     pub game_id: u64,
     pub restart_required: bool,
     pub users: Vec<UserRemoval>,
+}
+
+impl UnregisterReport {
+    /// Returns the `steam://rungameid/<id>` launch URI derived via [`crate::vdf_compat::rungameid`].
+    pub fn launch_uri(&self) -> String {
+        format!(
+            "steam://rungameid/{}",
+            crate::vdf_compat::rungameid(self.app_id)
+        )
+    }
 }
 
 /// Whether an account's `shortcuts.vdf` holds the shortcut as specified.
@@ -200,6 +220,43 @@ pub struct StatusReport {
     pub game_id: u64,
     pub steam_running: bool,
     pub users: Vec<UserStatus>,
+}
+
+impl StatusReport {
+    /// Returns the `steam://rungameid/<id>` launch URI derived via [`crate::vdf_compat::rungameid`].
+    pub fn launch_uri(&self) -> String {
+        format!(
+            "steam://rungameid/{}",
+            crate::vdf_compat::rungameid(self.app_id)
+        )
+    }
+}
+
+/// Verifies that raw `shortcuts.vdf` bytes parse and round-trip cleanly via `vdf_compat`.
+pub fn verify_user_shortcuts_vdf_compat(
+    bytes: &[u8],
+) -> Result<bool, crate::vdf_compat::VdfCompatError> {
+    if bytes.is_empty() {
+        return Ok(true);
+    }
+    let parsed = crate::vdf_compat::vdf_read(bytes)?;
+    let rewritten = crate::vdf_compat::vdf_write(&parsed)?;
+    let reparsed = crate::vdf_compat::vdf_read(&rewritten)?;
+    Ok(parsed == reparsed)
+}
+
+/// Builds a [`crate::vdf_compat::CompatShortcut`] matching `exe` and `APP_NAME` for `os`.
+pub fn compat_shortcut_for(
+    os: crate::vdf_compat::CompatOs,
+    exe: &Path,
+    icon_path: Option<&Path>,
+) -> crate::vdf_compat::CompatShortcut {
+    crate::vdf_compat::launcher_shortcut_for(os, APP_NAME, exe, icon_path)
+}
+
+/// Returns `true` when the current host process is running inside Linux SteamOS / Gamescope Game Mode.
+pub fn in_linux_game_mode() -> bool {
+    crate::vdf_compat::in_game_mode()
 }
 
 struct UserPlan {

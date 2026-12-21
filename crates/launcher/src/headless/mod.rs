@@ -36,12 +36,14 @@ use crate::{
     read_latest_save_mtime_unix_secs, App, AppEffect, AppEvent, Nav, Snapshot, SteamSnapshot,
 };
 
+mod diagnostics;
 mod layout;
 mod runtime;
 mod saves;
 mod session;
 mod setup;
 
+pub use diagnostics::*;
 pub use layout::*;
 pub use runtime::*;
 pub use saves::*;

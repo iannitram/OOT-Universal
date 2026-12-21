@@ -409,6 +409,16 @@ fn session<B: RelayBackend>(
     } else {
         Exit::Crashed
     };
+    if let Some(mut logger) = crate::session_diagnostics::SessionRunLogger::open_now(
+        &request.layout.state_dir.join("logs"),
+        "oot-session",
+    ) {
+        logger.log_line(&format!("session exit={exit:?} outcome={outcome:?}"));
+        if !exit.is_clean() {
+            logger.record_crash(&format!("session exited uncleanly: {exit:?}"));
+        }
+        logger.finish();
+    }
     let effect = run.apply(Event::Exited {
         operation: launch,
         outcome,

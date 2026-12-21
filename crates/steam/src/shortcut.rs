@@ -952,9 +952,27 @@ fn remove_shortcut_with(
     Ok(outcome)
 }
 
+/// Opens a regular file, retrying up to 5 times (10 ms apart) on Unix `ETXTBSY` (errno 26).
+fn open_regular_file_with_retry(path: &Path) -> Result<std::fs::File, ShortcutError> {
+    #[cfg(unix)]
+    {
+        use std::time::Duration;
+        for attempt in 0..5 {
+            match open_regular_file(path) {
+                Ok(file) => return Ok(file),
+                Err(err) if err.raw_os_error() == Some(26) && attempt < 4 => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    Ok(open_regular_file(path)?)
+}
+
 /// Reads a regular VDF file up to `MAX_VDF_BYTES`, rejecting symlinks and oversized files.
 fn read_vdf_bytes(path: &Path) -> Result<Vec<u8>, ShortcutError> {
-    let file = open_regular_file(path)?;
+    let file = open_regular_file_with_retry(path)?;
     let mut bytes = Vec::new();
     file.take((MAX_VDF_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
@@ -969,7 +987,7 @@ fn read_vdf_bytes(path: &Path) -> Result<Vec<u8>, ShortcutError> {
 
 /// Copies an existing `shortcuts.vdf` to a new sibling `<name>.oot-backup.<n>`.
 ///
-/// Returns `None` when the file does not exist. Each call claims a number above
+/// Returns `None` when the file does not exist or is empty (`0` bytes). Each call claims a number above
 /// every existing backup with an exclusive create, so a backup is never
 /// overwritten or reused, even by a concurrent run. The copy keeps the
 /// original's mode. Only the newest [`MAX_BACKUPS`] backups are kept; older
@@ -1005,6 +1023,9 @@ fn make_backup(path: &Path) -> Result<Option<PathBuf>, ShortcutError> {
         }
         Err(error) => return Err(error),
     };
+    if bytes.is_empty() {
+        return Ok(None);
+    }
     let name = path
         .file_name()
         .ok_or(ShortcutError::InvalidInput(

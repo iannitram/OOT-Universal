@@ -1375,3 +1375,95 @@ pub fn execute_saves_effect_with_relay(
         ))
     }
 }
+
+/// Runs a save-mutating closure under `R14`/`M19` staged backup protection with automatic restore on failure.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+pub fn run_save_mutation_with_staged_backup<T, F>(
+    save_root: &Path,
+    backup_root: &Path,
+    unix_secs: u64,
+    mutate: F,
+) -> Result<T, HeadlessError>
+where
+    F: FnOnce(&Path) -> Result<T, HeadlessError>,
+{
+    let guard = crate::services::app_dirs_settings::StagedSaveBackupGuard::new(
+        save_root.to_path_buf(),
+        backup_root.to_path_buf(),
+    );
+    guard
+        .run_with_backup(unix_secs, mutate)
+        .map_err(|e| HeadlessError::Saves(e.to_string()))
+}
+
+/// Non-1.0 fallback stub for `run_save_mutation_with_staged_backup`.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
+pub fn run_save_mutation_with_staged_backup<T, F>(
+    save_root: &Path,
+    _backup_root: &Path,
+    _unix_secs: u64,
+    mutate: F,
+) -> Result<T, HeadlessError>
+where
+    F: FnOnce(&Path) -> Result<T, HeadlessError>,
+{
+    mutate(save_root)
+}
+
+/// Restores the most recent staged backup snapshot into `save_root`, returning its path when present.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+pub fn restore_latest_staged_backup(
+    save_root: &Path,
+    backup_root: &Path,
+    unix_secs: u64,
+) -> Result<Option<PathBuf>, HeadlessError> {
+    let guard = crate::services::app_dirs_settings::StagedSaveBackupGuard::new(
+        save_root.to_path_buf(),
+        backup_root.to_path_buf(),
+    );
+    let backups = guard
+        .list_backups()
+        .map_err(|e| HeadlessError::Saves(e.to_string()))?;
+    let Some(latest) = backups.into_iter().last() else {
+        return Ok(None);
+    };
+    let Some(stamp_name) = latest.file_name().and_then(|n| n.to_str()) else {
+        return Err(HeadlessError::Saves(
+            "latest backup directory has a non-UTF-8 name".to_owned(),
+        ));
+    };
+    let restored = guard
+        .restore_snapshot(stamp_name, unix_secs)
+        .map_err(|e| HeadlessError::Saves(e.to_string()))?;
+    Ok(Some(restored))
+}
+
+/// Non-1.0 fallback stub for `restore_latest_staged_backup`.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
+pub fn restore_latest_staged_backup(
+    _save_root: &Path,
+    _backup_root: &Path,
+    _unix_secs: u64,
+) -> Result<Option<PathBuf>, HeadlessError> {
+    Ok(None)
+}

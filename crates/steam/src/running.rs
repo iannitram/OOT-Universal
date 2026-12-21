@@ -358,6 +358,67 @@ impl SteamProbe for NativeProcessSteamProbe {
     }
 }
 
+/// Returns the user-facing remediation message when Steam is running (`vdf_compat::close_steam`).
+pub fn close_steam_remediation() -> &'static str {
+    crate::vdf_compat::close_steam()
+}
+
+/// Returns ordered platform-specific steps to close Steam safely.
+pub fn close_steam_steps_for_platform(platform: SteamPlatform) -> &'static [&'static str] {
+    let os = match platform {
+        SteamPlatform::Linux => crate::vdf_compat::CompatOs::Linux,
+        SteamPlatform::Windows => crate::vdf_compat::CompatOs::Windows,
+        SteamPlatform::Macos => crate::vdf_compat::CompatOs::Macos,
+    };
+    crate::vdf_compat::close_steam_steps(os)
+}
+
+/// Fail-closed check whether Steam is currently running on the host via `vdf_compat`.
+pub fn host_steam_running_compat() -> bool {
+    crate::vdf_compat::steam_running()
+}
+
+/// Fail-closed [`SteamProbe`] delegating to [`crate::vdf_compat::steam_running_on`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompatSteamProbe {
+    os: crate::vdf_compat::CompatOs,
+}
+
+impl CompatSteamProbe {
+    /// Creates a probe targeting `os`.
+    pub const fn new(os: crate::vdf_compat::CompatOs) -> Self {
+        Self { os }
+    }
+
+    /// Creates a probe targeting the current compile-time OS (fail-closed on unknown targets).
+    pub fn for_host() -> Self {
+        Self {
+            os: crate::vdf_compat::CompatOs::current()
+                .unwrap_or(crate::vdf_compat::CompatOs::Android),
+        }
+    }
+}
+
+impl SteamProbe for CompatSteamProbe {
+    /// Returns a synthetic marker PID `"1"` when Steam is running or the probe fails closed.
+    fn read_pid_file(&self) -> io::Result<Option<String>> {
+        if crate::vdf_compat::steam_running_on(self.os, None) {
+            Ok(Some("1".to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Confirms `"steam"` for the synthetic running marker PID `"1"`.
+    fn read_comm(&self, pid: u32) -> io::Result<Option<String>> {
+        if pid == 1 {
+            Ok(Some(STEAM_COMM.to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
