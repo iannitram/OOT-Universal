@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-20  
-**Baseline `main`:** `ba925612fbca04dd785cf75199c771636d210cf8` (Waves 2–18 merged, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, and Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`; Wave 19 `#415`–`#419` via PR `#421` + PR `#422`; Wave 20 `#423`–`#427` merged via PR `#440`; Waves 21–22 `#430`–`#439` stacked train PRs `#441`, `#442`, `#448`; Wave 23 `#443`–`#447` in integration)  
+**Baseline `main`:** `f5c239b76c857b64a02959ab96ce7748f931cd74` (Waves 2–21A merged through PR `#441`, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, and Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`; Wave 19 `#415`–`#419` via PR `#421` + PR `#422`; Wave 20 `#423`–`#427` merged via PR `#440`; Waves 21–22 `#430`–`#439` stacked train PRs `#441`, `#442`, `#448`; Wave 23 `#443`–`#447` in integration)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -117,6 +117,11 @@
 - **`#445` & `#447` (Helium track)**: `vblank_pacing.rs` (`3b52cf8e`, MIT), `windows_timing.rs` (`37d70d33`, MIT), `compile_budget.rs` (`ac5ebddf`, MIT), `oot_build_probe::job_budget` (`crates/build/src/{job_budget,lib}.rs`, `crates/build/tests/compile_budget_probe.rs`), and `crates/platform-support/tests/wave23_helium.rs`.
 - **`#446` (Carbon review & closure)**: Reconciled `crates/platform-support/src/lib.rs` exports (keeping `#[cfg(target_os = "linux")]` on `linux_launch`), parsed `/proc/meminfo` kB as `u64` then `usize::try_from(kb / 1024).unwrap_or(usize::MAX)` in `compile_budget.rs` & `job_budget.rs`, switched Windows keystore joining to `\` in `compile_budget.rs`, clamped `android_thermal.rs` `sample_parse` values to `i32::MIN..=i32::MAX` and reset `dyn_changed_ns` on backward clock in `decide`, added regression assertions, and synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
 
+### Wave 24 — Linux Bench, Input Script, Mach-O/App-Bundle Preflight, Build Version, Stage Stamp & FFI Header Audit (`#449`–`#453`, In Integration)
+- **`#449` & `#453` (Neon track)**: `linux_bench.rs` (`universal-libs` `ecf952f4`, MIT), `input_script.rs` (`d751b0db`, `56952383`, idea lineage `ACNH-Universal` `52a64238ebc8`, MIT), `macos_mach.rs`, `macos_app_bundle.rs`, and `oot_package::macos_bundle_preflight` (`ca0ab9e3`, `ea31294e`, `434b9378`, MIT), plus `crates/platform-support/tests/wave24_neon.rs` and `crates/package/tests/macos_bundle_preflight.rs`.
+- **`#450` & `#451` (Helium track)**: `build_version.rs` + `oot_package::version_preflight` (`322aaaaa`, MIT), `stage_stamp.rs`, `ffi_header.rs`, & `oot_build_probe::abi_and_stage` (`c777a1ca`, `cd94661c`, `5b47dd61`, MIT), plus `crates/platform-support/tests/wave24_helium.rs`, `crates/package/tests/version_preflight.rs`, and `crates/build/tests/abi_and_stage_probe.rs`.
+- **`#452` (Carbon review & closure)**: Reconciled exports in `crates/platform-support/src/lib.rs`, `crates/package/src/lib.rs`, and `crates/build/src/lib.rs`; hardened `stage_stamp.rs` and `crates/build/src/abi_and_stage.rs` with `AtomicU64` monotonic `.tmp` uniqueness and trailing-dot rejection (with 32x loop regression tests); added explicit `size < 24` dylib command guard and missing-NUL / `sizeofcmds` truncation regression tests in `macos_mach.rs`; synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
 ## 2. Remaining Open Issues & Gates
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
 - **`#198`** — `U12: Prove or bound Android compiler execution inside the application sandbox` (physical SM-X840 rerun of hardened `:compiler` APK still owed).
@@ -125,7 +130,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–23 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–24 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
