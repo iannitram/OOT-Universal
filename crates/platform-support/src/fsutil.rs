@@ -388,7 +388,7 @@ fn set_readonly(path: &Path, readonly: bool, is_dir: bool) -> Result<(), FsutilE
             mode | 0o700
         } else {
             mode | 0o200
-        } ;
+        };
         perms.set_mode(next);
     }
     #[cfg(not(unix))]
