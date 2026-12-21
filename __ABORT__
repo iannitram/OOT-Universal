@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+//! Adapted from `iannitram/universal-libs` `crates/universal-core/src/build_version.rs`
+//! @ `322aaaaaa3e55e726f6033470867fb987748197a`
+//! (lineage `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`:
+//! `tools/build_version.sh`, `crates/core/src/prepare/deliver.rs` L202-214
+//! (`short_build_version`), `app/build_id.rs` (`pick`), and Apple plist version checks).
+//!
+//! Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp)
+//! Copyright (c) 2026 ACNHRecomp contributors
+//!
+//! The build version scheme every Universal app is stamped with, for the stores and for
+//! sideloading: the display name (Android `versionName`), the rising integer (Android
+//! `versionCode`, Apple/macOS `CFBundleVersion`), the dotted short version (Apple/macOS
+//! `CFBundleShortVersionString`), the `<base>-<code>` label packages are named with, and the
+//! commit id About shows.
+//!
+//! Every function here is pure: it never runs git, reads a file, or reads the environment. The
+//! build script or packaging tool asks git (or reads `Cargo.toml` and the packaged
+//! `BUILD_VERSION` file) and passes the answers in.
+
+use std::fmt;
+
+/// The base version used when neither the packaged `BUILD_VERSION` file nor `Cargo.toml` gives one.
+pub const FALLBACK_BASE: &str = "0.0.0";
+
+/// The largest `versionCode` Google Play accepts.
+pub const ANDROID_VERSION_CODE_MAX: u32 = 2_100_000_000;
+
+/// How many characters of a commit [`commit_id`] keeps.
+pub const COMMIT_ID_LEN: usize = 12;
+
+/// True for `x.y` or `x.y.z`, digits only (`^[0-9]+(\.[0-9]+){1,2}$`).
+pub fn is_plain_version(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    (2..=3).contains(&parts.len()) && parts.iter().all(|p| is_digits(p))
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The `version = "..."` of the `[workspace.package]` table in a `Cargo.toml`'s text: the table
+/// starts at the line `[workspace.package]` and ends at the next line that starts with `[`; the
+/// first line in it that starts with `version`, optional blanks and `=` decides. Anything but a
+/// plain `x.y` or `x.y.z` (a pre-release suffix, `version.workspace = true`) gives `None`, and
+/// the caller uses [`FALLBACK_BASE`]. A trailing `\r` (a CRLF file) is ignored.
+pub fn workspace_version(cargo_toml: &str) -> Option<String> {
+    let mut in_table = false;
+    for line in cargo_toml.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.starts_with('[') {
+            in_table = line == "[workspace.package]";
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("version") else {
+            continue;
+        };
+        if !in_table || !rest.trim_start_matches([' ', '\t']).starts_with('=') {
+            continue;
+        }
+        let value = match line.split_once('"') {
+            Some((_, after)) => after.split('"').next().unwrap_or(after),
+            None => line,
+        };
+        return is_plain_version(value).then(|| value.to_owned());
+    }
+    None
+}
+
+/// What a packaged source's `BUILD_VERSION` file says (the release writes it beside the source,
+/// which has no `.git`). Each field is `None` when its line is missing or refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildVersionFile {
+    /// The first `BASE_VER=` line, with any `-` or `+` suffix cut off; only a plain version.
+    pub base: Option<String>,
+    /// The first `COMMITS=` line, digits only.
+    pub commits: Option<u64>,
+}
+
+/// Reads a `BUILD_VERSION` file's text; see [`BuildVersionFile`].
+pub fn parse_build_version_file(text: &str) -> BuildVersionFile {
+    let first = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|value| value.strip_suffix('\r').unwrap_or(value))
+    };
+    let base = first("BASE_VER=")
+        .map(|v| v.split(['-', '+']).next().unwrap_or(v))
+        .filter(|v| is_plain_version(v))
+        .map(str::to_owned);
+    let commits = first("COMMITS=")
+        .filter(|v| is_digits(v))
+        .and_then(|v| v.parse().ok());
+    BuildVersionFile { base, commits }
+}
+
+/// A release version set from outside (the release job's override variable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseOverride {
+    /// The version with one leading `v` stripped; it replaces the base.
+    pub base: String,
+    /// Only a plain `x.y` or `x.y.z` is an exact release, named without a commit.
+    pub exact: bool,
+}
+
+/// An override counts when it starts with `x.y` (optionally `v` first); anything else (empty,
+/// `latest`, `v1`) is ignored and gives `None`.
+pub fn release_override(value: &str) -> Option<ReleaseOverride> {
+    let base = value.strip_prefix('v').unwrap_or(value);
+    let mut parts = base.splitn(3, '.');
+    let major = parts.next().unwrap_or("");
+    let minor_lead = parts.next().unwrap_or("");
+    let minor_starts = minor_lead
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_digit());
+    (is_digits(major) && minor_starts).then(|| ReleaseOverride {
+        base: base.to_owned(),
+        exact: is_plain_version(base),
+    })
+}
+
+/// The display version (Android `versionName`, the long form): the bare `base` for an exact
+/// release, otherwise `<base up to its first +>+<sha>`, with `-dirty` when the tree has
+/// uncommitted changes. An empty `sha` reads `unknown`.
+pub fn version_name(base: &str, exact_release: bool, sha: &str, dirty: bool) -> String {
+    if exact_release {
+        return base.to_owned();
+    }
+    let base = base.split('+').next().unwrap_or(base);
+    let sha = if sha.is_empty() else_if_empty(sha) {
+        "unknown"
+    } else {
+        sha
+    };
+    let dirty = if dirty { "-dirty" } else { "" };
+    format!("{base}+{sha}{dirty}")
+}
