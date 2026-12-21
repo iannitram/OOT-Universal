@@ -204,6 +204,8 @@ pub mod macos_relink_game;
 /// Typed macOS Apple Silicon (`arm64`) build-toolchain preflight.
 #[cfg(any(unix, windows))]
 pub mod macos_toolchain;
+/// Self-contained pinned build-tool downloads, SHA-256 verification, logged execution, and MSVC env capture.
+pub mod pinned_tools;
 /// Git-commit-SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
 #[cfg(any(unix, windows))]
 pub mod prepare_cpm;
@@ -616,7 +618,9 @@ impl std::fmt::Display for VerifyError {
             Self::DigestMismatch => write!(f, "artifact SHA-256 does not match metadata"),
             Self::KeyReceiptMissing => write!(f, "key receipt is missing"),
             Self::KeyMismatch => write!(f, "generation cache key does not match"),
-            Self::MalformedKeyReceipt(reason) => write!(f, "malformed key receipt: {reason}"),
+            Self::MalformedKeyReceipt(&ref reason) => {
+                write!(f, "malformed key receipt: {reason}")
+            }
             Self::KeyManifestMismatch => {
                 write!(f, "key receipt does not bind this artifact manifest")
             }
