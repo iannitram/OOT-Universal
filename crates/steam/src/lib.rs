@@ -4,6 +4,7 @@ pub mod locate;
 pub mod register;
 pub mod running;
 pub mod shortcut;
+pub mod vdf_compat;
 
 pub use artwork::{
     artwork_filename, install_artwork, install_artwork_for_kind, install_artwork_set,
