@@ -299,6 +299,19 @@ pub fn size_and_sha256(path: &Path) -> Result<(u64, String), FsutilError> {
     Ok((total, hasher.finish_hex()))
 }
 
+#[cfg(unix)]
+fn same_underlying_file(canon_from: &Path, canon_to: &Path) -> Result<bool, FsutilError> {
+    use std::os::unix::fs::MetadataExt;
+    let m_from = fs::metadata(canon_from).map_err(|e| FsutilError::from_io("stat source", e))?;
+    let m_to = fs::metadata(canon_to).map_err(|e| FsutilError::from_io("stat destination", e))?;
+    Ok(m_from.dev() == m_to.dev() && m_from.ino() == m_to.ino())
+}
+
+#[cfg(not(unix))]
+fn same_underlying_file(_canon_from: &Path, _canon_to: &Path) -> Result<bool, FsutilError> {
+    Ok(false)
+}
+
 /// Copies `from` to `to` in [`BLOCK`] chunks while computing its SHA-256 digest.
 ///
 /// Refuses copying a file onto itself when `to` already exists and
@@ -306,29 +319,11 @@ pub fn size_and_sha256(path: &Path) -> Result<(u64, String), FsutilError> {
 /// missing parent directories and preserves source file permissions.
 pub fn copy_and_sha256(from: &Path, to: &Path) -> Result<String, FsutilError> {
     if to.exists() {
-        let same_file = {
-            let canon_from = fs::canonicalize(from)
-                .map_err(|e| FsutilError::from_io("canonicalize source", e))?;
-            let canon_to = fs::canonicalize(to)
-                .map_err(|e| FsutilError::from_io("canonicalize destination", e))?;
-            if canon_from == canon_to {
-                true
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    let m_from = fs::metadata(&canon_from)
-                        .map_err(|e| FsutilError::from_io("stat source", e))?;
-                    let m_to = fs::metadata(&canon_to)
-                        .map_err(|e| FsutilError::from_io("stat destination", e))?;
-                    m_from.dev() == m_to.dev() && m_from.ino() == m_to.ino()
-                }
-                #[cfg(not(unix))]
-                {
-                    false
-                }
-            }
-        };
+        let canon_from =
+            fs::canonicalize(from).map_err(|e| FsutilError::from_io("canonicalize source", e))?;
+        let canon_to = fs::canonicalize(to)
+            .map_err(|e| FsutilError::from_io("canonicalize destination", e))?;
+        let same_file = canon_from == canon_to || same_underlying_file(&canon_from, &canon_to)?;
         if same_file {
             return Err(FsutilError::custom(
                 "copy_and_sha256",
