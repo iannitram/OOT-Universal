@@ -508,4 +508,1765 @@ covered work, you indicate your acceptance of this License to do so.
   10. Automatic Licensing of Downstream Recipients.
 
   Each time you convey a covered work, the recipient automatically
-receves a license... NO!`: `receives`! Let's check line 511!
+receives a license from the original licensors, to run, modify and
+propagate that work, subject to this License.  You are not responsible
+for enforcing compliance by third parties with this License.
+
+  An "entity transaction" is a transaction transferring control of an
+organization, or substantially all assets of one, or subdividing an
+organization, or merging organizations.  If propagation of a covered
+work results from an entity transaction, each party to that
+transaction who receives a copy of the work also receives whatever
+licenses to the work the party's predecessor in interest had or could
+give under the previous paragraph, plus a right to possession of the
+Corresponding Source of the work from the predecessor in interest, if
+the predecessor has it or can get it with reasonable efforts.
+
+  You may not impose any further restrictions on the exercise of the
+rights granted or affirmed under this License.  For example, you may
+not impose a license fee, royalty, or other charge for exercise of
+rights granted under this License, and you may not initiate litigation
+(including a cross-claim or counterclaim in a lawsuit) alleging that
+any patent claim is infringed by making, using, selling, offering for
+sale, or importing the Program or any portion of it.
+
+  11. Patents.
+
+  A "contributor" is a copyright holder who authorizes use under this
+License of the Program or a work on which the Program is based.  The
+work thus licensed is called the contributor's "contributor version".
+
+  A contributor's "essential patent claims" are all patent claims
+owned or controlled by the contributor, whether already acquired or
+hereafter acquired, that would be infringed by some manner, permitted
+by this License, of making, using, or selling its contributor version,
+but do not include claims that would be infringed only as a
+consequence of further modification of the contributor version.  For
+purposes of this definition, "control" includes the right to grant
+patent sublicenses in a manner consistent with the requirements of
+this License.
+
+  Each contributor grants you a non-exclusive, worldwide, royalty-free
+patent license under the contributor's essential patent claims, to
+make, use, sell, offer for sale, import and otherwise run, modify and
+propagate the contents of its contributor version.
+
+  In the following three paragraphs, a "patent license" is any express
+agreement or commitment, however denominated, not to enforce a patent
+(such as an express permission to practice a patent or covenant not to
+sue for patent infringement).  To "grant" such a patent license to a
+party means to make such an agreement or commitment not to enforce a
+patent against the party.
+
+  If you convey a covered work, knowingly relying on a patent license,
+and the Corresponding Source of the work is not available for anyone
+to copy, free of charge and under the terms of this License, through a
+ publicly available network server or other readily accessible means,
+then you must either (1) cause the Corresponding Source to be so
+available, or (2) arrange to deprive yourself of the benefit of the
+patent license for this particular work, or (3) arrange, in a manner
+consistent with the requirements of this License, to extend the patent
+license to downstream recipients.  "Knowingly relying" means you have
+actual knowledge that, but for the patent license, your conveying the
+covered work in a country, or your recipient's use of the covered work
+in a country, would infringe one or more identifiable patents in that
+country that you have reason to believe are valid.
+
+  If, pursuant to or in connection with a single transaction or
+arrangement, you convey, or propagate by procuring conveyance of, a
+covered work, and grant a patent license to some of the parties
+receiving the covered work authorizing them to use, propagate, modify
+or convey a specific copy of the covered work, then the patent license
+you grant is automatically extended to all recipients of the covered
+work and works based on it.
+
+  A patent license is "discriminatory" if it does not include within
+the scope of its coverage, prohibits the exercise of, or is
+conditioned on the non-exercise of one or more of the rights that are
+specifically granted under this License.  You may not convey a covered
+work if you are a party to an arrangement with a third party that is
+in the business of distributing software, under which you make payment
+to the third party based on the extent of your activity of conveying
+the work, and under which the third party grants, to any of the
+parties who would receive the covered work from you, a discriminatory
+patent license (a) in connection with copies of the covered work
+conveyed by you (or copies made from those copies), or (b) primarily
+for and in connection with specific products or compilations that
+contain the covered work, unless you entered into that arrangement,
+or that patent license was granted, prior to 28 March 2007.
+
+  Nothing in this License shall be construed as excluding or limiting
+any implied license or other defenses to infringement that may
+otherwise be available to you under applicable patent law.
+
+  12. No Surrender of Others' Freedom.
+
+  If conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot convey a
+covered work so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you may
+not convey it at all.  For example, if you agree to terms that obligate you
+to collect a royalty for further conveying from those to whom you convey
+the Program, the only way you could satisfy both those terms and this
+License would be to refrain entirely from conveying the Program.
+
+  13. Use with the GNU Affero General Public License.
+
+  Notwithstanding any other provision of this License, you have
+permission to link or combine any covered work with a work licensed
+under version 3 of the GNU Affero General Public License into a single
+combined work, and to convey the resulting work.  The terms of this
+License will continue to apply to the part which is the covered work,
+but the special requirements of the GNU Affero General Public License,
+section 13, concerning interaction through a network will apply to the
+combination as such.
+
+  14. Revised Versions of this License.
+
+  The Free Software Foundation may publish revised and/or new versions of
+the GNU General Public License from time to time.  Such new versions will
+be similar in spirit to the present version, but may differ in detail to
+address new problems or concerns.
+
+  Each version is given a distinguishing version number.  If the
+Program specifies that a certain numbered version of the GNU General
+Public License "or any later version" applies to it, you have the
+option of following the terms and conditions either of that numbered
+version or of any later version published by the Free Software
+Foundation.  If the Program does not specify a version number of the
+GNU General Public License, you may choose any version ever published
+by the Free Software Foundation.
+
+  If the Program specifies that a proxy can decide which future
+versions of the GNU General Public License can be used, that proxy's
+public statement of acceptance of a version permanently authorizes you
+to choose that version for the Program.
+
+  Later license versions may give you additional or different
+permissions.  However, no additional obligations are imposed on any
+author or copyright holder as a result of your choosing to follow a
+later version.
+
+  15. Disclaimer of Warranty.
+
+  THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY
+APPLICABLE LAW.  EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT
+HOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY
+OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM
+IS WITH YOU.  SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF
+ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. Limitation of Liability.
+
+  IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING
+WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS
+THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY
+GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE
+USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF
+DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD
+PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
+EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGES.
+
+  17. Interpretation of Sections 15 and 16.
+
+  If the disclaimer of warranty and limitation of liability provided
+above cannot be given local legal effect according to their terms,
+reviewing courts shall apply local law that most closely approximates
+an absolute waiver of all civil liability in connection with the
+Program, unless a warranty or assumption of liability accompanies a
+copy of the Program in return for a fee.
+
+                     END OF TERMS AND CONDITIONS
+
+            How to Apply These Terms to Your New Programs
+
+  If you develop a new program, and you want it to be of the greatest
+possible use to the public, the best way to achieve this is to make it
+free software which everyone can redistribute and change under these terms.
+
+  To do so, attach the following notices to the program.  It is safest
+to attach them to the start of each source file to most effectively
+state the exclusion of warranty; and each file should have at least
+the "copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the program's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Also add information on how to contact you by electronic and paper mail.
+
+  If the program does terminal interaction, make it output a short
+notice like this when it starts in an interactive mode:
+
+    <program>  Copyright (C) <year>  <name of author>
+    This program comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
+    This is free software, and you are welcome to redistribute it
+    under certain conditions; type `show c' for details.
+
+The hypothetical commands `show w' and `show c' should show the appropriate
+parts of the General Public License.  Of course, your program's commands
+might be different; for a GUI interface, you would use an "about box".
+
+  You should also get your employer (if you work as a programmer) or school,
+if any, to sign a "copyright disclaimer" for the program, if necessary.
+For more information on this, and how to apply and follow the GNU GPL, see
+<https://www.gnu.org/licenses/>.
+
+  The GNU General Public License does not permit incorporating your program
+into proprietary programs.  If your program is a subroutine library, you
+may consider it more useful to permit linking proprietary applications with
+the library.  If this is what you want to do, use the GNU Lesser General
+Public License instead of this License.  But first, please read
+<https://www.gnu.org/licenses/why-not-lgpl.html>.
+
+=========================================================================
+2. a64-kit Runtime (`third_party/a64-kit/rt/` and lifted runtime)
+=========================================================================
+Source: `third_party/a64-kit/rt/a64.h`, `third_party/a64-kit/rt/a64_rt.c`
+(transformed by `nx2/rtgen.py`), plus lifted runtime tables (`a64_table.c`,
+`a64_hooks.c`, `a64_suyu.c`, `a64_stubs.c`, `hos_image.c`, `nvn2_exports.c`).
+Derived from NotRexed's a64-kit (TOTKPort commit 60de030) and suyu's
+AArch64-to-C translator (`third_party/a64-kit/lift/suyu/arm64_to_c.h`,
+`dougchansan/suyu-v0.0.4` commit `89c5e72412b28c788557991a86f471ea3332f62a`).
+Licence: GPL-2.0-or-later / GPL-3.0-or-later.
+
+For standalone lifted builds (`nx2/lift.py`), `nx2/oot_wide.py` injects C
+widescreen/ultrawide patches referencing sites from NX2navi
+(`recomp/patches-v111.txt`, MIT License):
+  "The matrix-update, UI and movie sites: Copyright (c) 2026 Ivan0xFF"
+
+=========================================================================
+3. `host_srcs` (`host/` and `host/posix/` — 42 C files, 15 headers)
+=========================================================================
+Compiled into the `relink` Linux PIE executable (`nx2/build.py` lines 872-875).
+Combined work under GPL-3.0-or-later, incorporating the following component
+attributions recorded in `host/PROVENANCE.md`, `third_party/a64-kit/NOTICE.TOTKPort.md`,
+and source headers:
+- `host/nvdrv.c`: suyu nvdrv (`src/core/hle/service/nvdrv`, GPL-2.0-or-later)
+  and switchbrew "NV services".
+- `host/nn_hid.c`: Eden SDL rumble mapping (`Eglantine src/input_common/drivers/sdl_driver.cpp`,
+  GPL-3.0); MacNativeGames (`github.com/ly05010419/MacNativeGames`, commit `2d0f0f0`,
+  MIT) mouse-panning and wheel aiming design; `totk-pc-recomp` (`github.com/valentderah/totk-pc-recomp`,
+  MIT) keyboard layout.
+- `host/mods.c`: SkyboundTotk loader (`NotRexed/SkyboundTotk a64-kit/hos/mods.c`, MIT).
+- `host/nvn_native.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT).
+- `host/nvn_layout.c`: Adapted from d2r-mobile / MacNativeGames NVN layer (jhaizhou, MIT),
+  based on deko3d `source/dk_image.cpp`:
+    Copyright (C) 2018-2020 fincs
+    Licence: zlib
+- `host/hos_thread.c`: Virtual core design after MacNativeGames `threads.c` and
+  `totk-pc-recomp` `runtime/kernel.c` (MIT).
+- `host/nn_applet.c`: Language detection after SkyboundTotk PR 16 (sardigital).
+- `host/zstd_native.c`: ReLink-authored native transcription of the lifted game
+  sequence loop (no `third_party/zstd` files).
+- Shared headers `gpu/render/rx_nvn.h` and `gpu/render/nvn_api.h` (included by
+  `host/nvn_native.c`, `host/nvn_layout.c`, `gpu/vk/vk_api.h`,
+  `gpu/vk/vk_formats.cpp`, and `gpu/vk/vk_replay.cpp`; `gpu/render/rx_nvn.cpp`,
+  `rx_present_fx.cpp`, `rx_core.cpp`, and `renderdoc_app.h` are excluded on Linux):
+  `gpu/render/rx_nvn.h` carries the d2r-mobile / MacNativeGames MIT NVN layer
+  design (`jhaizhou`) and `deko3d` texture layout declarations (`zlib`);
+  `gpu/render/nvn_api.h` carries the MIT-licensed NVN API type reconstruction:
+
+    Copyright (c) 2020 h1k421
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+=========================================================================
+4. `vk_jobs` (`relink_vk.so` — 214 compiled C/C++ files)
+=========================================================================
+Compiled into `relink_vk.so` (`nx2/build.py` lines 978-1056) via:
+- `gpu/vk/eden/` (143 `.cpp`, 55 `.h`/`.inc`, 198 C/C++ files total): 123
+  `GPL-2.0-or-later` (yuzu Emulator Project, Copyright 2018-2023), 64
+  `GPL-3.0-or-later` + `GPL-2.0-or-later` (Eden + yuzu), 8 `GPL-3.0-or-later`
+  (7 Eden + 1 Orchid `oot_visual_workaround.h`), and 3 ReLink-authored files
+  (`matrix_multiply_nx2.cpp`, `register_map_nx2.cpp`, `mma_layout.h`);
+  `frontend/ampere/lower_to_maxwell.h` notes encoding reference from Mesa NAK
+  `sm70_encode.rs` (MIT, Copyright 2022 Collabora, Ltd.).
+  (`logic_operation_three_input_lut3.py` is WTFPL and not compiled.)
+- `gpu/third_party/suyu/video_core/textures/` (`decoders.cpp`, `astc.cpp`, 4 `.h`):
+  yuzu (`GPL-2.0-or-later`), suyu (`GPL-3.0-or-later`), and University of North
+  Carolina at Chapel Hill (`Apache-2.0`, Copyright 2016) in `astc.cpp`.
+- `gpu/vk/compat/` & `gpu/compat/` (23 headers): yuzu (`GPL-2.0-or-later`), suyu
+  (`GPL-3.0-or-later`), Eden (`GPL-3.0-or-later`), Dolphin (`GPL-2.0-or-later` /
+  `BSD-3-Clause AND GPL-2.0-or-later`, Copyright 2012-2014 Dolphin Emulator Project
+  and Tony Wasserka), Citra (`GPL-2.0-or-later`, Copyright 2014), PPSSPP
+  (`GPL-2.0-or-later`, Copyright 2012), Gekko Emulator (`GPL-2.0-or-later`,
+  Copyright 2005-2012), `CC0-1.0` (Copyright 2014 Jannik Vogel), and Boost
+  Software License (`BSL-1.0`, Copyright 2005-2014 Daniel James, 2016 Austin Appleby)
+  in `gpu/vk/compat/common/container_hash.h`.
+- `gpu/vk/*.cpp` & `*.h` (25 `.cpp`, 51 `.h`, 37 shader headers/sources):
+  ProjectReLink (`GPL-3.0-or-later`), with:
+  - `gpu/vk/vk_texture.cpp`, `gpu/vk/vk_texture.h`, `gpu/vk/vk_xfer.cpp`, `gpu/vk/vk_bank.cpp`:
+    design/structure after `totk-pc-recomp` (MIT, Copyright (c) 2026 the totk-pc-recomp authors).
+  - `gpu/vk/oot_tp_places.h`: destination list from Fast Travel mod
+    (https://github.com/afiaka87/oots2-release), MIT License:
+
+      MIT License
+      Copyright (c) 2026 HanSoloBlaster, afiaka87
+
+      Permission is hereby granted, free of charge, to any person obtaining a copy
+      of this software and associated documentation files (the "Software"), to deal
+      in the Software without restriction, including without limitation the rights
+      to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+      copies of the Software, and to permit persons to whom the Software is
+      furnished to do so, subject to the following conditions:
+
+      The above copyright notice and this permission notice shall be included in all
+      copies or substantial portions of the Software.
+
+      THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+      IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+      FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+      AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+      LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+      OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+      SOFTWARE.
+
+- `host/posix/win32_posix.c`, `host/posix/gdi_posix.c`: compiled directly into
+  `relink_vk.so` for Linux (`GPL-3.0-or-later`).
+
+=========================================================================
+5. libopus 1.5.2 (`third_party/opus/` — 137 C files, 64 headers)
+=========================================================================
+Compiled into `relink` for `host/nn_codec.c`.
+Licence: BSD-3-Clause (`third_party/opus/COPYING`).
+Per-file copyright notices include Xiph.Org Foundation, Skype Limited, CSIRO,
+Jean-Marc Valin, Timothy B. Terriberry, Gregory Maxwell, Mark Borgerding, Erik de
+Castro Lopo, Mozilla Corporation, Amazon, Koen Vos, Vidyo, Google Inc., Octasic
+Inc., and Parrot.
+
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                      Jean-Marc Valin, Timothy B. Terriberry,
+                      CSIRO, Gregory Maxwell, Mark Borgerding,
+                      Erik de Castro Lopo, Mozilla, Amazon
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  - Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+
+  - Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer in the
+  documentation and/or other materials provided with the distribution.
+
+  - Neither the name of Internet Society, IETF or IETF Trust, nor the
+  names of specific contributors, may be used to endorse or promote
+  products derived from this software without specific prior written
+  permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+  OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  Opus is subject to the royalty-free patent licenses which are specified at:
+  Xiph.Org Foundation: https://datatracker.ietf.org/ipr/1524/
+  Microsoft Corporation: https://datatracker.ietf.org/ipr/1914/
+  Broadcom Corporation: https://datatracker.ietf.org/ipr/1526/
+
+=========================================================================
+6. stb single-file libraries (`stb_truetype.h`, `stb_dxt.h`)
+=========================================================================
+- `third_party/stb/stb_truetype.h` (v1.26, nothings/stb commit `f58f558`):
+  compiled into `relink_vk.so` via `host/posix/gdi_posix.c`.
+- `gpu/third_party/stb_dxt/stb_dxt.h` (v1.13, nothings/stb commit `48fb1c9709f973041a7e6992d720ac625266cdd3`):
+  compiled into `relink_vk.so` via `gpu/vk/vk_texture.cpp`.
+Licence: MIT License OR Public Domain (Unlicense), at user's choice.
+
+  ALTERNATIVE A - MIT License
+  Copyright (c) 2017 Sean Barrett
+  Permission is hereby granted, free of charge, to any person obtaining a copy of
+  this software and associated documentation files (the "Software"), to deal in
+  the Software without restriction, including without limitation the rights to
+  use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+  of the Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+7. sirit (`gpu/vk/sirit/` — 20 `.cpp`, 3 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` (`gpu/vk/sirit/src/*.cpp`, including 0-byte `stream.cpp`).
+Source headers on all 22 non-empty `.cpp`/`.h` files (including Eden's mesh-shader
+additions `OpEmitMeshTasksEXT` and `OpSetMeshOutputsEXT` in `sirit.h` and `misc.cpp`):
+
+  Copyright (c) 2019 sirit (and Copyright (c) 2021 sirit in derivatives.cpp)
+  3-Clause BSD License (BSD-3-Clause)
+
+Notice discrepancy flagged for R30 sign-off: the pinned ProjectReLink directory
+`gpu/vk/sirit/` also contains a `LICENSE` file with AGPL-3.0 text alongside
+`LICENSE.txt` with GPL-3.0 text. All compiled source headers declare BSD-3-Clause,
+and GPLv3 Section 13 permits combination if AGPL-3.0 applied; owner confirmation
+required under R30 before final release sign-off.
+
+=========================================================================
+8. ARM ASTC Encoder 5.7.0 (`gpu/third_party/astcenc/` — 22 `.cpp`, 13 `.h`)
+=========================================================================
+Compiled into `relink_vk.so` from upstream tag `5.7.0` (commit `baff485`).
+All 35 `.cpp`/`.h` files carry `SPDX-License-Identifier: Apache-2.0`.
+Full text of the Apache License, Version 2.0 (also applicable to `Vulkan-Headers`
+in Section 11 and `astc.cpp` University of North Carolina at Chapel Hill portion):
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+=========================================================================
+9. AMD FidelityFX API Headers (`gpu/vk/third_party/ffx_api/` — 4 headers)
+=========================================================================
+Included by `gpu/vk/vk_fsr.cpp` and `gpu/vk/vk_fsr.h` in `relink_vk.so`.
+`libamd_fidelityfx_vk.so` is NOT linked or bundled; if present at runtime, it is
+loaded via `dlopen` (MIT License).
+
+  This file is part of the FidelityFX SDK.
+  Copyright (C) 2024 Advanced Micro Devices, Inc.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files(the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions :
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+=========================================================================
+10. Embedded Assets (`assets/fonts/` and `assets/relink.png`)
+=========================================================================
+- Rubik font (`assets/fonts/Rubik-{Regular,Medium,Bold,ExtraBold}.ttf`), embedded
+  as `relink_fonts.h` into `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/fonts_embed.py`:
+    Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+    Licence: SIL Open Font License, Version 1.1:
+
+  Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+
+  This Font Software is licensed under the SIL Open Font License, Version 1.1.
+  This license is copied below, and is also available with a FAQ at:
+  https://scripts.sil.org/OFL
+
+
+  -----------------------------------------------------------
+  SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+  -----------------------------------------------------------
+
+  PREAMBLE
+  The goals of the Open Font License (OFL) are to stimulate worldwide
+  development of collaborative font projects, to support the font creation
+  efforts of academic and linguistic communities, and to provide a free and
+  open framework in which fonts may be shared and improved in partnership
+  with others.
+
+  The OFL allows the licensed fonts to be used, studied, modified and
+  redistributed freely as long as they are not sold by themselves. The
+  fonts, including any derivative works, can be bundled, embedded,
+  redistributed and/or sold with any software provided that any reserved
+  names are not used by derivative works. The fonts and derivatives,
+  however, cannot be released under any other type of license. The
+  requirement for fonts to remain under this license does not apply
+  to any document created using the fonts or their derivatives.
+
+  DEFINITIONS
+  "Font Software" refers to the set of files released by the Copyright
+  Holder(s) under this license and clearly marked as such. This may
+  include source files, build scripts and documentation.
+
+  "Reserved Font Name" refers to any names specified as such after the
+  copyright statement(s).
+
+  "Original Version" refers to the collection of Font Software components as
+  distributed by the Copyright Holder(s).
+
+  "Modified Version" refers to any derivative made by adding to, deleting,
+  or substituting -- in part or in whole -- any of the components of the
+  Original Version, by changing formats or by porting the Font Software to a
+  new environment.
+
+  "Author" refers to any designer, engineer, programmer, technical
+  writer or other person who contributed to the Font Software.
+
+  PERMISSION & CONDITIONS
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of the Font Software, to use, study, copy, merge, embed, modify,
+  redistribute, and sell modified and unmodified copies of the Font
+  Software, subject to the following conditions:
+
+  1) Neither the Font Software nor any of its individual components,
+  in Original or Modified Versions, may be sold by itself.
+
+  2) Original or Modified Versions of the Font Software may be bundled,
+  redistributed and/or sold with any software, provided that each copy
+  contains the above copyright notice and this license. These can be
+  included either as stand-alone text files, human-readable headers or
+  in the appropriate machine-readable metadata fields within text or
+  binary files as long as those fields can be easily viewed by the user.
+
+  3) No Modified Version of the Font Software may use the Reserved Font
+  Name(s) unless explicit written permission is granted by the corresponding
+  Copyright Holder. This restriction only applies to the primary font name as
+  presented to the users.
+
+  4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+  Software shall not be used to promote, endorse or advertise any
+  Modified Version, except to acknowledge the contribution(s) of the
+  Copyright Holder(s) and the Author(s) or with their explicit written
+  permission.
+
+  5) The Font Software, modified or unmodified, in part or in whole,
+  must be distributed entirely under this license, and must not be
+  distributed under any other license. The requirement for fonts to
+  remain under this license does not apply to any document created
+  using the Font Software.
+
+  TERMINATION
+  This license becomes null and void if any of the above conditions are
+  not met.
+
+  DISCLAIMER
+  THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+  OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+  COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+  INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+  DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+  OTHER DEALINGS IN THE FONT SOFTWARE.
+
+- Start-up logo (`assets/relink.png`), embedded as `relink_logo.h` into
+  `gpu/vk/vk_menu.cpp` (`relink_vk.so`) via `nx2/logo_rgba.py`:
+    Licence: ProjectReLink (`GPL-3.0-or-later`).
+
+=========================================================================
+11. Pinned CPM Header-Only Dependencies (`RX_CPM`, via `prepare_cpm.sh`)
+=========================================================================
+Fetched by `tools/probes/steamos/prepare_cpm.sh` at exact commit SHAs and
+included when compiling `relink_vk.so` (upstream license files preserved in each
+package directory inside `RX_CPM`):
+- `Vulkan-Headers` v1.4.345
+  (`KhronosGroup/Vulkan-Headers` @ `74d8a6cb930c68ef617b202c3ff3c59d919e086b`)
+  Licence: Apache-2.0
+- `SPIRV-Headers` vulkan-sdk-1.4.341.0
+  (`KhronosGroup/SPIRV-Headers` @ `04f10f650d514df88b76d25e83db360142c7b174`)
+  Licence: MIT-style
+- `VulkanMemoryAllocator` v3.3.0
+  (`GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator` @ `1d8f600fd424278486eade7ed3e877c99f0846b1`)
+  Licence: MIT
+
+=========================================================================
+12. SDK-Linked and Runtime-Loaded Linux System Libraries
+=========================================================================
+- SDL2 / SDL3 (`libSDL3.so.0` / `libSDL2-2.0.so.0`):
+  Dynamically loaded at runtime by `host/hos_sdl.c` via `dlopen` (or optionally
+  placed beside `relink` when `RELINK_SDL2` is set); `crates/build/src/toolchain.rs`
+  probes `sdl2` via `pkg-config`.
+  Licence: zlib (`third_party/sdl2/LICENSE.txt`):
+
+    Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+- FFmpeg (`libavcodec`, `libswscale`, `libswresample`, `libavutil`; optional
+  `libdav1d` when `RELINK_FFMPEG` points to static archives):
+  Linked into `relink` for `host/nn_video.c` via `RELINK_FFMPEG` static archives
+  or SDK/system `pkg-config`.
+  Licence: LGPL-2.1-or-later or GPL-2.0-or-later / GPL-3.0-or-later depending
+  on the SDK/host FFmpeg build configuration (`--enable-gpl` / codec options).
+  When packaging any static or bundled FFmpeg libraries, include the exact
+  configuration notice and corresponding LGPL/GPL text for that FFmpeg build.
+- Vulkan loader (`libvulkan.so.1`): loaded at runtime via `dlopen` (system ICD
+  loader, Apache-2.0 / MIT; not bundled).
+- GNU C Library (`libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`,
+  `librt.so.1`, `ld-linux-x86-64.so.2`): dynamically linked system runtime
+  (LGPL-2.1-or-later; not bundled).
+- `libstdc++` / `libgcc`: statically linked into `relink_vk.so` via
+  `-static-libstdc++ -static-libgcc` (GPL-3.0-with-GCC-exception).
+
+=========================================================================
+13. Shipped Rust & Peer Binary Dependencies (`oot-universal`, `oot-launcher-ui`, `oot-steam`, `oot-install`)
+=========================================================================
+The packaged Linux application archive ships up to four binaries under
+GPL-3.0-only (see Section 1 full GNU GPL v3 text above and root `LICENSE`):
+- `bin/oot-universal` (built from workspace binary `oot-launcher`; delegates via `exec` to sibling `bin/oot-launcher-ui` on graphical `WAYLAND_DISPLAY`/`DISPLAY` sessions unless `--headless` or batch CLI flags are passed)
+- `bin/oot-launcher-ui` (optional desktop/SteamOS Slint GUI binary built from workspace binary `oot-launcher-ui`)
+- `bin/oot-steam` (built from workspace binary `oot-steam`)
+- `bin/oot-install` (built from workspace binary `oot-package` / `oot-install`)
+
+Complete non-proc-macro external Rust crate transitive closure compiled into
+`bin/oot-universal`, `bin/oot-steam`, and `bin/oot-install` (verified via
+`cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
+
+- `ruzstd` (`0.9.1`, vendored in `vendor/ruzstd`, compiled via `oot-copy`):
+  Licence: MIT
+  Copyright (c) 2019 Moritz Borcherding
+- `twox-hash` (`2.1.5`, compiled via `ruzstd`):
+  Licence: MIT
+  Copyright (c) 2015 Jake Goulding
+- `sha2` (`0.10.9`, compiled into `oot-universal` and `oot-install`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2006-2009 Graydon Hoare
+  Copyright (c) 2009-2013 Mozilla Foundation
+  Copyright (c) 2016 Artyom Pavlov
+- `digest` (`0.10.7`), `block-buffer` (`0.10.4`), `crypto-common` (`0.1.7`),
+  and `cpufeatures` (`0.2.17`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2017 Artyom Pavlov; Copyright (c) 2018-2025 The RustCrypto
+  Project Developers
+- `generic-array` (`0.14.7`):
+  Licence: MIT
+  Copyright (c) 2015 Bartlomiej Kaminski
+- `typenum` (`1.20.1`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2014 Paho Lurie-Gregg
+- `cfg-if` (`1.0.5`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) 2014 Alex Crichton
+- `serde` (`1.0.229`), `serde_core` (`1.0.229`), `serde_json` (`1.0.154`),
+  and `itoa` (`1.0.19`):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) Erickson / David Tolnay and Serde Contributors
+- `zmij` (`1.0.23`):
+  Licence: MIT
+  Copyright (c) zmij Contributors
+- `memchr` (`2.8.3`):
+  Licence: Unlicense OR MIT
+  Copyright (c) 2015 Andrew Gallant
+- `libc` (`0.2.191`, compiled on Unix/Linux targets):
+  Licence: MIT OR Apache-2.0
+  Copyright (c) The Rust Project Developers
+
+Adapted peer code compiled into `oot-platform-support` (linked by
+`bin/oot-universal`, `bin/oot-launcher-ui`, and `bin/oot-install`):
+
+- RedTunic adapted code (`crates/platform-support/src/desktop_exec.rs` from
+  commit `bc199725b73f5c2a1d5c2723978379a511a78e66` and
+  `crates/platform-support/src/linux_launch.rs` from commit
+  `46978c757c500b62a690ab05d2485915472bc27a`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (C) 2026 NotRexed and the Hookshot contributors
+  Copyright (C) 2026 the Longshot contributors
+  Copyright (C) 2026 RedTunic contributors
+- Sacrappy/HeyListen adapted Linux `/dev/udmabuf` preflight classifier
+  (`crates/platform-support/src/linux_udmabuf.rs` from commit
+  `06860a060e4d738fbd4d42b36d11e164472768cd`, snapshot
+  `ebb33f6f309652627bb715c10f0cbff6cab2f530`, with `size_limit_mb > 0` check
+  from pinned `pixl27/ProjectReLink` `16cba0845075868d211c63674156fa37401d852e`
+  `host/hos_main.c`; see `crates/platform-support/licenses/heylisten-NOTICE.md`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (C) 2026 NotRexed and the Hookshot contributors
+  Copyright (C) 2026 the Longshot contributors
+  Copyright (C) 2026 Sacrappy and the HeyListen contributors
+  Copyright (C) 2026 pixl27 and the ProjectReLink contributors
+- BananaNative adapted policy helpers (`crates/platform-support/src/android_pack.rs`
+  from commits `ba6094da4407247cba31e546ea7d51a747a11a0a` and
+  `64159838d676097e3f5b982d75edf06f3013ce79`; see
+  `crates/platform-support/licenses/banananative-MIT.txt`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 Swap2-Native contributors
+  Copyright (c) 2026 EddizEge
+- BananaNative adapted SAF copy, gamepad arbiter, thread-name, and CPU-topology
+  helpers (`crates/platform-support/src/android_saf_copy.rs` from commit
+  `bf88eb129dc87d83700d59c93a8dd2c598ce8b91`,
+  `crates/platform-support/src/android_pad.rs` from commits `9362bc00a47e` and
+  `bf88eb129dc87d83700d59c93a8dd2c598ce8b91`,
+  `crates/platform-support/src/android_thread_name.rs` from commits
+  `05475a52e333` and `bf88eb129dc87d83700d59c93a8dd2c598ce8b91`, and
+  `crates/platform-support/src/android_cpu.rs` from commit
+  `8b0084c16646e80d8bf6c3b25759522a5b98f879`; see
+  `crates/platform-support/licenses/banananative-MIT.txt`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 Swap2-Native / BananaNative contributors
+- enjoyerofslop/droidplay-core adapted SPIR-V shuffle-XOR and Adreno
+  layer-scratch helpers (`crates/platform-support/src/spirv_shuffle_xor.rs`
+  from commit `8115593e8a7f9ebfa0659008a1accadb9c79a8e9` and
+  `crates/platform-support/src/adreno_layer_scratch.rs` from commit
+  `f9c4792d9a86ba67381562739c069f40d037943f`; see
+  `crates/platform-support/licenses/droidplay-core-MIT.txt`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 enjoyerofslop, DeathKhan, and droidplay-core contributors
+- ProjectReLink adapted Steam Fossilize / shader-precache environment sanitizer
+  (`crates/platform-support/src/windows_fossilize.rs` from `pixl27/ProjectReLink`
+  `host/steam_shader_env.h` commit `6522f22aff59a933339404b77c321ff93d752c86`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (c) ProjectReLink contributors
+- nxnative and NX2Apple adapted Apple target, Mach-O, and Metal helpers
+  (`crates/platform-support/src/apple_cpu.rs` from
+  `b2743d11be3bf81f0bb5e0c37ef2b95742151c78`,
+  `crates/platform-support/src/apple_metal.rs` from
+  `6304ee3c50f92b400dc1fc8dd4e2c35950b70c69` (`a886c5a19464`, `d589b0f25d07`), and
+  `crates/platform-support/src/macos_links.rs` from
+  `8aad909bb5d0bfee39583dabf1d15d924b9f156c`; reference pin
+  `02a1faf68adad8dc86a0c5ed73464816c28f32b9`; see
+  `crates/platform-support/licenses/nxnative-MIT.txt` and
+  `crates/platform-support/licenses/nx2apple-MIT.txt`):
+  Licence: MIT
+  Copyright (c) 2026 seedds
+  Copyright (c) 2026 jhaizhou
+  Copyright (c) 2026 LNPANDY and NX2Apple contributors
+- `save-relay` (`v1.0.0-rc.4`, `iannitram/save-relay` @
+  `fe0615c703a27c59b9ec7abd56fe958af761978a`, embedded pure-Rust library via
+  `oot-saves` and optional companion binary/library `bin/save-relay`,
+  `save-relay.exe`, `Contents/MacOS/save-relay`, and
+  `lib/arm64-v8a/libsave_relay.so`) and transitive `craft-atomic`
+  (`iannitram/craft-libs` @ `9735436ab8299e2631bec99bb497d420a0b4ad6e`):
+  Licence: MIT
+  Copyright (c) 2026 iannitram and save-relay / craft-libs contributors
+- `universal-libs` (`v0.4.0`, `iannitram/universal-libs` @
+  `b9766eba18fad132cf24f34225b66f62abd141dc`; see
+  `crates/platform-support/licenses/universal-libs-MIT.txt`) for
+  `crates/platform-support/src/android_driver_trial.rs`,
+  `crates/platform-support/src/pad_choice.rs`, and
+  `crates/platform-support/src/macos_build_platform.rs`:
+  Licence: MIT
+  Copyright (c) 2026 iannitram and universal-libs contributors
+- `MagicBeanDev/Longshot` adapted Linux Vulkan pressure and udmabuf sysfs
+  helpers (`crates/platform-support/src/linux_pressure.rs` from
+  `gpu/vk/linux_pressure.h` @ `bda37021b27156a4d1815ca3be342aacd6788919`,
+  author `charleszard`; `crates/platform-support/src/linux_udmabuf.rs`
+  container sysfs fallback from `host/hos_main.c` @
+  `2e9affb42c731a9af1195d33cd8ab6c92377382b`, author `klimovich008`):
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above)
+  Copyright (c) MagicBeanDev/Longshot contributors
+- `MagicBeanDev/Longshot` Wave 18 adapted Vulkan & Steam Deck haptics modules:
+  - `crates/platform-support/src/vk_readback_early.rs` from
+    `gpu/vk/readback_early.h` and `gpu/vk/tests/late/late_defer.cpp` @
+    `bda37021b27156a4d1815ca3be342aacd6788919` (PR #4025, author `charleszard`)
+  - `crates/platform-support/src/vk_rt_fetch.rs` from `gpu/vk/rt_fetch_rule.h`
+    @ `3c8fcf6b923e8b7ee598cdd9102a62543b50f390` (PR #3896, author `neotoxic`)
+    and `crash_facts.rs` @ `8283a504fe51615bffe6a881122428d58ae2cc71`
+    (PR #4346, author `dyst`)
+  - `crates/platform-support/src/deck_haptics.rs` from `deck_haptics.rs` and
+    `deck_haptics_tests.rs` @ `7fb87115b2963d8733b975080c78a45c937ae0f1`
+    (PR #4205, author `HumanBean`), retaining Valve Corporation's
+    `MsgTriggerHaptic` struct-layout notice in
+    `crates/platform-support/licenses/valve-steamcontroller-Zlib.txt`
+    (Copyright (c) 2020 Valve Corporation, Licence: Zlib)
+  Licence: GPL-3.0-or-later (see Section 1 full GNU GPL v3 text above) and Zlib
+  for Valve's struct-layout notice
+- `pixl27/ProjectReLink` Wave 18 adapted helpers:
+  - `crates/platform-support/src/linux_apu_memory.rs` @
+    `aef56ca7ff1061f6dad7001f099a246d331dba7e`
+  - `crates/platform-support/src/release_tag.rs` @
+    `3ad0178f8febfa24ba17f3e79eb346f512c871da` and
+    `54c76d55c8182a9eaca0db82a12c438842236038`
+  Licence: GPL-3.0 (see Section 1 full GNU GPL v3 text above)
+- `Sacrappy/HeyListen` Wave 18 adapted audio knee limiter
+  (`crates/platform-support/src/audio_knee.rs` @
+  `5fb84a88a5ff39772358020f42421e7851a8360c`):
+  Licence: GPL-3.0 (see Section 1 full GNU GPL v3 text above)
+- `seedds/nxnative` and `RedSolos/ocarina` Wave 18 Metal additions
+  (`crates/platform-support/src/apple_metal.rs` `discard_late` @
+  `b8b5b5f3282b1684e81481ea444b1daf2cee7b0b` and Metal pipeline archive
+  invalidation @ `dd45d89768dbed6df98a32f0d48ec2b0a09a54fc`):
+  Licence: MIT
+- `universal-libs` (`v0.4.0`, `iannitram/universal-libs` @
+  `b9766eba18fad132cf24f34225b66f62abd141dc`) Wave 18 modules:
+  `crates/platform-support/src/android_driver_file.rs`,
+  `crates/platform-support/src/android_adpf.rs`, and
+  `crates/platform-support/src/no_game_data.rs`:
+  Licence: MIT
+- Wave 19 adapted `oot-platform-support` modules (`#415`–`#417`):
+  - `crates/platform-support/src/pad_layout.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/pad/layout.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026
+    universal-libs contributors) and `enjoyerofslop/droidplay-core`
+    `dm/android/front_android.c` @
+    `f73b0bbb65450b7c45ec4fe28cbc085d934960df` (Copyright (c) 2026
+    enjoyerofslop, DeathKhan, and droidplay-core contributors.; Copyright (c)
+    2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`,
+    `crates/platform-support/licenses/droidplay-core-MIT.txt`)
+  - `crates/platform-support/src/frame_pacing.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/pacing/{frame_cap,vblank,slow_presents}.rs`
+    @ `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/vk_image_budget.rs` from
+    `enjoyerofslop/droidplay-core` `dm/android/{img_evict.h,gfx_vk_evict.inc}`
+    and `dm/tools/tests/test_img_evict.py` @
+    `5dd44f1ac221c082858aab8dd2ffbd2646420a88` (Copyright (c) 2026
+    enjoyerofslop, DeathKhan, and droidplay-core contributors.; Copyright (c)
+    2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/droidplay-core-MIT.txt`)
+  - `crates/platform-support/src/metal_rt_lossy.rs` from `RedSolos/ocarina`
+    `dm/gfx/nvn/nvn_mtl.m` and `dm/gfx/tests/t_rt_lossy.m` @
+    `af07b1df5bdb8aeff76c8bcfd816be4295d5e06f` (Copyright (c) 2026 seedds):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+  - `crates/platform-support/src/metal_pin.rs` from `LNPANDY/NX2Apple`
+    `frontend/Sources/NXCore/MetalPin.swift` @
+    `90f2e6e22654aee88d3df09bcbcab86af4633dfd` (Copyright (c) 2026 seedds;
+    Copyright (c) 2026 jhaizhou; Copyright (c) 2026 LNPANDY and NX2Apple
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/nx2apple-MIT.txt`)
+- Wave 20 adapted `oot-platform-support` modules (`#423`–`#426`):
+  - `crates/platform-support/src/gpu_caps.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/gpu.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026 iannitram
+    and universal-libs contributors; Licence: MIT,
+    `crates/platform-support/licenses/universal-libs-MIT.txt`) and
+    `pixl27/ProjectReLink` `gpu/vk/vk_draw.cpp` @
+    `81cd7fda540e3465b7228b7c5c29c3ee91744a35` (Copyright (c) 2026
+    ProjectReLink contributors; Licence: GPL-3.0, Section 1 above)
+  - `crates/platform-support/src/cpu_level.rs` and
+    `crates/platform-support/src/screen_fit.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/{cpu_level,screen_fit}.rs`,
+    `crates/android/src/cpu.rs`, and `crates/linux/src/lib.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`
+    and `Nycolazs/ACNHRecomp` (Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_screen.rs` and
+    `crates/platform-support/src/android_fold.rs` from
+    `iannitram/universal-libs` `crates/android/src/{screen,fold}.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_texview_cache.rs` from
+    `RedSolos/ocarina` `dm/gfx/nvn/nvn_mtl.m` and `dm/gfx/tests/t_view_cache.m`
+    @ `bd3a19fdd8e214c75d4abe62822a2f0127d2f4df` (cherry-picked from
+    `seedds/nxnative` @ `ac55c6b430166aa701ce9506b37d6ef937617949`; Copyright
+    (c) 2026 seedds and ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 21 adapted `oot-platform-support` modules (`#430`–`#433`):
+  - `crates/platform-support/src/display_runtime.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/display.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `92a97e4bfe1665f303c503754be9b3a87b7456c2`; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/aspect.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/aspect.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `a5518d3b77cf23ca569bd71ac42accfa51d7b283`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/envflag.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/envflag.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `f899d94a4cd506c0b541d3baaf6a188a48c08031`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/output_guard.rs` (wired into `oot-package`)
+    from `iannitram/universal-libs` `crates/universal-core/src/output_guard.rs`
+    @ `b9766eba18fad132cf24f34225b66f62abd141dc` (commits
+    `f8f06654bacefcfd5aee5bca21ff52b84f93381e` and
+    `35cd7b49b076da492128a704fe69d324754a0a3e`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_shared_page_guard.rs` from
+    `RedSolos/ocarina` `dm/gfx/nvn/nvn_dirty.c` and
+    `dm/gfx/tests/t_dirty_race.c` @ `453d67571750567fd87feebe4c1692af5f756bfb`
+    (cherry-picked from `1e69c180cea86e9498f36e40eec7232e412aacbd`, PR `#2136`;
+    Copyright (c) 2026 Eliran Zach (thehobbit85); Copyright (c) 2026 seedds and
+    ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 22 adapted `oot-platform-support` & `oot-package` modules (`#435`–`#439`):
+  - `crates/platform-support/src/android_placement.rs` from
+    `iannitram/universal-libs` `crates/android/src/placement.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `e2724c0dbbc0d0e09f7b687751c401389c3fddeb`, lineage
+    `iannitram/ACNH-Universal` @ `5d403cb8482ff1f558d18790abf856a815b4292d`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_perf_hint.rs` from
+    `iannitram/universal-libs` `crates/android/src/perf.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `1a74d0237568b46afbb250d78b856e2802a4acc1`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_game_mode.rs` from
+    `iannitram/universal-libs` `crates/android/src/game_mode.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `0315d5f5a9451b46867888ef4bdf0faef153e678`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_proof.rs` from
+    `iannitram/universal-libs` `crates/android/src/proof.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (`v0.4.0`; Copyright (c) 2026
+    iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/toolchain_check.rs` (wired into
+    `oot_package::toolchain_preflight`) from `iannitram/universal-libs`
+    `crates/universal-core/src/toolchain.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `f4e47bcb65a96cc15617c1153af1fcac54255f53`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_framegen_cadence.rs` from
+    `RedSolos/ocarina` @ `80d92a13282b07a49d2592119c0135dcdfdc4334`
+    (cherry-picked from `PrashantJi02/Blond-Peter-Pan-nxnative-improvent`
+    `342c94ed`; Copyright (c) 2026 seedds and ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 23 adapted `oot-platform-support` & `oot-build-probe` modules (`#443`–`#447`):
+  - `crates/platform-support/src/android_gpu.rs` from
+    `iannitram/universal-libs` `crates/android/src/gpu.rs` (commit
+    `e878a30806f77968fd2a72ff43f97d4f664cc291`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/device_targets.rs` from
+    `iannitram/universal-libs` (commit
+    `4bdfc1aac0d6ca476216d51ee42db6c4516c44b6`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    target table from `iannitram/potn-dev` `reference/game-targets.md`,
+    `potn-dev#384`; Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp);
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_thermal.rs` from
+    `iannitram/universal-libs` (commit
+    `34c044be346e1a7e271c9aec1c7d81fff3b43943`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    upstream `Nycolazs/ACNHRecomp` `runtime/src/thermal.cpp` commit `b5ad19ee`;
+    idea credit `cesar527/ACNHRecomp`; Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/vblank_pacing.rs` and
+    `crates/platform-support/src/windows_timing.rs` from
+    `iannitram/universal-libs` (commits
+    `3b52cf8ee1042862d30210016441cfd4258321d7` and
+    `37d70d33315fb87366830254307a64bbe146e2a2`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    upstream `Nycolazs/ACNHRecomp` `runtime/src/vblank_rate.h` @ `575dec56`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/compile_budget.rs` (mirrored by
+    `oot_build_probe::job_budget`) from `iannitram/universal-libs` (commit
+    `ac5ebddf2aeca7b3f6c97aab997cc1179ec525ee`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 24 adapted `oot-platform-support`, `oot-package`, & `oot-build-probe`
+  modules (`#449`–`#453`):
+  - `crates/platform-support/src/linux_bench.rs` from `iannitram/universal-libs`
+    (commit `ecf952f4e09f8b400c8d7f50244683b64847f005`; Copyright (c) 2026
+    iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/input_script.rs` from `iannitram/universal-libs`
+    (commits `d751b0db5852f7a4e5aa3c204b32a0676e1d0ae0` and
+    `5695238342ae949d198a9d0b67d0baebbaf38d6b`; idea lineage
+    `iannitram/ACNH-Universal` `52a64238ebc8`; Copyright (c) 2026 iannitram and
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/macos_mach.rs`,
+    `crates/platform-support/src/macos_app_bundle.rs`, and
+    `oot_package::macos_bundle_preflight` from `iannitram/universal-libs`
+    (commits `ca0ab9e35d11ad0a43b530a4b87e98b520fbc98a`,
+    `ea31294e1baf939acffaf97957c923eb217bebd8`, and
+    `434b9378e31f618f7d549ea7cfba3f5f945841ba`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a` and
+    `Nycolazs/ACNHRecomp`; Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/build_version.rs` and
+    `oot_package::version_preflight` from `iannitram/universal-libs` (commit
+    `322aaaaaa3e55e726f6033470867fb987748197a`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/stage_stamp.rs`,
+    `crates/platform-support/src/ffi_header.rs`, and
+    `oot_build_probe::abi_and_stage` from `iannitram/universal-libs` (commits
+    `c777a1ca3b257136e95ff0bc5b7c5e2eaf918b2b`,
+    `cd94661cd5e274bf7afdfa5dbc17c45119c9acc7`, and
+    `5b47dd61e27f255d181e83ae1bf67313c82a7e4a`; Copyright (c) 2026 iannitram and
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 25 adapted `oot-platform-support` & `oot-package` modules
+  (`#457`–`#461`):
+  - `crates/platform-support/src/cli_scanner.rs` from `iannitram/universal-libs`
+    (commits `11d8efa97a1449607c47964aca74d8081c3d6178` and
+    `3b0157b645b7f4046533e916170eb774022886df`; Copyright (c) 2026 iannitram and
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/game_root.rs` from `iannitram/universal-libs`
+    (commit `58d6295c645ed35c263ff12659e37634fe58eccb`; Copyright (c) 2026
+    iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/player_assemble.rs` and
+    `oot_package::linkage_preflight` from `iannitram/universal-libs` (commits
+    `34a0e686e569463c667a416c99fe41ea2ad5ab49`,
+    `7b3a12fae6c93d86edfa3a6766858124e61a6d35`, and
+    `6667a5b64fefb5b578577559e9590c0a019f0042`; lineage
+    `iannitram/ACNH-Universal` @ `be6fcad466986c959d8fd518a9806b31715f99f3` and
+    `b7cc8f74405e32454a227ebd36d80239091b688a`, upstream `Nycolazs/ACNHRecomp`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/spdx_licences.rs` and
+    `oot_package::licence_preflight` from `iannitram/universal-libs` (commit
+    `9865fbaf36fc6b11f19053085d080036cc8d6a69`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 26 adapted `oot-platform-support` & `oot-build-probe` modules
+  (`#465`–`#469`):
+  - `crates/platform-support/src/fsutil.rs` from `iannitram/universal-libs`
+    `v0.4.0` (`b9766eba18fad132cf24f34225b66f62abd141dc`, commit
+    `0d88f99d5eaac9b09c9f043de0c289f7000a85d4`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a` and
+    `iannitram/Uncharted-Universal` @ `52e8ea74fdbd`; Copyright (c) 2026
+    BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp
+    contributors; Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/atomic_io.rs` from `iannitram/universal-libs`
+    `v0.4.0` (`b9766eba18fad132cf24f34225b66f62abd141dc`, commit
+    `aa61feb0949596a9c03f49a81f70c931f1bbc410`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`,
+    `iannitram/craft-libs` `crates/atomic` @
+    `f3327e14ca55e6ff65ab82e629917b38a6590e3a` (Copyright (c) 2026 ArtCraft Team
+    and the craft-libs contributors, MIT), and `iannitram/Uncharted-Universal` @
+    `52e8ea74fdbd`):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/dir_link.rs` from `iannitram/universal-libs`
+    `v0.4.0` (`b9766eba18fad132cf24f34225b66f62abd141dc`, commit
+    `90cb2aa6ba2caecd6820ddecb2fc1f9c5b008034`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/run_logs.rs` from `iannitram/universal-libs`
+    `v0.4.0` (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `2b18fc6c8d4924a57c61aa35b9f066bfb93675cf` and
+    `67d1856a2fcc89562e0f04e8e62eddbf3eeab2cb`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a` and
+    `5d403cb8482ff1f558d18790abf856a815b4292d`, `iannitram/Uncharted-Universal`
+    @ `52e8ea74fdbd`, and Howard Hinnant's public-domain `civil_from_days`):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/staged_backup.rs` from
+    `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commit
+    `73bd18389b1fe31d080c07c7a636b5fc2bc9dd2f`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`,
+    `iannitram/Uncharted-Universal` @ `52e8ea74fdbd`, and Howard Hinnant's
+    public-domain `civil_from_days`):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/buildtools_pins.rs` and
+    `crates/build/src/pinned_tools.rs` from `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commit
+    `cc2b9fe01c00ee4cc5161f312b50e64a27718adc`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+
+Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
+(verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
+
+- `slint` (`1.18.1`), `i-slint-core` (`1.18.1`), `i-slint-common` (`1.18.1`),
+  `i-slint-backend-selector` (`1.18.1`), `i-slint-backend-winit` (`1.18.1`),
+  and `i-slint-renderer-software` (`1.18.1`):
+  Licence: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+  (distributed under GPL-3.0-only; see Section 1 full GNU GPL v3 text above)
+  Copyright (c) SixtyFPS GmbH <info@slint.dev>
+- `gilrs` (`0.11.2`) and `gilrs-core` (`0.6.8`):
+  Licence: Apache-2.0 OR MIT
+  Copyright (c) Arvamer and gilrs Contributors
+- `winit` (`0.30.13`), `owned_ttf_parser` (`0.25.3`), `ab_glyph` (`0.2.33`),
+  `ab_glyph_rasterizer` (`0.1.10`), `gethostname` (`1.1.0`), and
+  `unicode-linebreak` (`0.1.5`):
+  Licence: Apache-2.0 (full text in Section 7)
+- `rustix` (`0.38.44`, `1.1.6`) and `linux-raw-sys` (`0.4.15`, `0.12.1`):
+  Licence: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (Apache-2.0 text in Section 7; MIT text below)
+- `cursor-icon` (`1.2.0`), `raw-window-handle` (`0.6.2`), `tiny-xlib` (`0.2.5`),
+  `xkeysym` (`0.2.1`), `zune-core` (`0.5.4`), and `zune-jpeg` (`0.5.15`):
+  Licence: MIT OR Apache-2.0 OR Zlib (Apache-2.0 text in Section 7; MIT and Zlib texts below)
+- `bytemuck` (`1.25.2`) and `tinyvec` (`1.13.3`):
+  Licence: Zlib OR Apache-2.0 OR MIT (Apache-2.0 text in Section 7; MIT and Zlib texts below)
+- `adler2` (`2.0.1`):
+  Licence: 0BSD OR MIT OR Apache-2.0 (Apache-2.0 text in Section 7; MIT text below)
+- `byteorder-lite` (`0.1.0`):
+  Licence: Unlicense OR MIT (Unlicense text in Section 5; MIT text below)
+- Windowing, Wayland, X11, clipboard, DBus, async, font/SVG/layout, and utility
+  crates under `MIT` or `MIT OR Apache-2.0` (Apache-2.0 text in Section 7; MIT text below):
+  `wayland-backend` (`0.3.17`), `wayland-client` (`0.31.15`),
+  `wayland-csd-frame` (`0.3.0`), `wayland-cursor` (`0.31.14`), `wayland-protocols` (`0.32.13`),
+  `wayland-protocols-plasma` (`0.3.12`), `wayland-protocols-wlr` (`0.3.12`), `wayland-sys` (`0.31.11`),
+  `smithay-client-toolkit` (`0.19.2`), `sctk-adwaita` (`0.10.1`), `calloop` (`0.13.0`),
+  `calloop-wayland-source` (`0.3.0`), `x11rb` (`0.13.2`), `x11rb-protocol` (`0.13.2`),
+  `x11-dl` (`2.21.0`), `xcursor` (`0.3.12`), `xkbcommon-dl` (`0.4.2`),
+  `as-raw-xcb-connection` (`1.0.1`), `softbuffer` (`0.4.8`), `arboard` (`3.7.0`),
+  `wl-clipboard-rs` (`0.9.5`), `webbrowser` (`1.2.8`), `zbus` (`5.19.0`), `zbus_names` (`4.3.5`),
+  `zvariant` (`5.15.1`), `zvariant_utils` (`4.2.0`), `ordered-stream` (`0.2.0`), `endi` (`1.1.1`),
+  `parley` (`0.11.1`), `parley_data` (`0.11.1`), `harfrust` (`0.12.0`), `swash` (`0.2.11`),
+  `skrifa` (`0.44.0`, `0.50.0`), `read-fonts` (`0.41.0`, `0.47.0`), `font-types` (`0.12.7`),
+  `fontique` (`0.11.1`), `fontdb` (`0.24.0`), `ttf-parser` (`0.25.1`),
+  `yeslogic-fontconfig-sys` (`6.0.2`), `linebender_resource_handle` (`0.1.1`),
+  `resvg` (`0.48.1`), `usvg` (`0.48.1`), `svgtypes` (`0.16.2`),
+  `simplecss` (`0.2.2`), `roxmltree` (`0.21.3`), `xmlwriter` (`0.1.0`), `kurbo` (`0.13.1`),
+  `lyon_algorithms` (`1.0.22`), `lyon_extra` (`1.1.0`), `lyon_geom` (`1.0.20`), `lyon_path` (`1.0.19`),
+  `zeno` (`0.3.3`), `yazi` (`0.2.2`), `taffy` (`0.10.1`), `image` (`0.25.10`), `image-webp` (`0.2.5`),
+  `imagesize` (`0.15.0`), `png` (`0.18.1`), `gif` (`0.14.2`), `weezl` (`0.1.12`), `color_quant` (`1.1.0`),
+  `fdeflate` (`0.3.7`), `flate2` (`1.1.11`), `crc32fast` (`1.5.6`),
+  `simd-adler32` (`0.3.10`), `rgb` (`0.8.53`), `nix` (`0.31.4`), `errno` (`0.3.15`),
+  `libudev-sys` (`0.1.4`), `polling` (`3.12.0`), `signal-hook-registry` (`1.4.9`),
+  `os_pipe` (`1.2.4`), `memmap2` (`0.9.12`), `getrandom` (`0.4.4`), `sys-locale` (`0.3.2`),
+  `iana-time-zone` (`0.1.65`), `chrono` (`0.4.46`), `uuid` (`1.29.3`), `url` (`2.5.9`),
+  `idna` (`1.1.0`), `idna_adapter` (`1.2.2`), `form_urlencoded` (`1.2.3`), `percent-encoding` (`2.3.2`),
+  `data-url` (`0.3.2`), `base64` (`0.23.1`), `hex` (`0.4.3`), `futures` (`0.3.34`),
+  `futures-channel` (`0.3.34`), `futures-core` (`0.3.34`), `futures-executor` (`0.3.34`),
+  `futures-io` (`0.3.34`), `futures-lite` (`2.7.0`), `futures-sink` (`0.3.34`),
+  `futures-task` (`0.3.34`), `futures-util` (`0.3.34`),
+  `async-broadcast` (`0.7.2`), `async-channel` (`2.5.0`), `async-executor` (`1.14.1`),
+  `async-io` (`2.6.0`), `async-lock` (`3.5.0`), `async-process` (`2.6.0`), `async-signal` (`0.2.15`),
+  `async-task` (`4.8.0`), `blocking` (`1.7.0`), `event-listener` (`5.4.2`),
+  `event-listener-strategy` (`0.5.4`), `concurrent-queue` (`2.5.0`), `piper` (`0.2.5`),
+  `parking` (`2.2.1`), `parking_lot` (`0.12.5`), `parking_lot_core` (`0.9.12`), `lock_api` (`0.4.14`),
+  `atomic-waker` (`1.1.2`), `portable-atomic` (`1.15.0`), `critical-section` (`1.2.0`),
+  `crossbeam-utils` (`0.8.23`), `ahash` (`0.8.17`), `hashbrown` (`0.15.5`, `0.16.1`, `0.17.2`),
+  `indexmap` (`2.15.0`), `equivalent` (`1.0.3`), `fnv` (`1.0.7`), `siphasher` (`1.0.5`),
+  `allocator-api2` (`0.2.22`), `arrayvec` (`0.7.9`), `smallvec` (`1.16.6`),
+  `slab` (`0.4.12`), `petgraph` (`0.8.3`), `fixedbitset` (`0.5.9`), `vec_map` (`0.8.2`),
+  `clru` (`0.6.3`), `bitflags` (`2.13.2`),
+  `const-field-offset` (`0.2.1`), `field-offset` (`0.3.6`), `memoffset` (`0.9.1`), `vtable` (`0.5.1`),
+  `pin-project` (`1.2.0`), `pin-project-lite` (`0.2.19`), `pin-weak` (`1.1.0`), `scoped-tls` (`1.0.1`),
+  `scoped-tls-hkt` (`0.1.5`), `scopeguard` (`1.2.0`), `once_cell` (`1.21.4`), `ctor` (`0.10.1`),
+  `downcast-rs` (`1.2.1`), `dlib` (`0.5.3`), `derive_more` (`2.1.1`), `thiserror` (`1.0.69`, `2.0.21`),
+  `quick-error` (`2.0.1`), `strum` (`0.28.0`), `enumflags2` (`0.7.12`), `log` (`0.4.35`),
+  `tracing` (`0.1.44`), `tracing-core` (`0.1.37`), `num-traits` (`0.2.19`), `libm` (`0.2.16`),
+  `float-cmp` (`0.9.0`), `strict-num` (`0.1.1`), `polycool` (`0.4.0`), `nom` (`8.0.0`),
+  `winnow` (`1.0.5`), `pico-args` (`0.5.0`), `pulldown-cmark` (`0.13.6`), `htmlparser` (`0.2.1`),
+  `smol_str` (`0.2.2`), `zcheapstr` (`1.4.0`), `parlance` (`0.1.2`), `unicase` (`2.10.0`),
+  `unicode-bidi` (`0.3.18`),
+  `unicode-script` (`0.5.9`), `unicode-segmentation` (`1.14.0`), `unicode-vo` (`0.1.0`),
+  `utf8_iter` (`1.1.0`), `utf_types` (`1.0.0`), `stable_deref_trait` (`1.2.1`),
+  `euclid` (`0.22.14`), `fastrand` (`2.5.0`), `tree_magic_mini` (`3.2.2`),
+  `proc-macro2` (`1.0.107`), `quote` (`1.0.47`), and `syn` (`3.0.10`).
+- `moxcms` (`0.8.2`) and `pxfm` (`0.2.2`):
+  Licence: BSD-3-Clause OR Apache-2.0 (BSD-3-Clause text below; Apache-2.0 text in Section 7)
+  Copyright (c) Radzivon Bartoshyk. All rights reserved.
+- `imgref` (`1.12.3`):
+  Licence: CC0-1.0 OR Apache-2.0 (distributed under Apache-2.0, full text in Section 7; CC0-1.0 Public Domain Dedication also offered)
+- `unicode-ident` (`1.0.27`):
+  Licence: (MIT OR Apache-2.0) AND Unicode-3.0 (MIT and Unicode-3.0 texts below; Apache-2.0 text in Section 7)
+  Copyright © 1991-2023 Unicode, Inc.
+- `dpi` (`0.1.2`) and `libm` (`0.2.16`):
+  Licence: Apache-2.0 AND MIT (`dpi`), MIT OR Apache-2.0 (`libm`) (Apache-2.0 text in Section 7; MIT text below)
+  Copyright (c) 2018 Jorge Aparicio
+  Copyright © 2005-2020 Rich Felker, et al. (musl libc)
+  musl libc math notices:
+    Copyright © 1993,2004 Sun Microsystems
+    Copyright © 2003-2011 David Schultz
+    Copyright © 2003-2009 Steven G. Kargl
+    Copyright © 2003-2009 Bruce D. Evans
+    Copyright © 2008 Stephen L. Moshier
+    Copyright © 2017-2018 Arm Limited
+- `tiny-skia` (`0.11.4`, `0.12.0`) and `tiny-skia-path` (`0.11.4`, `0.12.0`):
+  Licence: BSD-3-Clause (Copyright (c) 2011 Google Inc.; Copyright (c) 2020 Yevhenii Reizner)
+- `icu_collections` (`2.4.0`), `icu_decimal` (`2.4.0`), `icu_decimal_data` (`2.4.0`),
+  `icu_locale_core` (`2.4.0`), `icu_locale_fallback` (`2.4.0`), `icu_locale_fallback_data` (`2.4.0`),
+  `icu_normalizer` (`2.4.0`), `icu_normalizer_data` (`2.4.0`), `icu_properties` (`2.4.0`),
+  `icu_properties_data` (`2.4.0`), `icu_provider` (`2.4.0`), `icu_segmenter` (`2.4.0`),
+  `icu_segmenter_data` (`2.4.0`), `fixed_decimal` (`0.7.3`), `litemap` (`0.8.3`),
+  `potential_utf` (`0.1.6`), `tinystr` (`0.8.5`), `writeable` (`0.6.4`), `yoke` (`0.8.4`),
+  `zerofrom` (`0.1.8`), `zerotrie` (`0.2.5`), and `zerovec` (`0.11.9`):
+  Licence: Unicode-3.0 (Copyright © 2020-2024 Unicode, Inc.)
+- `zerocopy` (`0.8.66`) and `arrayref` (`0.3.9`):
+  Licence: BSD-2-Clause OR Apache-2.0 OR MIT (`zerocopy`); BSD-2-Clause (`arrayref`)
+- `inotify` (`0.11.5`), `inotify-sys` (`0.1.8`), and `libloading` (`0.8.9`):
+  Licence: ISC
+- `miniz_oxide` (`0.8.9`, `0.9.1`), `foldhash` (`0.1.5`, `0.2.0`), and `slotmap` (`1.1.1`):
+  Licence: MIT OR Zlib OR Apache-2.0 (`miniz_oxide`); Zlib (`foldhash`, `slotmap`)
+
+Verbatim MIT License text governing `vendor/ruzstd` (`ruzstd` `0.9.1`) and
+the MIT-licensed crates and peer adaptations listed above:
+
+MIT License
+
+Copyright (c) 2019 Moritz Borcherding
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Verbatim BSD-3-Clause Licence (`tiny-skia` / `tiny-skia-path`):
+
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Verbatim Unicode-3.0 Licence (`icu_*` / ICU4X crates):
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2020-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+Verbatim BSD-2-Clause Licence (`arrayref` / `zerocopy`):
+
+Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+Copyright 2019 The Fuchsia Authors.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Verbatim ISC Licence (`inotify` / `inotify-sys` / `libloading`):
+
+Copyright (c) Hanno Braun and contributors
+Copyright (c) 2015, Simonas Kazlauskas
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+Verbatim Zlib Licence (`slotmap` / `foldhash` / `miniz_oxide`):
+
+Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+Copyright (c) 2024 Orson Peters
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2020 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+ 1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+ 2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+ 3. This notice may not be removed or altered from any source distribution.
+
+=========================================================================
+14. Windows Build & Packaged Binary Closure (`relink-game.exe`, `relink_vk.dll`, `oot-universal.exe`, `oot-launcher-ui.exe`, `oot-steam.exe`, `oot-install.exe`)
+=========================================================================
+Full file-level Windows census: `licenses/NOTICE-windows.md` (pinned ProjectReLink
+`16cba0845075868d211c63674156fa37401d852e`, `v0.7.9.2`; provisional sign-off under `R30`).
+
+On-device Windows game compilation (`relink-game.exe` and `relink_vk.dll` — `R28`):
+- Under provisional ruling `R28` and `SPEC M10`, `relink-game.exe` (and legacy
+  `relink.exe`), `relink_vk.dll`, `oot_game.dll`, and `image.bin` are compiled
+  or generated on the owner's device and are NEVER shipped prebuilt in Windows
+  release packages (`RELINK_VK_PREBUILT_OFF=1`, `RELINK_NGX_SDK` unset so
+  `vk_ngx_msvc_rt.cpp` / NVIDIA NGX are excluded, and `WGPU_NATIVE` unset so
+  `gpu/render/{rx_nvn.cpp,rx_present_fx.cpp,rx_core.cpp,renderdoc_app.h}` are
+  excluded).
+- `host_srcs` (`41` `.c` files + `8` `host/*.h` headers compiled into
+  `relink-game.exe`): comprises the 38 shared `host/*.c` files in Section 3
+  (including `mingw_msvc_shims.c` for `llvm-mingw` `/GS` stack-cookie shims and
+  `msvc_oldnames.c` for MSVC `/alternatename` CRT aliases) plus the 3
+  Windows-only files `host/display.c` (Win32 window/surface, `GPL-3.0-or-later`),
+  `host/mf_av1.c` (Windows Media Foundation AV1 MFT decoder, `GPL-3.0-or-later`),
+  and `host/rx_nowgpu.c` (Vulkan-only `wgr_*` stubs when `WGPU_NATIVE` is unset,
+  `GPL-3.0-or-later`), header-included `gpu/render/rx_nvn.h` and
+  `gpu/render/nvn_api.h` (`Copyright (c) 2020 h1k421`, `MIT` / `zlib`, Section 3),
+  and the UTF-8 Win32 manifest resource generated by `nx2/win_manifest.py`
+  (`relink_manifest.res`, `GPL-3.0-or-later`). All `host/posix/*.c` and
+  `host/posix/*.h` files are excluded on Windows.
+- `a64-kit rt` & lifted runtime (`relink-game.exe`): same provenance as Section 2
+  (`GPL-2.0-or-later` / `GPL-3.0-or-later`, plus `nx2/oot_wide.py` `NX2navi`
+  widescreen sites `Copyright (c) 2026 Ivan0xFF`, `MIT`).
+- `third_party/opus` (`libopus 1.5.2`, `137` `.c` files, `64` `.h` headers in
+  `relink-game.exe`): `BSD-3-Clause` (Section 5).
+- Windows `vk_jobs` (`212` C/C++ translation units compiled into `relink_vk.dll`):
+  `143` `.cpp` in `gpu/vk/eden/` (`198` C/C++ files total, `GPL-2.0-or-later` /
+  `GPL-3.0-or-later`), `20` `.cpp` in `gpu/vk/sirit/` (`BSD-3-Clause` source
+  headers; `gpu/vk/sirit/LICENSE` `AGPL-3.0` and `LICENSE.txt` `GPL-3.0`
+  discrepancy flagged for `R30`, Section 7), `2` `.cpp` in
+  `gpu/third_party/suyu/video_core/textures/` (`decoders.cpp`, `astc.cpp`),
+  `22` `.cpp` in `gpu/third_party/astcenc/` (`v5.7.0`, `Apache-2.0`, Section 8),
+  and `25` `.cpp` in `gpu/vk/*.cpp` (`vk_ngx_msvc_rt.cpp` excluded), together
+  with `gpu/vk/third_party/ffx_api/` (`MIT`, Section 9; optional runtime
+  `amd_fidelityfx_vk.dll` is never bundled in OOT-Universal Windows packages),
+  `gpu/vk/compat/` & `gpu/compat/` (23 headers, including `BSL-1.0` in
+  `container_hash.h`), `gpu/third_party/stb_dxt/stb_dxt.h` (`MIT OR Unlicense`,
+  Section 6; `stb_truetype.h` is not compiled on Windows because `vk_menu.cpp`
+  uses Win32 GDI32 directly), embedded Rubik fonts (`SIL Open Font License 1.1`,
+  Section 10) and `assets/relink.png` (`GPL-3.0-or-later`), and the three
+  SHA-pinned `RX_CPM` header packages in Section 11
+  (`74d8a6cb930c68ef617b202c3ff3c59d919e086b`,
+  `04f10f650d514df88b76d25e83db360142c7b174`,
+  `1d8f600fd424278486eade7ed3e877c99f0846b1`).
+
+Windows runtime DLLs, CPM `FFmpeg`, `llvm-mingw` toolchain & Win32 system rules:
+- `SDL2.dll` (`sdl2-compat 2.32.74`, `github.com/libsdl-org/sdl2-compat`
+  `release-2.32.74`, `win32-x64`) and `SDL3.dll` (`SDL 3.4.20`,
+  `github.com/libsdl-org/SDL` `release-3.4.20`, `win32-x64`):
+  Licence: `zlib` (`third_party/sdl2/LICENSE.txt`, `third_party/sdl2/VERSION.txt`;
+  full verbatim `zlib` licence text in Section 12 above).
+- CPM `FFmpeg` (`avcodec.lib`, `swscale.lib`, `swresample.lib`, `avutil.lib`, or
+  shared `<lib>-*.dll` under `bin/` on LGPL cross-builds): linked into on-device
+  `relink-game.exe` for `host/nn_video.c` (while AV1 movies use Windows Media
+  Foundation `host/mf_av1.c`). Licence: `LGPL-2.1-or-later` or
+  `GPL-2.0-or-later` / `GPL-3.0-or-later` depending on FFmpeg build options.
+- `llvm-mingw-20261104-ucrt-x86_64`
+  (`https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/llvm-mingw-20261104-ucrt-x86_64.zip`,
+  SHA-256 `552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f`):
+  Default on-device Windows compiler toolchain (`RELINK_MINGW`), statically
+  linking `libc++`, `libunwind`, and `compiler-rt` (`Apache-2.0 WITH LLVM-exception`;
+  Apache-2.0 text in Section 8 and verbatim LLVM Exceptions text below) plus
+  `mingw-w64` UCRT import stubs and `winpthreads` (`ZPL-2.1` / `MIT` / `BSD` /
+  public domain) so no toolchain DLLs ship beside `relink-game.exe` or
+  `relink_vk.dll`.
+- MSVC / Windows SDK / Universal CRT (`UCRT`) & Win32 OS libraries
+  (`ucrtbase.dll`, `kernel32.dll`, `user32.dll`, `gdi32.dll`, `winhttp.dll`,
+  `winmm.dll`, `advapi32.dll`, `ole32.dll`, `shell32.dll`, `dbghelp.dll`,
+  `bcrypt.dll`, `mfplat.dll`, `vulkan-1.dll`, `vcruntime140*.dll`, `msvcp140.dll`):
+  Provided by the host Windows operating system or locally installed Visual
+  Studio / Windows 11 SDK (`RELINK_MSVC=1`); never bundled or redistributed in
+  OOT-Universal release packages (GNU GPL v3 Section 1 System Libraries).
+
+Packaged Windows Rust application binaries (`oot-universal.windows-app.v1`):
+- `oot-universal.exe`, `oot-launcher-ui.exe`, `oot-steam.exe`, and
+  `oot-install.exe` are distributed under `GPL-3.0-only` (Section 1 full GNU
+  GPL v3 text above).
+- Non-GUI Windows Rust closure (`oot-universal.exe`, `oot-steam.exe`,
+  `oot-install.exe` on `x86_64-pc-windows-msvc`): uses the cross-platform crates
+  in Section 13 (`ruzstd 0.9.1`, `twox-hash 2.1.5`, `sha2 0.10.9`, `digest 0.10.7`,
+  `block-buffer 0.10.4`, `crypto-common 0.1.7`, `cpufeatures 0.2.17`,
+  `generic-array 0.14.7`, `typenum 1.20.1`, `cfg-if 1.0.5`, `serde 1.0.229`,
+  `serde_core 1.0.229`, `serde_json 1.0.154`, `itoa 1.0.19`, `zmij 1.0.23`,
+  `memchr 2.8.3`, without Unix-only `libc`) and `oot-platform-support` peer
+  adaptations including `windows_fossilize.rs` (`pixl27/ProjectReLink`
+  `host/steam_shader_env.h` @ `6522f22aff59a933339404b77c321ff93d752c86`,
+  `GPL-3.0-or-later`).
+- Windows GUI closure (`oot-launcher-ui.exe` on `x86_64-pc-windows-msvc`):
+  combines `slint 1.18.1` (`GPL-3.0-only`), `gilrs 0.11.2` / `gilrs-core 0.6.8`
+  (`Apache-2.0 OR MIT`), `winit 0.30.13` (`Apache-2.0`), and the cross-platform
+  font/SVG/image/ICU4X crates in Section 13 with the following Windows-target
+  crates:
+  - `windows` (`0.62.2`), `windows-collections` (`0.3.2`), `windows-core` (`0.62.2`),
+    `windows-future` (`0.3.2`), `windows-link` (`0.2.1`), `windows-numerics` (`0.3.1`),
+    `windows-result` (`0.4.1`), `windows-strings` (`0.5.1`),
+    `windows-sys` (`0.52.0`, `0.61.2`), `windows-targets` (`0.52.6`),
+    `windows-threading` (`0.2.1`), and `windows_x86_64_msvc` (`0.52.6`):
+    Licence: `MIT OR Apache-2.0` (Copyright (c) Microsoft Corporation)
+  - `clipboard-win` (`5.5.0`) and `error-code` (`3.4.0`):
+    Licence: `BSL-1.0` (Boost Software License 1.0, Copyright (c) Douman; full
+    verbatim text below)
+  - `muda` (`0.19.3`, `Apache-2.0 OR MIT`, Copyright (c) 2020-2022 The Tauri
+    Programme within The Commons Conservancy), `crossbeam-channel` (`0.5.17`,
+    `MIT OR Apache-2.0`, Copyright (c) 2019 The Crossbeam Project Developers),
+    and `keyboard-types` (`0.7.0`, `MIT OR Apache-2.0`, Copyright (c) 2017 Pyfisch).
+
+Verbatim LLVM Exceptions to the Apache 2.0 License (governing `llvm-mingw`
+`libc++` / `libunwind` / `compiler-rt` and `rustix` / `linux-raw-sys`, together
+with the Apache License, Version 2.0 text in Section 8):
+
+--- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
+Verbatim Boost Software License, Version 1.0 (`BSL-1.0`, governing
+`clipboard-win` `5.5.0`, `error-code` `3.4.0`, and
+`gpu/vk/compat/common/container_hash.h`):
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
