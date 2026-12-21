@@ -19,8 +19,9 @@ use std::process::{Command, ExitCode};
 use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::setup_progress::SetupState;
 use oot_launcher::headless::{
-    parse_args, parse_nav_script, render_legacy_import_summary, render_state, render_steam_summary,
-    run_headless, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
+    export_bug_report_zip, install_launcher_panic_hook, parse_args, parse_bug_report_cli,
+    parse_nav_script, render_bug_report_summary, render_legacy_import_summary, render_state,
+    render_steam_summary, run_headless, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
 };
 
 /// Upper bound on scripted `Nav` input read from `--stdin` (1 MiB).
@@ -304,6 +305,7 @@ fn try_delegate_to_sibling_gui(raw_args: &[OsString], config: &HeadlessConfig) -
 /// Runs the launcher CLI (or delegates to sibling `oot-launcher-ui`) and maps usage vs runtime
 /// failures to exit codes `2` and `1`.
 fn main() -> ExitCode {
+    install_launcher_panic_hook();
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run(&raw_args) {
         Ok(RunOutcome::Delegated(code)) => code,
@@ -354,6 +356,18 @@ fn read_bounded_script<R: Read>(
 
 /// Parses CLI arguments, delegates to sibling `oot-launcher-ui` when graphical, or runs headless execution.
 fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
+    let env_bug_report = std::env::var("OOT_BUG_REPORT").ok();
+    if let Some(req) = parse_bug_report_cli(raw_args, env_bug_report.as_deref())? {
+        let mut diag_config = HeadlessConfig::default();
+        let _ = try_resolve_env_defaults(&mut diag_config);
+        let logs_dir = oot_launcher::headless::resolve_logs_dir_for_config(&diag_config)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dest_dir = req.dest_dir.unwrap_or_else(|| logs_dir.clone());
+        let outcome = export_bug_report_zip(&logs_dir, &dest_dir, "oot-launcher", None)?;
+        print!("{}", render_bug_report_summary(&outcome));
+        return Ok(RunOutcome::Headless(true));
+    }
+
     let mut config = parse_args(std::env::args().skip(1))?;
     try_resolve_env_defaults(&mut config)?;
 
