@@ -618,9 +618,7 @@ impl std::fmt::Display for VerifyError {
             Self::DigestMismatch => write!(f, "artifact SHA-256 does not match metadata"),
             Self::KeyReceiptMissing => write!(f, "key receipt is missing"),
             Self::KeyMismatch => write!(f, "generation cache key does not match"),
-            Self::MalformedKeyReceipt(&ref reason) => {
-                write!(f, "malformed key receipt: {reason}")
-            }
+            Self::MalformedKeyReceipt(reason) => write!(f, "malformed key receipt: {reason}"),
             Self::KeyManifestMismatch => {
                 write!(f, "key receipt does not bind this artifact manifest")
             }
