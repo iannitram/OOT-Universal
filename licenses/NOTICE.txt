@@ -976,7 +976,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
       "control" means (i) the power, direct or indirect, to cause the
       direction or management of such entity, whether by contract or
       otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (ii) beneficial ownership of such entity.
+      outstanding shares, or (iii) beneficial ownership of such entity.
 
       "You" (or "Your") shall mean an individual or Legal Entity
       exercising permissions granted by this License.
@@ -1653,6 +1653,48 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     (cherry-picked from `PrashantJi02/Blond-Peter-Pan-nxnative-improvent`
     `342c94ed`; Copyright (c) 2026 seedds and ocarina/nxnative contributors):
     Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 23 adapted `oot-platform-support` & `oot-build-probe` modules (`#443`–`#447`):
+  - `crates/platform-support/src/android_gpu.rs` from
+    `iannitram/universal-libs` `crates/android/src/gpu.rs` (commit
+    `e878a30806f77968fd2a72ff43f97d4f664cc291`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/device_targets.rs` from
+    `iannitram/universal-libs` (commit
+    `4bdfc1aac0d6ca476216d51ee42db6c4516c44b6`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    target table from `iannitram/potn-dev` `reference/game-targets.md`,
+    `potn-dev#384`; Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp);
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_thermal.rs` from
+    `iannitram/universal-libs` (commit
+    `34c044be346e1a7e271c9aec1c7d81fff3b43943`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    upstream `Nycolazs/ACNHRecomp` `runtime/src/thermal.cpp` commit `b5ad19ee`;
+    idea credit `cesar527/ACNHRecomp`; Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/vblank_pacing.rs` and
+    `crates/platform-support/src/windows_timing.rs` from
+    `iannitram/universal-libs` (commits
+    `3b52cf8ee1042862d30210016441cfd4258321d7` and
+    `37d70d33315fb87366830254307a64bbe146e2a2`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    upstream `Nycolazs/ACNHRecomp` `runtime/src/vblank_rate.h` @ `575dec56`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/compile_budget.rs` (mirrored by
+    `oot_build_probe::job_budget`) from `iannitram/universal-libs` (commit
+    `ac5ebddf2aeca7b3f6c97aab997cc1179ec525ee`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
