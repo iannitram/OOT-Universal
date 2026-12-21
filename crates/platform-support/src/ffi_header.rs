@@ -212,7 +212,6 @@ fn skip_parens(s: &str, open: usize) -> usize {
     for (i, c) in s[open..].char_indices() {
         match c {
             '(' => depth += 1,
-            ') =>_never_ignore' => {}
             ')' => {
                 depth -= 1;
                 if depth == 0 {
@@ -223,4 +222,221 @@ fn skip_parens(s: &str, open: usize) -> usize {
         }
     }
     s.len()
+}
+
+/// The function's name when `statement` declares or defines a function, else `None`.
+fn function_name(statement: &str) -> Option<String> {
+    let s = statement.trim();
+    let first_word: String = s.chars().take_while(|&c| is_ident_char(c)).collect();
+    match first_word.as_str() {
+        "typedef" | "using" | "namespace" | "template" => return None,
+        "struct" | "union" | "enum" if !looks_like_struct_returning_function(s) => return None,
+        _ => {}
+    }
+    let mut from = 0;
+    while let Some(rel) = s[from..].find('(') {
+        let open = from + rel;
+        let name = ident_before(s, open);
+        if is_attribute_keyword(name) {
+            from = skip_parens(s, open);
+            continue;
+        }
+        if name.is_empty() {
+            return None;
+        }
+        let inside = s[open + 1..].trim_start();
+        if inside.starts_with('*') || inside.starts_with('^') || inside.starts_with('&') {
+            return None;
+        }
+        if s[..open].trim_end().len() == name.len() {
+            return None;
+        }
+        if matches!(
+            name,
+            "sizeof" | "return" | "if" | "while" | "for" | "switch" | "decltype" | "static_assert"
+        ) {
+            return None;
+        }
+        return Some(name.to_string());
+    }
+    None
+}
+
+/// Keywords followed by parentheses that are not the declared name: attributes, declspecs,
+/// asm labels and alignment. Only these are stepped over; any other name starting with `__`
+/// (`__errno_location`, `__acrt_iob_func`) is a function, and a leaked one is reported.
+fn is_attribute_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "__attribute__"
+            | "__attribute"
+            | "__declspec"
+            | "__asm__"
+            | "__asm"
+            | "asm"
+            | "__pragma"
+            | "_Pragma"
+            | "alignas"
+            | "_Alignas"
+    )
+}
+
+/// `struct Foo *make(void)` and `struct Foo make(void)` declare functions; `struct Foo` and
+/// `struct Foo { ... } foo` do not. True when a `(` follows at least three words.
+fn looks_like_struct_returning_function(s: &str) -> bool {
+    match s.find('(') {
+        Some(open) => {
+            let head = &s[..open];
+            head.split(|c: char| !is_ident_char(c))
+                .filter(|w| !w.is_empty())
+                .count()
+                >= 3
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEAKY: &str = r#"
+#pragma once
+
+/* Generated with cbindgen:0.27.0 */
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+#define MYGAME_VERSION 3
+#define MYGAME_CALL(x) \
+    helper_call(x)
+
+typedef struct MyGameConfig {
+  uint32_t frame_rate;
+  void (*on_frame)(void *user, uint64_t tick);
+  int (*read_file)(const char *path);
+} MyGameConfig;
+
+typedef void (*MyGameLogFn)(const char *line);
+
+enum MyGameMode {
+  MYGAME_MODE_WINDOWED = 0,
+  MYGAME_MODE_FULLSCREEN = 1,
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
+extern int32_t fflush(void *stream);
+
+void *_wfopen(const uint16_t *name, const uint16_t *mode);
+
+// int commented_out(void);
+/* void also_commented(int a); */
+
+/**
+ * Starts the game. Calls nothing like start_other(void).
+ */
+int32_t mygame_start(const struct MyGameConfig *config);
+
+const char *mygame_version(void);
+
+unsigned long long mygame_ticks(void);
+
+struct MyGameConfig *mygame_default_config(void);
+
+__attribute__((visibility("default"))) bool mygame_ready(void);
+
+extern void (*mygame_hook)(int);
+
+extern const uint32_t MYGAME_MAX_PLAYERS;
+
+void
+mygame_stop(void);
+
+int32_t fflush(void *stream);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+"#;
+
+    #[test]
+    fn catches_leaked_crt_declarations() {
+        assert_eq!(foreign_symbols(LEAKY, "mygame_"), ["fflush", "_wfopen"]);
+    }
+
+    #[test]
+    fn passes_a_clean_header() {
+        let clean = LEAKY
+            .replace("extern int32_t fflush(void *stream);", "")
+            .replace("int32_t fflush(void *stream);", "")
+            .replace(
+                "void *_wfopen(const uint16_t *name, const uint16_t *mode);",
+                "",
+            );
+        assert!(foreign_symbols(&clean, "mygame_").is_empty());
+    }
+
+    #[test]
+    fn every_function_is_read() {
+        assert_eq!(
+            declared_functions(LEAKY),
+            [
+                "fflush",
+                "_wfopen",
+                "mygame_start",
+                "mygame_version",
+                "mygame_ticks",
+                "mygame_default_config",
+                "mygame_ready",
+                "mygame_stop",
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_declspec_inline_and_bodies() {
+        let header = r#"
+__declspec(dllexport) int __cdecl mygame_a(int x);
+static inline int helper_inline(int x) { return x + 1; }
+int mygame_b(void);
+static const char *const NAMES[2] = { "a;b", "c(d)" };
+char mygame_c(char c) __asm__("mygame_c_impl");
+"#;
+        assert_eq!(foreign_symbols(header, "mygame_"), ["helper_inline"]);
+        assert_eq!(
+            declared_functions(header),
+            ["mygame_a", "helper_inline", "mygame_b", "mygame_c"]
+        );
+    }
+
+    #[test]
+    fn an_empty_header_is_clean() {
+        assert!(foreign_symbols("", "mygame_").is_empty());
+        assert!(foreign_symbols("#pragma once\n// nothing\n", "mygame_").is_empty());
+    }
+
+    #[test]
+    fn catches_leaked_double_underscore_crt_names() {
+        let header = r#"
+int *__errno_location(void) __attribute__((const));
+void *__acrt_iob_func(unsigned i);
+__declspec(dllexport) int mygame_d(void);
+"#;
+        assert_eq!(
+            foreign_symbols(header, "mygame_"),
+            ["__errno_location", "__acrt_iob_func"]
+        );
+    }
+
+    #[test]
+    fn extern_c_with_a_single_declaration() {
+        let header = "extern \"C\" int fflush(void *f);\nextern \"C\" { int mygame_x(void); }\n";
+        assert_eq!(foreign_symbols(header, "mygame_"), ["fflush"]);
+    }
 }
