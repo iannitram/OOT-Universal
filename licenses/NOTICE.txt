@@ -1811,6 +1811,68 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     `cc2b9fe01c00ee4cc5161f312b50e64a27718adc`; lineage
     `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`):
     Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 27 adapted `oot-platform-support` & `oot-steam` modules
+  (`#472`–`#476`):
+  - `crates/platform-support/src/app_dirs.rs` from `iannitram/universal-libs`
+    `v0.4.0` (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `58d6295c645ed35c263ff12659e37634fe58eccb`,
+    `c3d3763ba060b4d6d61c2c48bd0133d5218490c3`,
+    `6667a5b64fefb5b578577559e9590c0a019f0042`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`,
+    `iannitram/Uncharted-Universal` @ `52e8ea74fdbd`, `totk-native`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/settings_store.rs` from
+    `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `e918628f1b1ef6f14f06e9b9027c853141fe83fa`,
+    `8493996abe474607d857ff86174721037d12252d`,
+    `380cfc96977234823869db94bfd485f58b08117f`,
+    `b401725558ac4a5838c09a358ccab9a16c5b270b`; lineage
+    `iannitram/ACNH-Universal` `crates/runtime/src/config.rs` @
+    `b7cc8f74405e32454a227ebd36d80239091b688a`; Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/device_profile.rs` from
+    `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `b4f4adfa06786d1d8b642afdcb12b8213b8432bf`,
+    `5c07e57466289c41d5272c94999bbaccc9c9635a`,
+    `6667a5b64fefb5b578577559e9590c0a019f0042`; lineage
+    `iannitram/Uncharted-Universal` @ `52e8ea74fdbd`,
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`,
+    `totk-native`, `iannitram/potn-dev` `reference/game-targets.md`
+    `potn-dev#384`; Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp);
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/bug_report_zip.rs` from
+    `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `b91bf2fb1821a863c8521c8e66913c4fa3df1d77`,
+    `f64fef1ab4709cafb368fc658c26cab0404d7ec8`; lineage
+    `iannitram/ACNH-Universal` `crates/runtime/src/saves/zip.rs` and
+    `runtime/src/bug_report.{h,cpp}` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    uses Howard Hinnant's public-domain `civil_from_days` algorithm; Copyright
+    (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp
+    contributors; Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/steam/src/vdf_compat.rs` from `iannitram/universal-libs` `v0.4.0`
+    (`b9766eba18fad132cf24f34225b66f62abd141dc`, commits
+    `bc0287ef8c9f5ac38e7cd844535ff87a765fc2fc`,
+    `1ad006f557906f487e50123c3a70ebd37a303926`,
+    `333e784f9264737c218d94039145a8b768e63454`,
+    `b401725558ac4a5838c09a358ccab9a16c5b270b`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`,
+    `iannitram/Uncharted-Universal` @ `52e8ea74fdbd`,
+    `iannitram/Wipeout-Universal` @ `dc920054b88f`, `totk-universal` @
+    `62aa12dc499d`; Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp);
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):

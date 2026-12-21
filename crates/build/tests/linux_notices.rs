@@ -439,4 +439,33 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
             "licenses/NOTICE.txt missing Wave 26 entry: {required}"
         );
     }
+    for required in [
+        "app_dirs.rs",
+        "58d6295c645ed35c263ff12659e37634fe58eccb",
+        "c3d3763ba060b4d6d61c2c48bd0133d5218490c3",
+        "settings_store.rs",
+        "e918628f1b1ef6f14f06e9b9027c853141fe83fa",
+        "8493996abe474607d857ff86174721037d12252d",
+        "380cfc96977234823869db94bfd485f58b08117f",
+        "b401725558ac4a5838c09a358ccab9a16c5b270b",
+        "device_profile.rs",
+        "b4f4adfa06786d1d8b642afdcb12b8213b8432bf",
+        "5c07e57466289c41d5272c94999bbaccc9c9635a",
+        "bug_report_zip.rs",
+        "b91bf2fb1821a863c8521c8e66913c4fa3df1d77",
+        "f64fef1ab4709cafb368fc658c26cab0404d7ec8",
+        "vdf_compat.rs",
+        "bc0287ef8c9f5ac38e7cd844535ff87a765fc2fc",
+        "1ad006f557906f487e50123c3a70ebd37a303926",
+        "333e784f9264737c218d94039145a8b768e63454",
+    ] {
+        assert!(
+            NOTICE_TXT.contains(required),
+            "licenses/NOTICE.txt missing Wave 27 entry: {required}"
+        );
+        assert!(
+            NOTICE_LINUX_MD.contains(required),
+            "licenses/NOTICE-linux.md missing Wave 27 entry: {required}"
+        );
+    }
 }
