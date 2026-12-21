@@ -7,11 +7,14 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use oot_steam::{
-    register, status, unregister, FsSteamProbe, Registration, ShortcutState, APP_NAME,
+    register,
+    running::{close_steam_remediation, CompatSteamProbe, RunningError},
+    status, unregister, FsSteamProbe, RegisterError, Registration, ShortcutState, SteamProbe,
+    APP_NAME,
 };
 
 const USAGE: &str = "usage: oot-steam <register|unregister|status> --steam-root DIR --exe PATH \
-[--home DIR] [--user ID] [--allow-running] [--launch-arg ARG]...";
+[--home DIR] [--user ID] [--allow-running] [--compat-probe] [--check-game-mode] [--launch-arg ARG]...";
 
 struct Args {
     command: String,
@@ -20,6 +23,8 @@ struct Args {
     home: Option<PathBuf>,
     user: Option<u32>,
     allow_running: bool,
+    compat_probe: bool,
+    check_game_mode: bool,
     launch_args: Vec<String>,
 }
 
@@ -30,7 +35,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err(format!("unknown command `{command}`"));
     }
     let (mut steam_root, mut exe, mut home, mut user) = (None, None, None, None);
-    let (mut allow_running, mut launch_args) = (false, Vec::new());
+    let (mut allow_running, mut compat_probe, mut check_game_mode, mut launch_args) =
+        (false, false, false, Vec::new());
     while let Some(flag) = raw.next() {
         let mut value = |name: &str| raw.next().ok_or(format!("{name} needs a value"));
         match flag.as_str() {
@@ -43,6 +49,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--launch-arg" => launch_args.push(value("--launch-arg")?),
             "--allow-running" => allow_running = true,
+            "--compat-probe" => compat_probe = true,
+            "--check-game-mode" => check_game_mode = true,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -53,17 +61,32 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
         home,
         user,
         allow_running,
+        compat_probe,
+        check_game_mode,
         launch_args,
     })
 }
 
+/// Formats a [`RegisterError`], appending `vdf_compat` close-Steam remediation when applicable.
+fn format_register_error(err: RegisterError) -> String {
+    if matches!(err, RegisterError::Running(RunningError::SteamRunning)) {
+        format!("{err}. {}", close_steam_remediation())
+    } else {
+        err.to_string()
+    }
+}
+
 /// Executes the requested `oot-steam` subcommand against an explicit `--steam-root`.
 fn run(args: Args) -> Result<(), String> {
-    let home = args
-        .home
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .ok_or("--home is required when HOME is unset")?;
-    let probe = FsSteamProbe::for_home(home);
+    let probe: Box<dyn SteamProbe> = if args.compat_probe {
+        Box::new(CompatSteamProbe::for_host())
+    } else {
+        let home = args
+            .home
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .ok_or("--home is required when HOME is unset")?;
+        Box::new(FsSteamProbe::for_home(home))
+    };
     let mut registration = Registration::new(args.steam_root, args.exe);
     registration.user = args.user;
     for arg in args.launch_args {
@@ -72,10 +95,11 @@ fn run(args: Args) -> Result<(), String> {
     println!("app_name: {APP_NAME}");
     match args.command.as_str() {
         "register" => {
-            let report =
-                register(&registration, &probe, args.allow_running).map_err(|e| e.to_string())?;
+            let report = register(&registration, probe.as_ref(), args.allow_running)
+                .map_err(format_register_error)?;
             println!("app_id: {}", report.app_id);
             println!("game_id: {}", report.game_id);
+            println!("launch_uri: {}", report.launch_uri());
             println!("restart_required: {}", report.restart_required);
             for user in report.users {
                 println!(
@@ -87,10 +111,11 @@ fn run(args: Args) -> Result<(), String> {
             }
         }
         "unregister" => {
-            let report =
-                unregister(&registration, &probe, args.allow_running).map_err(|e| e.to_string())?;
+            let report = unregister(&registration, probe.as_ref(), args.allow_running)
+                .map_err(format_register_error)?;
             println!("app_id: {}", report.app_id);
             println!("game_id: {}", report.game_id);
+            println!("launch_uri: {}", report.launch_uri());
             println!("restart_required: {}", report.restart_required);
             for user in report.users {
                 println!(
@@ -102,10 +127,14 @@ fn run(args: Args) -> Result<(), String> {
             }
         }
         _ => {
-            let report = status(&registration, &probe).map_err(|e| e.to_string())?;
+            let report = status(&registration, probe.as_ref()).map_err(format_register_error)?;
             println!("app_id: {}", report.app_id);
             println!("game_id: {}", report.game_id);
+            println!("launch_uri: {}", report.launch_uri());
             println!("steam_running: {}", report.steam_running);
+            if args.check_game_mode {
+                println!("game_mode: {}", oot_steam::vdf_compat::in_game_mode());
+            }
             for user in report.users {
                 let state = match user.state {
                     ShortcutState::Absent => "absent",

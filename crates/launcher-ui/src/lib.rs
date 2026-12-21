@@ -25,6 +25,8 @@
 //!   - Keep `#[cfg(...)]` gating clean so Linux/Windows/macOS desktop builds and Android
 //!     cross-builds compile with zero clippy warnings.
 
+pub mod diagnostics;
+pub mod display_defaults;
 pub mod mobile;
 
 pub use mobile::{

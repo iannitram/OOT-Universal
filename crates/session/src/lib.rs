@@ -47,5 +47,8 @@ pub use windows_lifecycle::{
     WindowsSessionRequest,
 };
 
+/// Session run-log recording, `M10` redaction, panic hook, and bug-report ZIP helpers (`Wave 28.2`).
+pub mod session_diagnostics;
+
 /// Validated `(env_set, env_remove)` environment overlay bindings for upscaling and frame pacing.
 pub type UpscalingEnvOverlay = (Vec<(&'static str, String)>, Vec<&'static str>);

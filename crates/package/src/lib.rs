@@ -16,6 +16,8 @@ pub mod linkage_preflight;
 pub mod macos;
 pub mod macos_bundle_preflight;
 pub mod manifest;
+pub mod preflight_closure;
+pub mod staged_backup_hook;
 pub mod toolchain_preflight;
 #[cfg(unix)]
 pub mod uninstall;
