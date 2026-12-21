@@ -397,4 +397,22 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
             "licenses/NOTICE.txt missing Wave 24 entry: {required}"
         );
     }
+    for required in [
+        "cli_scanner.rs",
+        "11d8efa97a1449607c47964aca74d8081c3d6178",
+        "3b0157b645b7f4046533e916170eb774022886df",
+        "game_root.rs",
+        "58d6295c645ed35c263ff12659e37634fe58eccb",
+        "player_assemble.rs",
+        "34a0e686e569463c667a416c99fe41ea2ad5ab49",
+        "7b3a12fae6c93d86edfa3a6766858124e61a6d35",
+        "6667a5b64fefb5b578577559e9590c0a019f0042",
+        "spdx_licences.rs",
+        "9865fbaf36fc6b11f19053085d080036cc8d6a69",
+    ] {
+        assert!(
+            NOTICE_TXT.contains(required),
+            "licenses/NOTICE.txt missing Wave 25 entry: {required}"
+        );
+    }
 }

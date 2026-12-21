@@ -1734,6 +1734,36 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     `5b47dd61e27f255d181e83ae1bf67313c82a7e4a`; Copyright (c) 2026 iannitram and
     universal-libs contributors):
     Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 25 adapted `oot-platform-support` & `oot-package` modules
+  (`#457`–`#461`):
+  - `crates/platform-support/src/cli_scanner.rs` from `iannitram/universal-libs`
+    (commits `11d8efa97a1449607c47964aca74d8081c3d6178` and
+    `3b0157b645b7f4046533e916170eb774022886df`; Copyright (c) 2026 iannitram and
+    universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/game_root.rs` from `iannitram/universal-libs`
+    (commit `58d6295c645ed35c263ff12659e37634fe58eccb`; Copyright (c) 2026
+    iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/player_assemble.rs` and
+    `oot_package::linkage_preflight` from `iannitram/universal-libs` (commits
+    `34a0e686e569463c667a416c99fe41ea2ad5ab49`,
+    `7b3a12fae6c93d86edfa3a6766858124e61a6d35`, and
+    `6667a5b64fefb5b578577559e9590c0a019f0042`; lineage
+    `iannitram/ACNH-Universal` @ `be6fcad466986c959d8fd518a9806b31715f99f3` and
+    `b7cc8f74405e32454a227ebd36d80239091b688a`, upstream `Nycolazs/ACNHRecomp`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/spdx_licences.rs` and
+    `oot_package::licence_preflight` from `iannitram/universal-libs` (commit
+    `9865fbaf36fc6b11f19053085d080036cc8d6a69`; lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):

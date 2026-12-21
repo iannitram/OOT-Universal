@@ -122,6 +122,11 @@
 - **`#450` & `#451` (Helium track)**: `build_version.rs` + `oot_package::version_preflight` (`322aaaaa`, MIT), `stage_stamp.rs`, `ffi_header.rs`, & `oot_build_probe::abi_and_stage` (`c777a1ca`, `cd94661c`, `5b47dd61`, MIT), plus `crates/platform-support/tests/wave24_helium.rs`, `crates/package/tests/version_preflight.rs`, and `crates/build/tests/abi_and_stage_probe.rs`.
 - **`#452` (Carbon review & closure)**: Reconciled exports in `crates/platform-support/src/lib.rs`, `crates/package/src/lib.rs`, and `crates/build/src/lib.rs`; hardened `stage_stamp.rs` and `crates/build/src/abi_and_stage.rs` with `AtomicU64` monotonic `.tmp` uniqueness and trailing-dot rejection (with 32x loop regression tests); added explicit `size < 24` dylib command guard and missing-NUL / `sizeofcmds` truncation regression tests in `macos_mach.rs`; synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
 
+### Wave 25 — CLI Scanner, 4-Platform Game Root, Linkage Preflight & SPDX Licence Collector (`#457`–`#461`, In Integration)
+- **`#457` & `#458` (Neon track)**: `cli_scanner.rs` (`universal-libs` `11d8efa9`, `3b0157b6`, MIT), `game_root.rs` (`58d6295c`, MIT, 4-platform 1.0 scope), and `crates/platform-support/tests/wave25_neon.rs`.
+- **`#459` & `#460` (Helium track)**: `player_assemble.rs` (`34a0e686`, `7b3a12fa`, `6667a5b6`, MIT) + `oot_package::linkage_preflight`, `spdx_licences.rs` (`9865fbaf`, MIT) + `oot_package::licence_preflight`, and `crates/platform-support/tests/wave25_helium.rs` / `crates/package/tests/{linkage_preflight,licence_preflight}.rs`.
+- **`#461` (Carbon review & closure)**: Reconciled exports in `crates/{platform-support,package}/src/lib.rs`; fixed `DT_RUNPATH` precedence over `DT_RPATH` and PE `SizeOfOptionalHeader`/file-backed RVA span clamping in `player_assemble.rs`; removed redundant lookup branch/import in `linkage_preflight.rs`; obfuscated synthetic test emails via `concat!` (`M10`); synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
 ## 2. Remaining Open Issues & Gates
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
 - **`#198`** — `U12: Prove or bound Android compiler execution inside the application sandbox` (physical SM-X840 rerun of hardened `:compiler` APK still owed).
@@ -130,7 +135,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–24 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–25 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
