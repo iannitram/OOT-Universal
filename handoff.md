@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-20  
-**Baseline `main`:** `d552397ea47f4ef3a4313d8f9e4ade8d35a9e13c` (Waves 2–26B merged through PRs `#462` `410736f6`, `#463` `6faf91f7`, `#464` `ba122ad6`, `#470` `fbf50372`, and `#471` `d552397e`, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`, Wave 19 PRs `#421` & `#422`, Wave 20 PR `#440`, Waves 21–24 PRs `#441`, `#442`, `#448`, `#454`, `#455`, `#456`, `#462`, Wave 25 PRs `#463` & `#464`, and Wave 26 PRs `#470` & `#471`; Wave 27 `#472`–`#476` in integration via Wave 27A PR `#477` + Wave 27B)  
+**Baseline `main`:** `5d5b0764aec56049a75ec0bb83e60bc79719a3b5` (Waves 2–27A merged through PRs `#462` `410736f6`, `#463` `6faf91f7`, `#464` `ba122ad6`, `#470` `fbf50372`, `#471` `d552397e`, and `#477` `5d5b0764`, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`, Wave 19 PRs `#421` & `#422`, Wave 20 PR `#440`, Waves 21–24 PRs `#441`, `#442`, `#448`, `#454`, `#455`, `#456`, `#462`, Wave 25 PRs `#463` & `#464`, Wave 26 PRs `#470` & `#471`, and Wave 27A PR `#477`; Wave 27B `#476` in integration)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -33,7 +33,7 @@
 
 ### Wave 5 — Android ARM64 Runtime Planner, Packaging, Session & Launcher Wiring (2/2 Merged)
 - **PR #351** (`5975a72f809b0566f2ca94a0180f7b3e3a60ff8a`, closes `#349`): `android_runtime` Vulkan planner & ELF64 validator, deterministic `oot-universal.android-apk.v1` packager/verifier, `M19` sandbox installer/rollback/uninstaller (`oot-install *-android`).
-- **PR #352** (`962952b78e82c882f14c385c5cd31f11d4cb100a`, closes `#350`): `android_lifecycle`, `SettingsStore::AndroidFilesDir` (`OOT_ANDROID_FILES_DIR`), and headless Android launcher wiring.
+- **PR #352** (`962952b78e82c882f14c34e86a28c0ab2`, closes `#350`): `android_lifecycle`, `SettingsStore::AndroidFilesDir` (`OOT_ANDROID_FILES_DIR`), and headless Android launcher wiring.
 
 ### Wave 6 — Upscaling & Live Save-Relay Wiring (2/2 Merged)
 - **PR #356** (`ac98bca7ca2f61ccd77943a9f3d8b6f441f0952b`, closes `#355`, `U13`/`M13`): Settings schema v2 (`UpscalingConfig`, `UpscalerMode`, `UpscalerQuality`, `FramePacingMode`), v1→v2 codec migration, `UpscalerCapability` (`FsrVulkan`, `MetalFxSpatial`, `MetalFxTemporal`), build-flag/cache-key & runtime env plumbing (`UpscalingBuildOption`, `OOT_UPSCALER=*`, `RX_VK_FSR_ENABLE`, `OOT_METALFX_BUILD`, `OOT_METALFX_*`, `RX_VK_UPSCALE`), and Slint UI selector.
@@ -132,9 +132,9 @@
 - **`#466` & `#467` (Helium track)**: `run_logs.rs` (`2b18fc6c`, `67d1856a`, MIT) + `crates/platform-support/tests/wave26_panic_hook.rs`, `staged_backup.rs` (`73bd1838`, MIT), `buildtools_pins.rs` & `oot_build_probe::pinned_tools` (`cc2b9fe0`, MIT), and `crates/platform-support/tests/wave26_helium.rs` / `crates/build/tests/pinned_tools_probe.rs`.
 - **`#469` (Carbon review & closure)**: Reconciled exports in `crates/{platform-support,build}/src/lib.rs`; added Unix `(dev, ino)` hard-link identity check in `fsutil::copy_and_sha256` before truncating (with regression test in `wave26_neon.rs`) and cross-OS Windows/Unix fake-tool harness in `pinned_tools_probe.rs`; synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
 
-### Wave 27 — Cross-OS App Dirs, INI Settings Store, 8-Device Profiles, Bug Report ZIP & Binary VDF Compat (`#472`–`#476`, In Integration via Wave 27A PR `#477` + Wave 27B)
-- **`#472` & `#473` (Neon track)**: `app_dirs.rs` (`universal-libs` `58d6295c`, `c3d3763b`, `6667a5b6`, MIT), `settings_store.rs` (`e918628f`, `8493996a`, `380cfc96`, `b4017255`, MIT), and `crates/platform-support/tests/wave27_neon.rs`.
-- **`#475` & `#474` (Helium track)**: `device_profile.rs` (`b4f4adfa`, `5c07e574`, `6667a5b6`, `potn-dev#384`, MIT), `bug_report_zip.rs` (`b91bf2fb`, `f64fef1a`, MIT), `crates/steam/src/vdf_compat.rs` (`bc0287ef`, `1ad006f5`, `333e784f`, `b4017255`, MIT), `crates/platform-support/tests/wave27_helium.rs`, and `crates/steam/tests/wave27_vdf_compat.rs`.
+### Wave 27 — Cross-OS App Dirs, INI Settings Store, 8-Device Profiles, Bug Report ZIP & Binary VDF Compat (`#472`–`#476`, Wave 27A Merged via PR `#477` `5d5b0764` + Wave 27B)
+- **`#472` & `#473` (Neon track, PR `#477`)**: `app_dirs.rs` (`universal-libs` `58d6295c`, `c3d3763b`, `6667a5b6`, MIT), `settings_store.rs` (`e918628f`, `8493996a`, `380cfc96`, `b4017255`, MIT), and `crates/platform-support/tests/wave27_neon.rs`.
+- **`#475` & `#474` (Helium track, PR `#477`)**: `device_profile.rs` (`b4f4adfa`, `5c07e574`, `6667a5b6`, `potn-dev#384`, MIT), `bug_report_zip.rs` (`b91bf2fb`, `f64fef1a`, MIT), `crates/steam/src/vdf_compat.rs` (`bc0287ef`, `1ad006f5`, `333e784f`, `b4017255`, MIT), `crates/platform-support/tests/wave27_helium.rs`, and `crates/steam/tests/wave27_vdf_compat.rs`.
 - **`#476` (Carbon review & reconciliation)**: Single-stat `read_file` & stricter key/value validation in `settings_store.rs`, checked integer conversions (`u16`/`u32`/`usize`) & `\`/`/` Windows home redaction in `bug_report_zip.rs`, expanded regression tests (119/119 workspace tests passing; host, Windows, and Android clippy `-D warnings` clean), canonical `lib.rs` reconciliation (83 modules in `oot-platform-support`), and `R30` notices/docs sync.
 
 ## 2. Remaining Open Issues & Gates
