@@ -431,4 +431,23 @@ fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
             "licenses/NOTICE-windows.md missing Wave 27 entry: {marker}"
         );
     }
+    assert!(
+        packaged_notice.contains(ROOT_LICENSE.trim()),
+        "packaged NOTICE.txt embedded GNU GPL-3.0 must remain 100% byte-identical to root LICENSE"
+    );
+    for marker in [
+        "Wave 28",
+        "Zero new external crate dependencies",
+        "app_dirs_settings.rs",
+        "device_defaults.rs",
+        "session_diagnostics.rs",
+        "staged_backup_hook.rs",
+        "preflight_closure.rs",
+        "display_defaults.rs",
+    ] {
+        assert!(
+            NOTICE_WINDOWS_MD.contains(marker),
+            "licenses/NOTICE-windows.md missing Wave 28 entry: {marker}"
+        );
+    }
 }
