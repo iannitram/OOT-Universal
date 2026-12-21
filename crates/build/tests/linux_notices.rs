@@ -373,4 +373,28 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
             "licenses/NOTICE.txt must not list wasm32/host-only crate: {excluded}"
         );
     }
+    for required in [
+        "linux_bench.rs",
+        "ecf952f4e09f8b400c8d7f50244683b64847f005",
+        "input_script.rs",
+        "d751b0db5852f7a4e5aa3c204b32a0676e1d0ae0",
+        "5695238342ae949d198a9d0b67d0baebbaf38d6b",
+        "macos_mach.rs",
+        "macos_app_bundle.rs",
+        "ca0ab9e35d11ad0a43b530a4b87e98b520fbc98a",
+        "ea31294e1baf939acffaf97957c923eb217bebd8",
+        "434b9378e31f618f7d549ea7cfba3f5f945841ba",
+        "build_version.rs",
+        "322aaaaaa3e55e726f6033470867fb987748197a",
+        "stage_stamp.rs",
+        "ffi_header.rs",
+        "c777a1ca3b257136e95ff0bc5b7c5e2eaf918b2b",
+        "cd94661cd5e274bf7afdfa5dbc17c45119c9acc7",
+        "5b47dd61e27f255d181e83ae1bf67313c82a7e4a",
+    ] {
+        assert!(
+            NOTICE_TXT.contains(required),
+            "licenses/NOTICE.txt missing Wave 24 entry: {required}"
+        );
+    }
 }

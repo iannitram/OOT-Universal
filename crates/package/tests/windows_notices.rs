@@ -369,4 +369,18 @@ fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
     assert!(packaged_notice.contains("14. Windows Build & Packaged Binary Closure"));
     assert!(packaged_notice.contains("Boost Software License - Version 1.0 - August 17th, 2003"));
     assert!(packaged_notice.contains("--- LLVM Exceptions to the Apache 2.0 License ----"));
+    for marker in [
+        "linux_bench.rs",
+        "input_script.rs",
+        "macos_mach.rs",
+        "macos_app_bundle.rs",
+        "build_version.rs",
+        "stage_stamp.rs",
+        "ffi_header.rs",
+    ] {
+        assert!(
+            packaged_notice.contains(marker),
+            "packaged NOTICE.txt missing Wave 24 entry: {marker}"
+        );
+    }
 }
