@@ -131,10 +131,68 @@ fn linux_notice_bundle_and_census_cover_all_required_components() {
         "af07b1df5bdb8aeff76c8bcfd816be4295d5e06f",
         "metal_pin.rs",
         "90f2e6e22654aee88d3df09bcbcab86af4633dfd",
+        "gpu_caps.rs",
+        "81cd7fda540e3465b7228b7c5c29c3ee91744a35",
+        "cpu_level.rs",
+        "screen_fit.rs",
+        "b7cc8f74405e32454a227ebd36d80239091b688a",
+        "BelmanteGu",
+        "android_screen.rs",
+        "android_fold.rs",
+        "metal_texview_cache.rs",
+        "bd3a19fdd8e214c75d4abe62822a2f0127d2f4df",
+        "display_runtime.rs",
+        "92a97e4bfe1665f303c503754be9b3a87b7456c2",
+        "aspect.rs",
+        "a5518d3b77cf23ca569bd71ac42accfa51d7b283",
+        "envflag.rs",
+        "f899d94a4cd506c0b541d3baaf6a188a48c08031",
+        "output_guard.rs",
+        "f8f06654bacefcfd5aee5bca21ff52b84f93381e",
+        "35cd7b49b076da492128a704fe69d324754a0a3e",
+        "metal_shared_page_guard.rs",
+        "453d67571750567fd87feebe4c1692af5f756bfb",
+        "Eliran Zach (thehobbit85)",
+        "android_placement.rs",
+        "e2724c0dbbc0d0e09f7b687751c401389c3fddeb",
+        "5d403cb8482ff1f558d18790abf856a815b4292d",
+        "android_perf_hint.rs",
+        "1a74d0237568b46afbb250d78b856e2802a4acc1",
+        "android_game_mode.rs",
+        "0315d5f5a9451b46867888ef4bdf0faef153e678",
+        "android_proof.rs",
+        "toolchain_check.rs",
+        "oot_package::toolchain_preflight",
+        "f4e47bcb65a96cc15617c1153af1fcac54255f53",
+        "metal_framegen_cadence.rs",
+        "80d92a13282b07a49d2592119c0135dcdfdc4334",
+        "PrashantJi02",
+        "342c94ed",
     ] {
         assert!(
             NOTICE_TXT.contains(marker),
-            "licenses/NOTICE.txt missing Wave 17.3/18/19 attribution: {marker}"
+            "licenses/NOTICE.txt missing Wave 17.3/18/19/20/21/22 attribution: {marker}"
+        );
+    }
+    for w22_marker in [
+        "android_placement.rs",
+        "e2724c0dbbc0d0e09f7b687751c401389c3fddeb",
+        "5d403cb8482ff1f558d18790abf856a815b4292d",
+        "android_perf_hint.rs",
+        "1a74d0237568b46afbb250d78b856e2802a4acc1",
+        "android_game_mode.rs",
+        "0315d5f5a9451b46867888ef4bdf0faef153e678",
+        "android_proof.rs",
+        "toolchain_check.rs",
+        "oot_package::toolchain_preflight",
+        "f4e47bcb65a96cc15617c1153af1fcac54255f53",
+        "metal_framegen_cadence.rs",
+        "80d92a13282b07a49d2592119c0135dcdfdc4334",
+        "342c94ed",
+    ] {
+        assert!(
+            NOTICE_LINUX_MD.contains(w22_marker),
+            "licenses/NOTICE-linux.md missing Wave 22 attribution: {w22_marker}"
         );
     }
     assert!(!NOTICE_TXT.contains("apple_provisioning.rs"));

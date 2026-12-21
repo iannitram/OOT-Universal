@@ -976,7 +976,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
       "control" means (i) the power, direct or indirect, to cause the
       direction or management of such entity, whether by contract or
       otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
+      outstanding shares, or (ii) beneficial ownership of such entity.
 
       "You" (or "Your") shall mean an individual or Legal Entity
       exercising permissions granted by this License.
@@ -1537,6 +1537,122 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     Copyright (c) 2026 jhaizhou; Copyright (c) 2026 LNPANDY and NX2Apple
     contributors):
     Licence: MIT (`crates/platform-support/licenses/nx2apple-MIT.txt`)
+- Wave 20 adapted `oot-platform-support` modules (`#423`–`#426`):
+  - `crates/platform-support/src/gpu_caps.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/gpu.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (Copyright (c) 2026 iannitram
+    and universal-libs contributors; Licence: MIT,
+    `crates/platform-support/licenses/universal-libs-MIT.txt`) and
+    `pixl27/ProjectReLink` `gpu/vk/vk_draw.cpp` @
+    `81cd7fda540e3465b7228b7c5c29c3ee91744a35` (Copyright (c) 2026
+    ProjectReLink contributors; Licence: GPL-3.0, Section 1 above)
+  - `crates/platform-support/src/cpu_level.rs` and
+    `crates/platform-support/src/screen_fit.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/{cpu_level,screen_fit}.rs`,
+    `crates/android/src/cpu.rs`, and `crates/linux/src/lib.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`
+    and `Nycolazs/ACNHRecomp` (Copyright (c) 2026 BelmanteGu
+    (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp contributors;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_screen.rs` and
+    `crates/platform-support/src/android_fold.rs` from
+    `iannitram/universal-libs` `crates/android/src/{screen,fold}.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_texview_cache.rs` from
+    `RedSolos/ocarina` `dm/gfx/nvn/nvn_mtl.m` and `dm/gfx/tests/t_view_cache.m`
+    @ `bd3a19fdd8e214c75d4abe62822a2f0127d2f4df` (cherry-picked from
+    `seedds/nxnative` @ `ac55c6b430166aa701ce9506b37d6ef937617949`; Copyright
+    (c) 2026 seedds and ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 21 adapted `oot-platform-support` modules (`#430`–`#433`):
+  - `crates/platform-support/src/display_runtime.rs` from
+    `iannitram/universal-libs` `crates/universal-core/src/display.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `92a97e4bfe1665f303c503754be9b3a87b7456c2`; Copyright (c) 2026 iannitram
+    and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/aspect.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/aspect.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `a5518d3b77cf23ca569bd71ac42accfa51d7b283`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/envflag.rs` from `iannitram/universal-libs`
+    `crates/universal-core/src/envflag.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `f899d94a4cd506c0b541d3baaf6a188a48c08031`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/output_guard.rs` (wired into `oot-package`)
+    from `iannitram/universal-libs` `crates/universal-core/src/output_guard.rs`
+    @ `b9766eba18fad132cf24f34225b66f62abd141dc` (commits
+    `f8f06654bacefcfd5aee5bca21ff52b84f93381e` and
+    `35cd7b49b076da492128a704fe69d324754a0a3e`, ported from
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_shared_page_guard.rs` from
+    `RedSolos/ocarina` `dm/gfx/nvn/nvn_dirty.c` and
+    `dm/gfx/tests/t_dirty_race.c` @ `453d67571750567fd87feebe4c1692af5f756bfb`
+    (cherry-picked from `1e69c180cea86e9498f36e40eec7232e412aacbd`, PR `#2136`;
+    Copyright (c) 2026 Eliran Zach (thehobbit85); Copyright (c) 2026 seedds and
+    ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
+- Wave 22 adapted `oot-platform-support` & `oot-package` modules (`#435`–`#439`):
+  - `crates/platform-support/src/android_placement.rs` from
+    `iannitram/universal-libs` `crates/android/src/placement.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `e2724c0dbbc0d0e09f7b687751c401389c3fddeb`, lineage
+    `iannitram/ACNH-Universal` @ `5d403cb8482ff1f558d18790abf856a815b4292d`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram and universal-libs
+    contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_perf_hint.rs` from
+    `iannitram/universal-libs` `crates/android/src/perf.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `1a74d0237568b46afbb250d78b856e2802a4acc1`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_game_mode.rs` from
+    `iannitram/universal-libs` `crates/android/src/game_mode.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `0315d5f5a9451b46867888ef4bdf0faef153e678`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/android_proof.rs` from
+    `iannitram/universal-libs` `crates/android/src/proof.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (`v0.4.0`; Copyright (c) 2026
+    iannitram and universal-libs contributors):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/toolchain_check.rs` (wired into
+    `oot_package::toolchain_preflight`) from `iannitram/universal-libs`
+    `crates/universal-core/src/toolchain.rs` @
+    `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
+    `f4e47bcb65a96cc15617c1153af1fcac54255f53`, lineage
+    `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+    Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026
+    ACNHRecomp contributors; Copyright (c) 2026 iannitram):
+    Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+  - `crates/platform-support/src/metal_framegen_cadence.rs` from
+    `RedSolos/ocarina` @ `80d92a13282b07a49d2592119c0135dcdfdc4334`
+    (cherry-picked from `PrashantJi02/Blond-Peter-Pan-nxnative-improvent`
+    `342c94ed`; Copyright (c) 2026 seedds and ocarina/nxnative contributors):
+    Licence: MIT (`crates/platform-support/licenses/nxnative-MIT.txt`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):
