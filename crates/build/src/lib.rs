@@ -194,6 +194,8 @@ pub mod android_relink_game;
 #[cfg(any(unix, windows))]
 pub mod android_toolchain;
 mod cache_key;
+/// Memory-bounded worker planning for `nx2/build.py` and `nx2/make_game.py`.
+pub mod job_budget;
 /// macOS Apple Silicon (`arm64`) Mach-O verification, game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
 pub mod macos_relink_game;
