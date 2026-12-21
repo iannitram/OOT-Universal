@@ -156,6 +156,11 @@ fn tree_permissions_symlink_safety_and_retry_removal() {
     assert!(!dst.join(".DS_Store").exists());
     assert!(!dst.join("skip.me").exists());
 
+    let dst_follow = dir.join("dst_follow");
+    copy_tree_following_links(&src, &dst_follow).unwrap();
+    assert!(dst_follow.join("a/keep.txt").exists());
+    assert!(!dst_follow.join(".DS_Store").exists());
+
     #[cfg(unix)]
     {
         let cyc = dir.join("cyc");
@@ -328,7 +333,6 @@ fn dir_link_validation_and_round_trip() {
 
     let dir = scratch_dir("link");
     let target = dir.join("target");
-    let link = dir.join("sub/link");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("marker.txt"), b"hi").unwrap();
 
@@ -347,6 +351,7 @@ fn dir_link_validation_and_round_trip() {
 
     #[cfg(unix)]
     {
+        let link = dir.join("sub/link");
         link_dir(&target, &link).unwrap();
         assert!(is_dir_link(&link));
         // Idempotent second call.
