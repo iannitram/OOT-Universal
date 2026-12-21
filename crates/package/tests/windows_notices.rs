@@ -394,4 +394,20 @@ fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
             "packaged NOTICE.txt missing Wave 25 entry: {marker}"
         );
     }
+    for marker in [
+        "fsutil.rs",
+        "atomic_io.rs",
+        "dir_link.rs",
+        "run_logs.rs",
+        "staged_backup.rs",
+        "buildtools_pins.rs",
+        "pinned_tools.rs",
+        "ArtCraft Team",
+        "civil_from_days",
+    ] {
+        assert!(
+            packaged_notice.contains(marker),
+            "packaged NOTICE.txt missing Wave 26 entry: {marker}"
+        );
+    }
 }

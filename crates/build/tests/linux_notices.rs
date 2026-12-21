@@ -415,4 +415,28 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
             "licenses/NOTICE.txt missing Wave 25 entry: {required}"
         );
     }
+    for required in [
+        "fsutil.rs",
+        "0d88f99d5eaac9b09c9f043de0c289f7000a85d4",
+        "atomic_io.rs",
+        "aa61feb0949596a9c03f49a81f70c931f1bbc410",
+        "f3327e14ca55e6ff65ab82e629917b38a6590e3a",
+        "ArtCraft Team",
+        "dir_link.rs",
+        "90cb2aa6ba2caecd6820ddecb2fc1f9c5b008034",
+        "run_logs.rs",
+        "2b18fc6c8d4924a57c61aa35b9f066bfb93675cf",
+        "67d1856a2fcc89562e0f04e8e62eddbf3eeab2cb",
+        "civil_from_days",
+        "staged_backup.rs",
+        "73bd18389b1fe31d080c07c7a636b5fc2bc9dd2f",
+        "buildtools_pins.rs",
+        "pinned_tools.rs",
+        "cc2b9fe01c00ee4cc5161f312b50e64a27718adc",
+    ] {
+        assert!(
+            NOTICE_TXT.contains(required),
+            "licenses/NOTICE.txt missing Wave 26 entry: {required}"
+        );
+    }
 }
