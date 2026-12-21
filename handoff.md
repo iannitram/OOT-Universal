@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
 **Last updated:** 2026-12-20  
-**Baseline `main`:** `ba122ad6d569c02d369663150fd74fc71f384c22` (Waves 2–25B merged through PRs `#462` `410736f6`, `#463` `6faf91f7`, and `#464` `ba122ad6`, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`, Wave 19 PRs `#421` & `#422`, Wave 20 PR `#440`, Waves 21–24 PRs `#441`, `#442`, `#448`, `#454`, `#455`, `#456`, `#462`, and Wave 25 PRs `#463` & `#464`; Wave 26 `#465`–`#469` in integration via PR `#470` + Wave 26B)  
+**Baseline `main`:** `d552397ea47f4ef3a4313d8f9e4ade8d35a9e13c` (Waves 2–26B merged through PRs `#462` `410736f6`, `#463` `6faf91f7`, `#464` `ba122ad6`, `#470` `fbf50372`, and `#471` `d552397e`, including Wave 16 `#400` / `#401` `ad55ff21`, Wave 17 PRs `#412` `4cc2c526` & `#413` `7201c788`, Wave 18 PRs `#414` `0f89faa2` & `#420` `ba925612`, Wave 19 PRs `#421` & `#422`, Wave 20 PR `#440`, Waves 21–24 PRs `#441`, `#442`, `#448`, `#454`, `#455`, `#456`, `#462`, Wave 25 PRs `#463` & `#464`, and Wave 26 PRs `#470` & `#471`; Wave 27 `#472`–`#476` in integration via Wave 27A PR `#477` + Wave 27B)  
 **1.0 Scope:** 5 devices across 4 platforms — AMD handheld & Strix Halo tablet (SteamOS/Linux), RTX 3090 Ti desktop (Windows 11), Apple Silicon Mac (macOS), and Adreno Android device (SM-X840).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -127,10 +127,15 @@
 - **`#459` & `#460` (Helium track)**: `player_assemble.rs` (`34a0e686`, `7b3a12fa`, `6667a5b6`, MIT) + `oot_package::linkage_preflight`, `spdx_licences.rs` (`9865fbaf`, MIT) + `oot_package::licence_preflight`, and `crates/platform-support/tests/wave25_helium.rs` / `crates/package/tests/{linkage_preflight,licence_preflight}.rs`.
 - **`#461` (Carbon review & closure, PR `#464` `ba122ad6`)**: Reconciled exports in `crates/{platform-support,package}/src/lib.rs`; fixed `DT_RUNPATH` precedence over `DT_RPATH` and PE `SizeOfOptionalHeader`/file-backed RVA span clamping in `player_assemble.rs`; removed redundant lookup branch/import in `linkage_preflight.rs`; obfuscated synthetic test emails via `concat!` (`M10`); synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
 
-### Wave 26 — Streaming SHA-256/`fsutil`, Atomic I/O & Fleet Ledger, Dir Links, Run Logs, Staged Backups & Pinned Build Tools (`#465`–`#469`, In Integration via PR `#470` + Wave 26B)
+### Wave 26 — Streaming SHA-256/`fsutil`, Atomic I/O & Fleet Ledger, Dir Links, Run Logs, Staged Backups & Pinned Build Tools (`#465`–`#469`, 2/2 Merged via PR `#470` `fbf50372` & PR `#471` `d552397e`)
 - **`#465` & `#468` (Neon track)**: `fsutil.rs` (`universal-libs` `0d88f99d`, MIT), `atomic_io.rs` (`aa61feb0`, `craft-libs` `f3327e14`, MIT), `dir_link.rs` (`90cb2aa6`, MIT), and `crates/platform-support/tests/wave26_neon.rs`.
 - **`#466` & `#467` (Helium track)**: `run_logs.rs` (`2b18fc6c`, `67d1856a`, MIT) + `crates/platform-support/tests/wave26_panic_hook.rs`, `staged_backup.rs` (`73bd1838`, MIT), `buildtools_pins.rs` & `oot_build_probe::pinned_tools` (`cc2b9fe0`, MIT), and `crates/platform-support/tests/wave26_helium.rs` / `crates/build/tests/pinned_tools_probe.rs`.
 - **`#469` (Carbon review & closure)**: Reconciled exports in `crates/{platform-support,build}/src/lib.rs`; added Unix `(dev, ino)` hard-link identity check in `fsutil::copy_and_sha256` before truncating (with regression test in `wave26_neon.rs`) and cross-OS Windows/Unix fake-tool harness in `pinned_tools_probe.rs`; synced `PEERS.md`, `licenses/NOTICE*`, notice tests, `ROADMAP.md`, `docs/code-map.md`, `handoff.md`, and `docs/validation/1.0-release-signoff-dossier.md`.
+
+### Wave 27 — Cross-OS App Dirs, INI Settings Store, 8-Device Profiles, Bug Report ZIP & Binary VDF Compat (`#472`–`#476`, In Integration via Wave 27A PR `#477` + Wave 27B)
+- **`#472` & `#473` (Neon track)**: `app_dirs.rs` (`universal-libs` `58d6295c`, `c3d3763b`, `6667a5b6`, MIT), `settings_store.rs` (`e918628f`, `8493996a`, `380cfc96`, `b4017255`, MIT), and `crates/platform-support/tests/wave27_neon.rs`.
+- **`#475` & `#474` (Helium track)**: `device_profile.rs` (`b4f4adfa`, `5c07e574`, `6667a5b6`, `potn-dev#384`, MIT), `bug_report_zip.rs` (`b91bf2fb`, `f64fef1a`, MIT), `crates/steam/src/vdf_compat.rs` (`bc0287ef`, `1ad006f5`, `333e784f`, `b4017255`, MIT), `crates/platform-support/tests/wave27_helium.rs`, and `crates/steam/tests/wave27_vdf_compat.rs`.
+- **`#476` (Carbon review & reconciliation)**: Single-stat `read_file` & stricter key/value validation in `settings_store.rs`, checked integer conversions (`u16`/`u32`/`usize`) & `\`/`/` Windows home redaction in `bug_report_zip.rs`, expanded regression tests (119/119 workspace tests passing; host, Windows, and Android clippy `-D warnings` clean), canonical `lib.rs` reconciliation (83 modules in `oot-platform-support`), and `R30` notices/docs sync.
 
 ## 2. Remaining Open Issues & Gates
 - **`#292` & `#377`** — Owner `workflow`-scoped push to apply the verified `.github/workflows/{linux-probes,build-linux-package}.yml` patches (`#292` items 1 & 4, plus `test_run_android_compiler.py`) and retire obsolete workflow files/legs (`#377`).
@@ -140,7 +145,7 @@
 - **`#109`** — `U01/G1: Prepare and run the pinned base benchmark` (`needs-owner-device`).
 - **Owner Release Gates (All OPEN, 5-device 1.0 scope)** — `M15` (Windows 11 / RTX 3090 Ti), `M16` (Apple Silicon macOS), `M18` (Android SM-X840), `R30` (5-device live `save-relay` round trips + `licenses/NOTICE.txt` sign-off), and `SPEC.md` approval.
 
-> **Verification Distinction:** All Waves 2–26 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
+> **Verification Distinction:** All Waves 2–27 software and CI work is verified exclusively against authored fixtures, fake toolchains, fake runtimes, and static/CI checks. Physical owner-device acceptance remains **OPEN** for all 5 target devices.
 
 ## 3. Immediate Owner Sign-Off Steps
 1. **Push the combined `.github/workflows/` bundle** with a `workflow`-scoped GitHub token (`#292` items 1 & 4 + `#377` obsolete workflow cleanup), confirming `Rust checks`, `Rust checks (Apple)` (note `R24`), `Linux probes`, and `Linux application package CI` are green on `main`.
