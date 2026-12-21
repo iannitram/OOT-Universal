@@ -1020,6 +1020,54 @@ pub fn plan_android_extended_vulkan_runtime<'a>(
     })
 }
 
+/// Composed Wave 22 Android thread placement, ADPF target duration, and Game Mode plan (`#436`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidThreadPlacementPlan {
+    /// CPU indices assigned to [`crate::android_placement::Role::Present`].
+    pub present_cpus: Vec<usize>,
+    /// CPU indices assigned to [`crate::android_placement::Role::GameMain`].
+    pub game_main_cpus: Vec<usize>,
+    /// Fallback CPU indices excluding the slowest efficiency cluster when heterogeneous.
+    pub fallback_cpus: Vec<usize>,
+    /// ADPF target work duration in nanoseconds from [`crate::android_perf_hint::session_target_ns`].
+    pub adpf_target_ns: i64,
+    /// Parsed Android `GameManager` mode from [`crate::android_game_mode::GameMode::from_raw`].
+    pub game_mode: crate::android_game_mode::GameMode,
+}
+
+/// Computes big.LITTLE thread placement masks, ADPF target work duration, and parsed
+/// Android `GameManager` mode from per-CPU max clock readings, target frame rate, optional
+/// panel vblank budget, and raw Game Mode integer (`#436`).
+pub fn plan_android_thread_placement_and_adpf_target(
+    cpu_clocks: &[Option<u64>],
+    target_fps: u32,
+    panel_frame_budget_ns: Option<u64>,
+    game_mode_raw: i32,
+) -> AndroidThreadPlacementPlan {
+    let filled = crate::android_placement::fill_unknown_as_little(cpu_clocks);
+    let clusters = crate::android_placement::clusters_from_max_freqs(&filled);
+    let present_cpus =
+        crate::android_placement::cpus_for_role(crate::android_placement::Role::Present, &clusters);
+    let game_main_cpus = crate::android_placement::cpus_for_role(
+        crate::android_placement::Role::GameMain,
+        &clusters,
+    );
+    let fallback_cpus = crate::android_placement::fallback_cpus(&clusters);
+    let period_ns = panel_frame_budget_ns
+        .and_then(|ns| i64::try_from(ns).ok())
+        .unwrap_or(0);
+    let adpf_target_ns = crate::android_perf_hint::session_target_ns(period_ns, None, target_fps);
+    let game_mode = crate::android_game_mode::GameMode::from_raw(game_mode_raw);
+
+    AndroidThreadPlacementPlan {
+        present_cpus,
+        game_main_cpus,
+        fallback_cpus,
+        adpf_target_ns,
+        game_mode,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

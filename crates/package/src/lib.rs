@@ -13,6 +13,7 @@ mod fs_util;
 pub mod install;
 pub mod macos;
 pub mod manifest;
+pub mod toolchain_preflight;
 #[cfg(unix)]
 pub mod uninstall;
 pub mod windows;
