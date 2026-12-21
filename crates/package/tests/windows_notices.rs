@@ -410,4 +410,25 @@ fn staged_windows_release_bundles_updated_embedded_notice_bundle() {
             "packaged NOTICE.txt missing Wave 26 entry: {marker}"
         );
     }
+    for marker in [
+        "app_dirs.rs",
+        "settings_store.rs",
+        "device_profile.rs",
+        "bug_report_zip.rs",
+        "vdf_compat.rs",
+        "58d6295c645ed35c263ff12659e37634fe58eccb",
+        "e918628f1b1ef6f14f06e9b9027c853141fe83fa",
+        "b4f4adfa06786d1d8b642afdcb12b8213b8432bf",
+        "b91bf2fb1821a863c8521c8e66913c4fa3df1d77",
+        "bc0287ef8c9f5ac38e7cd844535ff87a765fc2fc",
+    ] {
+        assert!(
+            packaged_notice.contains(marker),
+            "packaged NOTICE.txt missing Wave 27 entry: {marker}"
+        );
+        assert!(
+            NOTICE_WINDOWS_MD.contains(marker),
+            "licenses/NOTICE-windows.md missing Wave 27 entry: {marker}"
+        );
+    }
 }
