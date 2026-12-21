@@ -468,4 +468,27 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
             "licenses/NOTICE-linux.md missing Wave 27 entry: {required}"
         );
     }
+    assert!(
+        NOTICE_TXT
+            .as_bytes()
+            .windows(include_bytes!("../../../LICENSE").len())
+            .any(|w| w == include_bytes!("../../../LICENSE"))
+            || NOTICE_TXT.contains(include_str!("../../../LICENSE").trim()),
+        "licenses/NOTICE.txt embedded GNU GPL-3.0 must remain 100% byte-identical to root LICENSE"
+    );
+    for required in [
+        "Wave 28",
+        "Zero new external crate dependencies",
+        "app_dirs_settings.rs",
+        "device_defaults.rs",
+        "session_diagnostics.rs",
+        "staged_backup_hook.rs",
+        "preflight_closure.rs",
+        "display_defaults.rs",
+    ] {
+        assert!(
+            NOTICE_LINUX_MD.contains(required),
+            "licenses/NOTICE-linux.md missing Wave 28 entry: {required}"
+        );
+    }
 }
