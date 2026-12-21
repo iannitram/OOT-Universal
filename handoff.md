@@ -33,7 +33,7 @@
 
 ### Wave 5 — Android ARM64 Runtime Planner, Packaging, Session & Launcher Wiring (2/2 Merged)
 - **PR #351** (`5975a72f809b0566f2ca94a0180f7b3e3a60ff8a`, closes `#349`): `android_runtime` Vulkan planner & ELF64 validator, deterministic `oot-universal.android-apk.v1` packager/verifier, `M19` sandbox installer/rollback/uninstaller (`oot-install *-android`).
-- **PR #352** (`962952b78e82c882f14c34e86a28c0ab2`, closes `#350`): `android_lifecycle`, `SettingsStore::AndroidFilesDir` (`OOT_ANDROID_FILES_DIR`), and headless Android launcher wiring.
+- **PR #352** (`962952b78e82c882f14c385c5cd31f11d4cb100a`, closes `#350`): `android_lifecycle`, `SettingsStore::AndroidFilesDir` (`OOT_ANDROID_FILES_DIR`), and headless Android launcher wiring.
 
 ### Wave 6 — Upscaling & Live Save-Relay Wiring (2/2 Merged)
 - **PR #356** (`ac98bca7ca2f61ccd77943a9f3d8b6f441f0952b`, closes `#355`, `U13`/`M13`): Settings schema v2 (`UpscalingConfig`, `UpscalerMode`, `UpscalerQuality`, `FramePacingMode`), v1→v2 codec migration, `UpscalerCapability` (`FsrVulkan`, `MetalFxSpatial`, `MetalFxTemporal`), build-flag/cache-key & runtime env plumbing (`UpscalingBuildOption`, `OOT_UPSCALER=*`, `RX_VK_FSR_ENABLE`, `OOT_METALFX_BUILD`, `OOT_METALFX_*`, `RX_VK_UPSCALE`), and Slint UI selector.
