@@ -1,5 +1,7 @@
 //! Launcher application services (settings persistence, setup orchestration, and Steam integration).
 
+pub mod app_dirs_settings;
+pub mod device_defaults;
 pub mod settings;
 pub mod setup;
 #[cfg(target_os = "linux")]

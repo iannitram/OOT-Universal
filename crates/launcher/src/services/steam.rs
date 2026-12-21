@@ -82,6 +82,11 @@ pub struct SteamAddOutcome {
 }
 
 impl SteamAddOutcome {
+    /// Returns the `steam://rungameid/<game_id>` launch URI for this shortcut.
+    pub fn launch_uri(&self) -> String {
+        SteamService::launch_uri_for_game_id(self.game_id)
+    }
+
     /// Summarizes this registration into a plain-data [`SteamSnapshot`].
     pub fn to_snapshot(&self) -> SteamSnapshot {
         let state = if self.restart_required {
@@ -120,6 +125,11 @@ pub struct SteamRemoveOutcome {
 }
 
 impl SteamRemoveOutcome {
+    /// Returns the `steam://rungameid/<game_id>` launch URI for this shortcut.
+    pub fn launch_uri(&self) -> String {
+        SteamService::launch_uri_for_game_id(self.game_id)
+    }
+
     /// Summarizes this removal into a plain-data [`SteamSnapshot`].
     pub fn to_snapshot(&self) -> SteamSnapshot {
         let state = if self.restart_required {
@@ -154,6 +164,11 @@ pub struct SteamStatusOutcome {
 }
 
 impl SteamStatusOutcome {
+    /// Returns the `steam://rungameid/<game_id>` launch URI for this shortcut.
+    pub fn launch_uri(&self) -> String {
+        SteamService::launch_uri_for_game_id(self.game_id)
+    }
+
     /// Aggregates per-user states into a single launcher shortcut state.
     pub fn aggregate_state(&self) -> SteamShortcutState {
         if self.users.is_empty() {
@@ -310,6 +325,49 @@ impl SteamService {
     /// Creates a [`SteamService`] from an explicit [`SteamConfig`].
     pub const fn new(config: SteamConfig) -> Self {
         Self { config }
+    }
+
+    /// Formats a `steam://rungameid/<game_id>` URI for a precomputed 64-bit shortcut game ID.
+    pub fn launch_uri_for_game_id(game_id: u64) -> String {
+        format!("steam://rungameid/{game_id}")
+    }
+
+    /// Computes the `steam://rungameid/<id>` URI from a 32-bit non-Steam shortcut AppID.
+    pub fn launch_uri_for_app_id(app_id: u32) -> String {
+        #[cfg(target_os = "linux")]
+        {
+            Self::launch_uri_for_game_id(oot_steam::vdf_compat::rungameid(app_id))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let game_id = (u64::from(app_id) << 32) | 0x0200_0000;
+            Self::launch_uri_for_game_id(game_id)
+        }
+    }
+
+    /// Returns `true` when `lookup` indicates Linux SteamOS / Gamescope Gaming Mode.
+    pub fn is_linux_game_mode_env<F: Fn(&str) -> Option<String>>(lookup: F) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            oot_steam::vdf_compat::game_mode_for(oot_steam::vdf_compat::CompatOs::Linux, lookup)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = lookup;
+            false
+        }
+    }
+
+    /// Returns the user-facing instruction string to close Steam before editing shortcuts.
+    pub fn close_steam_remediation() -> &'static str {
+        #[cfg(target_os = "linux")]
+        {
+            oot_steam::running::close_steam_remediation()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            "Close Steam before adding or updating shortcuts."
+        }
     }
 
     /// Returns the [`SteamConfig`] used by this service.
