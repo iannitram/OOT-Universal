@@ -11,6 +11,8 @@ pub mod archive;
 mod fs_util;
 #[cfg(unix)]
 pub mod install;
+pub mod licence_preflight;
+pub mod linkage_preflight;
 pub mod macos;
 pub mod macos_bundle_preflight;
 pub mod manifest;
