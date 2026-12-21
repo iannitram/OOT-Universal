@@ -204,6 +204,8 @@ pub mod macos_relink_game;
 /// Typed macOS Apple Silicon (`arm64`) build-toolchain preflight.
 #[cfg(any(unix, windows))]
 pub mod macos_toolchain;
+/// Self-contained pinned build-tool downloads, SHA-256 verification, logged execution, and MSVC env capture.
+pub mod pinned_tools;
 /// Git-commit-SHA-pinned `RX_CPM` header provisioning (`Vulkan-Headers`, `SPIRV-Headers`, `VulkanMemoryAllocator`).
 #[cfg(any(unix, windows))]
 pub mod prepare_cpm;
