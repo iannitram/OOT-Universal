@@ -72,8 +72,50 @@ impl fmt::Display for MachError {
 
 impl std::error::Error for MachError {}
 
+/// Size in bytes of a thin 64-bit Mach-O header (`mach_header_64`).
+pub(crate) const MACH64_HEADER_LEN: usize = 32;
+
+/// Thin 64-bit little-endian Mach-O magic (`MH_MAGIC_64`, LE bytes).
+pub(crate) const MACH64_MAGIC_LE: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+
+/// Coarse classification of a Mach-O file's leading 4-byte magic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MachMagicKind {
+    /// Thin 64-bit little-endian Mach-O binary (`0xfeedfacf`).
+    Thin64Le,
+    /// Universal (fat) Mach-O archive in either byte order (32- or 64-bit).
+    Fat,
+    /// Not a recognized thin 64-bit LE or fat Mach-O header.
+    Other,
+}
+
+/// Classifies the first four bytes of `bytes` as thin 64-bit LE Mach-O, fat, or other.
+pub(crate) fn classify_mach_magic(bytes: &[u8]) -> MachMagicKind {
+    match bytes.get(..4) {
+        Some(magic) if magic == MACH64_MAGIC_LE => MachMagicKind::Thin64Le,
+        Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) | Some([0xbe | 0xbf, 0xba, 0xfe, 0xca]) => {
+            MachMagicKind::Fat
+        }
+        _ => MachMagicKind::Other,
+    }
+}
+
+/// Reads a little-endian `u16` from `bytes` at `at` with bounds checking.
+#[allow(dead_code)]
+pub(crate) fn read_u16_le(bytes: &[u8], at: usize) -> Option<u16> {
+    let end = at.checked_add(2)?;
+    Some(u16::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
+}
+
+/// Reads a little-endian `u32` from `bytes` at `at` with bounds checking.
+pub(crate) fn read_u32_le(bytes: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
+}
+
 /// Reads `len` little-endian bytes from `bytes` starting at `at`.
-pub(crate) fn le(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
+#[cfg(test)]
+fn le(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
     let part = bytes.get(at..at.checked_add(len)?)?;
     let value = part
         .iter()
@@ -108,23 +150,21 @@ pub fn mach_links_for(name: &str, bytes: &[u8], allowed: &[u32]) -> Result<Vec<S
             problem,
         })
     };
-    match bytes.get(..4) {
-        Some([0xcf, 0xfa, 0xed, 0xfe]) => {}
-        Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) | Some([0xbe | 0xbf, 0xba, 0xfe, 0xca]) => {
-            return refuse(Problem::Fat);
-        }
-        _ => return refuse(Problem::NotMachO),
+    match classify_mach_magic(bytes) {
+        MachMagicKind::Thin64Le => {}
+        MachMagicKind::Fat => return refuse(Problem::Fat),
+        MachMagicKind::Other => return refuse(Problem::NotMachO),
     }
-    let Some(cpu) = le(bytes, 4, 4).and_then(|cpu| u32::try_from(cpu).ok()) else {
+    let Some(cpu) = read_u32_le(bytes, 4) else {
         return refuse(Problem::Damaged);
     };
     if !allowed.contains(&cpu) {
         return refuse(Problem::Cpu(cpu));
     }
     let read = || {
-        let ncmds = le(bytes, 16, 4)?;
-        let sizeofcmds = le(bytes, 20, 4)?;
-        let header_end = 32usize;
+        let ncmds = usize::try_from(read_u32_le(bytes, 16)?).ok()?;
+        let sizeofcmds = usize::try_from(read_u32_le(bytes, 20)?).ok()?;
+        let header_end = MACH64_HEADER_LEN;
         let cmds_end = header_end.checked_add(sizeofcmds)?;
         if cmds_end > bytes.len() {
             return None;
@@ -132,7 +172,10 @@ pub fn mach_links_for(name: &str, bytes: &[u8], allowed: &[u32]) -> Result<Vec<S
         let mut links = Vec::new();
         let mut at = header_end;
         for _ in 0..ncmds {
-            let (command, size) = (le(bytes, at, 4)?, le(bytes, at.checked_add(4)?, 4)?);
+            let (command, size) = (
+                read_u32_le(bytes, at)?,
+                usize::try_from(read_u32_le(bytes, at.checked_add(4)?)?).ok()?,
+            );
             if size < 8 {
                 return None;
             }
@@ -140,11 +183,11 @@ pub fn mach_links_for(name: &str, bytes: &[u8], allowed: &[u32]) -> Result<Vec<S
             if cmd_end > cmds_end {
                 return None;
             }
-            if DYLIB_COMMANDS.iter().any(|kind| *kind as usize == command) {
+            if DYLIB_COMMANDS.contains(&command) {
                 if size < 24 {
                     return None;
                 }
-                let name_at = le(bytes, at.checked_add(8)?, 4)?;
+                let name_at = usize::try_from(read_u32_le(bytes, at.checked_add(8)?)?).ok()?;
                 if name_at < 24 || name_at >= size {
                     return None;
                 }

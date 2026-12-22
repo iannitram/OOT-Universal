@@ -166,82 +166,156 @@ fn not_found_name(msg: &str) -> Option<&str> {
 pub const PAGE_ALIGN_16K: u64 = 0x4000;
 
 /// `PT_LOAD`, a loadable segment.
-const PT_LOAD: u32 = 1;
+pub(crate) const PT_LOAD: u32 = 1;
 /// The size of an ELF64 file header.
-const EHDR_LEN: usize = 64;
+pub(crate) const EHDR_LEN: usize = 64;
 /// The size of an ELF64 program header the fields below need.
-const PHDR_LEN: usize = 56;
+pub(crate) const PHDR_LEN: usize = 56;
+/// `EM_AARCH64` ELF machine ID.
+pub(crate) const EM_AARCH64: u16 = 183;
+
+/// Shared failure reason returned by [`check_elf64_load_align`] and
+/// [`check_elf64_aarch64_load_align_16k`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElfLoadAlignFailure {
+    /// Input does not begin with `\x7fELF`.
+    NotElf,
+    /// Input is a 32-bit ELF (`ELFCLASS32`).
+    Elf32,
+    /// Input has an unrecognized `EI_CLASS` byte.
+    UnknownClass,
+    /// Input is a big-endian ELF (`ELFDATA2MSB`).
+    BigEndian,
+    /// Input has an unrecognized `EI_DATA` byte.
+    UnknownEndian,
+    /// Header is shorter than `EHDR_LEN` bytes.
+    TruncatedHeader,
+    /// Input machine type is not `EM_AARCH64` (`183`).
+    NotAarch64,
+    /// Extended program header count (`0xffff`) is unsupported.
+    UnsupportedPhnum,
+    /// Program header entry size is smaller than `PHDR_LEN` (56 bytes).
+    ProgramHeaderTooSmall,
+    /// Program header table offsets overflow or extend past EOF.
+    ProgramHeadersOutOfBounds,
+    /// A `PT_LOAD` segment has a non-zero, non-power-of-two `p_align`.
+    InvalidAlignment { index: usize, align: u64 },
+    /// No `PT_LOAD` segment was present.
+    NoLoadableSegment,
+    /// A `PT_LOAD` segment had `p_align < min`.
+    MisalignedSegment { index: usize, align: u64 },
+}
+
+/// Validates every `PT_LOAD` segment of a 64-bit little-endian ELF against `min`
+/// alignment, enforcing that every non-zero `p_align` is a power of two.
+pub(crate) fn check_elf64_load_align(
+    bytes: &[u8],
+    min: u64,
+    require_aarch64: bool,
+) -> Result<(), ElfLoadAlignFailure> {
+    if !bytes.starts_with(b"\x7fELF") {
+        return Err(ElfLoadAlignFailure::NotElf);
+    }
+    match bytes.get(4) {
+        Some(2) => {}
+        Some(1) => return Err(ElfLoadAlignFailure::Elf32),
+        Some(_) => return Err(ElfLoadAlignFailure::UnknownClass),
+        None => return Err(ElfLoadAlignFailure::TruncatedHeader),
+    }
+    match bytes.get(5) {
+        Some(1) => {}
+        Some(2) => return Err(ElfLoadAlignFailure::BigEndian),
+        Some(_) => return Err(ElfLoadAlignFailure::UnknownEndian),
+        None => return Err(ElfLoadAlignFailure::TruncatedHeader),
+    }
+    if bytes.len() < EHDR_LEN {
+        return Err(ElfLoadAlignFailure::TruncatedHeader);
+    }
+    if require_aarch64 {
+        let machine = read_u16(bytes, 0x12).ok_or(ElfLoadAlignFailure::TruncatedHeader)?;
+        if machine != EM_AARCH64 {
+            return Err(ElfLoadAlignFailure::NotAarch64);
+        }
+    }
+    let phoff = read_u64(bytes, 0x20).ok_or(ElfLoadAlignFailure::TruncatedHeader)?;
+    let phentsize = usize::from(read_u16(bytes, 0x36).ok_or(ElfLoadAlignFailure::TruncatedHeader)?);
+    let phnum = usize::from(read_u16(bytes, 0x38).ok_or(ElfLoadAlignFailure::TruncatedHeader)?);
+    if phnum == 0xffff {
+        return Err(ElfLoadAlignFailure::UnsupportedPhnum);
+    }
+    if phnum > 0 && phentsize < PHDR_LEN {
+        return Err(ElfLoadAlignFailure::ProgramHeaderTooSmall);
+    }
+    let start =
+        usize::try_from(phoff).map_err(|_| ElfLoadAlignFailure::ProgramHeadersOutOfBounds)?;
+    let mut loads = 0usize;
+    for index in 0..phnum {
+        let at = index
+            .checked_mul(phentsize)
+            .and_then(|offset| offset.checked_add(start))
+            .ok_or(ElfLoadAlignFailure::ProgramHeadersOutOfBounds)?;
+        let header = at
+            .checked_add(PHDR_LEN)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or(ElfLoadAlignFailure::ProgramHeadersOutOfBounds)?;
+        if read_u32(header, 0) != Some(PT_LOAD) {
+            continue;
+        }
+        loads += 1;
+        let align = read_u64(header, 48).ok_or(ElfLoadAlignFailure::ProgramHeadersOutOfBounds)?;
+        if align != 0 && !align.is_power_of_two() {
+            return Err(ElfLoadAlignFailure::InvalidAlignment { index, align });
+        }
+        if align < min {
+            return Err(ElfLoadAlignFailure::MisalignedSegment { index, align });
+        }
+    }
+    if loads == 0 {
+        return Err(ElfLoadAlignFailure::NoLoadableSegment);
+    }
+    Ok(())
+}
+
+/// Verifies that `bytes` is a 64-bit little-endian `EM_AARCH64` ELF whose every
+/// `PT_LOAD` segment has a valid power-of-two `p_align >= PAGE_ALIGN_16K` (`0x4000`).
+pub(crate) fn check_elf64_aarch64_load_align_16k(bytes: &[u8]) -> Result<(), ElfLoadAlignFailure> {
+    check_elf64_load_align(bytes, PAGE_ALIGN_16K, true)
+}
 
 /// Whether every loadable (`PT_LOAD`) segment of a 64-bit little-endian ELF file has
 /// `p_align >= min`. Reads only the file header and program headers, with every offset
 /// bounds-checked. Errors for input that is not ELF, is 32-bit or big-endian, is cut short,
 /// or has no loadable segment at all.
 pub fn elf_load_align_ok(bytes: &[u8], min: u64) -> Result<bool, &'static str> {
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err("not an ELF file");
-    }
-    match bytes.get(4) {
-        Some(2) => {}
-        Some(1) => return Err("32-bit ELF: only 64-bit is checked"),
-        Some(_) => return Err("unknown ELF class"),
-        None => return Err("truncated ELF header"),
-    }
-    match bytes.get(5) {
-        Some(1) => {}
-        Some(2) => return Err("big-endian ELF: only little-endian is checked"),
-        Some(_) => return Err("unknown ELF data encoding"),
-        None => return Err("truncated ELF header"),
-    }
-    if bytes.len() < EHDR_LEN {
-        return Err("truncated ELF header");
-    }
-    let phoff = read_u64(bytes, 0x20).ok_or("truncated ELF header")?;
-    let phentsize = usize::from(read_u16(bytes, 0x36).ok_or("truncated ELF header")?);
-    let phnum = usize::from(read_u16(bytes, 0x38).ok_or("truncated ELF header")?);
-    if phnum == 0xffff {
-        return Err("extended program header count is not supported");
-    }
-    if phnum > 0 && phentsize < PHDR_LEN {
-        return Err("program header entry too small");
-    }
-    let start = usize::try_from(phoff).map_err(|_| "program headers out of bounds")?;
-    let mut loads = 0usize;
-    for index in 0..phnum {
-        let at = index
-            .checked_mul(phentsize)
-            .and_then(|offset| offset.checked_add(start))
-            .ok_or("program headers out of bounds")?;
-        let header = at
-            .checked_add(PHDR_LEN)
-            .and_then(|end| bytes.get(at..end))
-            .ok_or("program headers out of bounds")?;
-        if read_u32(header, 0) != Some(PT_LOAD) {
-            continue;
+    match check_elf64_load_align(bytes, min, false) {
+        Ok(()) => Ok(true),
+        Err(ElfLoadAlignFailure::MisalignedSegment { .. }) => Ok(false),
+        Err(ElfLoadAlignFailure::NotElf) => Err("not an ELF file"),
+        Err(ElfLoadAlignFailure::Elf32) => Err("32-bit ELF: only 64-bit is checked"),
+        Err(ElfLoadAlignFailure::UnknownClass) => Err("unknown ELF class"),
+        Err(ElfLoadAlignFailure::BigEndian) => Err("big-endian ELF: only little-endian is checked"),
+        Err(ElfLoadAlignFailure::UnknownEndian) => Err("unknown ELF data encoding"),
+        Err(ElfLoadAlignFailure::TruncatedHeader) => Err("truncated ELF header"),
+        Err(ElfLoadAlignFailure::NotAarch64) => Err("not an AArch64 ELF"),
+        Err(ElfLoadAlignFailure::UnsupportedPhnum) => {
+            Err("extended program header count is not supported")
         }
-        loads += 1;
-        let align = read_u64(header, 48).ok_or("program headers out of bounds")?;
-        if align != 0 && !align.is_power_of_two() {
-            return Err("invalid PT_LOAD alignment");
-        }
-        if align < min {
-            return Ok(false);
-        }
+        Err(ElfLoadAlignFailure::ProgramHeaderTooSmall) => Err("program header entry too small"),
+        Err(ElfLoadAlignFailure::ProgramHeadersOutOfBounds) => Err("program headers out of bounds"),
+        Err(ElfLoadAlignFailure::InvalidAlignment { .. }) => Err("invalid PT_LOAD alignment"),
+        Err(ElfLoadAlignFailure::NoLoadableSegment) => Err("no loadable segment"),
     }
-    if loads == 0 {
-        return Err("no loadable segment");
-    }
-    Ok(true)
 }
 
-fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 

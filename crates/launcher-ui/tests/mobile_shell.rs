@@ -223,3 +223,224 @@ fn relay_sync_status_and_lifecycle_transitions() {
         MobileRelaySyncStatus::FinalPushPending
     );
 }
+
+#[test]
+fn thin_installer_supports_all_three_cloud_providers_resume_and_save_sync() {
+    use oot_launcher_ui::{
+        MobileCloudProvider, MobileInstallSource, MobileRelaySyncStatus, ThinInstallerState,
+    };
+
+    // Provider metadata and deterministic cycle order.
+    assert_eq!(MobileCloudProvider::GoogleDrive.label(), "Google Drive");
+    assert_eq!(MobileCloudProvider::GoogleDrive.slug(), "gdrive");
+    assert_eq!(
+        MobileCloudProvider::GoogleDrive.next(),
+        MobileCloudProvider::Nextcloud
+    );
+    assert_eq!(MobileCloudProvider::Nextcloud.label(), "Nextcloud");
+    assert_eq!(MobileCloudProvider::Nextcloud.slug(), "nextcloud");
+    assert_eq!(
+        MobileCloudProvider::Nextcloud.next(),
+        MobileCloudProvider::Dropbox
+    );
+    assert_eq!(MobileCloudProvider::Dropbox.label(), "Dropbox");
+    assert_eq!(MobileCloudProvider::Dropbox.slug(), "dropbox");
+    assert_eq!(
+        MobileCloudProvider::Dropbox.next(),
+        MobileCloudProvider::GoogleDrive
+    );
+
+    // Verify all 3 cloud providers end-to-end (Galaxy Tab S12 & Pixel Fold touch/controller flow).
+    for provider in MobileCloudProvider::ALL {
+        let cfg = MobileShellConfig {
+            viewport_width: 2560,
+            viewport_height: 1600,
+            ..MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity)
+        };
+        let mut ctrl = MobileShellController::new_thin_installer(cfg);
+        assert_eq!(ctrl.active_screen(), MobileScreen::ThinInstall);
+        assert_eq!(ctrl.thin_installer_state(), ThinInstallerState::Uninstalled);
+
+        let source = MobileInstallSource::CloudRelay(provider);
+        assert_eq!(
+            ctrl.select_install_source(source),
+            MobileShellAction::StartCloudAuth(provider)
+        );
+        assert_eq!(
+            ctrl.thin_installer_state(),
+            ThinInstallerState::Authenticating(provider)
+        );
+
+        // Auth succeeds -> starts fresh download.
+        assert_eq!(
+            ctrl.complete_cloud_auth(provider),
+            MobileShellAction::PullGamePayload {
+                source,
+                resume: false,
+            }
+        );
+        assert_eq!(
+            ctrl.thin_installer_state(),
+            ThinInstallerState::DownloadingGame {
+                provider: Some(provider),
+                progress_per_mille: 0,
+                resumed: false,
+            }
+        );
+
+        // Progress to 62.5%, then interrupt with a raw path notice (redacted per M10).
+        ctrl.report_download_progress(625);
+        assert_eq!(ctrl.thin_installer_state().progress_per_mille(), 625);
+        ctrl.interrupt_download(Some("download dropped: /data/user/0/app/files/part.bin"));
+        assert_eq!(
+            ctrl.thin_installer_state(),
+            ThinInstallerState::SelectingSource
+        );
+        assert_eq!(
+            ctrl.relay_last_notice(),
+            Some("download dropped: <redacted path>")
+        );
+        assert_eq!(
+            ctrl.relay_sync_status(),
+            MobileRelaySyncStatus::OfflineFallback
+        );
+
+        // Resuming restores progress with `resumed: true`.
+        assert_eq!(
+            ctrl.resume_download(),
+            MobileShellAction::PullGamePayload {
+                source,
+                resume: true,
+            }
+        );
+        assert_eq!(
+            ctrl.thin_installer_state(),
+            ThinInstallerState::DownloadingGame {
+                provider: Some(provider),
+                progress_per_mille: 625,
+                resumed: true,
+            }
+        );
+
+        // Complete game download -> enters SyncingSaves(provider).
+        assert_eq!(
+            ctrl.complete_game_download(),
+            MobileShellAction::SyncCloudSaves(provider)
+        );
+        assert_eq!(
+            ctrl.thin_installer_state(),
+            ThinInstallerState::SyncingSaves(provider)
+        );
+        assert_eq!(ctrl.relay_sync_status(), MobileRelaySyncStatus::Syncing);
+
+        // Complete initial save sync -> ReadyToPlay & enters Continue screen.
+        assert_eq!(
+            ctrl.complete_initial_save_sync(),
+            MobileShellAction::EnterContinueScreen
+        );
+        assert!(ctrl.thin_installer_state().is_ready());
+        assert_eq!(ctrl.active_screen(), MobileScreen::Continue);
+        assert_eq!(ctrl.relay_sync_status(), MobileRelaySyncStatus::Ready);
+
+        // Confirm on Continue launches game cleanly.
+        assert_eq!(
+            ctrl.handle_event(MobileShellEvent::GamepadInput(MobileGamepadButton::South)),
+            MobileShellAction::LaunchGame
+        );
+        assert!(ctrl.is_session_active());
+    }
+}
+
+#[test]
+fn thin_installer_controller_and_touch_navigation_reaches_continue() {
+    use oot_launcher_ui::{MobileCloudProvider, MobileInstallSource, ThinInstallerState};
+
+    // Pixel Fold unfolded geometry: controller navigation across providers & local/SAF sources.
+    let fold_cfg = MobileShellConfig {
+        viewport_width: 2208,
+        viewport_height: 1840,
+        ..MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity)
+    };
+    let mut ctrl = MobileShellController::new_thin_installer(fold_cfg);
+    assert_eq!(ctrl.active_screen(), MobileScreen::ThinInstall);
+
+    // DpadDown selects Nextcloud (index 1), then Dropbox (index 2).
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.selected_install_source(),
+        Some(MobileInstallSource::CloudRelay(
+            MobileCloudProvider::Nextcloud
+        ))
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.selected_install_source(),
+        Some(MobileInstallSource::CloudRelay(
+            MobileCloudProvider::Dropbox
+        ))
+    );
+
+    // South confirms Dropbox -> StartCloudAuth(Dropbox).
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(MobileGamepadButton::South)),
+        MobileShellAction::StartCloudAuth(MobileCloudProvider::Dropbox)
+    );
+    // East cancels back to SelectingSource.
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(MobileGamepadButton::East)),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.thin_installer_state(),
+        ThinInstallerState::SelectingSource
+    );
+
+    // Move to LocalPreparedFolder (index 3) and confirm -> pulls locally and transitions directly to Continue.
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(MobileGamepadButton::South)),
+        MobileShellAction::PullGamePayload {
+            source: MobileInstallSource::LocalPreparedFolder,
+            resume: false,
+        }
+    );
+    assert_eq!(
+        ctrl.complete_game_download(),
+        MobileShellAction::EnterContinueScreen
+    );
+    assert_eq!(ctrl.active_screen(), MobileScreen::Continue);
+    assert_eq!(ctrl.focused_index(), 0);
+
+    // Touch tap in band 1 (Nextcloud) on a fresh thin-installer shell triggers Nextcloud auth.
+    let tab_cfg = MobileShellConfig {
+        viewport_width: 2560,
+        viewport_height: 1600,
+        safe_area_top: 48,
+        safe_area_bottom: 48,
+        ..MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity)
+    };
+    let mut touch_ctrl = MobileShellController::new_thin_installer(tab_cfg);
+    // Usable height = 1504; band 1 (Nextcloud) is 0.2..0.4 -> y = 48 + 0.3 * 1504 ≈ 499.
+    assert_eq!(
+        touch_ctrl.handle_event(MobileShellEvent::TouchTap {
+            x: 1200.0,
+            y: 500.0
+        }),
+        MobileShellAction::StartCloudAuth(MobileCloudProvider::Nextcloud)
+    );
+}

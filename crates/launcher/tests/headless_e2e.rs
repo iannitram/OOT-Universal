@@ -1222,6 +1222,7 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
 
     // `--game-mode` opens on Continue / Focus::Continue even before setup is verified.
     let via_flag = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env("OOT_NO_HOST_AUTODISCOVER", "1")
         .env_remove("SteamDeck")
         .arg("--game-mode")
         .arg("--print-state")
@@ -1235,6 +1236,7 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
 
     // `SteamDeck=1` env var opens on Continue / Focus::Continue without `--game-mode`.
     let via_env = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env("OOT_NO_HOST_AUTODISCOVER", "1")
         .env("SteamDeck", "1")
         .arg("--print-state")
         .output()
@@ -1247,6 +1249,7 @@ fn cli_game_mode_flag_and_steam_deck_env_open_directly_on_continue_screen() {
 
     // `SteamDeck=0` stays in Standard mode (Setup when unverified).
     let non_deck = Command::new(env!("CARGO_BIN_EXE_oot-launcher"))
+        .env("OOT_NO_HOST_AUTODISCOVER", "1")
         .env("SteamDeck", "0")
         .arg("--print-state")
         .output()

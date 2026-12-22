@@ -24,6 +24,10 @@
 //!      through `finish_session` and `R14` pruning, preserve `#![forbid(unsafe_code)]`,
 //!      `#![deny(missing_docs)]`, and `M10` path redaction.
 
+pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
+use crate::common::{
+    best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
+};
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
@@ -40,25 +44,20 @@ use oot_platform_support::windows_fossilize::{
 };
 use oot_platform_support::windows_paths::{WindowsAppLayout, WindowsPathError};
 use oot_saves::{
-    prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
-    PostExitOutcome, PreLaunchOutcome, RelayBackend, RetentionPolicy, RetryOutcome, SaveRootLock,
-    SessionError, SessionStoreError,
+    BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RetryOutcome, SaveRootLock, SessionError, SessionStoreError,
 };
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
 
 /// Canonical filename for persisted save-relay session state inside `state_dir`.
 pub const SESSION_STATE_FILE_NAME: &str = "save-session.json";
 
 /// Canonical filename for the cross-process save lock inside `state_dir`.
 pub const SAVE_LOCK_FILE_NAME: &str = "save.lock";
-
-/// Environment variable always forced to `"1"` on runtime launch (R11).
-pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
 
 /// Validation and filesystem creation errors for [`WindowsSessionLayout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -836,14 +835,7 @@ where
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation
     // environment entries (in any ASCII case) can disable it.
-    if let Some(existing) = env_pairs
-        .iter_mut()
-        .find(|(ek, _)| ek.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK))
-    {
-        *existing = (ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned());
-    } else {
-        env_pairs.push((ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()));
-    }
+    enforce_no_update_check(&mut env_pairs, true);
 
     (overlay, env_pairs)
 }
@@ -995,40 +987,6 @@ fn post_exit_backup(outcome: &PostExitOutcome) -> Option<&Path> {
             local_backup.as_ref().map(|r| r.backup_root.as_path())
         }
         _ => None,
-    }
-}
-
-/// Runs best-effort R14 retention (keep 5 newest verified backups) under the held [`SaveRootLock`].
-fn prune_backups_best_effort(
-    saves: &PersistedSaveRelaySession,
-    backups_root: &Path,
-    just_created: Option<&Path>,
-    protected: &[PathBuf],
-    limits: &BackupLimits,
-) {
-    let Some(lock) = saves.lock() else {
-        return;
-    };
-    let is_real_dir = std::fs::symlink_metadata(backups_root)
-        .is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_dir());
-    if !is_real_dir {
-        return;
-    }
-    let policy = RetentionPolicy::default();
-    let now = SystemTime::now();
-    for _ in 0..8 {
-        match prune_backups(
-            lock,
-            backups_root,
-            just_created,
-            protected,
-            &policy,
-            limits,
-            now,
-        ) {
-            Ok(report) if report.truncated => continue,
-            _ => break,
-        }
     }
 }
 

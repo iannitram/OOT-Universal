@@ -1,6 +1,6 @@
 # Spec
 
-**1.0 means:** I finish The Legend of Zelda: Ocarina of Time (Switch 2 remake) at 100% completion from my own copy on my AMD handheld, play it on my Strix Halo tablet, RTX 3090 Ti desktop, Mac, and an Adreno Android device with a controller, and the same save loads on every one of them through save-relay.
+**1.0 means:** I finish The Legend of Zelda: Ocarina of Time (Switch 2 remake) at 100% completion from my own copy on my SteamOS handheld (ROG Flow Z13), play it on my RTX 3090 Ti Windows PC desktop, my Samsung Galaxy Tab S12 (`SM-X840`, MediaTek/Mali), and my Google Pixel Fold (Tensor/Mali) with a controller, and the same save loads on every one of them through the launcher's built-in `save-relay`. *(Superseded on 2026-12-21: macOS / `M16` / Metal / MetalFX moved off the 1.0 roadmap to Post-1.0; existing macOS code remains in-tree.)*
 
 **Approved by me:** not yet
 
@@ -39,11 +39,11 @@ Our delta is most of the project:
 | Delta | Upstream? |
 |---|---|
 | Our runtime in Rust, replacing the base's C++ runtime (M11) | rewritten, so the base's runtime stops syncing from upstream |
-| Our renderer in Rust on each platform's native API: Vulkan on Windows, SteamOS and Android; Metal on macOS (M12) | rewritten, so the base's renderer stops syncing from upstream |
+| Our renderer in Rust on each platform's native API: Vulkan on Windows, SteamOS and Android (Metal on macOS deferred to Post-1.0) (M12) | rewritten, so the base's renderer stops syncing from upstream |
 | Continue screen launcher, Rust, controller-first (M5) | keep on ours |
 | Each device builds its game library from my copy, no build hubs in 1.0 (M6) | keep on ours |
-| Mac and Android builds (M16 and M18): no peer has them yet (see PEERS.md) | our own work |
-| Shared saves through save-relay (M2) | keep on ours |
+| Android thin installer (`M18`): zero game files in the APK; first start installs into app-private storage with Google Drive, Nextcloud, or Dropbox sync (Mac `M16` deferred to Post-1.0) | our own work |
+| Built-in shared saves through `save-relay` (`M2`: Google Drive, Nextcloud, Dropbox; no external `save-relay.exe` required) | keep on ours |
 | Steam shortcut and artwork for the handhelds (M14) | keep on ours |
 | Correctness fixes (crashes, renderer bugs found on my devices) | bug reports upstream only at my word |
 
@@ -56,22 +56,22 @@ Device checks are `needs-owner-device`: they need my machines and my copy.
 | # | Must | Done looks like | Check |
 |---|---|---|---|
 | M1 | The game is finished at 100% completion on the AMD handheld | All main dungeons are done, Ganon is defeated, the credits roll, and every side quest, collectible and Gold Skulltula is collected, with no crash or hang | a playthrough log (`playthrough.jsonl`) across the whole run; needs-owner-device |
-| M2 | One save everywhere | A save made on one device loads on each of the other four after a restart; the launcher pulls the save before the game starts and pushes it after it quits, syncing only the game's save folder | save-relay manifest tests; the round trip on all five devices |
-| M3 | Frame rate on the handhelds | 60 FPS on the AMD handheld and the Strix Halo tablet at their own screen size; 30 FPS is the fallback and never the normal state | frame stats over a 30-minute soak |
-| M4 | Every merge is verified in CI | `cargo test` passes on Linux, Windows and macOS for each merge to `main`; the Android target cross-builds; CI never holds game files, so it builds the runtime and the launcher, never the game library | CI green |
+| M2 | One save everywhere | A save made on one device loads on each of the other three 1.0 devices after a restart; the launcher embeds `save-relay` (`fe0615c703a27c59b9ec7abd56fe958af761978a`, `v1.0.0-rc.4`, MIT — `features = ["http", "keyring"]` on desktop, `features = ["ffi"]` on Android) with no external `save-relay.exe` required, pulls the save before the game starts and pushes it after it quits, syncing only the game's save folder over **Google Drive** (OAuth requires build-time `SAVE_RELAY_GOOGLE_DESKTOP_SECRET`), **Nextcloud**, or **Dropbox** | save-relay manifest & built-in backend tests; the round trip on all four 1.0 devices |
+| M3 | Frame rate on the handheld | 60 FPS on the ROG Flow Z13 (SteamOS) at its own screen size; 30 FPS is the fallback and never the normal state | frame stats over a 30-minute soak |
+| M4 | Every merge is verified in CI | `cargo test` passes on Linux and Windows for each merge to `main`; the Android target cross-builds; macOS CI remains non-gating (Post-1.0); CI never holds game files, so it builds the runtime and the launcher, never the game library | CI green |
 | M5 | A controller-first Continue screen on every device | The launcher shows the latest save, its file name, how far it is, the device it was played on and when, with one button to sync and play; first run is a setup driven by the controller; Settings, Saves and About are one button away | view-model tests with fake saves; on each device |
-| M6 | Each device builds from my copy | On first setup each device builds its own game library from my copy of the game; no device takes a finished library from another | core test with a fake copy; one real build per device |
+| M6 | Each device builds from my copy | On first setup each desktop device builds its own game library from my copy of the game; Android uses an ACNH-style thin installer (zero game files in the APK; first start installs into app-private storage with choice to pull and save-sync via Google Drive, Nextcloud, or Dropbox); no device takes a prebuilt library from the repo | core test with a fake copy; one real build per device |
 | M7 | Only the supported version runs | My copy is accepted only if it is program `0400486024DEC000`, update `v131072`, build `e0f3ccfa`; any other copy is refused before anything installs, with a plain message | core tests with fake copies |
 | M8 | The launcher starts the game with my settings | Resolution, upscaler, frame cap and my controller mapping apply from the launcher on every device; the base's extras are present, off by default, and never required | start the game from the launcher; on each device |
 | M9 | Known play-breaking bugs are fixed | Each crash or hang that the chosen base lists as open at approval is fixed here or upstream, or ruled not reproducible on my devices, one by one | each issue's own check |
 | M10 | No game files, ever | Nothing from my copy, my keys, the compiled game library or game-binary analysis is in the repo, a release, a log, CI or an issue | review of every PR; the release file list |
 | M11 | Our code is Rust | The launcher, the tools and the runtime ship as Rust; the base's recompiler stays as it is and emits C that calls the Rust runtime through a C ABI | `git ls-files` of our folders shows no shipped C or Python of ours outside the recompiler; the game boots at each step |
-| M12 | A native renderer on each platform | Vulkan on Windows, SteamOS and Android; Metal on macOS; each through Rust bindings | the game boots and draws on each device |
-| M13 | Upscaling on each platform | FSR runs in the Rust renderer on the Vulkan platforms; macOS uses MetalFX | a session on each Vulkan device; a session on the Mac |
-| M14 | ON the AMD handheld and the Strix Halo tablet, THE LAUNCHER SHALL add itself to Steam with the game's artwork, so Game Mode opens the Continue screen, and THE GAME SHALL play on the built-in controls | Steam's library shows the artwork; an hour from Game Mode with no crash on each | on each handheld |
+| M12 | A native renderer on each platform | Vulkan on Windows, SteamOS and Android through Rust bindings *(Metal on macOS deferred to Post-1.0)* | the game boots and draws on each 1.0 device |
+| M13 | Upscaling on each platform | FSR runs in the Rust renderer on the Vulkan platforms *(MetalFX deferred to Post-1.0)* | a session on each Vulkan device |
+| M14 | ON the ROG Flow Z13 (SteamOS), THE LAUNCHER SHALL add itself to Steam with the game's artwork, so handheld Game Mode opens the Continue screen, and THE GAME SHALL play on the built-in controls | Steam's library shows the artwork; an hour from Game Mode with no crash | on the device |
 | M15 | ON the RTX 3090 Ti desktop, THE GAME SHALL play from the launcher on Windows with a controller | An hour of play, no crash | on the device |
-| M16 | ON my Mac, THE LAUNCHER SHALL build and run the game natively on Apple silicon, with no Rosetta | The game plays on the Mac | on the device |
-| M18 | ON an Adreno Android device, THE LAUNCHER SHALL build the game from my copy and play with a controller | A session with no crash | on the device |
+| M16 | *(Deferred to Post-1.0 on 2026-12-21)* ON my Mac, THE LAUNCHER SHALL build and run the game natively on Apple silicon, with no Rosetta | Existing macOS code stays in-tree for future post-1.0 work; not a 1.0 release gate | deferred (Post-1.0) |
+| M18 | ON my Samsung Galaxy Tab S12 (`SM-X840`, MediaTek/Mali) and Google Pixel Fold (Tensor/Mali), THE LAUNCHER SHALL ship as an ACNH-style thin installer (zero game files in the APK; first start installs into app-private storage with choice to pull and save-sync via Google Drive, Nextcloud, or Dropbox) and play with a controller | A session with no crash on each Android device *(Adreno/Turnip helpers remain optional library code)* | on each device |
 | M19 | WHEN I update the launcher or the port, THE LAUNCHER SHALL back up my saves first and keep them | Saves intact after an update | core test with a fake build; on one device |
 
 Touch controls are not a Must in 1.0: phones and tablets play with a paired controller.
@@ -81,6 +81,7 @@ Touch controls are not a Must in 1.0: phones and tablets play with a paired cont
 - Any game data, keys, firmware or the compiled game library in this repo, its releases, CI, logs or issues, ever.
 - Game versions other than program `0400486024DEC000`, update `v131072`, build `e0f3ccfa`.
 - iOS (iPhone and iPad) builds.
+- macOS (`M16`, Metal, MetalFX) in 1.0 — deferred to Post-1.0 on 2026-12-21; existing code stays in-tree.
 - Online play, multiplayer and netplay.
 - Build hubs, pairing a device to another for its build, or a fleet view: each device builds from my copy.
 - Touch controls on phones and tablets.
@@ -99,7 +100,7 @@ I want to play Ocarina of Time on the devices I actually use. The two PC recompi
 
 ## Solution
 
-One Rust launcher and runtime on each of my five devices, opening on a Continue screen, in front of the chosen base's recompiled game. Each device builds its game library from my own copy. save-relay keeps one save across all of them.
+One Rust launcher and runtime on each of my four 1.0 devices across three platforms (Windows PC, SteamOS, Android), opening on a Continue screen, in front of the chosen base's recompiled game. Built-in `save-relay` (Google Drive, Nextcloud, Dropbox) keeps one save across all of them.
 
 ## User stories
 
@@ -113,11 +114,11 @@ One Rust launcher and runtime on each of my five devices, opening on a Continue 
 
 - **Base** ProjectReLink at the revision pinned under Base.
 - **Rust:** the launcher, the tools and the runtime are Rust, behind a C ABI that the base's recompiler's C calls. The recompiler stays C++/Python.
-- **Renderer:** native per platform through Rust bindings: Vulkan on Windows, SteamOS and Android; Metal on macOS.
-- **Upscaler:** FSR written in the Rust renderer on Vulkan platforms. On macOS, MetalFX. *(MetalFX is my draft pick; the interview did not cover Metal.)*
-- **Frame rate:** 60 FPS target on the handhelds; 30 FPS as the fallback.
-- **Builds:** each device builds its game library from my copy. No build hubs, no pairing, no fleet in 1.0.
-- **Saves:** a save-relay manifest for the game names the game's save folder for each platform, so a save moves unchanged between devices.
+- **Renderer:** native per platform through Rust bindings: Vulkan on Windows, SteamOS and Android *(Metal on macOS deferred to Post-1.0)*.
+- **Upscaler:** FSR written in the Rust renderer on Vulkan platforms *(MetalFX deferred to Post-1.0)*.
+- **Frame rate:** 60 FPS target on the handheld; 30 FPS as the fallback.
+- **Builds:** each desktop device builds its game library from my copy. Android uses an ACNH-style thin installer (zero game files in the APK; first start installs into app-private storage with choice to pull and save-sync via Google Drive, Nextcloud, or Dropbox). No build hubs, no pairing, no fleet in 1.0.
+- **Saves:** built-in `save-relay` (`fe0615c703a27c59b9ec7abd56fe958af761978a`, `v1.0.0-rc.4`, MIT) compiled directly into the launcher (`features = ["http", "keyring"]` on desktop, `features = ["ffi"]` on Android) with no external `save-relay.exe` required. Supports **Google Drive** (requires build-time `SAVE_RELAY_GOOGLE_DESKTOP_SECRET`), **Nextcloud**, and **Dropbox** (both work out of the box). A format-2 manifest names only the game's save folder on each platform.
 - **Shared pieces** from the other -Universal repos, where they exist and their licence allows: save-relay (`iannitram/save-relay`), the launcher modules from `iannitram/totk-universal` (MIT), and `iannitram/FSR-Vulkan` for the FSR path (optional, never required).
 - **Extras:** the base's optional extras stay, off by default.
 - **Launcher UI toolkit:** to choose in the Roadmap. The sibling repos use Slint.
@@ -130,14 +131,14 @@ One Rust launcher and runtime on each of my five devices, opening on a Continue 
 
 ## Platforms
 
-| | SteamOS | Windows | macOS | Android |
+| | SteamOS | Windows | Android | macOS (Post-1.0) |
 |---|---|---|---|---|
-| 1.0 device | AMD handheld, Strix Halo tablet | RTX 3090 Ti desktop | a Mac with Apple silicon | an Adreno device with a controller |
-| Game build | from my copy, on the device | from my copy, on the device | from my copy, on the device | from my copy, on the device |
-| Renderer | Vulkan | Vulkan | Metal | Vulkan |
-| Upscaler | FSR (Rust renderer) | FSR (Rust renderer) | MetalFX | FSR (Rust renderer) |
-| Launcher | Rust, controller-first | Rust | Rust | Rust |
-| Signing | none | none | none | not decided |
+| 1.0 device | ROG Flow Z13 (plus handheld Game Mode flow) | RTX 3090 Ti desktop (`x86_64`) | Samsung Galaxy Tab S12 (`SM-X840`, MediaTek/Mali) & Google Pixel Fold (Tensor/Mali), with controller | Deferred to Post-1.0 *(existing code stays in-tree)* |
+| Game build | from my copy, on the device | from my copy, on the device | ACNH-style thin installer (`M18`): zero game files in APK; first start installs into app-private storage | Deferred |
+| Renderer | Vulkan | Vulkan | Vulkan *(Adreno/Turnip helpers optional)* | Metal (Post-1.0) |
+| Upscaler | FSR (Rust renderer) | FSR (Rust renderer) | FSR (Rust renderer) | MetalFX (Post-1.0) |
+| Launcher | Rust, controller-first, built-in `save-relay` | Rust, built-in `save-relay` | Rust, thin installer & `save-relay` (`ffi`) | Rust (Post-1.0) |
+| Signing | none | none | not decided | Post-1.0 |
 
 ## Supported versions
 
@@ -158,8 +159,8 @@ The project spec remains open for approval.
 5. **Upscaler:** native Vulkan FSR in the Rust renderer.
 6. **Touch:** controller only in 1.0.
 7. **Shared pieces:** reuse them from the other -Universal repos where they exist.
-8. Earlier rounds: versions Relink's only; all five platforms in 1.0; saves through save-relay; Rust all the way, runtime included; each device builds from my copy; the six device families of the sibling repos; a Rust launcher, controller-first; the base's recompiler stays and its output calls the Rust runtime; native graphics per platform; a free Apple ID with a 7-day re-sign; 60 FPS on the handhelds with a 30 FPS fallback. *(Superseded on 2026-12-17: iOS/iPhone/iPad removed from 1.0 scope.)*
+8. Earlier rounds: versions Relink's only; all five platforms in 1.0; saves through save-relay; Rust all the way, runtime included; each device builds from my copy; the six device families of the sibling repos; a Rust launcher, controller-first; the base's recompiler stays and its output calls the Rust runtime; native graphics per platform; a free Apple ID with a 7-day re-sign; 60 FPS on the handhelds with a 30 FPS fallback. *(Superseded on 2026-12-17: iOS/iPhone/iPad removed from 1.0 scope. Superseded on 2026-12-21: macOS / `M16` / Metal / MetalFX moved to Post-1.0; 1.0 active targets are Windows RTX 3090 Ti, SteamOS ROG Flow Z13, and Android Galaxy Tab S12 `SM-X840` + Pixel Fold Mali with ACNH-style thin installer and built-in `save-relay`.)*
 
 ## Further notes
 
-Mac and Android are both in 1.0 with no peer build to start from; that is the largest risk in this spec and the Roadmap starts there.
+Android Mali (Galaxy Tab S12 `SM-X840` and Google Pixel Fold) is the active mobile target in 1.0 with no peer build to start from; macOS (`M16`, Metal, MetalFX) remains in-tree for Post-1.0.

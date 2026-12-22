@@ -428,3 +428,210 @@ pub fn resolve_generation_runtime_executable(gen_dir: &Path) -> PathBuf {
         gen_dir.join("relink")
     }
 }
+
+/// Discovers an installed Windows ProjectReLink game executable in portable sibling `game/`
+/// layout beside `launcher_exe` first, then scans `generations_roots` (newest-first by mtime and
+/// directory name) for a generation passing `verify_windows_relink_game_generation`.
+pub fn discover_installed_windows_runtime_in(
+    generations_roots: &[PathBuf],
+    launcher_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    const MAX_GEN_ENTRIES: usize = 256;
+
+    if let Some(exe) = launcher_exe {
+        if let Some(parent) = exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let sibling_game = parent.join("game");
+            if let Ok(resolved) = resolve_windows_game_executable(&sibling_game) {
+                return Some(resolved);
+            }
+        }
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    ))]
+    {
+        use super::layout::is_symlink_or_reparse_meta;
+        use oot_build_probe::windows_relink_game::verify_windows_relink_game_generation;
+        use std::cmp::Reverse;
+        use std::time::UNIX_EPOCH;
+
+        for root in generations_roots {
+            let Ok(root_meta) = std::fs::symlink_metadata(root) else {
+                continue;
+            };
+            if is_symlink_or_reparse_meta(&root_meta) || !root_meta.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            let mut candidates: Vec<(u128, String, PathBuf)> = Vec::new();
+            for entry in entries.take(MAX_GEN_ENTRIES) {
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let mtime_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                candidates.push((mtime_nanos, name, path));
+            }
+            candidates.sort_by(|a, b| Reverse((&a.0, &a.1)).cmp(&Reverse((&b.0, &b.1))));
+            for (_, _, gen_dir) in candidates {
+                if verify_windows_relink_game_generation(&gen_dir).is_ok() {
+                    if let Ok(exe) = resolve_windows_game_executable(&gen_dir) {
+                        return Some(exe);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )))]
+    let _ = generations_roots;
+
+    None
+}
+
+/// Discovers an installed Windows ProjectReLink game executable from sibling `game/` beside
+/// `launcher_exe` or verified generations under `%LOCALAPPDATA%\OOT-Universal\generations`.
+#[cfg(windows)]
+pub fn discover_installed_windows_runtime(launcher_exe: Option<&Path>) -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        roots.push(
+            PathBuf::from(local_app_data)
+                .join("OOT-Universal")
+                .join("generations"),
+        );
+    }
+    discover_installed_windows_runtime_in(&roots, launcher_exe)
+}
+
+#[cfg(all(
+    test,
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )
+))]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    fn minimal_pe32_plus(is_dll: bool) -> Vec<u8> {
+        let mut buf = vec![0u8; 0x400];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+        buf[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes()); // AMD64
+        buf[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        buf[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes()); // optional header size
+        let chars: u16 = if is_dll { 0x2002 } else { 0x0002 };
+        buf[0x96..0x98].copy_from_slice(&chars.to_le_bytes());
+        // Optional header at 0x98..0x188
+        buf[0x98..0x9A].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
+        buf[0x98 + 32..0x98 + 36].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+        buf[0x98 + 36..0x98 + 40].copy_from_slice(&0x0200u32.to_le_bytes()); // FileAlignment
+        buf[0x98 + 56..0x98 + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+        buf[0x98 + 60..0x98 + 64].copy_from_slice(&0x0200u32.to_le_bytes()); // SizeOfHeaders
+        buf[0x98 + 68..0x98 + 70].copy_from_slice(&3u16.to_le_bytes()); // Subsystem = CUI
+        buf[0x98 + 108..0x98 + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+                                                                           // Section header at 0x188..0x1B0
+        buf[0x188..0x18E].copy_from_slice(b".text\0");
+        buf[0x188 + 8..0x188 + 12].copy_from_slice(&0x100u32.to_le_bytes()); // VirtualSize
+        buf[0x188 + 12..0x188 + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        buf[0x188 + 16..0x188 + 20].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+        buf[0x188 + 20..0x188 + 24].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+        buf
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out
+    }
+
+    fn write_verified_generation(gen_dir: &Path) {
+        std::fs::create_dir_all(gen_dir).unwrap();
+        let exe = minimal_pe32_plus(false);
+        let dll = minimal_pe32_plus(true);
+        let image = b"oot-test-image-bin";
+        std::fs::write(gen_dir.join("relink-game.exe"), &exe).unwrap();
+        std::fs::write(gen_dir.join("relink_vk.dll"), &dll).unwrap();
+        std::fs::write(gen_dir.join("image.bin"), image).unwrap();
+        let manifest = format!(
+            "format_version=1\nartifact_id=oot-build.relink-game-windows.v1\nrelink_exe_size={}\nrelink_exe_sha256={}\nrelink_vk_dll_size={}\nrelink_vk_dll_sha256={}\nimage_size={}\nimage_sha256={}\n",
+            exe.len(),
+            sha256_hex(&exe),
+            dll.len(),
+            sha256_hex(&dll),
+            image.len(),
+            sha256_hex(image),
+        );
+        std::fs::write(gen_dir.join("artifact.manifest"), manifest).unwrap();
+        oot_build_probe::windows_relink_game::verify_windows_relink_game_generation(gen_dir)
+            .expect("synthetic Windows generation fixture should verify");
+    }
+
+    #[test]
+    fn discover_installed_windows_runtime_finds_sibling_game_and_verified_generation() {
+        let base = std::env::temp_dir().join(format!(
+            "oot-win-runtime-discover-{}-{}",
+            std::process::id(),
+            NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let gens = base.join("generations");
+        let gen_old = gens.join("generation-0001");
+        let gen_bad = gens.join("generation-9999");
+        write_verified_generation(&gen_old);
+        std::fs::create_dir_all(&gen_bad).unwrap();
+        std::fs::write(gen_bad.join("relink-game.exe"), b"corrupt-not-verified").unwrap();
+
+        let launcher_dir = base.join("bin");
+        std::fs::create_dir_all(&launcher_dir).unwrap();
+        let launcher_exe = launcher_dir.join("oot-universal.exe");
+        std::fs::write(&launcher_exe, b"launcher").unwrap();
+
+        // Without sibling game/, skips unverified generation-9999 and finds verified generation-0001.
+        let found_gen =
+            discover_installed_windows_runtime_in(std::slice::from_ref(&gens), Some(&launcher_exe));
+        assert_eq!(found_gen, Some(gen_old.join("relink-game.exe")));
+
+        // With portable sibling game/relink-game.exe beside launcher_exe, prefers sibling game/.
+        let sibling_game = launcher_dir.join("game");
+        std::fs::create_dir_all(&sibling_game).unwrap();
+        let sibling_exe = sibling_game.join("relink-game.exe");
+        std::fs::write(&sibling_exe, b"portable").unwrap();
+        let found_sibling = discover_installed_windows_runtime_in(&[gens], Some(&launcher_exe));
+        assert_eq!(found_sibling, Some(sibling_exe));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

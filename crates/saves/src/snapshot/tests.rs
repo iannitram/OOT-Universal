@@ -91,7 +91,7 @@ fn sha256_matches_published_vectors() {
     let digest = |data: &[u8]| {
         let mut hasher = Sha256::new();
         hasher.update(data);
-        hex(&hasher.finish())
+        encode_hex(&hasher.finish())
     };
     assert_eq!(
         digest(b""),
@@ -110,7 +110,7 @@ fn sha256_matches_published_vectors() {
         hasher.update(&[b'a'; 1000]);
     }
     assert_eq!(
-        hex(&hasher.finish()),
+        encode_hex(&hasher.finish()),
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
     );
 }

@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Cross-platform device class classification and default frame/resolution targets
-//! for OOT-Universal's four 1.0 operating systems (`Linux`, `Windows`, `Mac`, `Android`).
+//! Cross-platform device class classification and default frame/resolution targets.
+//!
+//! Active 1.0 release platforms and devices (each with a controller):
+//! - **Windows PC** (RTX 3090 Ti desktop);
+//! - **SteamOS** (ROG Flow Z13 / handheld);
+//! - **Android** (Samsung Galaxy Tab S12 `SM-X840` Mali and Google Pixel Fold Mali).
+//!
+//! **macOS** (`TargetOs::Mac`) is **Post-1.0** — retained in code for future
+//! support and not a 1.0 release gate. Optional Adreno/Turnip helpers elsewhere
+//! in this crate remain library code, not a 1.0 requirement.
 //!
 //! Adapted from `iannitram/universal-libs` commit
 //! `4bdfc1aac0d6ca476216d51ee42db6c4516c44b6` (MIT)
@@ -24,21 +32,24 @@ pub const TABLET_MIN_DP: i32 = 600;
 /// Android `PackageManager` system feature name indicating a foldable hinge sensor.
 pub const HINGE_FEATURE: &str = "android.hardware.sensor.hinge_angle";
 
-/// Active 1.0 operating system families supported by OOT-Universal.
+/// Operating system families modeled by OOT-Universal.
+///
+/// Active 1.0 targets are `Windows`, `Linux` (SteamOS), and `Android`;
+/// `Mac` is Post-1.0 (retained for future support, not a 1.0 release gate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetOs {
-    /// Desktop/handheld Linux (`SteamOS` / standard Linux `x86_64`).
+    /// Desktop/handheld Linux (`SteamOS` / ROG Flow Z13 / standard Linux `x86_64`).
     Linux,
-    /// Desktop Windows 11 (`x86_64`).
+    /// Desktop Windows 11 (`x86_64`, RTX 3090 Ti desktop target).
     Windows,
-    /// Apple Silicon macOS (`arm64`).
+    /// Post-1.0: Apple Silicon macOS (`arm64`, retained for future support).
     Mac,
-    /// Android (`arm64-v8a` phone, foldable, or tablet).
+    /// Android (`arm64-v8a` phone, foldable, or tablet; Mali Tab S12 `SM-X840` & Pixel Fold).
     Android,
 }
 
 impl TargetOs {
-    /// All four supported 1.0 operating systems.
+    /// All four modeled operating systems (1.0 gates: `Linux`, `Windows`, `Android`; `Mac` Post-1.0).
     pub const ALL: [TargetOs; 4] = [
         TargetOs::Linux,
         TargetOs::Windows,

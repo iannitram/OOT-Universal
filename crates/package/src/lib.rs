@@ -319,14 +319,7 @@ pub(crate) fn is_square_png(bytes: &[u8], size: u32) -> bool {
 
 /// Lowercase hex encoding of a 32-byte digest.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    oot_platform_support::fsutil::sha256_hex(bytes)
 }
 
 /// Builds a deterministic USTAR package byte stream from `input`.

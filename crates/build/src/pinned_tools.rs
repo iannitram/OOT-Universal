@@ -12,6 +12,7 @@
 //! `b9766eba18fad132cf24f34225b66f62abd141dc` (commit
 //! `cc2b9fe01c00ee4cc5161f312b50e64a27718adc`).
 
+use crate::encode_hex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -171,17 +172,6 @@ fn redact_paths(text: &str) -> String {
     let trimmed = tmp_str.trim_end_matches(['/', '\\']);
     if !trimmed.is_empty() && trimmed != "/" {
         out = out.replace(trimmed, "<temp>");
-    }
-    out
-}
-
-/// Format a 32-byte digest as 64 lowercase hexadecimal characters.
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
 }

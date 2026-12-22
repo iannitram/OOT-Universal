@@ -67,6 +67,7 @@ fn headless_and_help_flags_never_delegate_to_gui() {
 
     let headless_out = Command::new(bin)
         .args(["--headless", "--print-state"])
+        .env("OOT_NO_HOST_AUTODISCOVER", "1")
         .env("WAYLAND_DISPLAY", "wayland-0")
         .output()
         .unwrap();
@@ -109,7 +110,8 @@ fn missing_sibling_gui_binary_emits_path_free_diagnostic_and_falls_back() {
     fs::copy(env!("CARGO_BIN_EXE_oot-launcher"), &copied_launcher).unwrap();
 
     let mut cmd = Command::new(&copied_launcher);
-    cmd.env("WAYLAND_DISPLAY", "wayland-0")
+    cmd.env("OOT_NO_HOST_AUTODISCOVER", "1")
+        .env("WAYLAND_DISPLAY", "wayland-0")
         .env("OOT_NO_GUI", "0");
     let out = output_retrying_etxtbsy(&mut cmd);
     assert!(

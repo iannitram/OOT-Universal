@@ -1450,6 +1450,26 @@ Adapted peer code compiled into `oot-platform-support` (linked by
   (`iannitram/craft-libs` @ `9735436ab8299e2631bec99bb497d420a0b4ad6e`):
   Licence: MIT
   Copyright (c) 2026 iannitram and save-relay / craft-libs contributors
+- Built-in `save-relay` setup & loopback OAuth adaptation
+  (`crates/saves/src/relay/builtin.rs`, from `iannitram/ACNH-Universal`
+  `crates/core/src/relay/{setup,loopback}.rs`) and Android thin-installer UX
+  flow patterns:
+  Licence: MIT
+  Copyright (c) 2026 ACNH-Universal contributors
+- Newly enabled `save-relay` transitive crates (`features = ["http", "keyring"]`
+  on desktop `cfg(not(target_os = "android"))`; `features = ["ffi"]` on
+  Android `cfg(target_os = "android")`, exact versions from `Cargo.lock`;
+  Apache-2.0 text in Section 8, MIT and ISC texts below):
+  - `ureq` (`2.12.1`): Licence: `MIT OR Apache-2.0`
+  - `rustls` (`0.23.49`): Licence: `Apache-2.0 OR ISC OR MIT`
+  - `rustls-webpki` (`0.103.17`): Licence: `ISC`
+  - `rustls-pki-types` (`1.16.0`): Licence: `MIT OR Apache-2.0`
+  - `ring` (`0.17.14`): Licence: `Apache-2.0 AND ISC`
+  - `keyring` (`4.2.0`): Licence: `MIT OR Apache-2.0`
+  - `keyring-core` (`1.1.0`): Licence: `MIT OR Apache-2.0`
+  - `windows-native-keyring-store` (`1.1.0`): Licence: `MIT OR Apache-2.0`
+  - `apple-native-keyring-store` (`1.0.3`): Licence: `MIT OR Apache-2.0`
+  - `zbus-secret-service-keyring-store` (`1.0.1`): Licence: `MIT OR Apache-2.0`
 - `universal-libs` (`v0.4.0`, `iannitram/universal-libs` @
   `b9766eba18fad132cf24f34225b66f62abd141dc`; see
   `crates/platform-support/licenses/universal-libs-MIT.txt`) for

@@ -116,6 +116,15 @@ fn sync_parent_dir(parent: &Path) {
 #[cfg(not(unix))]
 fn sync_parent_dir(_parent: &Path) {}
 
+/// Atomically replaces `path` with `bytes` via a synced sibling temp file with explicit Unix mode.
+pub(crate) fn atomic_write_with_mode(
+    path: &Path,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+) -> io::Result<()> {
+    atomic_write_with_inner(path, mode, |file| file.write_all(bytes))
+}
+
 /// Atomically replaces `path` using a caller-provided writer closure.
 ///
 /// Allocates a unique sibling `.atomic-<pid>-<seq>.tmp` file, invokes `write`,
@@ -124,6 +133,17 @@ fn sync_parent_dir(_parent: &Path) {}
 /// violations on Windows, performs a best-effort parent-dir sync on Unix, and
 /// removes the temp file on any error.
 pub fn atomic_write_with<F>(path: &Path, write: F) -> io::Result<()>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    atomic_write_with_inner(path, 0o600, write)
+}
+
+fn atomic_write_with_inner<F>(
+    path: &Path,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+    write: F,
+) -> io::Result<()>
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
@@ -144,7 +164,7 @@ where
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.mode(mode);
         }
         match opts.open(&candidate) {
             Ok(file) => {

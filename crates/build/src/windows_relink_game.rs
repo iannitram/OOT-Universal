@@ -35,11 +35,12 @@
 pub use super::cache_key::UpscalingBuildOption;
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{
-    check_cancelled, create_staging_dir, decode_hex_32, encode_hex, is_active_staging,
-    metadata_is_symlink_or_reparse, open_regular_file, valid_hex, BuildError, CacheKeyError,
-    CacheLookupError, CompilerIdentity, CpuBaseline, ProductionCacheKey, ProductionCacheKeyInputs,
-    TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME, MAX_CACHE_LOOKUP_CANDIDATES,
-    MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
+    check_cancelled, check_existing_ancestors_not_symlink, create_staging_dir, decode_hex_32,
+    encode_hex, hash_limited, is_active_staging, metadata_is_symlink_or_reparse,
+    normalize_absolute_no_parent, open_regular_file, strip_windows_verbatim_prefix, valid_hex,
+    BuildError, CacheKeyError, CacheLookupError, CompilerIdentity, CpuBaseline, ProductionCacheKey,
+    ProductionCacheKeyInputs, TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME,
+    MAX_CACHE_LOOKUP_CANDIDATES, MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
 };
 use oot_copy::extract::{verify_extracted_copy_cancellable, ExtractError};
 use oot_copy::nup::AcceptedCopy;
@@ -73,9 +74,14 @@ pub const WINDOWS_RELINK_VK_DLL_NAME: &str = "relink_vk.dll";
 pub const WINDOWS_IMAGE_BIN_NAME: &str = "image.bin";
 
 /// Optional sidecar files emitted into `<out>` by `nx2/make_game.py` on Windows.
-pub const WINDOWS_OPTIONAL_SIDECAR_FILES: [&str; 8] = [
+pub const WINDOWS_OPTIONAL_SIDECAR_FILES: [&str; 13] = [
     "SDL2.dll",
     "SDL3.dll",
+    "amd_fidelityfx_vk.dll",
+    "LICENSE-FidelityFX.txt",
+    "wgpu_native.dll",
+    "teleport_places.bin",
+    "relink_exefs_mods.txt",
     "language.txt",
     "relink_version.txt",
     "relink_shaders.bin",
@@ -83,6 +89,86 @@ pub const WINDOWS_OPTIONAL_SIDECAR_FILES: [&str; 8] = [
     "relink_pipeline_states_shipped.bin",
     "relink_computes_shipped.bin",
 ];
+
+/// Optional sidecar files emitted into `<out>` by `nx2/make_game.py` on Windows that may be
+/// created or updated in place by `relink-game.exe` at runtime.
+const WINDOWS_MUTABLE_SIDECAR_FILES: [&str; 3] = [
+    "language.txt",
+    "relink_pipelines.bin",
+    "relink_computes_shipped.bin",
+];
+
+fn is_mutable_windows_sidecar(name: &str) -> bool {
+    WINDOWS_MUTABLE_SIDECAR_FILES.contains(&name)
+}
+
+/// Non-executable regular files that `relink-game.exe` (or `nx2/make_game.py` metadata) may
+/// write beside `relink-game.exe` in a published Windows game generation.
+pub const WINDOWS_RUNTIME_ONLY_FILES: [&str; 24] = [
+    "relink_options.ini",
+    "relink_env.txt",
+    "relink_env.txt.txt",
+    "wheel_layout.txt",
+    "relink_log.txt",
+    "relink_log.1.txt",
+    "relink_log.2.txt",
+    "relink_log.3.txt",
+    "relink_log.4.txt",
+    "relink_programs.bin",
+    "relink_programs.idx",
+    "relink_pipeline_states.bin",
+    "relink_computes.bin",
+    "relink_prepared.bin",
+    "relink_pipelines_warm.txt",
+    "relink_prepare_skipped",
+    "mkw_vk_pipelines.bin",
+    "relink_passes_hang.txt",
+    "relink_driver_fault_1.spv",
+    "relink_driver_fault_2.spv",
+    ".relink_romfs",
+    "relink-game.map",
+    "relink_vk.map",
+    "relink_vk.dll.key",
+];
+
+/// Returns `true` if `name` is an allowlisted non-executable runtime file that may appear
+/// inside a published Windows game generation directory.
+pub fn is_tolerated_windows_runtime_file(name: &str) -> bool {
+    WINDOWS_RUNTIME_ONLY_FILES.contains(&name)
+}
+
+/// Returns `true` if `name` is an allowlisted Windows sidecar file (either in
+/// [`WINDOWS_OPTIONAL_SIDECAR_FILES`] or a shared FFmpeg runtime DLL matching
+/// `(avcodec-|avutil-|swresample-|swscale-)*.dll`).
+pub fn is_allowed_windows_sidecar(name: &str) -> bool {
+    if WINDOWS_OPTIONAL_SIDECAR_FILES.contains(&name) {
+        return true;
+    }
+    if name.contains(['/', '\\', ':', '\0', '\r', '\n']) {
+        return false;
+    }
+    let Some(stem) = name.strip_suffix(".dll") else {
+        return false;
+    };
+    const FFMPEG_PREFIXES: [&str; 4] = ["avcodec-", "avutil-", "swresample-", "swscale-"];
+    FFMPEG_PREFIXES.iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            !suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    })
+}
+
+/// Default parallel compile jobs for Windows `nx2/make_game.py` and `nx2/build.py`,
+/// derived from `std::thread::available_parallelism()` clamped to `1..=64` (fallback `4`).
+/// `nx2/build.py` enforces its own runtime `MemoryGate` on top of this ceiling.
+pub fn default_windows_compile_jobs() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| (n.get().min(MAX_JOBS as usize) as u32).max(1))
+        .unwrap_or(4)
+}
 
 /// Default CPU baseline token recorded in the Windows production cache key.
 pub const WINDOWS_DEFAULT_CPU_BASELINE: &str = "x86-64-v3";
@@ -93,22 +179,36 @@ pub const WINDOWS_DEFAULT_KEEP_ROLLBACKS: usize = 2;
 /// Default maximum total disk bytes retained under the Windows game generation root (64 GiB).
 pub const WINDOWS_DEFAULT_MAX_GAME_ROOT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
-const TOLERATED_DIRS: [&str; 2] = ["romfs", "cache"];
+const TOLERATED_DIRS: [&str; 10] = [
+    "romfs",
+    "cache",
+    ".relink_exefs",
+    "mods",
+    "wheel",
+    "prompts",
+    "vcrt",
+    "teleport_pictures",
+    "screenshots",
+    "user",
+];
+const MAX_DYNAMIC_FFMPEG_SIDECARS: usize = 16;
 const SCRATCH_NAME: &str = "scratch";
 const LOG_NAME: &str = "worker.log";
 const MAX_JOBS: u32 = 64;
-const MAX_LOG_BYTES: u64 = 64 * 1024;
+const MAX_LOG_BYTES: u64 = 512 * 1024;
 
 const MAX_RENDERER_MANIFEST_BYTES: usize = 4096;
-const MAX_GAME_MANIFEST_BYTES: usize = 4096;
+const MAX_GAME_MANIFEST_BYTES: usize = 8192;
 const MAX_GAME_KEY_RECEIPT_BYTES: usize = 512;
-const MAX_RELINK_EXE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_RELINK_VK_DLL_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_SIDECAR_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_RELINK_EXE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_RELINK_VK_DLL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_SIDECAR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-const MAX_TOLERATED_ENTRIES: usize = 200_000;
+const MAX_TOLERATED_ENTRIES: usize = 500_000;
 const MAX_TOLERATED_DEPTH: usize = 64;
+const MAX_OVERLAY_ENTRIES: usize = 100_000;
+const MAX_OVERLAY_DEPTH: usize = 32;
 const MAX_RETENTION_SCAN_ENTRIES: usize = 1024;
 
 const IMAGE_DOS_SIGNATURE: &[u8; 2] = b"MZ";
@@ -121,7 +221,7 @@ const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020B;
 const MAX_PE_HEADER_OFFSET: u64 = 16 * 1024 * 1024;
 const MIN_PE32_PLUS_OPTIONAL_HEADER_SIZE: u16 = 112;
 const MAX_PE_OPTIONAL_HEADER_SIZE: u16 = 4096;
-const MAX_PE_SECTIONS: u16 = 96;
+const MAX_PE_SECTIONS: u16 = 256;
 const PE_SECTION_HEADER_SIZE: usize = 40;
 
 // ---------------------------------------------------------------------------
@@ -381,60 +481,6 @@ fn invalid(message: &'static str) -> BuildError {
     io::Error::new(io::ErrorKind::InvalidInput, message).into()
 }
 
-/// Strips Windows extended-length verbatim prefixes (`\\?\C:\...` -> `C:\...`,
-/// `\\?\UNC\server\share\...` -> `\\server\share\...`) so canonicalized paths remain
-/// compatible with Python, `llvm-mingw`, and standard Win32 CLI tools.
-pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-        let ext = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
-        let unc = [
-            b'\\' as u16,
-            b'\\' as u16,
-            b'?' as u16,
-            b'\\' as u16,
-            b'U' as u16,
-            b'N' as u16,
-            b'C' as u16,
-            b'\\' as u16,
-        ];
-        if wide.starts_with(&unc) {
-            let mut out = vec![b'\\' as u16, b'\\' as u16];
-            out.extend_from_slice(&wide[unc.len()..]);
-            return PathBuf::from(OsString::from_wide(&out));
-        }
-        if wide.starts_with(&ext) {
-            let is_drive = wide.get(4..7).is_some_and(|tail| {
-                ((b'A' as u16..=b'Z' as u16).contains(&tail[0])
-                    || (b'a' as u16..=b'z' as u16).contains(&tail[0]))
-                    && tail[1] == b':' as u16
-                    && tail[2] == b'\\' as u16
-            });
-            if is_drive {
-                return PathBuf::from(OsString::from_wide(&wide[ext.len()..]));
-            }
-        }
-    }
-    if let Some(s) = path.to_str() {
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            let bytes = rest.as_bytes();
-            if bytes.len() >= 3
-                && bytes[0].is_ascii_alphabetic()
-                && bytes[1] == b':'
-                && (bytes[2] == b'\\' || bytes[2] == b'/')
-            {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    path.to_path_buf()
-}
-
 fn canonicalize_clean(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
         .map(|p| strip_windows_verbatim_prefix(&p))
@@ -445,50 +491,6 @@ fn has_control_bytes(path: &Path) -> bool {
         .as_encoded_bytes()
         .iter()
         .any(|b| matches!(b, 0 | b'\r' | b'\n'))
-}
-
-fn normalize_absolute_no_parent(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
-    if path.as_os_str().is_empty() || !path.is_absolute() || has_control_bytes(path) {
-        return Err(invalid(what));
-    }
-    let stripped = strip_windows_verbatim_prefix(path);
-    let mut normalized = PathBuf::new();
-    for component in stripped.components() {
-        match component {
-            Component::ParentDir => return Err(invalid(what)),
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return Err(invalid(what));
-    }
-    Ok(normalized)
-}
-
-fn check_existing_ancestors_not_symlink(
-    normalized: &Path,
-    what: &'static str,
-) -> Result<(), BuildError> {
-    let mut cursor = PathBuf::new();
-    for component in normalized.components() {
-        cursor.push(component.as_os_str());
-        if matches!(component, Component::Prefix(_)) {
-            continue;
-        }
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if metadata_is_symlink_or_reparse(&meta) {
-                    return Err(invalid(what));
-                }
-                if cursor != normalized && !meta.file_type().is_dir() {
-                    return Err(invalid(what));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
 }
 
 fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
@@ -592,6 +594,174 @@ fn validate_python_and_tool_paths(
     Ok(python)
 }
 
+fn copy_overlay_tree(src: &Path, dst: &Path) -> Result<(), BuildError> {
+    let src_meta = fs::symlink_metadata(src)?;
+    if metadata_is_symlink_or_reparse(&src_meta) || !src_meta.file_type().is_dir() {
+        return Err(invalid(
+            "overlay source must be a real non-symlink directory",
+        ));
+    }
+    ensure_real_overlay_dir(dst)?;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0_usize)];
+    let mut entries = 0_usize;
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth > MAX_OVERLAY_DEPTH {
+            return Err(invalid("overlay directory nesting exceeds bound"));
+        }
+        for entry in fs::read_dir(&cur_src)? {
+            let entry = entry?;
+            entries += 1;
+            if entries > MAX_OVERLAY_ENTRIES {
+                return Err(invalid("overlay entry count exceeds bound"));
+            }
+            let entry_path = entry.path();
+            let meta = fs::symlink_metadata(&entry_path)?;
+            if metadata_is_symlink_or_reparse(&meta) {
+                return Err(invalid(
+                    "overlay tree must not contain symlinks or reparse points",
+                ));
+            }
+            let target = cur_dst.join(entry.file_name());
+            if meta.file_type().is_dir() {
+                ensure_real_overlay_dir(&target)?;
+                stack.push((entry_path, target, depth + 1));
+            } else if meta.file_type().is_file() {
+                if let Ok(existing) = fs::symlink_metadata(&target) {
+                    if metadata_is_symlink_or_reparse(&existing) || !existing.file_type().is_file()
+                    {
+                        return Err(invalid(
+                            "overlay destination collides with a symlink or non-file",
+                        ));
+                    }
+                }
+                let mut reader = open_regular_file(&entry_path)?;
+                let mut writer = OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&target)?;
+                io::copy(&mut reader, &mut writer)?;
+            } else {
+                return Err(invalid("overlay tree contains a non-regular entry"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_real_overlay_dir(dir: &Path) -> Result<(), BuildError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                return Err(invalid(
+                    "overlay destination directory is a symlink, reparse point, or non-directory",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            let meta = fs::symlink_metadata(dir)?;
+            if metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                return Err(invalid(
+                    "created overlay directory resolved to a symlink or reparse point",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn cpm_has_windows_ffmpeg(cpm: &Path) -> bool {
+    let ff_root = cpm.join("ffmpeg");
+    let Ok(root_meta) = fs::symlink_metadata(&ff_root) else {
+        return false;
+    };
+    if metadata_is_symlink_or_reparse(&root_meta) || !root_meta.file_type().is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(&ff_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.contains("linux") {
+            continue;
+        }
+        let sub = entry.path();
+        let Ok(sub_meta) = fs::symlink_metadata(&sub) else {
+            continue;
+        };
+        if metadata_is_symlink_or_reparse(&sub_meta) || !sub_meta.file_type().is_dir() {
+            continue;
+        }
+        let lib_dir = sub.join("lib");
+        let Ok(lib_meta) = fs::symlink_metadata(&lib_dir) else {
+            continue;
+        };
+        if metadata_is_symlink_or_reparse(&lib_meta) || !lib_meta.file_type().is_dir() {
+            continue;
+        }
+        let all_libs = ["avcodec", "avutil", "swresample", "swscale"]
+            .iter()
+            .all(|lib| {
+                [
+                    format!("{lib}.lib"),
+                    format!("lib{lib}.a"),
+                    format!("lib{lib}.dll.a"),
+                ]
+                .iter()
+                .any(|cand| {
+                    fs::symlink_metadata(lib_dir.join(cand)).is_ok_and(|m| {
+                        !metadata_is_symlink_or_reparse(&m) && m.file_type().is_file()
+                    })
+                })
+            });
+        if all_libs {
+            return true;
+        }
+    }
+    false
+}
+
+/// On Windows, `nx2/build.py` ignores `RELINK_FFMPEG` and searches `RX_CPM/ffmpeg/<subdir>/`
+/// (non-linux `<subdir>` with `lib/`). When `ffmpeg_prefix` is supplied and `cpm` lacks that
+/// tree, stages a combined read-write copy of `cpm` plus `<ffmpeg_prefix>/{include,lib,bin}`
+/// under `<scratch>/cpm/ffmpeg/win64/` so caller-owned `spec.cpm` remains untouched.
+fn prepare_effective_cpm(
+    cpm: &Path,
+    ffmpeg: Option<&Path>,
+    scratch: &Path,
+) -> Result<PathBuf, BuildError> {
+    let Some(ff) = ffmpeg else {
+        return Ok(cpm.to_path_buf());
+    };
+    if cpm_has_windows_ffmpeg(cpm) {
+        return Ok(cpm.to_path_buf());
+    }
+    let scratch_cpm = scratch.join("cpm");
+    copy_overlay_tree(cpm, &scratch_cpm)?;
+    let win64_dst = scratch_cpm.join("ffmpeg").join("win64");
+    ensure_real_overlay_dir(&win64_dst)?;
+    for sub in ["include", "lib", "bin"] {
+        let src_sub = ff.join(sub);
+        match fs::symlink_metadata(&src_sub) {
+            Ok(meta) => {
+                if metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                    return Err(invalid(
+                        "ffmpeg_prefix subdirectory must be a real non-symlink directory",
+                    ));
+                }
+                copy_overlay_tree(&src_sub, &win64_dst.join(sub))?;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(scratch_cpm)
+}
+
 fn build_windows_worker_env(
     tool_path: &[PathBuf],
     cpm: &Path,
@@ -601,7 +771,7 @@ fn build_windows_worker_env(
     vk_only: bool,
     upscaling: Option<oot_contracts::UpscalerCapability>,
 ) -> Result<Vec<(OsString, OsString)>, BuildError> {
-    let mut cleaned_tools = Vec::with_capacity(tool_path.len());
+    let mut cleaned_tools = Vec::with_capacity(tool_path.len() + 2);
     for dir in tool_path {
         let norm = normalize_absolute_no_parent(
             dir,
@@ -609,6 +779,32 @@ fn build_windows_worker_env(
         )?;
         cleaned_tools.push(strip_windows_verbatim_prefix(&norm));
     }
+
+    #[cfg(windows)]
+    let system_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("SYSTEMROOT"))
+        .filter(|val| {
+            !val.as_encoded_bytes()
+                .iter()
+                .any(|b| matches!(b, 0 | b'\r' | b'\n'))
+        });
+
+    #[cfg(windows)]
+    if let Some(ref sysroot) = system_root {
+        let sysroot_path = strip_windows_verbatim_prefix(Path::new(sysroot));
+        for extra in [
+            sysroot_path.join("System32"),
+            sysroot_path
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0"),
+        ] {
+            if !cleaned_tools.contains(&extra) {
+                cleaned_tools.push(extra);
+            }
+        }
+    }
+
     let joined_path = std::env::join_paths(&cleaned_tools)
         .map_err(|_| invalid("tool_path contains an unjoinable PATH entry"))?;
 
@@ -666,17 +862,9 @@ fn build_windows_worker_env(
 
     #[cfg(windows)]
     {
-        if let Some(sysroot) =
-            std::env::var_os("SystemRoot").or_else(|| std::env::var_os("SYSTEMROOT"))
-        {
-            if !sysroot
-                .as_encoded_bytes()
-                .iter()
-                .any(|b| matches!(b, 0 | b'\r' | b'\n'))
-            {
-                env.push(("SystemRoot".into(), sysroot.clone()));
-                env.push(("SYSTEMROOT".into(), sysroot));
-            }
+        if let Some(sysroot) = system_root {
+            env.push(("SystemRoot".into(), sysroot.clone()));
+            env.push(("SYSTEMROOT".into(), sysroot));
         }
         if let Some(comspec) = std::env::var_os("COMSPEC").or_else(|| std::env::var_os("ComSpec")) {
             if !comspec
@@ -695,28 +883,6 @@ fn build_windows_worker_env(
     Ok(env)
 }
 
-fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
-    let mut file = file.take(limit + 1);
-    let mut hasher = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        if size > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "file exceeds the verification size limit",
-            ));
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok((size, encode_hex(&hasher.finalize())))
-}
-
 // ---------------------------------------------------------------------------
 // Standalone Windows renderer (`relink_vk.dll`) build & verification
 // ---------------------------------------------------------------------------
@@ -724,7 +890,7 @@ fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
 /// Build specification for the game-free Windows standalone renderer (`relink_vk.dll`).
 #[derive(Debug, Clone)]
 pub struct WindowsRendererBuildSpec {
-    /// Staged, patched ProjectReLink source tree (absolute). Read-only.
+    /// Staged, patched ProjectReLink source tree (absolute).
     pub source: PathBuf,
     /// Prepared SHA-pinned `RX_CPM` directory (absolute).
     pub cpm: PathBuf,
@@ -734,6 +900,10 @@ pub struct WindowsRendererBuildSpec {
     pub tool_path: Vec<PathBuf>,
     /// Optional `llvm-mingw` root passed via `RELINK_MINGW`.
     pub mingw_root: Option<PathBuf>,
+    /// Optional Windows FFmpeg prefix directory staged into `<scratch>/cpm/ffmpeg/win64/` when missing from `cpm`.
+    pub ffmpeg_prefix: Option<PathBuf>,
+    /// Optional `third_party` runtime assets overlay staged into `<source>/third_party/`.
+    pub third_party_overlay: Option<PathBuf>,
     /// Parallel compile jobs (`1..=64`).
     pub jobs: u32,
     /// Maximum wall-clock duration permitted for the renderer build.
@@ -743,7 +913,7 @@ pub struct WindowsRendererBuildSpec {
 }
 
 impl WindowsRendererBuildSpec {
-    /// Creates a Windows renderer build specification with 2 jobs and a 1-hour deadline.
+    /// Creates a Windows renderer build specification with `default_windows_compile_jobs()` and a 1-hour deadline.
     pub fn new(source: PathBuf, cpm: PathBuf, python: PathBuf, tool_path: Vec<PathBuf>) -> Self {
         Self {
             source,
@@ -751,7 +921,9 @@ impl WindowsRendererBuildSpec {
             python,
             tool_path,
             mingw_root: None,
-            jobs: 2,
+            ffmpeg_prefix: None,
+            third_party_overlay: None,
+            jobs: default_windows_compile_jobs(),
             deadline: Duration::from_secs(3600),
             upscaling: None,
         }
@@ -760,6 +932,18 @@ impl WindowsRendererBuildSpec {
     /// Sets an explicit `llvm-mingw` root directory (`RELINK_MINGW`).
     pub fn with_mingw_root(mut self, mingw_root: PathBuf) -> Self {
         self.mingw_root = Some(mingw_root);
+        self
+    }
+
+    /// Sets an explicit Windows FFmpeg prefix directory.
+    pub fn with_ffmpeg_prefix(mut self, ffmpeg_prefix: PathBuf) -> Self {
+        self.ffmpeg_prefix = Some(ffmpeg_prefix);
+        self
+    }
+
+    /// Sets an optional `third_party` runtime assets overlay directory.
+    pub fn with_third_party_overlay(mut self, dir: PathBuf) -> Self {
+        self.third_party_overlay = Some(dir);
         self
     }
 
@@ -916,12 +1100,26 @@ where
         &spec.python,
         &spec.tool_path,
         spec.mingw_root.as_deref(),
-        None,
+        spec.ffmpeg_prefix.as_deref(),
     )?;
     let mingw = match &spec.mingw_root {
         Some(dir) => Some(require_dir(
             dir,
             "mingw_root must be an absolute non-symlink directory",
+        )?),
+        None => None,
+    };
+    let ffmpeg = match &spec.ffmpeg_prefix {
+        Some(dir) => Some(require_dir(
+            dir,
+            "ffmpeg_prefix must be an absolute non-symlink directory",
+        )?),
+        None => None,
+    };
+    let third_party_overlay = match &spec.third_party_overlay {
+        Some(dir) => Some(require_dir(
+            dir,
+            "third_party_overlay must be an absolute non-symlink directory",
         )?),
         None => None,
     };
@@ -936,12 +1134,16 @@ where
         for dir in ["temp", "localappdata", "userprofile", "work"] {
             fs::create_dir_all(scratch.join(dir))?;
         }
+        if let Some(tp) = &third_party_overlay {
+            copy_overlay_tree(tp, &source.join("third_party"))?;
+        }
+        let effective_cpm = prepare_effective_cpm(&cpm, ffmpeg.as_deref(), &scratch)?;
         let env = build_windows_worker_env(
             &spec.tool_path,
-            &cpm,
+            &effective_cpm,
             &scratch,
             mingw.as_deref(),
-            None,
+            ffmpeg.as_deref(),
             true,
             spec.upscaling,
         )?;
@@ -1058,7 +1260,7 @@ pub struct WindowsGameKeyedRecord {
 /// Inputs for building a Windows game install generation via pinned `nx2/make_game.py`.
 #[derive(Debug, Clone)]
 pub struct WindowsGameBuildSpec {
-    /// Staged, patched ProjectReLink source tree (absolute). Read-only.
+    /// Staged, patched ProjectReLink source tree (absolute).
     pub source: PathBuf,
     /// Verified extracted copy directory holding `extract.manifest`, `exefs/`, and `romfs/` (absolute).
     pub extracted: PathBuf,
@@ -1066,8 +1268,16 @@ pub struct WindowsGameBuildSpec {
     pub cpm: PathBuf,
     /// Optional Windows `llvm-mingw` root directory passed as `RELINK_MINGW`.
     pub mingw_root: Option<PathBuf>,
-    /// Optional Windows FFmpeg prefix directory passed as `RELINK_FFMPEG`.
+    /// Optional Windows FFmpeg prefix directory passed as `RELINK_FFMPEG` and staged into
+    /// `<scratch>/cpm/ffmpeg/win64/` when missing from `cpm`.
     pub ffmpeg_prefix: Option<PathBuf>,
+    /// Optional `third_party` runtime assets overlay staged into `<source>/third_party/`.
+    pub third_party_overlay: Option<PathBuf>,
+    /// Optional PGO `work` profile overlay staged into `<source>/work/` and `--work`.
+    pub work_profile_overlay: Option<PathBuf>,
+    /// Optional persistent build cache directory passed as `--work` to `nx2/make_game.py` so
+    /// `lift_kept` and `objcache` survive across rebuilds and `last-worker.log` is preserved on error.
+    pub work_cache_dir: Option<PathBuf>,
     /// Absolute path of the Python 3 executable.
     pub python: PathBuf,
     /// Explicit tool directories joined into `PATH`.
@@ -1093,8 +1303,8 @@ pub struct WindowsGameBuildSpec {
 }
 
 impl WindowsGameBuildSpec {
-    /// Constructs a Windows game build specification with 2 jobs, 1-hour deadline,
-    /// `PROJECT_RELINK_PIN_SHA`, `x86-64-v3` CPU baseline, and R28 release build options.
+    /// Constructs a Windows game build specification with `default_windows_compile_jobs()`,
+    /// 2-hour deadline, `PROJECT_RELINK_PIN_SHA`, `x86-64-v3` CPU baseline, and R28 release options.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: PathBuf,
@@ -1112,10 +1322,13 @@ impl WindowsGameBuildSpec {
             cpm,
             mingw_root: None,
             ffmpeg_prefix: None,
+            third_party_overlay: None,
+            work_profile_overlay: None,
+            work_cache_dir: None,
             python,
             tool_path,
-            jobs: 2,
-            deadline: Duration::from_secs(3600),
+            jobs: default_windows_compile_jobs(),
+            deadline: Duration::from_secs(7200),
             relink_pin: PROJECT_RELINK_PIN_SHA.to_owned(),
             patch_series_digest,
             compiler,
@@ -1141,6 +1354,24 @@ impl WindowsGameBuildSpec {
     /// Sets an explicit Windows FFmpeg prefix directory (`RELINK_FFMPEG`).
     pub fn with_ffmpeg_prefix(mut self, ffmpeg_prefix: PathBuf) -> Self {
         self.ffmpeg_prefix = Some(ffmpeg_prefix);
+        self
+    }
+
+    /// Sets an optional `third_party` runtime assets overlay directory.
+    pub fn with_third_party_overlay(mut self, dir: PathBuf) -> Self {
+        self.third_party_overlay = Some(dir);
+        self
+    }
+
+    /// Sets an optional PGO `work` profile overlay directory.
+    pub fn with_work_profile_overlay(mut self, dir: PathBuf) -> Self {
+        self.work_profile_overlay = Some(dir);
+        self
+    }
+
+    /// Sets an optional persistent `--work` cache directory for `nx2/make_game.py`.
+    pub fn with_work_cache_dir(mut self, dir: PathBuf) -> Self {
+        self.work_cache_dir = Some(dir);
         self
     }
 
@@ -1239,6 +1470,37 @@ where
         )?),
         None => None,
     };
+    let third_party_overlay = match &spec.third_party_overlay {
+        Some(dir) => Some(require_dir(
+            dir,
+            "third_party_overlay must be an absolute non-symlink directory",
+        )?),
+        None => None,
+    };
+    let work_profile_overlay = match &spec.work_profile_overlay {
+        Some(dir) => Some(require_dir(
+            dir,
+            "work_profile_overlay must be an absolute non-symlink directory",
+        )?),
+        None => None,
+    };
+    let work_cache_dir = match &spec.work_cache_dir {
+        Some(dir) => {
+            if !dir.is_absolute() || dir.as_os_str().is_empty() || has_control_bytes(dir) {
+                return Err(invalid(
+                    "work_cache_dir must be an absolute non-symlink directory",
+                ));
+            }
+            check_existing_ancestors_not_symlink(dir, "work_cache_dir")
+                .map_err(|_| invalid("work_cache_dir must be an absolute non-symlink directory"))?;
+            fs::create_dir_all(dir)?;
+            Some(require_dir(
+                dir,
+                "work_cache_dir must be an absolute non-symlink directory",
+            )?)
+        }
+        None => None,
+    };
 
     let cache_key = spec.cache_key(accepted).map_err(BuildError::CacheKey)?;
 
@@ -1261,9 +1523,20 @@ where
         for dir in ["temp", "localappdata", "userprofile", "work", "out"] {
             fs::create_dir_all(scratch.join(dir))?;
         }
+        let effective_work_dir = work_cache_dir
+            .clone()
+            .unwrap_or_else(|| scratch.join("work"));
+        if let Some(tp) = &third_party_overlay {
+            copy_overlay_tree(tp, &source.join("third_party"))?;
+        }
+        if let Some(wp) = &work_profile_overlay {
+            copy_overlay_tree(wp, &source.join("work"))?;
+            copy_overlay_tree(wp, &effective_work_dir)?;
+        }
+        let effective_cpm = prepare_effective_cpm(&cpm, ffmpeg.as_deref(), &scratch)?;
         let env = build_windows_worker_env(
             &spec.tool_path,
-            &cpm,
+            &effective_cpm,
             &scratch,
             mingw.as_deref(),
             ffmpeg.as_deref(),
@@ -1272,6 +1545,7 @@ where
         )?;
         let extracted_clean = strip_windows_verbatim_prefix(&extracted);
         let scratch_clean = strip_windows_verbatim_prefix(&scratch);
+        let work_clean = strip_windows_verbatim_prefix(&effective_work_dir);
         let args: Vec<OsString> = vec![
             "-I".into(),
             "-u".into(),
@@ -1283,7 +1557,7 @@ where
             "--out".into(),
             scratch_clean.join("out").into_os_string(),
             "--work".into(),
-            scratch_clean.join("work").into_os_string(),
+            work_clean.into_os_string(),
             "--jobs".into(),
             spec.jobs.to_string().into(),
             "--progress-lines".into(),
@@ -1323,6 +1597,14 @@ where
                 return Err(error);
             }
         };
+        if let Some(ref cache_dir) = work_cache_dir {
+            let log_src = staging.path().join(LOG_NAME);
+            if let Ok(meta) = fs::symlink_metadata(&log_src) {
+                if !metadata_is_symlink_or_reparse(&meta) && meta.file_type().is_file() {
+                    let _ = fs::copy(&log_src, cache_dir.join("last-worker.log"));
+                }
+            }
+        }
         if !report.status.success() {
             return Err(BuildError::GameWorkerFailed {
                 status: report.status.code(),
@@ -1367,6 +1649,7 @@ where
             }
             let name = entry.file_name();
             let Some(name_str) = name.to_str() else {
+                record_unexpected_entry(work_cache_dir.as_deref(), "non-utf8-entry");
                 return Err(BuildError::GameVerification(
                     VerifyError::UnexpectedGameEntries,
                 ));
@@ -1375,31 +1658,33 @@ where
                 name_str,
                 WINDOWS_RELINK_EXE_NAME | WINDOWS_RELINK_VK_DLL_NAME | WINDOWS_IMAGE_BIN_NAME
             );
-            let is_sidecar = WINDOWS_OPTIONAL_SIDECAR_FILES.contains(&name_str);
+            let is_sidecar = is_allowed_windows_sidecar(name_str);
+            let is_runtime_file = is_tolerated_windows_runtime_file(name_str);
             let is_tolerated_dir = TOLERATED_DIRS.contains(&name_str);
-            if is_required || is_sidecar {
+            if is_required || is_sidecar || is_runtime_file {
                 if !meta.file_type().is_file() {
                     return Err(BuildError::UnexpectedOutput(format!(
                         "the build output {name_str} is not a regular file"
                     )));
                 }
-                fs::rename(&path, staging.path().join(name_str))?;
+                rename_with_windows_retry(&path, &staging.path().join(name_str))?;
             } else if is_tolerated_dir {
                 if !meta.file_type().is_dir() {
                     return Err(BuildError::UnexpectedOutput(format!(
                         "the build output {name_str} is not a real directory"
                     )));
                 }
-                fs::rename(&path, staging.path().join(name_str))?;
+                rename_with_windows_retry(&path, &staging.path().join(name_str))?;
             } else {
+                record_unexpected_entry(work_cache_dir.as_deref(), name_str);
                 return Err(BuildError::GameVerification(
                     VerifyError::UnexpectedGameEntries,
                 ));
             }
         }
 
-        fs::remove_dir_all(&scratch)?;
-        fs::remove_file(staging.path().join(LOG_NAME))?;
+        remove_dir_all_clearing_readonly(&scratch)?;
+        let _ = fs::remove_file(staging.path().join(LOG_NAME));
         check_cancelled(&mut cancelled)?;
 
         let generation = publish_keyed_windows_relink_game_generation(
@@ -1410,15 +1695,111 @@ where
         )
         .map_err(BuildError::GameVerification)?;
         if staging.path().exists() {
-            let _ = fs::remove_dir_all(staging.path());
+            let _ = remove_dir_all_clearing_readonly(staging.path());
         }
         Ok(generation)
     })();
 
-    if outcome.is_err() && worker_drained {
-        let _ = fs::remove_dir_all(staging.path());
+    if let Err(ref err) = outcome {
+        if let Some(ref cache_dir) = work_cache_dir {
+            let log_src = staging.path().join(LOG_NAME);
+            if let Ok(meta) = fs::symlink_metadata(&log_src) {
+                if !metadata_is_symlink_or_reparse(&meta) && meta.file_type().is_file() {
+                    let _ = fs::copy(&log_src, cache_dir.join("last-worker.log"));
+                }
+            }
+            let _ = fs::write(
+                cache_dir.join("last-build-error.txt"),
+                format!("{}\n", oot_platform_support_redact(&err.to_string())),
+            );
+        }
+        if worker_drained {
+            let _ = remove_dir_all_clearing_readonly(staging.path());
+        }
     }
     outcome
+}
+
+fn rename_with_windows_retry(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..24_u32 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(err) if attempt < 23 && matches!(err.raw_os_error(), Some(5) | Some(32)) => {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    fs::rename(from, to)
+}
+
+fn remove_dir_all_clearing_readonly(root: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(root) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        #[cfg(windows)]
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if let Ok(meta) = fs::symlink_metadata(&path) {
+                            if metadata_is_symlink_or_reparse(&meta) {
+                                continue;
+                            }
+                            if meta.permissions().readonly() {
+                                let mut perms = meta.permissions();
+                                #[allow(clippy::permissions_set_readonly_false)]
+                                perms.set_readonly(false);
+                                let _ = fs::set_permissions(&path, perms);
+                            }
+                            if meta.file_type().is_dir() {
+                                stack.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            fs::remove_dir_all(root)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn oot_platform_support_redact(raw: &str) -> String {
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        let is_path = tok.contains('\\')
+            || (tok.contains('/') && !tok.contains("://"))
+            || (tok.len() >= 3
+                && tok.as_bytes()[1] == b':'
+                && tok.as_bytes()[0].is_ascii_alphabetic());
+        if is_path {
+            out.push("<path>");
+        } else {
+            out.push(tok);
+        }
+    }
+    out.join(" ")
+}
+
+fn record_unexpected_entry(cache_dir: Option<&Path>, entry_name: &str) {
+    let safe_name: String = entry_name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\' && *c != ':')
+        .take(128)
+        .collect();
+    eprintln!("oot-build-probe: unexpected Windows game output entry: {safe_name}");
+    if let Some(dir) = cache_dir {
+        let _ = fs::write(
+            dir.join("last-unexpected-entry.txt"),
+            format!("{safe_name}\n"),
+        );
+    }
 }
 
 fn bad_game_manifest(reason: &'static str) -> VerifyError {
@@ -1472,7 +1853,11 @@ fn check_windows_game_layout(
     if metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(VerifyError::UnexpectedGameEntries);
     }
-    let max_entries = 5 + WINDOWS_OPTIONAL_SIDECAR_FILES.len() + TOLERATED_DIRS.len();
+    let max_entries = 5
+        + WINDOWS_OPTIONAL_SIDECAR_FILES.len()
+        + WINDOWS_RUNTIME_ONLY_FILES.len()
+        + MAX_DYNAMIC_FFMPEG_SIDECARS
+        + TOLERATED_DIRS.len();
     let mut seen_count = 0_usize;
     let mut seen_ci = BTreeSet::new();
     let mut sidecars = Vec::new();
@@ -1497,7 +1882,7 @@ fn check_windows_game_layout(
                 file_type.is_file()
             }
             MANIFEST_NAME | KEY_RECEIPT_NAME => allow_manifest && file_type.is_file(),
-            other if WINDOWS_OPTIONAL_SIDECAR_FILES.contains(&other) => {
+            other if is_allowed_windows_sidecar(other) => {
                 if file_type.is_file() {
                     sidecars.push(other.to_owned());
                     true
@@ -1505,21 +1890,24 @@ fn check_windows_game_layout(
                     false
                 }
             }
+            other if is_tolerated_windows_runtime_file(other) => file_type.is_file(),
             other if TOLERATED_DIRS.contains(&other) => file_type.is_dir(),
             _ => false,
         };
         if !ok {
+            record_unexpected_entry(None, name);
             return Err(VerifyError::UnexpectedGameEntries);
         }
         if file_type.is_dir() {
-            check_tolerated_tree(&entry.path())?;
+            check_tolerated_tree(&entry.path(), name)?;
         }
     }
     sidecars.sort();
     Ok((dir, sidecars))
 }
 
-fn check_tolerated_tree(root: &Path) -> Result<(), VerifyError> {
+fn check_tolerated_tree(root: &Path, dir_name: &str) -> Result<(), VerifyError> {
+    let validate_vcrt_dlls = dir_name == "vcrt";
     let mut stack = vec![(root.to_path_buf(), 0_usize)];
     let mut entries = 0_usize;
     while let Some((dir, depth)) = stack.pop() {
@@ -1532,7 +1920,8 @@ fn check_tolerated_tree(root: &Path) -> Result<(), VerifyError> {
             if entries > MAX_TOLERATED_ENTRIES {
                 return Err(VerifyError::UnexpectedGameEntries);
             }
-            let meta = fs::symlink_metadata(entry.path())?;
+            let entry_path = entry.path();
+            let meta = fs::symlink_metadata(&entry_path)?;
             if metadata_is_symlink_or_reparse(&meta) {
                 return Err(VerifyError::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1540,8 +1929,18 @@ fn check_tolerated_tree(root: &Path) -> Result<(), VerifyError> {
                 )));
             }
             if meta.file_type().is_dir() {
-                stack.push((entry.path(), depth + 1));
-            } else if !meta.file_type().is_file() {
+                stack.push((entry_path, depth + 1));
+            } else if meta.file_type().is_file() {
+                if validate_vcrt_dlls
+                    && entry
+                        .file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".dll")
+                {
+                    validate_windows_pe(&entry_path, WindowsPeRole::Dll)?;
+                }
+            } else {
                 return Err(VerifyError::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "special file inside a tolerated directory",
@@ -1628,7 +2027,7 @@ fn parse_game_manifest(dir: &Path) -> Result<(WindowsGameArtifactRecord, [u8; 32
     }
     let lines: Vec<&str> = text.split_terminator('\n').collect();
     if lines.len() < 8
-        || lines.len() > 8 + WINDOWS_OPTIONAL_SIDECAR_FILES.len()
+        || lines.len() > 8 + WINDOWS_OPTIONAL_SIDECAR_FILES.len() + MAX_DYNAMIC_FFMPEG_SIDECARS
         || lines[0] != "format_version=1"
         || lines[1] != format!("artifact_id={WINDOWS_RELINK_GAME_ARTIFACT_ID}")
     {
@@ -1670,7 +2069,7 @@ fn parse_game_manifest(dir: &Path) -> Result<(WindowsGameArtifactRecord, [u8; 32
         else {
             return Err(bad_game_manifest("manifest sidecar entry is malformed"));
         };
-        if !WINDOWS_OPTIONAL_SIDECAR_FILES.contains(&name) {
+        if !is_allowed_windows_sidecar(name) {
             return Err(bad_game_manifest(
                 "manifest sidecar name is not allowlisted",
             ));
@@ -1772,9 +2171,18 @@ fn verify_windows_game_generation_inner(
 ) -> Result<(PathBuf, WindowsGameArtifactRecord, [u8; 32]), VerifyError> {
     let (generation, present_sidecars) = check_windows_game_layout(generation, true)?;
     let (expected, manifest_sha256) = parse_game_manifest(&generation)?;
-    let expected_sidecar_names: Vec<String> =
-        expected.sidecars.iter().map(|(n, _)| n.clone()).collect();
-    if present_sidecars != expected_sidecar_names {
+    let present_immutable: Vec<&str> = present_sidecars
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !is_mutable_windows_sidecar(name))
+        .collect();
+    let expected_immutable: Vec<&str> = expected
+        .sidecars
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| !is_mutable_windows_sidecar(name))
+        .collect();
+    if present_immutable != expected_immutable {
         return Err(VerifyError::UnexpectedGameEntries);
     }
 
@@ -1795,7 +2203,13 @@ fn verify_windows_game_generation_inner(
         }
     }
     for (name, want) in &expected.sidecars {
+        if !present_sidecars.contains(name) {
+            return Err(VerifyError::UnexpectedGameEntries);
+        }
         let actual = measure_windows_game_file(&generation, name)?;
+        if is_mutable_windows_sidecar(name) {
+            continue;
+        }
         if actual.size != want.size {
             return Err(VerifyError::SizeMismatch {
                 expected: want.size,
@@ -2007,7 +2421,7 @@ fn publish_windows_game_generation_inner(
         } else if verify_windows_relink_game_generation(&staged)? != record {
             return Err(VerifyError::DigestMismatch);
         }
-        fs::rename(&staged, &generation)?;
+        rename_with_windows_retry(&staged, &generation)?;
         Ok(())
     })();
     if outcome.is_err() {

@@ -44,28 +44,33 @@ mod desktop {
     };
     use oot_launcher::file_picker::{FilePicker, FilePickerEffect, PickerEntryKind, PickerLimits};
     use oot_launcher::headless::{
-        build_production_setup_service, build_saves_view_model, execute_saves_effect_with_relay,
-        execute_steam_effect, init_settings_service, parse_args, redact_host_paths,
-        resolve_generation_runtime_executable, resolve_user_dir_for_config, run_legacy_save_import,
-        try_resolve_env_defaults, HeadlessConfig, HeadlessError,
+        build_production_setup_service, build_saves_view_model,
+        execute_saves_effect_with_relay_and_builtin, execute_steam_effect, init_settings_service,
+        inspect_builtin_relay_for_config, parse_args, redact_host_paths,
+        resolve_generation_runtime_executable, resolve_relay_app_dirs_for_config,
+        resolve_user_dir_for_config, run_builtin_oauth_signin_for_slug, run_legacy_save_import,
+        sign_out_builtin_relay_for_config, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
+    };
+    #[cfg(windows)]
+    use oot_launcher::headless::{
+        ensure_windows_toolchain_provisioned, prepare_windows_session_invocation,
+        read_saves_slots_and_backups, resolve_windows_layout_for_config,
+        run_windows_session_blocking_with_relay_and_builtin,
+        run_windows_session_push_blocking_with_relay_and_builtin,
+        should_auto_provision_windows_toolchain,
     };
     #[cfg(target_os = "linux")]
     use oot_launcher::headless::{
         prepare_linux_session_invocation, probe_linux_udmabuf, read_saves_slots_and_backups,
-        resolve_linux_layout_for_config, run_linux_session_blocking_with_relay,
-        run_linux_session_push_blocking_with_relay, udmabuf_remediation_for_session_failure,
+        resolve_linux_layout_for_config, run_linux_session_blocking_with_relay_and_builtin,
+        run_linux_session_push_blocking_with_relay_and_builtin,
+        udmabuf_remediation_for_session_failure,
     };
     #[cfg(target_os = "macos")]
     use oot_launcher::headless::{
         prepare_macos_session_invocation, read_saves_slots_and_backups,
-        resolve_macos_layout_for_config, run_macos_session_blocking_with_relay,
-        run_macos_session_push_blocking_with_relay,
-    };
-    #[cfg(windows)]
-    use oot_launcher::headless::{
-        prepare_windows_session_invocation, read_saves_slots_and_backups,
-        resolve_windows_layout_for_config, run_windows_session_blocking_with_relay,
-        run_windows_session_push_blocking_with_relay,
+        resolve_macos_layout_for_config, run_macos_session_blocking_with_relay_and_builtin,
+        run_macos_session_push_blocking_with_relay_and_builtin,
     };
     use oot_launcher::services::{
         SettingsService, SetupRequest, SetupService, SyntheticSetupService,
@@ -74,7 +79,7 @@ mod desktop {
     use oot_launcher_ui::input::{GamepadConfig, GamepadPoller};
     use oot_launcher_ui::{
         apply_completed_session_batch, apply_production_setup_error, build_app_from_config,
-        sync_picker_to_window, LauncherUiController, MainWindow,
+        sync_picker_to_window, LauncherUiController, MainWindow, UiIntent, UiRelayProvider,
     };
     use slint::{ComponentHandle, Timer, TimerMode};
 
@@ -86,6 +91,37 @@ mod desktop {
         slots: Vec<SaveSlotSummary>,
         backups: Vec<SaveBackupSummary>,
         resume_gamepad: bool,
+    }
+
+    /// Background built-in OAuth sign-in completion delivered to the Slint UI thread.
+    struct RelayAuthCompletion {
+        provider: UiRelayProvider,
+        connected: bool,
+        status: String,
+    }
+
+    /// Best-effort open of an HTTPS OAuth authorization URL in the system default browser.
+    fn open_browser_url(url: &str) {
+        if !url.starts_with("https://") || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            // Use `rundll32 url.dll,FileProtocolHandler` rather than `cmd /C start` so `&`
+            // query-parameter separators in OAuth URLs are never interpreted by `cmd.exe`.
+            let _ = std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", url])
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open").arg(url).spawn();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        }
     }
 
     /// Runs production setup for `nup_path`, projects progress/completion onto `controller`,
@@ -101,6 +137,20 @@ mod desktop {
         } else {
             controller.snapshot().setup_view.toolchain_consent
         };
+        #[cfg(windows)]
+        if consent == ToolchainConsent::Granted && should_auto_provision_windows_toolchain(config) {
+            controller.with_app(|app| {
+                app.set_setup_progress(50, "Provisioning verified Windows build toolchain...");
+            });
+            if let Err(err) = ensure_windows_toolchain_provisioned(config) {
+                eprintln!(
+                    "oot-launcher-ui Windows toolchain provisioning error: {}",
+                    redact_host_paths(&err.to_string())
+                );
+                apply_production_setup_error(controller, attempt, &err);
+                return None;
+            }
+        }
         let mut prod_svc = match build_production_setup_service(config, None) {
             Ok(svc) => svc,
             Err(err) => {
@@ -296,7 +346,14 @@ mod desktop {
             Rc::new(RefCell::new(Weak::new()));
         let gamepad_paused = Arc::new(AtomicBool::new(false));
         let (session_tx, session_rx) = mpsc::channel::<SessionCompletion>();
+        let (relay_tx, relay_rx) = mpsc::channel::<RelayAuthCompletion>();
+        let builtin_relay_roots = resolve_relay_app_dirs_for_config(
+            config.config_home.as_deref(),
+            config.data_home.as_deref(),
+            config.allow_host_autodiscover(),
+        );
         let config_rc = Rc::new(config);
+        let builtin_roots_rc = Rc::new(builtin_relay_roots);
 
         #[cfg(target_os = "linux")]
         let layout_rc = Rc::new(linux_layout);
@@ -312,6 +369,7 @@ mod desktop {
         let active_runtime_for_fx = Rc::clone(&active_runtime_cell);
         let controller_for_fx = Rc::clone(&controller_slot);
         let config_for_fx = Rc::clone(&config_rc);
+        let builtin_roots_for_fx = Rc::clone(&builtin_roots_rc);
         let paused_for_fx = Arc::clone(&gamepad_paused);
         let session_tx_for_fx = session_tx.clone();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -443,16 +501,18 @@ mod desktop {
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         let udmabuf_status = probe_linux_udmabuf();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
                                 let (events, sync_status) =
-                                    match run_linux_session_blocking_with_relay(
+                                    match run_linux_session_blocking_with_relay_and_builtin(
                                         &layout,
                                         &invocation,
                                         operation,
                                         save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
                                     ) {
                                         Ok(report) => {
                                             if let Some(hint) =
@@ -542,15 +602,17 @@ mod desktop {
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
                                 let (events, sync_status) =
-                                    match run_windows_session_blocking_with_relay(
+                                    match run_windows_session_blocking_with_relay_and_builtin(
                                         &layout,
                                         &invocation,
                                         operation,
                                         save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
                                     ) {
                                         Ok(report) => (report.events, report.sync_status),
                                         Err(err) => {
@@ -629,15 +691,17 @@ mod desktop {
                         paused_for_fx.store(true, Ordering::Release);
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         if std::thread::Builder::new()
                             .name("oot-session".to_owned())
                             .spawn(move || {
                                 let (events, sync_status) =
-                                    match run_macos_session_blocking_with_relay(
+                                    match run_macos_session_blocking_with_relay_and_builtin(
                                         &layout,
                                         &invocation,
                                         operation,
                                         save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
                                     ) {
                                         Ok(outcome) => (outcome.events, outcome.sync_status),
                                         Err(err) => {
@@ -698,14 +762,17 @@ mod desktop {
                         };
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_linux_session_push_blocking_with_relay(
-                                    &layout,
-                                    operation,
-                                    save_relay.as_ref(),
-                                );
+                                let outcome =
+                                    run_linux_session_push_blocking_with_relay_and_builtin(
+                                        &layout,
+                                        operation,
+                                        save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
+                                    );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -736,14 +803,17 @@ mod desktop {
                         };
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_windows_session_push_blocking_with_relay(
-                                    &layout,
-                                    operation,
-                                    save_relay.as_ref(),
-                                );
+                                let outcome =
+                                    run_windows_session_push_blocking_with_relay_and_builtin(
+                                        &layout,
+                                        operation,
+                                        save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
+                                    );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -774,14 +844,17 @@ mod desktop {
                         };
                         let tx = session_tx_for_fx.clone();
                         let save_relay = config_for_fx.save_relay.clone();
+                        let builtin_roots = (*builtin_roots_for_fx).clone();
                         if std::thread::Builder::new()
                             .name("oot-session-push".to_owned())
                             .spawn(move || {
-                                let outcome = run_macos_session_push_blocking_with_relay(
-                                    &layout,
-                                    operation,
-                                    save_relay.as_ref(),
-                                );
+                                let outcome =
+                                    run_macos_session_push_blocking_with_relay_and_builtin(
+                                        &layout,
+                                        operation,
+                                        save_relay.as_ref(),
+                                        builtin_roots.as_ref(),
+                                    );
                                 let (slots, backups) = read_saves_slots_and_backups(
                                     Some(&layout.saves),
                                     Some(&layout),
@@ -832,10 +905,11 @@ mod desktop {
                 }
                 AppEffect::Saves(saves_effect) => {
                     let current_status = ctrl.snapshot().saves.sync_status;
-                    match execute_saves_effect_with_relay(
+                    match execute_saves_effect_with_relay_and_builtin(
                         saves_effect,
                         current_status,
                         config_for_fx.save_relay.as_ref(),
+                        builtin_roots_for_fx.as_ref().as_ref(),
                         #[cfg(target_os = "linux")]
                         layout_for_fx.as_ref().as_ref(),
                         #[cfg(target_os = "macos")]
@@ -861,6 +935,85 @@ mod desktop {
             }
         }));
         *controller_slot.borrow_mut() = Rc::downgrade(&controller);
+
+        // Inspect any configured built-in `save-relay` account (hermetic) and wire SavesPage controls.
+        if let Ok(Some(summary)) = inspect_builtin_relay_for_config(&config_rc) {
+            let provider = UiRelayProvider::from_label(summary.service_label());
+            controller.set_relay_state(
+                provider,
+                true,
+                format!(
+                    "Connected ({}, device: {})",
+                    summary.service_label(),
+                    summary.device
+                ),
+            );
+        }
+        {
+            let config_for_relay = Rc::clone(&config_rc);
+            let relay_tx_for_cb = relay_tx.clone();
+            let ctrl_for_relay = Rc::downgrade(&controller);
+            controller.set_relay_handler(move |intent, provider| match intent {
+                UiIntent::ConnectRelayProvider => match provider {
+                    UiRelayProvider::LocalOnly => {}
+                    UiRelayProvider::Nextcloud => {
+                        if let Some(ctrl) = ctrl_for_relay.upgrade() {
+                            ctrl.set_relay_state(
+                                provider,
+                                false,
+                                "Run `oot-launcher --relay-setup-nextcloud https://server user` with OOT_RELAY_PASSWORD.",
+                            );
+                        }
+                    }
+                    UiRelayProvider::GoogleDrive | UiRelayProvider::Dropbox => {
+                        let slug = match provider {
+                            UiRelayProvider::GoogleDrive => "gdrive",
+                            UiRelayProvider::Dropbox => "dropbox",
+                            _ => return,
+                        };
+                        let cfg = (*config_for_relay).clone();
+                        let tx = relay_tx_for_cb.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("oot-relay-oauth".to_owned())
+                            .spawn(move || {
+                                let completion = match run_builtin_oauth_signin_for_slug(
+                                    &cfg,
+                                    slug,
+                                    Duration::from_secs(300),
+                                    open_browser_url,
+                                ) {
+                                    Ok((label, device)) => RelayAuthCompletion {
+                                        provider,
+                                        connected: true,
+                                        status: format!("Connected ({label}, device: {device})"),
+                                    },
+                                    Err(err) => RelayAuthCompletion {
+                                        provider,
+                                        connected: false,
+                                        status: format!(
+                                            "Sign-in failed: {}",
+                                            redact_host_paths(&err.to_string())
+                                        ),
+                                    },
+                                };
+                                let _ = tx.send(completion);
+                            });
+                    }
+                },
+                UiIntent::DisconnectRelay => {
+                    if let Err(err) = sign_out_builtin_relay_for_config(&config_for_relay) {
+                        if let Some(ctrl) = ctrl_for_relay.upgrade() {
+                            ctrl.set_relay_state(
+                                UiRelayProvider::LocalOnly,
+                                false,
+                                format!("Sign-out error: {}", redact_host_paths(&err.to_string())),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            });
+        }
 
         // Wire controller/keyboard/pointer interception when FilePicker is open.
         {
@@ -956,6 +1109,9 @@ mod desktop {
         let paused_for_poll = Arc::clone(&gamepad_paused);
         let poll_timer = Timer::default();
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            while let Ok(done) = relay_rx.try_recv() {
+                controller_for_poll.set_relay_state(done.provider, done.connected, done.status);
+            }
             while let Ok(done) = session_rx.try_recv() {
                 apply_completed_session_batch(
                     &controller_for_poll,

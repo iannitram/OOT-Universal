@@ -36,6 +36,11 @@
 //!   3. Keep `RELINK_NO_UPDATE_CHECK=1` (`R11`), `SaveRootLock`, `R14` pruning, `M10`
 //!      redaction, `#![deny(missing_docs)]`, and cross-target clippy cleanliness.
 
+use crate::common::{
+    best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
+    is_scrubbed_loader_var,
+};
+pub use crate::common::{redact_host_paths, ENV_RELINK_NO_UPDATE_CHECK};
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
@@ -48,9 +53,8 @@ use oot_contracts::{
 };
 use oot_platform_support::android_paths::{resolve_android_build_root, AndroidBuildPathError};
 use oot_saves::{
-    prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
-    PostExitOutcome, PreLaunchOutcome, RelayBackend, RetentionPolicy, RetryOutcome, SaveRootLock,
-    SessionError, SessionStoreError,
+    BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RetryOutcome, SaveRootLock, SessionError, SessionStoreError,
 };
 use std::fmt;
 use std::fs::DirBuilder;
@@ -60,7 +64,6 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
 
 /// Fixed application directory beneath Android app-private storage roots.
 pub const ANDROID_APP_DIR_NAME: &str = "oot-universal";
@@ -85,47 +88,6 @@ pub const ENV_ANDROID_CACHE_DIR: &str = "OOT_ANDROID_CACHE_DIR";
 
 /// Environment variable set to the Vulkan shader cache directory on runtime launch.
 pub const ENV_VULKAN_SHADER_CACHE_DIR: &str = "OOT_VULKAN_SHADER_CACHE_DIR";
-
-/// Environment variable always forced to `"1"` on runtime launch (R11).
-pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
-
-/// Returns `true` when `text` contains path separators, `~`, control bytes, or drive prefixes.
-fn contains_host_path_syntax(text: &str) -> bool {
-    if text
-        .chars()
-        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
-    {
-        return true;
-    }
-    text.split_whitespace().any(|word| {
-        let trimmed = word.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | '(' | ')'));
-        let b = trimmed.as_bytes();
-        b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-    })
-}
-
-/// Redacts any host filesystem paths from `raw` while preserving path-free diagnostic prefixes (`M10`).
-pub fn redact_host_paths(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if !contains_host_path_syntax(trimmed) {
-        return trimmed.to_owned();
-    }
-    let mut safe_prefixes = Vec::new();
-    for segment in trimmed.split(": ") {
-        if contains_host_path_syntax(segment) || segment.len() > 96 {
-            break;
-        }
-        safe_prefixes.push(segment);
-    }
-    if safe_prefixes.is_empty() {
-        "<redacted path>".to_owned()
-    } else {
-        format!("{}: <redacted path>", safe_prefixes.join(": "))
-    }
-}
 
 /// Validation and filesystem creation errors for [`AndroidSessionLayout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -903,11 +865,6 @@ pub fn android_vulkan_upscaling_env(
     Ok(config.upscaling_env_bindings())
 }
 
-/// Returns `true` for dynamic-linker / loader environment variables that must be scrubbed before launch.
-fn is_scrubbed_loader_var(key: &str) -> bool {
-    key.starts_with("LD_") || key.starts_with("DYLD_")
-}
-
 /// Returns `true` for Apple MetalFX environment keys that are never valid on Android Vulkan.
 fn is_non_android_upscaling_var(key: &str) -> bool {
     matches!(
@@ -997,14 +954,7 @@ where
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation
     // environment entries can disable it.
-    if let Some(existing) = env_pairs
-        .iter_mut()
-        .find(|(ek, _)| ek == ENV_RELINK_NO_UPDATE_CHECK)
-    {
-        existing.1 = "1".to_owned();
-    } else {
-        env_pairs.push((ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()));
-    }
+    enforce_no_update_check(&mut env_pairs, false);
 
     env_pairs
 }
@@ -1219,40 +1169,6 @@ fn post_exit_backup(outcome: &PostExitOutcome) -> Option<&Path> {
             local_backup.as_ref().map(|r| r.backup_root.as_path())
         }
         _ => None,
-    }
-}
-
-/// Runs best-effort R14 retention (keep 5 newest verified backups) under the held [`SaveRootLock`].
-fn prune_backups_best_effort(
-    saves: &PersistedSaveRelaySession,
-    backups_root: &Path,
-    just_created: Option<&Path>,
-    protected: &[PathBuf],
-    limits: &BackupLimits,
-) {
-    let Some(lock) = saves.lock() else {
-        return;
-    };
-    let is_real_dir = std::fs::symlink_metadata(backups_root)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir());
-    if !is_real_dir {
-        return;
-    }
-    let policy = RetentionPolicy::default();
-    let now = SystemTime::now();
-    for _ in 0..8 {
-        match prune_backups(
-            lock,
-            backups_root,
-            just_created,
-            protected,
-            &policy,
-            limits,
-            now,
-        ) {
-            Ok(report) if report.truncated => continue,
-            _ => break,
-        }
     }
 }
 

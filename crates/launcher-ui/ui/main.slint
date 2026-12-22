@@ -62,6 +62,9 @@ export component MainWindow inherits Window {
     in property <int> saves-selected-backup: -1;
     in property <bool> saves-pending-restore: false;
     in property <int> saves-focus: 4;
+    in property <string> saves-relay-provider: "Local Only";
+    in property <string> saves-relay-status: "Not connected (local saves only)";
+    in property <bool> saves-relay-connected: false;
 
     // About page state
     in property <string> about-app-version: "0.1.0";
@@ -97,6 +100,10 @@ export component MainWindow inherits Window {
     callback cycle-upscaler-quality();
     callback cycle-frame-pacing();
     callback adjust-upscaler-sharpness(int);
+    // Built-in cloud save-relay callbacks (Saves page)
+    callback cycle-relay-provider();
+    callback connect-relay-provider();
+    callback disconnect-relay();
 
     forward-focus: key_scope;
 
@@ -248,7 +255,13 @@ export component MainWindow inherits Window {
                 selected-backup: root.saves-selected-backup;
                 pending-restore: root.saves-pending-restore;
                 saves-focus: root.saves-focus;
+                relay-provider: root.saves-relay-provider;
+                relay-status: root.saves-relay-status;
+                relay-connected: root.saves-relay-connected;
                 activate-target(page, target) => { root.activate-target(page, target); }
+                cycle-relay-provider => { root.cycle-relay-provider(); }
+                connect-relay-provider => { root.connect-relay-provider(); }
+                disconnect-relay => { root.disconnect-relay(); }
             }
 
             if root.active-page == 4 : about_page := AboutPage {

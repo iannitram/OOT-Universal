@@ -30,8 +30,9 @@ pub mod display_defaults;
 pub mod mobile;
 
 pub use mobile::{
-    MobileGamepadButton, MobilePlatform, MobileRelaySyncStatus, MobileScreen, MobileShellAction,
-    MobileShellConfig, MobileShellController, MobileShellEvent,
+    MobileCloudProvider, MobileGamepadButton, MobileInstallSource, MobilePlatform,
+    MobileRelaySyncStatus, MobileScreen, MobileShellAction, MobileShellConfig,
+    MobileShellController, MobileShellEvent, ThinInstallerState,
 };
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -48,7 +49,7 @@ pub use ui_bridge::{
     format_upscaling_summary, index_from_page, nav_from_code, next_frame_pacing,
     next_upscaler_mode, next_upscaler_quality, page_from_index, steam_action_from_code,
     supported_upscaler_labels, sync_picker_to_window, sync_snapshot_to_window,
-    LauncherUiController, MainWindow, UiIntent,
+    LauncherUiController, MainWindow, UiIntent, UiRelayProvider,
 };
 
 /// Whether the desktop Slint + `gilrs` UI is enabled for the active target.

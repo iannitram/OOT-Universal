@@ -20,6 +20,7 @@ pub mod android_screen;
 pub mod android_thermal;
 pub mod android_thread_name;
 pub mod app_dirs;
+pub use app_dirs::redact_host_paths;
 pub mod apple_cpu;
 pub mod apple_metal;
 pub mod aspect;

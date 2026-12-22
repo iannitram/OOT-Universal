@@ -1067,3 +1067,64 @@ fn synthetic_setup_flag_parses_and_builds_setup_app_emitting_start_setup() {
         Some(AppEffect::StartSetup { .. })
     ));
 }
+
+#[test]
+fn saves_page_builtin_relay_card_cycles_providers_and_fires_connect_and_signout() {
+    use oot_launcher_ui::{UiIntent, UiRelayProvider};
+
+    let (ctrl, _effects) = make_controller(true, SaveSyncStatus::Synced);
+    let win = ctrl.window();
+    let seen = Rc::new(RefCell::new(Vec::<(UiIntent, UiRelayProvider)>::new()));
+    let seen_cb = Rc::clone(&seen);
+    ctrl.set_relay_handler(move |intent, provider| {
+        seen_cb.borrow_mut().push((intent, provider));
+    });
+
+    win.invoke_select_page(3); // Saves
+    assert_eq!(win.get_active_page(), 3);
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Local Only");
+    assert!(!win.get_saves_relay_connected());
+
+    // Cycle provider through Google Drive -> Nextcloud -> Dropbox via Slint button clicks.
+    let provider_btn = ElementHandle::find_by_element_id(win, "SavesPage::relay_provider_btn")
+        .next()
+        .expect("relay_provider_btn exists on SavesPage");
+    provider_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Google Drive");
+    provider_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Nextcloud");
+    provider_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Dropbox");
+
+    // Click Connect / Sign In -> fires ConnectRelayProvider for Dropbox.
+    let connect_btn = ElementHandle::find_by_element_id(win, "SavesPage::relay_connect_btn")
+        .next()
+        .expect("relay_connect_btn exists on SavesPage");
+    connect_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        seen.borrow().last().copied(),
+        Some((UiIntent::ConnectRelayProvider, UiRelayProvider::Dropbox))
+    );
+
+    // Host updates connected state -> badge reflects connected Dropbox.
+    ctrl.set_relay_state(UiRelayProvider::Dropbox, true, "Connected (Dropbox)");
+    assert!(win.get_saves_relay_connected());
+    assert_eq!(win.get_saves_relay_status().as_str(), "Connected (Dropbox)");
+
+    // Click Sign Out -> reverts to Local Only and fires DisconnectRelay.
+    let signout_btn = ElementHandle::find_by_element_id(win, "SavesPage::relay_signout_btn")
+        .next()
+        .expect("relay_signout_btn exists on SavesPage");
+    signout_btn.mock_single_click(PointerEventButton::Left);
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Local Only");
+    assert!(!win.get_saves_relay_connected());
+    assert_eq!(
+        seen.borrow().last().copied(),
+        Some((UiIntent::DisconnectRelay, UiRelayProvider::LocalOnly))
+    );
+
+    // While file picker modal is open, relay callbacks are ignored.
+    win.set_picker_open(true);
+    win.invoke_cycle_relay_provider();
+    assert_eq!(win.get_saves_relay_provider().as_str(), "Local Only");
+}

@@ -8,6 +8,8 @@
 //!   runners with `SaveRootLock`, `PersistedSaveRelaySession`, `R14` backup pruning, and
 //!   `M10` host-path redaction.
 
+mod common;
+
 #[cfg(target_os = "linux")]
 mod lifecycle;
 

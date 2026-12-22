@@ -54,31 +54,40 @@ pub fn redact_ui_diagnostic(raw: &str) -> String {
         i = j;
     }
 
-    let mut out = String::with_capacity(email_clean.len());
-    let mut rest = email_clean.as_str();
-    while !rest.is_empty() {
-        let Some((idx, prefix_len, sep)) = find_next_user_home_prefix(rest) else {
-            out.push_str(rest);
-            break;
-        };
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + prefix_len..];
-        let end = after
-            .find(|c: char| {
-                c == sep
-                    || c == '/'
-                    || c == '\\'
-                    || c.is_whitespace()
-                    || matches!(c, '\'' | '"' | '`' | '(' | ')' | ',' | ';' | ':')
-            })
-            .unwrap_or(after.len());
-        out.push('~');
-        rest = &after[end..];
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        oot_launcher::headless::redact_host_home_paths(&email_clean)
     }
-    out
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let mut out = String::with_capacity(email_clean.len());
+        let mut rest = email_clean.as_str();
+        while !rest.is_empty() {
+            let Some((idx, prefix_len, sep)) = find_next_user_home_prefix(rest) else {
+                out.push_str(rest);
+                break;
+            };
+            out.push_str(&rest[..idx]);
+            let after = &rest[idx + prefix_len..];
+            let end = after
+                .find(|c: char| {
+                    c == sep
+                        || c == '/'
+                        || c == '\\'
+                        || c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | '(' | ')' | ',' | ';' | ':')
+                })
+                .unwrap_or(after.len());
+            out.push('~');
+            rest = &after[end..];
+        }
+        out
+    }
 }
 
 /// Finds the earliest `/home/`, `/Users/`, or `<drive>:\Users\` / `<drive>:/Users/` prefix.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn find_next_user_home_prefix(text: &str) -> Option<(usize, usize, char)> {
     let mut best: Option<(usize, usize, char)> = None;
     for (prefix, sep) in [("/home/", '/'), ("/Users/", '/')] {

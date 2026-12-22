@@ -12,6 +12,16 @@ pub mod update;
 
 pub use local_backend::{LocalOnlyBackend, LocalOnlyError};
 pub use lock::{LockError, SaveRootLock};
+#[cfg(not(target_os = "android"))]
+pub use relay::builtin::{
+    finish_builtin_oauth_signin, open_builtin_relay_backend, open_builtin_relay_backend_at,
+    setup_builtin_nextcloud, setup_builtin_nextcloud_at, sign_out_builtin_relay,
+    sign_out_builtin_relay_at, start_builtin_oauth_signin, PendingBuiltinOauth,
+};
+pub use relay::builtin::{
+    inspect_builtin_relay_account, resolve_builtin_app_dirs, BuiltinRelayAccountSummary,
+    BuiltinRelayError, CloudRelayProvider,
+};
 pub use relay::embedded::{
     EmbeddedRelayConfig, EmbeddedRelayError, EmbeddedSaveRelayBackend, DEFAULT_EMBEDDED_CACHE_TTL,
 };
@@ -53,3 +63,14 @@ pub use snapshot::{
     DEFAULT_MAX_NAME_BYTES, DEFAULT_MAX_TOTAL_BYTES,
 };
 pub use update::{run_after_verified_backup, UpdateError, UpdateSuccess};
+
+/// Encodes a 32-byte digest as 64 lowercase hexadecimal characters.
+pub(crate) fn encode_hex(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}

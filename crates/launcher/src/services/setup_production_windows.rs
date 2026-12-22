@@ -38,11 +38,11 @@ use oot_build_probe::relink_source::{
     stage_relink_source, FileHash, PatchManifest, SourceProvenance,
 };
 use oot_build_probe::windows_relink_game::{
-    build_windows_relink_game_with_progress, evict_windows_relink_game_generation,
-    prune_windows_relink_game_generations, validate_windows_pe,
-    verify_keyed_windows_relink_game_generation, WindowsGameBuildSpec, WindowsGameRetentionPolicy,
-    WindowsGameRetentionReport, WindowsGameRetentionRequest, WindowsPeRole,
-    WINDOWS_DEFAULT_CPU_BASELINE, WINDOWS_RELINK_VERSION,
+    build_windows_relink_game_with_progress, default_windows_compile_jobs,
+    evict_windows_relink_game_generation, prune_windows_relink_game_generations,
+    validate_windows_pe, verify_keyed_windows_relink_game_generation, WindowsGameBuildSpec,
+    WindowsGameRetentionPolicy, WindowsGameRetentionReport, WindowsGameRetentionRequest,
+    WindowsPeRole, WINDOWS_DEFAULT_CPU_BASELINE, WINDOWS_RELINK_VERSION,
 };
 use oot_build_probe::windows_toolchain::{
     probe_windows_toolchain, WindowsToolchainFailure, WindowsToolchainReport, WindowsToolchainSpec,
@@ -54,7 +54,7 @@ use oot_contracts::setup_progress::{
     ProductionSetupProgress, ProductionSetupStage, SetupEvent, SetupFailure, SetupStage,
 };
 use oot_contracts::{copy_refusal_message, ToolchainConsent};
-use oot_copy::extract::{extract_nup, ExtractError};
+use oot_copy::extract::{extract_nup, verify_extracted_copy_cancellable, ExtractError};
 use oot_copy::nup::{
     accept_nup_stable_with_options, AcceptedCopy, FileSource, NupMetadataError, RomFsByteBudget,
 };
@@ -66,7 +66,7 @@ use super::setup::{
 
 static NEXT_WINDOWS_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const DEFAULT_SHADER_PREP_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_SHADER_PREP_TIMEOUT: Duration = Duration::from_secs(1800);
 const SHADER_PREP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_SHADER_PREP_LINE_BYTES: usize = 8192;
 const MAX_SHADER_PREP_LINES_PER_STREAM: usize = 4096;
@@ -81,7 +81,7 @@ pub struct WindowsRuntimeShaderPrepHook {
 }
 
 impl WindowsRuntimeShaderPrepHook {
-    /// Creates a hook with the default 300-second timeout and `<generation>/cache` user dir.
+    /// Creates a hook with the default 1800-second timeout and `<generation>/cache` user dir.
     pub const fn new() -> Self {
         Self {
             user_dir: None,
@@ -468,6 +468,12 @@ pub struct WindowsProductionSetupConfig {
     pub output_root: PathBuf,
     /// Optional explicit `llvm-mingw` root directory forwarded as `RELINK_MINGW`.
     pub mingw_root: Option<PathBuf>,
+    /// Optional explicit `third_party` runtime assets overlay staged into `<source>/third_party/`.
+    /// When `None`, auto-detects `<rx_cpm.parent()>/third_party` if it exists as a real directory.
+    pub third_party_overlay: Option<PathBuf>,
+    /// Optional explicit PGO `work` profile overlay staged into `<source>/work/` and `--work`.
+    /// When `None`, auto-detects `<rx_cpm.parent()>/work_profile` if it exists as a real directory.
+    pub work_profile_overlay: Option<PathBuf>,
     /// Optional explicit Python 3 executable path for `build_windows_relink_game_with_progress`.
     /// When `None`, resolves `python.exe` / `python3.exe` / `python3` / `python` from `toolchain.search_dirs`.
     pub game_python: Option<PathBuf>,
@@ -488,8 +494,8 @@ pub struct WindowsProductionSetupConfig {
 }
 
 impl WindowsProductionSetupConfig {
-    /// Creates a Windows production setup configuration with safe defaults (2 jobs, 1-hour build
-    /// deadline, `WINDOWS_DEFAULT_CPU_BASELINE`, `R28` release options, and default retention policy).
+    /// Creates a Windows production setup configuration with safe defaults (`default_windows_compile_jobs()`,
+    /// 2-hour build deadline, `WINDOWS_DEFAULT_CPU_BASELINE`, `R28` release options, and default retention policy).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         extracted_dir: PathBuf,
@@ -513,9 +519,11 @@ impl WindowsProductionSetupConfig {
             source_staging_root,
             output_root,
             mingw_root: None,
+            third_party_overlay: None,
+            work_profile_overlay: None,
             game_python: None,
-            jobs: 2,
-            build_deadline: Duration::from_secs(3600),
+            jobs: default_windows_compile_jobs(),
+            build_deadline: Duration::from_secs(7200),
             cpu_baseline: CpuBaseline::new(WINDOWS_DEFAULT_CPU_BASELINE)
                 .expect("WINDOWS_DEFAULT_CPU_BASELINE must be valid"),
             build_options: vec![
@@ -528,6 +536,18 @@ impl WindowsProductionSetupConfig {
             rollback_generations: Vec::new(),
             in_use_generations: Vec::new(),
         }
+    }
+
+    /// Sets an optional `third_party` runtime assets overlay directory.
+    pub fn with_third_party_overlay(mut self, dir: PathBuf) -> Self {
+        self.third_party_overlay = Some(dir);
+        self
+    }
+
+    /// Sets an optional PGO `work` profile overlay directory.
+    pub fn with_work_profile_overlay(mut self, dir: PathBuf) -> Self {
+        self.work_profile_overlay = Some(dir);
+        self
     }
 }
 
@@ -773,6 +793,22 @@ impl WindowsProductionSetupService {
         if let Some(mingw) = &self.config.mingw_root {
             validate_plain_absolute(mingw, "mingw_root must be an absolute path without '..'")?;
             validate_no_symlink_ancestors(mingw, "mingw_root must not traverse symlinks")?;
+        }
+
+        if let Some(tp) = &self.config.third_party_overlay {
+            validate_plain_absolute(
+                tp,
+                "third_party_overlay must be an absolute path without '..'",
+            )?;
+            validate_no_symlink_ancestors(tp, "third_party_overlay must not traverse symlinks")?;
+        }
+
+        if let Some(wp) = &self.config.work_profile_overlay {
+            validate_plain_absolute(
+                wp,
+                "work_profile_overlay must be an absolute path without '..'",
+            )?;
+            validate_no_symlink_ancestors(wp, "work_profile_overlay must not traverse symlinks")?;
         }
 
         if let Some(py) = &self.config.game_python {
@@ -1033,8 +1069,22 @@ impl WindowsProductionSetupService {
         }
 
         ctx.emit_progress(125, "Copy extraction", "Extracting verified game copy...");
+        let already_verified = self.config.extracted_dir.join("extract.manifest").is_file()
+            && verify_extracted_copy_cancellable(
+                &self.config.extracted_dir,
+                &accepted,
+                &mut || ctx.is_cancelled(),
+            )
+            .is_ok();
         let mut last_extract_pm = 125u16;
-        let extract_res = {
+        let extract_res = if already_verified {
+            ctx.emit_progress(
+                220,
+                "Copy extraction",
+                "Verified extracted game copy already present; reusing.",
+            );
+            Ok(())
+        } else {
             let on_update = &mut *ctx.on_update;
             let cancelled_cb = &mut *ctx.cancelled_cb;
             let request_cancelled = ctx.request_cancelled;
@@ -1063,6 +1113,7 @@ impl WindowsProductionSetupService {
                 &mut on_extract,
                 &ctx.cancel_flag,
             )
+            .map(|_| ())
         };
         if let Err(err) = extract_res {
             if matches!(err, ExtractError::Cancelled) || ctx.is_cancelled() {
@@ -1311,6 +1362,27 @@ impl WindowsProductionSetupService {
             }
         };
 
+        if let Some(tp) = self.resolved_third_party_overlay() {
+            if copy_overlay_tree(&tp, &stage_dir.join("third_party")).is_err() {
+                ctx.record_build_failed(
+                    ProductionSetupFailure::SourceStageFailed,
+                    375,
+                    "Failed to stage Windows third_party runtime assets overlay.",
+                );
+                return None;
+            }
+        }
+        if let Some(wp) = self.resolved_work_profile_overlay() {
+            if copy_overlay_tree(&wp, &stage_dir.join("work")).is_err() {
+                ctx.record_build_failed(
+                    ProductionSetupFailure::SourceStageFailed,
+                    380,
+                    "Failed to stage Windows PGO work profile overlay.",
+                );
+                return None;
+            }
+        }
+
         ctx.report.provenance = Some(provenance.clone());
         ctx.record_prod(ProductionSetupEvent::StageCompleted {
             attempt,
@@ -1379,6 +1451,14 @@ impl WindowsProductionSetupService {
         if let Some(mingw) = &self.config.mingw_root {
             game_spec = game_spec.with_mingw_root(mingw.clone());
         }
+        if let Some(tp) = self.resolved_third_party_overlay() {
+            game_spec = game_spec.with_third_party_overlay(tp);
+        }
+        if let Some(wp) = self.resolved_work_profile_overlay() {
+            game_spec = game_spec.with_work_profile_overlay(wp);
+        }
+        game_spec =
+            game_spec.with_work_cache_dir(self.config.toolchain.work_dir.join("relink_work"));
 
         let cache_key = match game_spec.cache_key(accepted) {
             Ok(key) => key,
@@ -1437,11 +1517,15 @@ impl WindowsProductionSetupService {
                 );
                 return None;
             }
-            Err(_) => {
+            Err(err) => {
+                let redacted = oot_platform_support::redact_host_paths(&err.to_string());
+                let msg = format!(
+                    "Windows game build failed ({redacted}); any prior verified generation was preserved."
+                );
                 ctx.record_build_failed(
                     ProductionSetupFailure::GameBuildFailed,
                     progress_tracker.last_pm,
-                    "Windows game build failed; any prior verified generation was preserved.",
+                    &msg,
                 );
                 return None;
             }
@@ -1467,28 +1551,48 @@ impl WindowsProductionSetupService {
             return None;
         }
 
-        if verify_keyed_windows_relink_game_generation(
+        let verify_err = verify_keyed_windows_relink_game_generation(
             &generation,
             cache_key,
             accepted.accepted_digest(),
         )
-        .is_err()
-            || crate::headless::resolve_windows_game_executable(&generation).is_err()
-        {
+        .err()
+        .map(|e| oot_platform_support::redact_host_paths(&e.to_string()))
+        .or_else(|| {
+            crate::headless::resolve_windows_game_executable(&generation)
+                .err()
+                .map(|e| oot_platform_support::redact_host_paths(&e.to_string()))
+        });
+        if let Some(reason) = verify_err {
             cleanup_new_windows_generation(
                 &self.config.output_root,
                 &generation,
                 &prior_generations,
             );
-            ctx.record_build_failed(
-                ProductionSetupFailure::VerificationFailed,
-                905,
-                "Published Windows generation failed PE32+ or keyed receipt verification.",
+            let msg = format!(
+                "Published Windows generation failed PE32+ or keyed receipt verification ({reason})."
             );
+            ctx.record_build_failed(ProductionSetupFailure::VerificationFailed, 905, &msg);
             return None;
         }
 
         Some((generation, prior_generations))
+    }
+
+    fn resolved_third_party_overlay(&self) -> Option<PathBuf> {
+        resolve_overlay_dir(
+            self.config.third_party_overlay.as_deref(),
+            &self.config.toolchain.rx_cpm,
+            "third_party",
+        )
+    }
+
+    fn resolved_work_profile_overlay(&self) -> Option<PathBuf> {
+        resolve_overlay_dir(
+            self.config.work_profile_overlay.as_deref(),
+            &self.config.toolchain.rx_cpm,
+            "work_profile",
+        )
     }
 
     fn resolve_python_executable(&self) -> Option<PathBuf> {
@@ -1584,17 +1688,15 @@ impl WindowsProductionSetupService {
                 );
                 false
             }
-            Err(ShaderPrepError::Failed(_)) => {
+            Err(ShaderPrepError::Failed(reason)) => {
                 cleanup_new_windows_generation(
                     &self.config.output_root,
                     generation,
                     prior_generations,
                 );
-                ctx.record_build_failed(
-                    ProductionSetupFailure::VerificationFailed,
-                    905,
-                    "Post-build Windows shader preparation failed.",
-                );
+                let redacted = oot_platform_support::redact_host_paths(&reason);
+                let msg = format!("Post-build Windows shader preparation failed ({redacted}).");
+                ctx.record_build_failed(ProductionSetupFailure::VerificationFailed, 905, &msg);
                 false
             }
         }
@@ -1632,17 +1734,15 @@ impl WindowsProductionSetupService {
                 policy: &self.config.retention_policy,
             }) {
                 Ok(ret) => ret,
-                Err(_) => {
+                Err(err) => {
                     cleanup_new_windows_generation(
                         &self.config.output_root,
                         generation,
                         prior_generations,
                     );
-                    ctx.record_build_failed(
-                        ProductionSetupFailure::VerificationFailed,
-                        965,
-                        "Windows generation retention pruning failed.",
-                    );
+                    let redacted = oot_platform_support::redact_host_paths(&err.to_string());
+                    let msg = format!("Windows generation retention pruning failed ({redacted}).");
+                    ctx.record_build_failed(ProductionSetupFailure::VerificationFailed, 965, &msg);
                     return;
                 }
             };
@@ -1839,6 +1939,7 @@ impl<'a> PipelineCtx<'a> {
             failure: prod_failure,
         });
         let clean = sanitize_status_message(msg);
+        eprintln!("oot-setup-windows [{prod_failure:?}]: {clean}");
         self.report.error_summary = Some(clean.clone());
         self.emit_setup_event(
             SetupEvent::Failed {
@@ -2067,6 +2168,89 @@ fn validate_non_symlink_dir(
         Err(err) if !must_exist && err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(err_msg.to_owned()),
     }
+}
+
+fn resolve_overlay_dir(
+    explicit: Option<&Path>,
+    rx_cpm: &Path,
+    sibling_name: &str,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(dir.to_path_buf());
+    }
+    let candidate = rx_cpm.parent()?.join(sibling_name);
+    match fs::symlink_metadata(&candidate) {
+        Ok(meta) if !is_symlink_or_reparse(&meta) && meta.file_type().is_dir() => Some(candidate),
+        _ => None,
+    }
+}
+
+fn copy_overlay_tree(src: &Path, dst: &Path) -> io::Result<()> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 100_000;
+    let src_meta = fs::symlink_metadata(src)?;
+    if is_symlink_or_reparse(&src_meta) || !src_meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "overlay source is not a real directory",
+        ));
+    }
+    ensure_real_dir_tree(dst)?;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0_usize)];
+    let mut entries = 0_usize;
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "overlay directory nesting exceeds bound",
+            ));
+        }
+        for entry in fs::read_dir(&cur_src)? {
+            let entry = entry?;
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "overlay entry count exceeds bound",
+                ));
+            }
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if is_symlink_or_reparse(&meta) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "overlay tree contains a symlink or reparse point",
+                ));
+            }
+            let target = cur_dst.join(entry.file_name());
+            if meta.file_type().is_dir() {
+                ensure_real_dir_tree(&target)?;
+                stack.push((path, target, depth + 1));
+            } else if meta.file_type().is_file() {
+                if let Ok(existing) = fs::symlink_metadata(&target) {
+                    if is_symlink_or_reparse(&existing) || !existing.file_type().is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "overlay destination collides with a symlink or non-file",
+                        ));
+                    }
+                }
+                let mut reader = fs::File::open(&path)?;
+                let mut writer = fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&target)?;
+                io::copy(&mut reader, &mut writer)?;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "overlay tree contains a special non-regular entry",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_real_dir_tree(path: &Path) -> io::Result<()> {

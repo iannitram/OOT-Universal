@@ -36,6 +36,8 @@
 //!   the base runtime re-launches via `execvp` (safe) or fork-and-exit (would require
 //!   cgroup/subreaper waiting via `systemd-run --scope`).
 
+use crate::common::best_effort_prune_backups as prune_backups_best_effort;
+pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
@@ -51,9 +53,8 @@ use oot_platform_support::linux_launch::{
 };
 use oot_platform_support::linux_paths::{LinuxLayoutError, LinuxSaveLayout};
 use oot_saves::{
-    prune_backups, BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError,
-    PostExitOutcome, PreLaunchOutcome, RelayBackend, RetentionPolicy, RetryOutcome, SaveRootLock,
-    SessionError, SessionStoreError,
+    BackupLimits, LockError, PersistedSaveRelaySession, PersistedSessionError, PostExitOutcome,
+    PreLaunchOutcome, RelayBackend, RetryOutcome, SaveRootLock, SessionError, SessionStoreError,
 };
 use std::ffi::OsString;
 use std::fmt;
@@ -62,10 +63,6 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
-
-/// Environment variable always forced to `"1"` on runtime launch (R11).
-pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
 
 /// How the runtime ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -513,40 +510,6 @@ fn post_exit_backup(outcome: &PostExitOutcome) -> Option<&Path> {
             local_backup.as_ref().map(|r| r.backup_root.as_path())
         }
         _ => None,
-    }
-}
-
-/// Best-effort R14 retention (keep 5 newest backups); never follows symlinks or hides save errors.
-fn prune_backups_best_effort(
-    saves: &PersistedSaveRelaySession,
-    backups_root: &Path,
-    just_created: Option<&Path>,
-    protected: &[PathBuf],
-    limits: &BackupLimits,
-) {
-    let Some(lock) = saves.lock() else {
-        return;
-    };
-    let is_real_dir = std::fs::symlink_metadata(backups_root)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_dir());
-    if !is_real_dir {
-        return;
-    }
-    let policy = RetentionPolicy::default();
-    let now = SystemTime::now();
-    for _ in 0..8 {
-        match prune_backups(
-            lock,
-            backups_root,
-            just_created,
-            protected,
-            &policy,
-            limits,
-            now,
-        ) {
-            Ok(report) if report.truncated => continue,
-            _ => break,
-        }
     }
 }
 

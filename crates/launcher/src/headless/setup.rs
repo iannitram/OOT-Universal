@@ -42,16 +42,21 @@ pub fn build_production_setup_service(
     Err(HeadlessError::Setup(SetupServiceError::UnsupportedOnHost))
 }
 
-/// Opens and reads `--patch-manifest` up to 1 MiB on Windows after verifying non-symlink/non-reparse metadata.
-#[cfg(windows)]
-fn read_verified_patch_manifest_text_windows(
-    manifest_path: &Path,
-) -> Result<String, HeadlessError> {
+/// Opens and reads `--patch-manifest` up to 1 MiB after verifying non-symlink/non-reparse parent
+/// directories and file identity (`(dev, ino)` on Unix; reparse-point check on Windows).
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
+fn read_verified_patch_manifest_text(manifest_path: &Path) -> Result<String, HeadlessError> {
+    use super::layout::is_symlink_or_reparse_meta;
     use std::io::Read;
-    use std::os::windows::fs::MetadataExt;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
 
     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
     let mut cursor = PathBuf::new();
     if let Some(parent) = manifest_path.parent() {
@@ -62,10 +67,7 @@ fn read_verified_patch_manifest_text_windows(
             }
             match std::fs::symlink_metadata(&cursor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink()
-                        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                        || !meta.is_dir()
-                    {
+                    if is_symlink_or_reparse_meta(&meta) || !meta.is_dir() {
                         return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
                             "patch manifest parent directories must not be symlinks or reparse points",
                         )));
@@ -85,10 +87,7 @@ fn read_verified_patch_manifest_text_windows(
             "patch manifest must be an existing regular non-symlink file",
         ))
     })?;
-    if sym_meta.file_type().is_symlink()
-        || (sym_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || !sym_meta.file_type().is_file()
-    {
+    if is_symlink_or_reparse_meta(&sym_meta) || !sym_meta.file_type().is_file() {
         return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "patch manifest must be an existing regular non-symlink file",
         )));
@@ -96,11 +95,19 @@ fn read_verified_patch_manifest_text_windows(
 
     let file = std::fs::File::open(manifest_path)?;
     let open_meta = file.metadata()?;
-    if !open_meta.file_type().is_file()
-        || (open_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    {
+    #[cfg(windows)]
+    if !open_meta.file_type().is_file() || is_symlink_or_reparse_meta(&open_meta) {
         return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "patch manifest changed or resolved through a reparse point during open",
+        )));
+    }
+    #[cfg(unix)]
+    if !open_meta.file_type().is_file()
+        || open_meta.dev() != sym_meta.dev()
+        || open_meta.ino() != sym_meta.ino()
+    {
+        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "patch manifest changed or resolved through a symlink during open",
         )));
     }
 
@@ -116,6 +123,93 @@ fn read_verified_patch_manifest_text_windows(
             "patch manifest must be UTF-8",
         ))
     })
+}
+
+/// Resolves the default Windows application root (`<data_home>\OOT-Universal` or
+/// `%LOCALAPPDATA%\OOT-Universal`) used for zero-flag Windows production setup and toolchain provisioning.
+#[cfg(windows)]
+pub fn default_windows_app_root(config: &HeadlessConfig) -> Option<PathBuf> {
+    config
+        .data_home
+        .as_ref()
+        .map(|d| d.join("OOT-Universal"))
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(|base| PathBuf::from(base).join("OOT-Universal"))
+        })
+}
+
+/// Resolves the managed Windows toolchain root directory (`<rx_cpm.parent()>` when `--rx-cpm .../cpm`
+/// is supplied, else `<default_windows_app_root>/toolchain`).
+#[cfg(windows)]
+pub fn resolve_windows_toolchain_root(config: &HeadlessConfig) -> Option<PathBuf> {
+    if let Some(rx_cpm) = &config.rx_cpm {
+        if rx_cpm.file_name() == Some(OsStr::new("cpm")) {
+            if let Some(parent) = rx_cpm.parent().filter(|p| !p.as_os_str().is_empty()) {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    default_windows_app_root(config).map(|root| root.join("toolchain"))
+}
+
+/// Provisions the 5 SHA-256-pinned Windows `x86_64` ProjectReLink builder-part archives into
+/// the managed toolchain root if `.provisioned.v1` is absent or incomplete.
+#[cfg(windows)]
+pub fn ensure_windows_toolchain_provisioned(
+    config: &HeadlessConfig,
+) -> Result<oot_build_probe::windows_provision::WindowsProvisionReport, HeadlessError> {
+    use oot_build_probe::windows_provision::{
+        provision_windows_relink_toolchain, WindowsProvisionOptions,
+    };
+
+    let toolchain_root = resolve_windows_toolchain_root(config).ok_or(HeadlessError::Setup(
+        SetupServiceError::InvalidConfig(
+            "missing LOCALAPPDATA or --data-home for Windows toolchain provisioning",
+        ),
+    ))?;
+    let options = WindowsProvisionOptions::default();
+    provision_windows_relink_toolchain(
+        &toolchain_root,
+        &options,
+        &mut |msg| {
+            eprintln!("oot-launcher toolchain: {}", redact_host_paths(msg));
+        },
+        &mut || false,
+    )
+    .map_err(|err| HeadlessError::ToolchainProvision(redact_host_paths(&err.to_string())))
+}
+
+/// Returns `true` when the managed Windows toolchain should be auto-provisioned before
+/// production setup (explicit `--provision-windows-toolchain`, or default managed toolchain root
+/// without explicit `--tool-search-dir` when `.provisioned.v1` is not yet present).
+#[cfg(windows)]
+pub fn should_auto_provision_windows_toolchain(config: &HeadlessConfig) -> bool {
+    use oot_build_probe::windows_provision::WindowsToolchainLayout;
+
+    if config.provision_windows_toolchain {
+        return true;
+    }
+    if !config.tool_search_dirs.is_empty() {
+        return false;
+    }
+    resolve_windows_toolchain_root(config)
+        .is_some_and(|root| !WindowsToolchainLayout::from_root(root).is_provisioned())
+}
+
+/// Formats a path-free summary of a Windows toolchain provisioning run.
+#[cfg(windows)]
+pub fn render_windows_provision_summary(
+    report: &oot_build_probe::windows_provision::WindowsProvisionReport,
+) -> String {
+    format!(
+        "windows_toolchain.already_provisioned={}\nwindows_toolchain.downloaded={}\nwindows_toolchain.reused={}\nwindows_toolchain.extracted={}\n",
+        report.already_provisioned,
+        report.downloaded_parts.len(),
+        report.reused_cached_archives.len(),
+        report.extracted_parts.len()
+    )
 }
 
 /// Discovers a non-Linux Windows FFmpeg prefix under `<rx_cpm>/ffmpeg/<entry>` matching `nx2/build.py`.
@@ -142,7 +236,8 @@ fn discover_windows_ffmpeg_prefix(rx_cpm: &Path) -> PathBuf {
     ffmpeg_root.join("win64")
 }
 
-/// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Windows.
+/// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Windows, filling
+/// `%LOCALAPPDATA%\OOT-Universal\` defaults and an unmodified pinned patch manifest when omitted.
 #[cfg(windows)]
 fn build_cli_production_setup_config(
     config: &HeadlessConfig,
@@ -151,63 +246,99 @@ fn build_cli_production_setup_config(
     use oot_build_probe::prepare_cpm::PREPARE_CPM_HEADERS_LOG_NAME;
     use oot_build_probe::relink_source::PatchManifest;
     use oot_build_probe::windows_toolchain::WindowsToolchainSpec;
+    use oot_build_probe::PROJECT_RELINK_PIN_SHA;
 
-    let extracted_dir = config.extracted_dir.clone().ok_or(HeadlessError::Setup(
-        SetupServiceError::InvalidConfig("missing --extracted-dir for production setup"),
-    ))?;
-    let git_dir =
-        config
-            .git_dir
-            .clone()
-            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                "missing --git-dir for production setup",
-            )))?;
-    let patch_dir =
-        config
-            .patch_dir
-            .clone()
-            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                "missing --patch-dir for production setup",
-            )))?;
-    let manifest_path = config.patch_manifest.clone().ok_or(HeadlessError::Setup(
-        SetupServiceError::InvalidConfig("missing --patch-manifest for production setup"),
-    ))?;
+    let app_root = default_windows_app_root(config);
+    let extracted_dir = config
+        .extracted_dir
+        .clone()
+        .or_else(|| app_root.as_ref().map(|r| r.join("build").join("extracted")))
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --extracted-dir for production setup",
+        )))?;
+    let git_dir = config
+        .git_dir
+        .clone()
+        .or_else(|| {
+            app_root
+                .as_ref()
+                .map(|r| r.join("build").join("relink.git"))
+                .filter(|p| p.is_dir())
+        })
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --git-dir for production setup",
+        )))?;
     let source_staging_root = config
         .source_staging_root
         .clone()
+        .or_else(|| app_root.as_ref().map(|r| r.join("build").join("source")))
         .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "missing --source-staging-root for production setup",
         )))?;
-    let output_root = config.output_root.clone().ok_or(HeadlessError::Setup(
-        SetupServiceError::InvalidConfig("missing --output-root for production setup"),
-    ))?;
-    let rx_cpm =
-        config
-            .rx_cpm
-            .clone()
-            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                "missing --rx-cpm for production setup",
-            )))?;
+    let output_root = config
+        .output_root
+        .clone()
+        .or_else(|| app_root.as_ref().map(|r| r.join("generations")))
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --output-root for production setup",
+        )))?;
+    let rx_cpm = config
+        .rx_cpm
+        .clone()
+        .or_else(|| app_root.as_ref().map(|r| r.join("toolchain").join("cpm")))
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --rx-cpm for production setup",
+        )))?;
     let work_dir = config
         .toolchain_work_dir
         .clone()
+        .or_else(|| app_root.as_ref().map(|r| r.join("build").join("work")))
         .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "missing --toolchain-work-dir for production setup",
         )))?;
-    if config.tool_search_dirs.is_empty() {
+    let tool_search_dirs = if !config.tool_search_dirs.is_empty() {
+        config.tool_search_dirs.clone()
+    } else if let Some(root) = &app_root {
+        vec![
+            root.join("toolchain").join("llvm-mingw").join("bin"),
+            root.join("toolchain").join("python"),
+        ]
+    } else {
         return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "missing --tool-search-dir for production setup",
         )));
-    }
+    };
 
-    let text = read_verified_patch_manifest_text_windows(&manifest_path)?;
-    let patch_manifest = PatchManifest::parse(&text).map_err(|_| {
-        HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
-    })?;
+    let (patch_manifest, patch_dir) = if let Some(manifest_path) = &config.patch_manifest {
+        let text = read_verified_patch_manifest_text(manifest_path)?;
+        let parsed = PatchManifest::parse(&text).map_err(|_| {
+            HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
+        })?;
+        let dir = config
+            .patch_dir
+            .clone()
+            .or_else(|| manifest_path.parent().map(Path::to_path_buf))
+            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                "missing --patch-dir for production setup",
+            )))?;
+        (parsed, dir)
+    } else {
+        // Unmodified pinned ProjectReLink builds natively on Windows without extra patches.
+        let manifest = PatchManifest {
+            pin: PROJECT_RELINK_PIN_SHA.to_owned(),
+            patches: Vec::new(),
+        };
+        let dir = config
+            .patch_dir
+            .clone()
+            .or_else(|| app_root.as_ref().map(|r| r.join("build").join("patches")))
+            .unwrap_or_else(|| work_dir.join("patches"));
+        (manifest, dir)
+    };
 
     let ffmpeg_prefix = discover_windows_ffmpeg_prefix(&rx_cpm);
     let mut toolchain = WindowsToolchainSpec::new(
-        config.tool_search_dirs.clone(),
+        tool_search_dirs.clone(),
         rx_cpm.clone(),
         ffmpeg_prefix,
         work_dir.clone(),
@@ -226,13 +357,19 @@ fn build_cli_production_setup_config(
         output_root,
     );
     prod_cfg.nup_path = config.setup_nup.clone();
+    if let Some(tc_parent) = rx_cpm.parent() {
+        let mingw_candidate = tc_parent.join("llvm-mingw");
+        if mingw_candidate.is_dir() {
+            prod_cfg.mingw_root = Some(mingw_candidate);
+        }
+    }
 
     if config.provision_toolchains || config.cpm_base_url.is_some() {
         let log_path = work_dir
             .join("provision-logs")
             .join(PREPARE_CPM_HEADERS_LOG_NAME);
-        let mut cpm_cfg = WindowsCpmProvisionConfig::new(rx_cpm, config.tool_search_dirs.clone())
-            .with_log_path(log_path);
+        let mut cpm_cfg =
+            WindowsCpmProvisionConfig::new(rx_cpm, tool_search_dirs).with_log_path(log_path);
         if let Some(base_url) = &config.cpm_base_url {
             cpm_cfg = cpm_cfg.with_base_url(base_url.clone());
         }
@@ -240,71 +377,6 @@ fn build_cli_production_setup_config(
     }
 
     Ok(prod_cfg)
-}
-
-/// Opens and reads `--patch-manifest` up to 1 MiB after verifying regular non-symlink file metadata and `(dev, ino)` identity.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
-fn read_verified_patch_manifest_text(manifest_path: &Path) -> Result<String, HeadlessError> {
-    use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
-
-    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-
-    let mut cursor = PathBuf::new();
-    if let Some(parent) = manifest_path.parent() {
-        for component in parent.components() {
-            cursor.push(component.as_os_str());
-            match std::fs::symlink_metadata(&cursor) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.is_dir() {
-                        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                            "patch manifest parent directories must not be symlinks",
-                        )));
-                    }
-                }
-                Err(_) => {
-                    return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                        "patch manifest parent directory does not exist",
-                    )));
-                }
-            }
-        }
-    }
-
-    let sym_meta = std::fs::symlink_metadata(manifest_path).map_err(|_| {
-        HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "patch manifest must be an existing regular non-symlink file",
-        ))
-    })?;
-    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "patch manifest must be an existing regular non-symlink file",
-        )));
-    }
-
-    let file = std::fs::File::open(manifest_path)?;
-    let open_meta = file.metadata()?;
-    if !open_meta.file_type().is_file()
-        || open_meta.dev() != sym_meta.dev()
-        || open_meta.ino() != sym_meta.ino()
-    {
-        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "patch manifest changed or resolved through a symlink during open",
-        )));
-    }
-
-    let mut bytes = Vec::new();
-    file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "patch manifest exceeds 1 MiB limit",
-        )));
-    }
-    String::from_utf8(bytes).map_err(|_| {
-        HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "patch manifest must be UTF-8",
-        ))
-    })
 }
 
 /// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Linux.

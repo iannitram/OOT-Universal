@@ -18,10 +18,15 @@ use std::process::{Command, ExitCode};
 
 use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::setup_progress::SetupState;
+#[cfg(windows)]
 use oot_launcher::headless::{
-    export_bug_report_zip, install_launcher_panic_hook, parse_args, parse_bug_report_cli,
-    parse_nav_script, render_bug_report_summary, render_legacy_import_summary, render_state,
-    render_steam_summary, run_headless, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
+    ensure_windows_toolchain_provisioned, render_windows_provision_summary,
+};
+use oot_launcher::headless::{
+    execute_relay_cli_action, export_bug_report_zip, install_launcher_panic_hook, parse_args,
+    parse_bug_report_cli, parse_nav_script, render_bug_report_summary,
+    render_legacy_import_summary, render_state, render_steam_summary, run_headless,
+    try_resolve_env_defaults, HeadlessConfig, HeadlessError,
 };
 
 /// Upper bound on scripted `Nav` input read from `--stdin` (1 MiB).
@@ -371,6 +376,34 @@ fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
     let mut config = parse_args(std::env::args().skip(1))?;
     try_resolve_env_defaults(&mut config)?;
 
+    if let Some(action) = &config.relay_action {
+        let output = execute_relay_cli_action(&config, action)?;
+        print!("{output}");
+        return Ok(RunOutcome::Headless(true));
+    }
+
+    if config.provision_windows_toolchain
+        && !config.production_setup
+        && config.setup_nup.is_none()
+        && !config.trigger_continue
+        && !config.print_state
+        && !config.read_stdin
+        && config.cli_navs.is_empty()
+    {
+        #[cfg(windows)]
+        {
+            let report = ensure_windows_toolchain_provisioned(&config)?;
+            print!("{}", render_windows_provision_summary(&report));
+            return Ok(RunOutcome::Headless(true));
+        }
+        #[cfg(not(windows))]
+        {
+            return Err(HeadlessError::Setup(
+                oot_launcher::services::SetupServiceError::UnsupportedOnHost,
+            ));
+        }
+    }
+
     if let Some(code) = try_delegate_to_sibling_gui(raw_args, &config) {
         return Ok(RunOutcome::Delegated(code));
     }
@@ -401,6 +434,18 @@ fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
             .as_ref()
             .is_some_and(|s| s.error.is_some());
     let setup_failed = matches!(outcome.snapshot.setup, SetupState::Failed { .. });
+    if setup_failed {
+        let detail = outcome.snapshot.setup_view.status_message.trim();
+        if detail.is_empty() {
+            eprintln!("oot-launcher setup failed: {:?}", outcome.snapshot.setup);
+        } else {
+            eprintln!(
+                "oot-launcher setup failed: {:?} ({})",
+                outcome.snapshot.setup,
+                oot_launcher::headless::redact_host_paths(detail)
+            );
+        }
+    }
     Ok(RunOutcome::Headless(!session_failed && !setup_failed))
 }
 

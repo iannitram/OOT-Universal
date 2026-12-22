@@ -50,6 +50,24 @@ pub use saves::*;
 pub use session::*;
 use session::{run_session_effect, run_session_push_effect};
 pub use setup::*;
+/// Built-in `save-relay` CLI management command (`--relay-status`, `--relay-setup-nextcloud`,
+/// `--relay-signin`, `--relay-signout`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RelayCliAction {
+    /// Prints the configured cloud save provider (`Off`, `Google Drive`, `Nextcloud`, `Dropbox`)
+    /// and redacted device summary.
+    Status,
+    /// Configures Nextcloud WebDAV using an `https://` server URL and username (app password read
+    /// from `OOT_RELAY_PASSWORD` or stdin, never CLI argv).
+    SetupNextcloud { server_url: String, user: String },
+    /// Runs loopback OAuth sign-in for Google Drive or Dropbox.
+    SignIn {
+        provider: oot_saves::CloudRelayProvider,
+    },
+    /// Signs out of the configured built-in `save-relay` account and clears local config/keyring.
+    SignOut,
+}
+
 /// Configuration for one headless run.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeadlessConfig {
@@ -57,6 +75,8 @@ pub struct HeadlessConfig {
     pub headless: bool,
     /// Enables on-device toolchain and `RX_CPM` header provisioning during `--production-setup`.
     pub provision_toolchains: bool,
+    /// Provisions the 5 SHA-256-pinned Windows `x86_64` ProjectReLink builder-part archives.
+    pub provision_windows_toolchain: bool,
     /// Optional Git host base URL override for `PrepareCpmHeaders` (for example, `file:///...`).
     pub cpm_base_url: Option<String>,
     pub trigger_continue: bool,
@@ -95,8 +115,10 @@ pub struct HeadlessConfig {
     pub state_home: Option<PathBuf>,
     pub runtime: Option<PathBuf>,
     pub user_dir: Option<PathBuf>,
-    /// Optional verified `save-relay` CLI configuration (`D12`/`D13`); falls back to `LocalOnlyBackend` when `None`.
+    /// Optional verified `save-relay` CLI configuration (`D12`/`D13`); falls back to built-in or `LocalOnlyBackend` when `None`.
     pub save_relay: Option<oot_saves::RelayBackendConfig>,
+    /// Optional built-in `save-relay` management action (`--relay-*`).
+    pub relay_action: Option<RelayCliAction>,
     /// Optional `U13` platform-native upscaler mode override (`--upscaler-mode`).
     pub upscaler_mode: Option<UpscalerMode>,
     /// Optional `U13` upscaler quality preset override (`--upscaler-quality`).
@@ -118,6 +140,22 @@ impl HeadlessConfig {
         }
     }
 
+    /// Returns `true` when any isolated test/session directory override flag was explicitly supplied.
+    pub fn has_isolated_root_override(&self) -> bool {
+        self.settings_path.is_some()
+            || self.config_home.is_some()
+            || self.data_home.is_some()
+            || self.state_home.is_some()
+            || self.user_dir.is_some()
+    }
+
+    /// Returns `true` when ambient host auto-discovery (installed Windows runtime and ambient
+    /// built-in `save-relay` account directories) is allowed.
+    pub fn allow_host_autodiscover(&self) -> bool {
+        !self.has_isolated_root_override()
+            && std::env::var_os("OOT_NO_HOST_AUTODISCOVER").as_deref() != Some(OsStr::new("1"))
+    }
+
     /// Returns `true` when `oot-launcher` was invoked interactively without `--headless` or batch CLI flags
     /// and may delegate to a sibling `oot-launcher-ui` binary on graphical sessions.
     pub fn should_delegate_to_gui(&self) -> bool {
@@ -127,8 +165,10 @@ impl HeadlessConfig {
             && self.cli_navs.is_empty()
             && !self.trigger_continue
             && self.steam_action.is_none()
+            && self.relay_action.is_none()
             && !self.import_legacy_saves
             && !self.production_setup
+            && !self.provision_windows_toolchain
             && self.setup_nup.is_none()
             && self.upscaler_mode.is_none()
             && self.upscaler_quality.is_none()
@@ -202,6 +242,29 @@ fn contains_host_path_syntax(text: &str) -> bool {
     })
 }
 
+/// Redacts host home-directory prefixes (`HOME`, `USERPROFILE`, `/home/<user>`, `/Users/<user>`,
+/// `<Drive>:\Users\<user>`) using `~`, delegating to `oot_platform_support::redact_host_paths`.
+pub fn redact_host_home_paths(raw: &str) -> String {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    ))]
+    {
+        oot_platform_support::redact_host_paths(raw)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android",
+        windows
+    )))]
+    {
+        raw.to_owned()
+    }
+}
+
 /// Redacts any filesystem paths (including space- or colon-containing paths) from `raw`
 /// while preserving path-free diagnostic prefixes.
 pub fn redact_host_paths(raw: &str) -> String {
@@ -209,11 +272,13 @@ pub fn redact_host_paths(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if !contains_host_path_syntax(trimmed) {
-        return trimmed.to_owned();
+    let home_redacted = redact_host_home_paths(trimmed);
+    let candidate = home_redacted.as_str();
+    if !contains_host_path_syntax(candidate) {
+        return candidate.to_owned();
     }
     let mut safe_prefixes = Vec::new();
-    for segment in trimmed.split(": ") {
+    for segment in candidate.split(": ") {
         if contains_host_path_syntax(segment) || segment.len() > 96 {
             break;
         }
@@ -233,6 +298,7 @@ pub enum HeadlessError {
     UnknownNavCommand(String),
     Settings(SettingsServiceError),
     Setup(SetupServiceError),
+    ToolchainProvision(String),
     Steam(SteamServiceError),
     FilePicker(FilePickerError),
     Saves(String),
@@ -252,6 +318,13 @@ impl fmt::Display for HeadlessError {
             Self::UnknownNavCommand(cmd) => write!(f, "unknown Nav command: {cmd}"),
             Self::Settings(err) => write!(f, "settings service error: {err}"),
             Self::Setup(err) => write!(f, "setup service error: {err}"),
+            Self::ToolchainProvision(msg) => {
+                write!(
+                    f,
+                    "toolchain provisioning error: {}",
+                    redact_host_paths(msg)
+                )
+            }
             Self::Steam(err) => write!(f, "Steam service error: {err}"),
             Self::FilePicker(err) => write!(f, "file picker error: {err}"),
             Self::Saves(msg) => write!(f, "save action error: {}", redact_host_paths(msg)),
@@ -351,6 +424,7 @@ where
         match arg.as_str() {
             "--headless" => cfg.headless = true,
             "--provision-toolchains" => cfg.provision_toolchains = true,
+            "--provision-windows-toolchain" => cfg.provision_windows_toolchain = true,
             "--cpm-base-url" => {
                 let raw = next_value(&mut iter, "--cpm-base-url")?;
                 validate_cpm_base_url_cli(&raw)?;
@@ -474,6 +548,46 @@ where
                 save_relay_manifest =
                     Some(next_path_value(&mut iter, "--save-relay-manifest", false)?);
             }
+            "--relay-status" => set_relay_action(&mut cfg.relay_action, RelayCliAction::Status)?,
+            "--relay-setup-nextcloud" => {
+                let server_url = next_value(&mut iter, "--relay-setup-nextcloud <HTTPS_URL>")?;
+                let user = next_value(&mut iter, "--relay-setup-nextcloud <USER>")?;
+                if !server_url
+                    .get(..8)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                    || server_url.len() <= 8
+                    || server_url.chars().any(char::is_whitespace)
+                {
+                    return Err(HeadlessError::Usage(
+                        "--relay-setup-nextcloud requires a valid https:// server URL".to_owned(),
+                    ));
+                }
+                if user.trim().is_empty() || user.bytes().any(|b| b == 0 || b.is_ascii_control()) {
+                    return Err(HeadlessError::Usage(
+                        "--relay-setup-nextcloud requires a non-empty username".to_owned(),
+                    ));
+                }
+                set_relay_action(
+                    &mut cfg.relay_action,
+                    RelayCliAction::SetupNextcloud { server_url, user },
+                )?;
+            }
+            "--relay-signin" => {
+                let raw = next_value(&mut iter, "--relay-signin")?;
+                let provider = match raw.trim().to_ascii_lowercase().as_str() {
+                    "gdrive" | "google-drive" | "google_drive" => {
+                        oot_saves::CloudRelayProvider::GoogleDrive
+                    }
+                    "dropbox" => oot_saves::CloudRelayProvider::Dropbox,
+                    _ => {
+                        return Err(HeadlessError::Usage(format!(
+                            "invalid --relay-signin provider (expected gdrive or dropbox): {raw}"
+                        )));
+                    }
+                };
+                set_relay_action(&mut cfg.relay_action, RelayCliAction::SignIn { provider })?;
+            }
+            "--relay-signout" => set_relay_action(&mut cfg.relay_action, RelayCliAction::SignOut)?,
             "--upscaler-mode" => {
                 let raw = next_value(&mut iter, "--upscaler-mode")?;
                 cfg.upscaler_mode = Some(parse_upscaler_mode(&raw)?);
@@ -660,6 +774,21 @@ fn set_steam_action(
     Ok(())
 }
 
+/// Records `action` into `slot`, rejecting conflicting `--relay-*` flags on the same invocation.
+fn set_relay_action(
+    slot: &mut Option<RelayCliAction>,
+    action: RelayCliAction,
+) -> Result<(), HeadlessError> {
+    if slot.is_some() {
+        return Err(HeadlessError::Usage(
+            "only one of --relay-status, --relay-setup-nextcloud, --relay-signin, or --relay-signout may be specified"
+                .to_owned(),
+        ));
+    }
+    *slot = Some(action);
+    Ok(())
+}
+
 /// Returns true when the `SteamDeck` environment variable indicates Steam Game Mode (`"1"`).
 pub fn is_steam_deck_env(value: Option<&OsStr>) -> bool {
     value == Some(OsStr::new("1"))
@@ -775,7 +904,21 @@ pub fn try_resolve_env_defaults(config: &mut HeadlessConfig) -> Result<(), Headl
         relay_manifest.as_deref(),
     )?;
     let current_exe = std::env::current_exe().ok();
-    try_resolve_bundled_save_relay(config, current_exe.as_deref())
+    try_resolve_bundled_save_relay(config, current_exe.as_deref())?;
+    #[cfg(windows)]
+    if !config.synthetic_setup
+        && !config.production_setup
+        && config.setup_nup.is_none()
+        && !config.verified
+        && config.runtime.is_none()
+        && config.allow_host_autodiscover()
+    {
+        if let Some(exe) = discover_installed_windows_runtime(current_exe.as_deref()) {
+            config.runtime = Some(exe);
+            config.verified = true;
+        }
+    }
+    Ok(())
 }
 
 /// Resolves Game Mode (`SteamDeck=1`), CLI Steam-home, and `OOT_SAVE_RELAY_*` defaults from the host environment.
@@ -814,7 +957,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--provision-windows-toolchain] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--relay-status | --relay-setup-nextcloud <HTTPS_URL> <USER> | --relay-signin <gdrive|dropbox> | --relay-signout] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -842,6 +985,7 @@ enum SetupRunner {
 struct DriverState<'a> {
     config: &'a HeadlessConfig,
     active_runtime: Option<PathBuf>,
+    builtin_relay_roots: Option<BuiltinRelayRoots>,
     settings_service: Option<SettingsService>,
     setup_runner: SetupRunner,
     active_picker: Option<FilePicker>,
@@ -952,6 +1096,13 @@ fn run_headless_inner(
     }
 
     let setup_runner = if use_production {
+        #[cfg(windows)]
+        if explicit_prod_config.is_none()
+            && config.grant_toolchain_consent
+            && should_auto_provision_windows_toolchain(config)
+        {
+            let _ = ensure_windows_toolchain_provisioned(config)?;
+        }
         SetupRunner::Production(Box::new(build_production_setup_service(
             config,
             explicit_prod_config,
@@ -960,9 +1111,16 @@ fn run_headless_inner(
         SetupRunner::Synthetic(SyntheticSetupService::new())
     };
 
+    let builtin_relay_roots = resolve_relay_app_dirs_for_config(
+        config.config_home.as_deref(),
+        config.data_home.as_deref(),
+        config.allow_host_autodiscover(),
+    );
+
     let mut state = DriverState {
         config,
         active_runtime: config.runtime.clone(),
+        builtin_relay_roots,
         settings_service,
         setup_runner,
         active_picker: None,
@@ -1243,6 +1401,7 @@ fn dispatch_effect(
             state.active_runtime.as_deref(),
             state.settings_service.as_ref(),
             state.config.save_relay.as_ref(),
+            state.builtin_relay_roots.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
@@ -1257,6 +1416,7 @@ fn dispatch_effect(
             app,
             operation,
             state.config.save_relay.as_ref(),
+            state.builtin_relay_roots.as_ref(),
             &mut state.session_summary,
             #[cfg(target_os = "linux")]
             state.linux_layout.as_ref(),
@@ -1273,10 +1433,11 @@ fn dispatch_effect(
             Ok(())
         }
         AppEffect::Saves(saves_effect) => {
-            let result = execute_saves_effect_with_relay(
+            let result = execute_saves_effect_with_relay_and_builtin(
                 saves_effect,
                 app.snapshot().saves.sync_status,
                 state.config.save_relay.as_ref(),
+                state.builtin_relay_roots.as_ref(),
                 #[cfg(target_os = "linux")]
                 state.linux_layout.as_ref(),
                 #[cfg(target_os = "macos")]

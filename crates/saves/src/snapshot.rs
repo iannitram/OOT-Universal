@@ -16,10 +16,11 @@
 //! Portable `std` APIs do not sync parent directories, so a power loss may
 //! still lose a rename. This module does not choose save locations.
 
-mod sha256;
+pub(crate) mod sha256;
 #[cfg(test)]
 mod tests;
 
+use crate::encode_hex;
 use sha256::Sha256;
 use std::{
     collections::HashSet,
@@ -225,10 +226,10 @@ pub fn fingerprint(save_dir: &Path, limits: &BackupLimits) -> Result<Option<Stri
                     path: item.rel.clone(),
                 });
             }
-            hasher.update(format!("file {len} {} {}\n", hex(&digest), item.rel).as_bytes());
+            hasher.update(format!("file {len} {} {}\n", encode_hex(&digest), item.rel).as_bytes());
         }
     }
-    Ok(Some(hex(&hasher.finish())))
+    Ok(Some(encode_hex(&hasher.finish())))
 }
 
 /// Restores the generation named by the receipt into an existing empty directory.
@@ -296,9 +297,11 @@ impl Receipt {
         for entry in &self.entries {
             match &entry.kind {
                 EntryKind::Dir => text.push_str(&format!("dir {}\n", entry.path)),
-                EntryKind::File { len, sha256 } => {
-                    text.push_str(&format!("file {len} {} {}\n", hex(sha256), entry.path))
-                }
+                EntryKind::File { len, sha256 } => text.push_str(&format!(
+                    "file {len} {} {}\n",
+                    encode_hex(sha256),
+                    entry.path
+                )),
             }
         }
         text.into_bytes()
@@ -1103,10 +1106,6 @@ fn clear_dir(dir: &Path) {
 // ---- hex ----
 
 /// Encodes a 32-byte digest as 64 lowercase hexadecimal ASCII characters.
-fn hex(bytes: &[u8; 32]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Decodes 64 lowercase hexadecimal characters into a 32-byte digest, rejecting uppercase or
 /// malformed input.
 fn unhex(text: &str) -> Option<[u8; 32]> {

@@ -11,15 +11,17 @@
 
 use oot_build_probe::{
     build_windows_relink_game, build_windows_relink_game_with_progress,
-    build_windows_relink_renderer, evict_windows_relink_game_generation,
-    lookup_verified_windows_relink_game_generation, minimal_pe32_plus_x64_bytes,
-    prune_windows_relink_game_generations, publish_keyed_windows_relink_game_generation,
-    publish_windows_relink_game_generation, read_windows_relink_game_key_receipt,
-    validate_windows_pe, verify_keyed_windows_relink_game_generation,
-    verify_windows_relink_game_generation, verify_windows_relink_renderer_generation, BuildError,
-    CompilerIdentity, TargetTriple, VerifyError, WindowsGameBuildSpec, WindowsGameGenerationLock,
-    WindowsGameRetentionError, WindowsGameRetentionPolicy, WindowsGameRetentionRequest,
-    WindowsPeRole, WindowsRendererBuildSpec, WINDOWS_IMAGE_BIN_NAME, WINDOWS_RELINK_EXE_NAME,
+    build_windows_relink_renderer, default_windows_compile_jobs,
+    evict_windows_relink_game_generation, is_allowed_windows_sidecar,
+    is_tolerated_windows_runtime_file, lookup_verified_windows_relink_game_generation,
+    minimal_pe32_plus_x64_bytes, prune_windows_relink_game_generations,
+    publish_keyed_windows_relink_game_generation, publish_windows_relink_game_generation,
+    read_windows_relink_game_key_receipt, validate_windows_pe,
+    verify_keyed_windows_relink_game_generation, verify_windows_relink_game_generation,
+    verify_windows_relink_renderer_generation, BuildError, CompilerIdentity, TargetTriple,
+    VerifyError, WindowsGameBuildSpec, WindowsGameGenerationLock, WindowsGameRetentionError,
+    WindowsGameRetentionPolicy, WindowsGameRetentionRequest, WindowsPeRole,
+    WindowsRendererBuildSpec, WINDOWS_IMAGE_BIN_NAME, WINDOWS_RELINK_EXE_NAME,
     WINDOWS_RELINK_GAME_ARTIFACT_ID, WINDOWS_RELINK_RENDERER_ARTIFACT_ID,
     WINDOWS_RELINK_VK_DLL_NAME,
 };
@@ -1122,4 +1124,268 @@ fn cancellation_timeout_and_disk_budget_pruning_preserve_last_good_generations()
     assert_eq!(report.removed, vec![rollback.clone()]);
     assert!(report.over_budget);
     assert!(prior.is_dir() && !rollback.exists());
+}
+
+// ---------------------------------------------------------------------------
+// 5. Real make_game.py Output Layout, Overlays & Scratch CPM FFmpeg Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn new_windows_sidecars_dynamic_ffmpeg_dlls_and_tolerated_dirs_are_verified() {
+    assert!((1..=64).contains(&default_windows_compile_jobs()));
+    assert!(is_allowed_windows_sidecar("amd_fidelityfx_vk.dll"));
+    assert!(is_allowed_windows_sidecar("LICENSE-FidelityFX.txt"));
+    assert!(is_allowed_windows_sidecar("wgpu_native.dll"));
+    assert!(is_allowed_windows_sidecar("teleport_places.bin"));
+    assert!(is_allowed_windows_sidecar("relink_exefs_mods.txt"));
+    assert!(is_allowed_windows_sidecar("avcodec-62.dll"));
+    assert!(is_allowed_windows_sidecar("avutil-60.dll"));
+    assert!(is_allowed_windows_sidecar("swresample-5.dll"));
+    assert!(is_allowed_windows_sidecar("swscale-9.dll"));
+    assert!(!is_allowed_windows_sidecar("avcodec-.dll"));
+    assert!(!is_allowed_windows_sidecar("nvngx_dlss.dll"));
+
+    let fx = fixture();
+    let default_spec = WindowsGameBuildSpec::new(
+        fx.source.clone(),
+        fx.extracted.clone(),
+        fx.cpm.clone(),
+        fx.python.clone(),
+        vec![fx.tool_dir.clone()],
+        "c".repeat(64),
+        CompilerIdentity::new("clang version 22.1.8").unwrap(),
+        TargetTriple::new("x86_64-w64-mingw32").unwrap(),
+    );
+    assert_eq!(default_spec.deadline, Duration::from_secs(7200));
+    assert_eq!(default_spec.jobs, default_windows_compile_jobs());
+
+    let script = format!(
+        "import pathlib, shutil, sys\n\
+         out_dir = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n\
+         shutil.copyfile(r'''{exe}''', out_dir / 'relink-game.exe')\n\
+         shutil.copyfile(r'''{dll}''', out_dir / 'relink_vk.dll')\n\
+         (out_dir / 'image.bin').write_bytes(b'img-payload')\n\
+         shutil.copyfile(r'''{dll}''', out_dir / 'amd_fidelityfx_vk.dll')\n\
+         (out_dir / 'LICENSE-FidelityFX.txt').write_text('MIT', encoding='utf-8')\n\
+         (out_dir / 'teleport_places.bin').write_bytes(b'tp')\n\
+         (out_dir / 'relink_exefs_mods.txt').write_text('mods', encoding='utf-8')\n\
+         shutil.copyfile(r'''{dll}''', out_dir / 'avcodec-62.dll')\n\
+         for d in ('wheel', 'prompts', 'mods', '.relink_exefs', 'vcrt'):\n\
+         \x20   (out_dir / d).mkdir(parents=True, exist_ok=True)\n\
+         (out_dir / 'wheel' / 'w.bin').write_bytes(b'w')\n\
+         (out_dir / 'prompts' / 'p.png').write_bytes(b'p')\n\
+         (out_dir / 'mods' / 'm.txt').write_text('m', encoding='utf-8')\n\
+         (out_dir / '.relink_exefs' / 'patch.ips').write_bytes(b'e')\n\
+         shutil.copyfile(r'''{dll}''', out_dir / 'vcrt' / 'vcruntime140.dll')\n",
+        exe = fx.pe_exe_template.display(),
+        dll = fx.pe_dll_template.display(),
+    );
+    fs::write(fx.source.join("nx2/make_game.py"), script).unwrap();
+
+    let generation =
+        build_windows_relink_game(&fx.game_spec(), &fx.accepted, &fx.out, || false).unwrap();
+    let record = verify_windows_relink_game_generation(&generation).unwrap();
+    let sidecar_names: Vec<&str> = record.sidecars.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        sidecar_names,
+        vec![
+            "LICENSE-FidelityFX.txt",
+            "amd_fidelityfx_vk.dll",
+            "avcodec-62.dll",
+            "relink_exefs_mods.txt",
+            "teleport_places.bin",
+        ]
+    );
+
+    // Invalid (non-PE) DLL placed inside `vcrt/` must fail verification.
+    fs::write(generation.join("vcrt/bad.dll"), b"not-a-pe-dll").unwrap();
+    assert!(matches!(
+        verify_windows_relink_game_generation(&generation),
+        Err(VerifyError::InvalidWindowsPe(_))
+    ));
+}
+
+#[test]
+fn overlays_and_scratch_cpm_ffmpeg_win64_are_staged_without_mutating_cpm() {
+    let fx = fixture();
+
+    // Populate `cpm` with Vulkan header only (no `ffmpeg/` subdir), and populate `ffmpeg_dir`.
+    fs::create_dir_all(fx.cpm.join("vulkanheaders/v1.4.345/include/vulkan")).unwrap();
+    fs::write(
+        fx.cpm
+            .join("vulkanheaders/v1.4.345/include/vulkan/vulkan.h"),
+        b"// vk",
+    )
+    .unwrap();
+    fs::create_dir_all(fx.ffmpeg_dir.join("include/libavcodec")).unwrap();
+    fs::write(fx.ffmpeg_dir.join("include/libavcodec/avcodec.h"), b"// av").unwrap();
+    fs::create_dir_all(fx.ffmpeg_dir.join("lib")).unwrap();
+    for lib in ["avcodec.lib", "avutil.lib", "swresample.lib", "swscale.lib"] {
+        fs::write(fx.ffmpeg_dir.join("lib").join(lib), b"lib").unwrap();
+    }
+    fs::create_dir_all(fx.ffmpeg_dir.join("bin")).unwrap();
+    fs::write(fx.ffmpeg_dir.join("bin/avcodec-62.dll"), b"dll").unwrap();
+
+    // Create `third_party_overlay` and `work_profile_overlay`.
+    let tp_overlay = fx.temp.path().join("tp-overlay");
+    fs::create_dir_all(tp_overlay.join("ffx")).unwrap();
+    fs::write(tp_overlay.join("ffx/ffx_runtime.bin"), b"ffx-bytes").unwrap();
+    let work_overlay = fx.temp.path().join("work-overlay");
+    fs::create_dir_all(work_overlay.join("pgo")).unwrap();
+    fs::write(work_overlay.join("pgo/default.profdata"), b"profdata-bytes").unwrap();
+
+    let report_out = fx.temp.path().join("staging-check.txt");
+    let script = format!(
+        "import os, pathlib, shutil, sys\n\
+         work_dir = pathlib.Path(sys.argv[sys.argv.index('--work') + 1])\n\
+         out_dir = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n\
+         cpm_dir = pathlib.Path(os.environ['RX_CPM'])\n\
+         checks = [\n\
+             f'rx_cpm={{cpm_dir}}',\n\
+             f'vk={{(cpm_dir / \"vulkanheaders/v1.4.345/include/vulkan/vulkan.h\").is_file()}}',\n\
+             f'ff_inc={{(cpm_dir / \"ffmpeg/win64/include/libavcodec/avcodec.h\").is_file()}}',\n\
+             f'ff_lib={{(cpm_dir / \"ffmpeg/win64/lib/avcodec.lib\").is_file()}}',\n\
+             f'ff_bin={{(cpm_dir / \"ffmpeg/win64/bin/avcodec-62.dll\").is_file()}}',\n\
+             f'src_tp={{(pathlib.Path(\"third_party/ffx/ffx_runtime.bin\")).read_bytes().decode()}}',\n\
+             f'src_work={{(pathlib.Path(\"work/pgo/default.profdata\")).read_bytes().decode()}}',\n\
+             f'arg_work={{(work_dir / \"pgo/default.profdata\").read_bytes().decode()}}',\n\
+         ]\n\
+         pathlib.Path(r'''{rep}''').write_text('\\n'.join(checks), encoding='utf-8')\n\
+         shutil.copyfile(r'''{exe}''', out_dir / 'relink-game.exe')\n\
+         shutil.copyfile(r'''{dll}''', out_dir / 'relink_vk.dll')\n\
+         (out_dir / 'image.bin').write_bytes(b'img')\n",
+        rep = report_out.display(),
+        exe = fx.pe_exe_template.display(),
+        dll = fx.pe_dll_template.display(),
+    );
+    fs::write(fx.source.join("nx2/make_game.py"), script).unwrap();
+
+    let spec = fx
+        .game_spec()
+        .with_third_party_overlay(tp_overlay)
+        .with_work_profile_overlay(work_overlay);
+    let generation = build_windows_relink_game(&spec, &fx.accepted, &fx.out, || false).unwrap();
+    assert!(verify_windows_relink_game_generation(&generation).is_ok());
+
+    let checks: BTreeMap<String, String> = fs::read_to_string(&report_out)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    assert_ne!(
+        Path::new(checks.get("rx_cpm").unwrap()),
+        fx.cpm.as_path(),
+        "RX_CPM should point to scratch/cpm when ffmpeg/win64 was staged"
+    );
+    assert_eq!(checks.get("vk").map(String::as_str), Some("True"));
+    assert_eq!(checks.get("ff_inc").map(String::as_str), Some("True"));
+    assert_eq!(checks.get("ff_lib").map(String::as_str), Some("True"));
+    assert_eq!(checks.get("ff_bin").map(String::as_str), Some("True"));
+    assert_eq!(checks.get("src_tp").map(String::as_str), Some("ffx-bytes"));
+    assert_eq!(
+        checks.get("src_work").map(String::as_str),
+        Some("profdata-bytes")
+    );
+    assert_eq!(
+        checks.get("arg_work").map(String::as_str),
+        Some("profdata-bytes")
+    );
+    // Original caller `cpm` directory must stay untouched.
+    assert!(!fx.cpm.join("ffmpeg").exists());
+}
+
+#[test]
+fn published_windows_generation_tolerates_runtime_files_and_persists_work_cache_log() {
+    let fx = fixture();
+    let key = fx.game_spec().cache_key(&fx.accepted).unwrap();
+    let staged = fx.stage_authored_game("stage-runtime-files", 0x33, 256);
+    fs::copy(&fx.pe_dll_template, staged.join("SDL2.dll")).unwrap();
+    fs::write(staged.join("language.txt"), b"en-US\n").unwrap();
+    fs::write(staged.join("relink_pipelines.bin"), b"seed-v1").unwrap();
+    let gen_dir = publish_keyed_windows_relink_game_generation(
+        &fx.out,
+        &staged,
+        fx.accepted.accepted_digest(),
+        key,
+    )
+    .unwrap();
+    assert!(verify_windows_relink_game_generation(&gen_dir).is_ok());
+
+    // Simulate runtime outputs created by `--prepare-shaders` and live play.
+    for rt_file in [
+        "relink_options.ini",
+        "relink_env.txt",
+        "relink_log.txt",
+        "relink_programs.bin",
+        "relink_programs.idx",
+        "relink_pipelines_warm.txt",
+    ] {
+        assert!(is_tolerated_windows_runtime_file(rt_file));
+        fs::write(gen_dir.join(rt_file), b"runtime-data").unwrap();
+    }
+    fs::create_dir_all(gen_dir.join("teleport_pictures")).unwrap();
+    fs::write(gen_dir.join("teleport_pictures/pic.bin"), b"pic").unwrap();
+    fs::create_dir_all(gen_dir.join("screenshots")).unwrap();
+    fs::write(gen_dir.join("screenshots/shot.png"), b"png").unwrap();
+
+    // Mutating mutable non-code sidecars in place keeps the generation valid.
+    fs::write(gen_dir.join("language.txt"), b"fr\n").unwrap();
+    fs::write(gen_dir.join("relink_pipelines.bin"), b"seed-v2-grown").unwrap();
+    fs::write(gen_dir.join("relink_computes_shipped.bin"), b"comp-v1").unwrap();
+    assert!(verify_windows_relink_game_generation(&gen_dir).is_ok());
+    assert!(verify_keyed_windows_relink_game_generation(
+        &gen_dir,
+        key,
+        fx.accepted.accepted_digest()
+    )
+    .is_ok());
+
+    // Modifying an immutable DLL (`SDL2.dll`) still fails with DigestMismatch.
+    let mut sdl = fs::read(gen_dir.join("SDL2.dll")).unwrap();
+    let last = sdl.len() - 1;
+    sdl[last] ^= 0xFF;
+    fs::write(gen_dir.join("SDL2.dll"), sdl).unwrap();
+    assert!(matches!(
+        verify_windows_relink_game_generation(&gen_dir),
+        Err(VerifyError::DigestMismatch)
+    ));
+    // Restore SDL2.dll, then verify unlisted executable/DLL still fails closed.
+    fs::copy(&fx.pe_dll_template, gen_dir.join("SDL2.dll")).unwrap();
+    assert!(verify_windows_relink_game_generation(&gen_dir).is_ok());
+    fs::copy(&fx.pe_dll_template, gen_dir.join("unlisted.dll")).unwrap();
+    assert!(matches!(
+        verify_windows_relink_game_generation(&gen_dir),
+        Err(VerifyError::UnexpectedGameEntries)
+    ));
+    fs::remove_file(gen_dir.join("unlisted.dll")).unwrap();
+    fs::copy(&fx.pe_exe_template, gen_dir.join("rogue.exe")).unwrap();
+    assert!(matches!(
+        verify_windows_relink_game_generation(&gen_dir),
+        Err(VerifyError::UnexpectedGameEntries)
+    ));
+
+    // Verify persistent `work_cache_dir` receives `--work` and saves `last-worker.log` on error.
+    let work_cache = fx.temp.path().join("persistent-work");
+    let fail_script = "import pathlib, sys\n\
+                       work_dir = pathlib.Path(sys.argv[sys.argv.index('--work') + 1])\n\
+                       (work_dir / 'cache-marker.txt').write_text('kept', encoding='utf-8')\n\
+                       print('synthetic-build-failure-line', flush=True)\n\
+                       raise SystemExit(7)\n";
+    fs::write(fx.source.join("nx2/make_game.py"), fail_script).unwrap();
+    let spec = fx.game_spec().with_work_cache_dir(work_cache.clone());
+    let err = build_windows_relink_game(&spec, &fx.accepted, &fx.out, || false).unwrap_err();
+    assert!(matches!(
+        err,
+        BuildError::GameWorkerFailed {
+            status: Some(7),
+            ..
+        }
+    ));
+    assert_eq!(
+        fs::read_to_string(work_cache.join("cache-marker.txt")).unwrap(),
+        "kept"
+    );
+    let saved_log = fs::read_to_string(work_cache.join("last-worker.log")).unwrap();
+    assert!(saved_log.contains("synthetic-build-failure-line"));
 }

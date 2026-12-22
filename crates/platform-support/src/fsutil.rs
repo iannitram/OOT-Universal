@@ -245,7 +245,7 @@ impl Sha256 {
         }
     }
 
-    fn finish_hex(mut self) -> String {
+    fn finish_bytes(mut self) -> [u8; 32] {
         let bit_len = self.total_len.wrapping_mul(8);
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -265,12 +265,28 @@ impl Sha256 {
         let final_block = self.buf;
         Self::compress(&mut self.state, &final_block);
 
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.into_iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn finish_hex(self) -> String {
+        let digest = self.finish_bytes();
         let mut hex = String::with_capacity(64);
-        for word in self.state {
-            let _ = write!(hex, "{word:08x}");
+        for byte in digest {
+            let _ = write!(hex, "{byte:02x}");
         }
         hex
     }
+}
+
+/// Computes the 32-byte FIPS 180-4 SHA-256 digest of `bytes`.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finish_bytes()
 }
 
 /// Computes the lowercase FIPS 180-4 SHA-256 hex digest of `bytes`.

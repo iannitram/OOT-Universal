@@ -508,7 +508,13 @@ export component SavesPage inherits VerticalLayout {
     in property <int> selected-backup: -1;
     in property <bool> pending-restore: false;
     in property <int> saves-focus: 4;
+    in property <string> relay-provider: "Local Only";
+    in property <string> relay-status: "Not connected (local saves only)";
+    in property <bool> relay-connected: false;
     callback activate-target(int, int);
+    callback cycle-relay-provider();
+    callback connect-relay-provider();
+    callback disconnect-relay();
 
     spacing: 12px;
 
@@ -578,6 +584,96 @@ export component SavesPage inherits VerticalLayout {
                 color: Palette.warning;
                 font-size: 13px;
                 font-weight: 700;
+            }
+        }
+    }
+
+    LauncherCard {
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Built-In Save Relay";
+                    color: Palette.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                StatusBadge {
+                    text: root.relay-provider;
+                    badge-color: root.relay-connected ? Palette.accent : Palette.surface-alt;
+                }
+            }
+            relay_status_text := Text {
+                text: root.relay-status;
+                color: Palette.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                relay_provider_btn := Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: Palette.surface-alt;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    accessible-role: button;
+                    accessible-label: "Cycle cloud save relay provider";
+                    Text {
+                        text: "Provider";
+                        color: Palette.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { root.cycle-relay-provider(); }
+                    }
+                }
+                relay_connect_btn := Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: Palette.accent;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    accessible-role: button;
+                    accessible-label: "Connect or sign in to cloud save relay";
+                    Text {
+                        text: "Connect / Sign In";
+                        color: Palette.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { root.connect-relay-provider(); }
+                    }
+                }
+                relay_signout_btn := Rectangle {
+                    height: 30px;
+                    border-radius: 5px;
+                    background: Palette.surface-alt;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    accessible-role: button;
+                    accessible-label: "Sign out of cloud save relay";
+                    Text {
+                        text: "Sign Out";
+                        color: Palette.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { root.disconnect-relay(); }
+                    }
+                }
             }
         }
     }

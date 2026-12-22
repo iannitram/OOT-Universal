@@ -168,26 +168,7 @@ fn ensure_replaceable(path: &Path) -> Result<(), DesktopEntryError> {
 
 /// Write to a temporary sibling, flush it to disk, then rename into place.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DesktopEntryError> {
-    use std::io::Write;
-
-    let dir = path.parent().expect("owned paths have a parent");
-    std::fs::create_dir_all(dir)?;
-    let name = path.file_name().expect("owned paths have a file name");
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = dir.join(temp_name);
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temp, path)
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&temp);
-        return Err(e.into());
-    }
+    crate::atomic_io::atomic_write_with_mode(path, bytes, 0o644)?;
     Ok(())
 }
 

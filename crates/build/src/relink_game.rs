@@ -35,11 +35,11 @@ use super::relink_renderer::{
 };
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{
-    check_cancelled, create_staging_dir, decode_hex_32, encode_hex, is_active_staging,
-    open_regular_file, valid_hex, validate_linux_elf, BuildError, CacheKeyError, CacheLookupError,
-    CompilerIdentity, CpuBaseline, ElfRole, ProductionCacheKey, ProductionCacheKeyInputs,
-    TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME, MAX_CACHE_LOOKUP_CANDIDATES,
-    MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
+    check_cancelled, create_staging_dir, decode_hex_32, encode_hex, hash_limited,
+    is_active_staging, open_regular_file, valid_hex, validate_linux_elf, BuildError, CacheKeyError,
+    CacheLookupError, CompilerIdentity, CpuBaseline, ElfRole, ProductionCacheKey,
+    ProductionCacheKeyInputs, TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME,
+    MAX_CACHE_LOOKUP_CANDIDATES, MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
 };
 use oot_copy::extract::{verify_extracted_copy_cancellable, ExtractError};
 use oot_copy::nup::AcceptedCopy;
@@ -566,29 +566,6 @@ fn check_tolerated_tree(root: &Path) -> Result<(), VerifyError> {
         }
     }
     Ok(())
-}
-
-// Stream up to `limit` bytes from `file`, returning `(size, lowercase_sha256)`.
-fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
-    let mut file = file.take(limit + 1);
-    let mut hasher = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        if size > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "file exceeds the verification size limit",
-            ));
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok((size, encode_hex(&hasher.finalize())))
 }
 
 /// Validate one pinned file by role and hash it.

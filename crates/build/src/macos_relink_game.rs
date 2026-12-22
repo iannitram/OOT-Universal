@@ -24,14 +24,14 @@
 //! physical Apple Silicon compilation or Metal presentation (`M16`).
 
 pub use super::cache_key::UpscalingBuildOption;
-use super::windows_relink_game::strip_windows_verbatim_prefix;
 use super::worker::{run_worker, LineObserver, WorkerSpec, WorkerStream};
 use super::{
-    check_cancelled, create_staging_dir, decode_hex_32, encode_hex, is_active_staging,
-    metadata_is_symlink_or_reparse, open_regular_file, valid_hex, BuildError, CacheKeyError,
-    CacheKeyField, CacheLookupError, CompilerIdentity, CpuBaseline, ProductionCacheKey,
-    ProductionCacheKeyInputs, TargetTriple, VerifyError, KEY_RECEIPT_NAME, MANIFEST_NAME,
-    MAX_CACHE_LOOKUP_CANDIDATES, MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
+    check_cancelled, check_existing_ancestors_not_symlink, create_staging_dir, decode_hex_32,
+    encode_hex, hash_limited, is_active_staging, metadata_is_symlink_or_reparse,
+    normalize_absolute_no_parent, open_regular_file, strip_windows_verbatim_prefix, valid_hex,
+    BuildError, CacheKeyError, CacheKeyField, CacheLookupError, CompilerIdentity, CpuBaseline,
+    ProductionCacheKey, ProductionCacheKeyInputs, TargetTriple, VerifyError, KEY_RECEIPT_NAME,
+    MANIFEST_NAME, MAX_CACHE_LOOKUP_CANDIDATES, MAX_CACHE_LOOKUP_ENTRIES, PROJECT_RELINK_PIN_SHA,
 };
 use oot_copy::extract::{verify_extracted_copy_cancellable, ExtractError};
 use oot_copy::nup::AcceptedCopy;
@@ -250,50 +250,6 @@ fn has_control_bytes(path: &Path) -> bool {
         .any(|b| matches!(b, 0 | b'\r' | b'\n'))
 }
 
-fn normalize_absolute_no_parent(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
-    if path.as_os_str().is_empty() || !path.is_absolute() || has_control_bytes(path) {
-        return Err(invalid(what));
-    }
-    let stripped = strip_windows_verbatim_prefix(path);
-    let mut normalized = PathBuf::new();
-    for component in stripped.components() {
-        match component {
-            Component::ParentDir => return Err(invalid(what)),
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return Err(invalid(what));
-    }
-    Ok(normalized)
-}
-
-fn check_existing_ancestors_not_symlink(
-    normalized: &Path,
-    what: &'static str,
-) -> Result<(), BuildError> {
-    let mut cursor = PathBuf::new();
-    for component in normalized.components() {
-        cursor.push(component.as_os_str());
-        if matches!(component, Component::Prefix(_)) {
-            continue;
-        }
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if metadata_is_symlink_or_reparse(&meta) {
-                    return Err(invalid(what));
-                }
-                if cursor != normalized && !meta.file_type().is_dir() {
-                    return Err(invalid(what));
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
 fn require_dir(path: &Path, what: &'static str) -> Result<PathBuf, BuildError> {
     let normalized = normalize_absolute_no_parent(path, what)?;
     check_existing_ancestors_not_symlink(&normalized, what)?;
@@ -507,28 +463,6 @@ fn build_macos_worker_env(
         s == "RELINK_NGX_SDK" || s.starts_with("DYLD_")
     }));
     Ok(env)
-}
-
-fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
-    let mut file = file.take(limit + 1);
-    let mut hasher = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        size += read as u64;
-        if size > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "file exceeds the verification size limit",
-            ));
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok((size, encode_hex(&hasher.finalize())))
 }
 
 // ---------------------------------------------------------------------------

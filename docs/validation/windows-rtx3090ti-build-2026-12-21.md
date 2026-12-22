@@ -1,0 +1,55 @@
+# Windows 11 `x64` Real Build, Shader Pre-Warm & RTX 3090 Ti Boot Validation (2026-12-21)
+
+- **Date:** 2026-12-21
+- **Platform / OS:** Windows 11 `x86_64` (`x86_64-pc-windows-msvc`)
+- **Hardware Class:** Intel Core i7-13700K, 32 GiB RAM, NVIDIA GeForce RTX 3090 Ti (`Vulkan 1.4`)
+- **Pinned Base:** `pixl27/ProjectReLink` `v0.7.9.2` (`16cba0845075868d211c63674156fa37401d852e`)
+- **Pinned Save Relay:** `iannitram/save-relay` `v1.0.0-rc.4` (`fe0615c703a27c59b9ec7abd56fe958af761978a`, built-in `features = ["http", "keyring"]`)
+- **Launcher Version Tested:** `oot-universal.windows-app.v1` `1.0.0` -> `1.0.1` -> `1.0.2` -> `1.0.3` (side-by-side update via `oot-install`)
+
+> **Privacy / `M10` Note:** All host paths, user directories, dump filenames, machine names, and game-derived file digests are intentionally omitted. Only tool versions, structural sizes, capabilities, and pass/fail outcomes are recorded.
+
+## 1. Windows Toolchain Provisioning (`windows_provision.rs`)
+- Provisioned all 5 SHA-256-pinned `v0.7.9.2` builder-part archives (`llvm-mingw`, embedded `python`, `cpm` headers + Windows FFmpeg, `third_party` runtime assets including `SDL2.dll`, `SDL3.dll`, `amd_fidelityfx_vk.dll`, `vcrt/*.dll`, and `work_profile` PGO profiles).
+- Verified `.provisioned.v1` marker written cleanly under managed `%LOCALAPPDATA%\OOT-Universal\toolchain\`.
+
+## 2. Real Full-PGO Game Build & Publication (`oot-universal.exe --headless --production-setup`)
+- Owner `.nup` accepted (`0400486024DEC000`, `v131072`, build `e0f3ccfa`) and extracted (`186,589` RomFS files).
+- Re-running setup reused the already-verified extracted copy (`verify_extracted_copy_cancellable`) and persistent `--work` cache (`lift_kept` + `631` cached `.o` files in `objcache`).
+- Initial clean compile telemetry from `build_times.json`: `628` compiled / `630` modules in `837.1 s` (`total_seconds: 974.0 s`).
+- Published C10 keyed generation (`generation-*`) verified cleanly (`artifact.manifest` + `artifact.key`):
+  - `relink-game.exe`: `478,800,384` bytes (~456.6 MiB) — required raising `MAX_RELINK_EXE_BYTES` above `256 MiB` (`4 GiB`).
+  - `relink_shaders.bin`: `539,080,716` bytes (~514.1 MiB) — required raising `MAX_SIDECAR_BYTES` above `512 MiB` (`2 GiB`).
+  - `relink_vk.dll`: `8,384,512` bytes (~8.0 MiB).
+  - `image.bin`: `100,794,368` bytes (~96.1 MiB).
+  - `relink_pipeline_states_shipped.bin`: `6,645,420` bytes; `relink_computes_shipped.bin`: `19,248` bytes; `teleport_places.bin`: `24,328` bytes.
+  - All sidecars (`SDL2.dll`, `SDL3.dll`, `amd_fidelityfx_vk.dll`, `LICENSE-FidelityFX.txt`, `vcrt/*.dll`, `relink_exefs_mods.txt`, `language.txt`) and tolerated directories (`romfs/`, `mods/`, `prompts/`, `wheel/`, `.relink_exefs/`) passed verification.
+
+## 3. Shader Preparation (`--prepare-shaders`) on RTX 3090 Ti
+- Exit code `0` (`@@done shaders`) in `8m52s`.
+- `38,809` shader programs prepared (`46,584` new, `10,328` stage libraries, `10,328` compute variants) in `250.4 s`.
+- `12,586` shipped pipeline states processed (`12,432` noted) in `2.4 s`.
+- `8,520 / 8,520` noted pipelines warmed in the NVIDIA driver cache in `153.7 s`.
+- `2,406 / 2,406` shipped compute programs precompiled (`5,030` compute pipelines).
+- `4,631` predicted pipelines built.
+- Confirmed `relink_programs.bin` (~6.53 GiB) and `relink_programs.idx` (~1.02 MiB) are written beside the executable at runtime; added `relink_programs.idx` and related runtime-only non-executable files to `WINDOWS_RUNTIME_ONLY_FILES`.
+
+## 4. Live Boot, Frame Render & Launcher Verification
+- **Live game smoke test (`relink-game.exe`, 20 s):**
+  - `GAME_ALIVE_AFTER_20S=True`, working set `4,629.1 MiB`.
+  - Rendered `539` frames cleanly (`RX_VK_FRAME_LOG`, `540` CSV lines including header).
+  - Renderer capabilities logged: `NVIDIA GeForce RTX 3090 Ti, Vulkan 1.4`, mesh shaders yes, host memory import yes, pipeline libraries yes, `NVIDIA Reflex` (`VK_NV_low_latency2`) available, `AMD FSR 3.1.4` available (`13 ms` init), `1280x720` mailbox swapchain (`4` images), guest memory imported in place (`alignment 4096`), PCIe link `23.9 GB/s` to VRAM / `12.3 GB/s` from VRAM, `46,590` program keys loaded.
+  - Clean window shutdown (`display: window closed, exiting`).
+- **Zero-flag auto-discovery (before shader prep & after shader prep + live play):**
+  - `oot-universal.exe --headless --print-state` (no path flags) exited `0` with `page=Continue`, `generation_verified=true`, `continue_card.can_continue=true`.
+- **Built-in `save-relay` status check:**
+  - `oot-universal.exe --headless --relay-status` exited `0` reporting `relay.provider=Nextcloud`, `relay.status=Configured` (zero external `save-relay.exe`).
+- **Desktop GUI smoke test (`oot-launcher-ui.exe`):**
+  - `GUI_ALIVE_AFTER_5S=True` and clean window close.
+- **Side-by-side launcher update (`oot-install`):**
+  - Verified sequential updates `1.0.0` -> `1.0.1` -> `1.0.2` -> `1.0.3` with `active_verified: true`.
+
+## 5. Still Owed Under `M15`
+- Local Steam shortcut registration + Steam Fossilize coexistence check (`oot-steam`).
+- `oot-install rollback-windows` save-preservation check after a real save file exists.
+- Full 1-hour physical controller play session and multi-device `save-relay` sync round trips across the 4 active 1.0 devices.

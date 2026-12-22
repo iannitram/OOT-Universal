@@ -27,16 +27,7 @@ pub const AUTO: &str = "auto";
 pub const CUSTOM: &str = "custom";
 
 /// 16 KiB page alignment required for arm64 Android `PT_LOAD` segments (`0x4000`).
-pub const PAGE_ALIGN_16K: u64 = 16_384;
-
-/// `PT_LOAD` ELF program header type.
-const PT_LOAD: u32 = 1;
-/// Size of an ELF64 file header.
-const EHDR_LEN: usize = 64;
-/// Size of an ELF64 program header entry.
-const PHDR_LEN: usize = 56;
-/// `EM_AARCH64` ELF machine ID.
-const EM_AARCH64: u16 = 183;
+pub const PAGE_ALIGN_16K: u64 = crate::android_proof::PAGE_ALIGN_16K;
 
 /// Builds a custom driver identity string `custom:<name>:<size>:<mtime_secs>`.
 #[must_use]
@@ -306,81 +297,29 @@ impl fmt::Display for ElfAlignmentError {
 impl std::error::Error for ElfAlignmentError {}
 
 /// Verifies that `bytes` is a 64-bit little-endian AArch64 ELF whose every `PT_LOAD`
-/// segment has `p_align >= PAGE_ALIGN_16K` (`0x4000`).
+/// segment has a valid power-of-two `p_align >= PAGE_ALIGN_16K` (`0x4000`).
 pub fn verify_android_elf64_16k_alignment(bytes: &[u8]) -> Result<(), ElfAlignmentError> {
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err(ElfAlignmentError::NotElf);
-    }
-    match bytes.get(4) {
-        Some(2) => {}
-        Some(_) => return Err(ElfAlignmentError::NotElf64),
-        None => return Err(ElfAlignmentError::Truncated),
-    }
-    match bytes.get(5) {
-        Some(1) => {}
-        Some(_) => return Err(ElfAlignmentError::NotLittleEndian),
-        None => return Err(ElfAlignmentError::Truncated),
-    }
-    if bytes.len() < EHDR_LEN {
-        return Err(ElfAlignmentError::Truncated);
-    }
-    let machine = read_u16_le(bytes, 0x12).ok_or(ElfAlignmentError::Truncated)?;
-    if machine != EM_AARCH64 {
-        return Err(ElfAlignmentError::NotAarch64);
-    }
-    let phoff = read_u64_le(bytes, 0x20).ok_or(ElfAlignmentError::Truncated)?;
-    let phentsize = usize::from(read_u16_le(bytes, 0x36).ok_or(ElfAlignmentError::Truncated)?);
-    let phnum = usize::from(read_u16_le(bytes, 0x38).ok_or(ElfAlignmentError::Truncated)?);
-    if phnum == 0xffff {
-        return Err(ElfAlignmentError::UnsupportedPhnum);
-    }
-    if phnum > 0 && phentsize < PHDR_LEN {
-        return Err(ElfAlignmentError::ProgramHeaderTooSmall);
-    }
-    let start = usize::try_from(phoff).map_err(|_| ElfAlignmentError::Truncated)?;
-    let mut loads = 0usize;
-    for index in 0..phnum {
-        let at = index
-            .checked_mul(phentsize)
-            .and_then(|offset| offset.checked_add(start))
-            .ok_or(ElfAlignmentError::Truncated)?;
-        let header = at
-            .checked_add(PHDR_LEN)
-            .and_then(|end| bytes.get(at..end))
-            .ok_or(ElfAlignmentError::Truncated)?;
-        if read_u32_le(header, 0) != Some(PT_LOAD) {
-            continue;
-        }
-        loads += 1;
-        let align = read_u64_le(header, 48).ok_or(ElfAlignmentError::Truncated)?;
-        if align < PAGE_ALIGN_16K {
-            return Err(ElfAlignmentError::MisalignedSegment { index, align });
+    use crate::android_proof::ElfLoadAlignFailure as F;
+    match crate::android_proof::check_elf64_aarch64_load_align_16k(bytes) {
+        Ok(()) => Ok(()),
+        Err(F::NotElf) => Err(ElfAlignmentError::NotElf),
+        Err(F::Elf32 | F::UnknownClass) => Err(ElfAlignmentError::NotElf64),
+        Err(F::BigEndian | F::UnknownEndian) => Err(ElfAlignmentError::NotLittleEndian),
+        Err(F::NotAarch64) => Err(ElfAlignmentError::NotAarch64),
+        Err(F::TruncatedHeader | F::ProgramHeadersOutOfBounds) => Err(ElfAlignmentError::Truncated),
+        Err(F::UnsupportedPhnum) => Err(ElfAlignmentError::UnsupportedPhnum),
+        Err(F::ProgramHeaderTooSmall) => Err(ElfAlignmentError::ProgramHeaderTooSmall),
+        Err(F::NoLoadableSegment) => Err(ElfAlignmentError::NoLoadableSegment),
+        Err(F::MisalignedSegment { index, align } | F::InvalidAlignment { index, align }) => {
+            Err(ElfAlignmentError::MisalignedSegment { index, align })
         }
     }
-    if loads == 0 {
-        return Err(ElfAlignmentError::NoLoadableSegment);
-    }
-    Ok(())
-}
-
-/// Reads a little-endian `u16` at byte offset `at`.
-fn read_u16_le(bytes: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
-}
-
-/// Reads a little-endian `u32` at byte offset `at`.
-fn read_u32_le(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
-/// Reads a little-endian `u64` at byte offset `at`.
-fn read_u64_le(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::android_proof::{EHDR_LEN, EM_AARCH64, PHDR_LEN, PT_LOAD};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -506,6 +445,13 @@ mod tests {
         assert_eq!(
             verify_android_elf64_16k_alignment(&build_elf64(EM_AARCH64, &[(2, 8)])),
             Err(ElfAlignmentError::NoLoadableSegment)
+        );
+        assert_eq!(
+            verify_android_elf64_16k_alignment(&build_elf64(EM_AARCH64, &[(PT_LOAD, 0x5000)])),
+            Err(ElfAlignmentError::MisalignedSegment {
+                index: 0,
+                align: 0x5000
+            })
         );
     }
 }

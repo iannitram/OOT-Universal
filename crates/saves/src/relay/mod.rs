@@ -2,6 +2,7 @@
 //! in-process upstream `save-relay` bridge, binary verification (`D12`/`D13`),
 //! mobile HTTPS seam (`M18`), retry backoff, and [`SelectedRelayBackend`].
 
+pub mod builtin;
 pub mod cli;
 pub mod embedded;
 pub mod envelope;
@@ -168,6 +169,45 @@ impl SelectedRelayBackend {
     /// Wraps an in-process [`EmbeddedSaveRelayBackend`] inside [`SelectedRelayBackend`].
     pub fn from_embedded(backend: EmbeddedSaveRelayBackend) -> Self {
         Self::Embedded(Box::new(backend))
+    }
+
+    /// Selects a [`RelayBackend`] from an explicit CLI configuration or an optional built-in
+    /// `save-relay` account directory.
+    ///
+    /// - When `config` is `Some(_)`, delegates to [`Self::from_config`] (`Cli`).
+    /// - Else when `OOT_DISABLE_BUILTIN_RELAY=1`, returns [`Self::LocalOnly`].
+    /// - Else when `app_dirs` is `Some(dirs)`, opens the built-in account via
+    ///   [`builtin::open_builtin_relay_backend_at`]: `Ok(Some(e))` -> `Embedded`,
+    ///   `Ok(None)` -> `LocalOnly`, `Err(e)` -> `Err(ProvisionError::Builtin(e))` (fails closed).
+    /// - Else (`app_dirs` is `None`) returns [`Self::LocalOnly`] so callers explicitly opt in to
+    ///   ambient host account directories.
+    pub fn from_config_or_builtin(
+        config: Option<&RelayBackendConfig>,
+        app_dirs: Option<&save_relay::platform::AppDirs>,
+        saves_dir: &Path,
+        limits: BackupLimits,
+    ) -> Result<Self, ProvisionError> {
+        if config.is_some() {
+            return Self::from_config(config, saves_dir, limits);
+        }
+        if std::env::var_os("OOT_DISABLE_BUILTIN_RELAY").is_some_and(|v| v == "1") {
+            return Ok(Self::LocalOnly(LocalOnlyBackend::new(limits)));
+        }
+        let Some(dirs) = app_dirs else {
+            return Ok(Self::LocalOnly(LocalOnlyBackend::new(limits)));
+        };
+        #[cfg(not(target_os = "android"))]
+        {
+            match builtin::open_builtin_relay_backend_at(dirs, saves_dir)? {
+                Some(embedded) => Ok(Self::from_embedded(embedded)),
+                None => Ok(Self::LocalOnly(LocalOnlyBackend::new(limits))),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = dirs;
+            Ok(Self::LocalOnly(LocalOnlyBackend::new(limits)))
+        }
     }
 
     /// Returns `true` when this selection is backed by a verified `SaveRelayCli`.

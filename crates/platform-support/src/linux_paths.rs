@@ -551,14 +551,7 @@ fn files_equal(a: &Path, b: &Path) -> Result<bool, LinuxLayoutError> {
 
 /// Write `content` to a sibling temp file, sync it, then rename over `path`.
 fn write_atomic(path: &Path, content: &[u8]) -> Result<(), LinuxLayoutError> {
-    let tmp = path.with_extension("tmp");
-    let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut file, content)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    };
-    write().map_err(|e| io_error(path, &e))
+    crate::atomic_io::atomic_write(path, content).map_err(|e| io_error(path, &e))
 }
 
 /// Returns `true` if `dir` contains at least one directory entry.

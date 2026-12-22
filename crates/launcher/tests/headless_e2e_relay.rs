@@ -339,3 +339,83 @@ mod linux_e2e {
         assert_eq!(retry_res.sync_status, SaveSyncStatus::Synced);
     }
 }
+
+#[test]
+fn builtin_relay_cli_flags_and_hermetic_status_signout_round_trip() {
+    use oot_launcher::headless::{
+        execute_relay_cli_action, resolve_relay_app_dirs_for_config, RelayCliAction,
+    };
+    use oot_saves::CloudRelayProvider;
+
+    let dir = TempDir::new("builtin-cli");
+    let cfg_home = dir.0.join("cfg");
+    let data_home = dir.0.join("data");
+    fs::create_dir_all(&cfg_home).unwrap();
+    fs::create_dir_all(&data_home).unwrap();
+
+    // 1. --relay-status parses cleanly and suppresses GUI delegation.
+    let status_cfg = parse_args([
+        "--relay-status".to_owned(),
+        "--config-home".to_owned(),
+        cfg_home.to_string_lossy().into_owned(),
+        "--data-home".to_owned(),
+        data_home.to_string_lossy().into_owned(),
+    ])
+    .unwrap();
+    assert_eq!(status_cfg.relay_action, Some(RelayCliAction::Status));
+    assert!(!status_cfg.should_delegate_to_gui());
+
+    let out = execute_relay_cli_action(&status_cfg, &RelayCliAction::Status).unwrap();
+    assert!(out.contains("relay.provider=Off"), "{out}");
+    assert!(!out.contains(&dir.0.to_string_lossy().to_string()), "{out}");
+
+    // 2. --relay-setup-nextcloud validates https:// URL and rejects http://.
+    let nc_cfg = parse_args([
+        "--relay-setup-nextcloud".to_owned(),
+        "https://cloud.example.invalid".to_owned(),
+        "player1".to_owned(),
+    ])
+    .unwrap();
+    assert_eq!(
+        nc_cfg.relay_action,
+        Some(RelayCliAction::SetupNextcloud {
+            server_url: "https://cloud.example.invalid".to_owned(),
+            user: "player1".to_owned(),
+        })
+    );
+    assert!(parse_args([
+        "--relay-setup-nextcloud".to_owned(),
+        "http://cloud.example.invalid".to_owned(),
+        "player1".to_owned(),
+    ])
+    .is_err());
+
+    // 3. --relay-signin accepts gdrive and dropbox, rejects unknown providers.
+    let gd_cfg = parse_args(["--relay-signin".to_owned(), "gdrive".to_owned()]).unwrap();
+    assert_eq!(
+        gd_cfg.relay_action,
+        Some(RelayCliAction::SignIn {
+            provider: CloudRelayProvider::GoogleDrive
+        })
+    );
+    let db_cfg = parse_args(["--relay-signin".to_owned(), "dropbox".to_owned()]).unwrap();
+    assert_eq!(
+        db_cfg.relay_action,
+        Some(RelayCliAction::SignIn {
+            provider: CloudRelayProvider::Dropbox
+        })
+    );
+    assert!(parse_args(["--relay-signin".to_owned(), "onedrive".to_owned()]).is_err());
+
+    // 4. Conflicting --relay-* flags fail closed.
+    assert!(parse_args(["--relay-status".to_owned(), "--relay-signout".to_owned()]).is_err());
+
+    // 5. Hermetic isolation: single-sided override with allow_host_ambient=false returns None.
+    assert!(resolve_relay_app_dirs_for_config(Some(&cfg_home), None, false).is_none());
+    assert!(resolve_relay_app_dirs_for_config(None, None, false).is_none());
+    assert!(resolve_relay_app_dirs_for_config(Some(&cfg_home), Some(&data_home), false).is_some());
+
+    // 6. --relay-signout succeeds cleanly even when already signed out.
+    let signout_out = execute_relay_cli_action(&status_cfg, &RelayCliAction::SignOut).unwrap();
+    assert!(signout_out.contains("relay.provider=Off"), "{signout_out}");
+}

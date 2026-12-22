@@ -962,18 +962,12 @@ pub struct RedactRules {
 
 /// Redacts host home paths, usernames, and configured tokens from report text.
 pub fn redact_report_text(text: &str, rules: &RedactRules) -> String {
-    let mut out = text.to_string();
-    if let Some(home) = rules.home.as_deref() {
-        let trimmed = home.trim_end_matches(['/', '\\']);
-        if !trimmed.is_empty() && trimmed != "/" {
-            out = out.replace(trimmed, "~");
-            if trimmed.contains('\\') {
-                out = out.replace(&trimmed.replace('\\', "/"), "~");
-            } else if trimmed.contains('/') {
-                out = out.replace(&trimmed.replace('/', "\\"), "~");
-            }
-        }
-    }
+    let mut out = if let Some(home) = rules.home.as_deref() {
+        crate::app_dirs::redact_home_prefix(text, home)
+    } else {
+        text.to_owned()
+    };
+    out = crate::app_dirs::redact_host_paths(&out);
     if let Some(user) = rules.username.as_deref() {
         if !user.is_empty() {
             out = out.replace(user, "<user>");

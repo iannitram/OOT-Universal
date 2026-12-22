@@ -9,6 +9,7 @@
 //! The provenance returned names the pin separately from the patched files, so patched build
 //! evidence is never mistaken for the unmodified pin.
 
+use crate::{encode_hex, valid_hex};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -151,19 +152,9 @@ fn io_err(context: &str, e: std::io::Error) -> SourceError {
     SourceError::Io(format!("{context}: {e}"))
 }
 
-// Encode `bytes` as lowercase hexadecimal text.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 // Compute the lowercase hex SHA-256 digest of `bytes`.
 fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-// Return true if `s` has exact length `len` and contains only lowercase hex digits.
-fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    encode_hex(&Sha256::digest(bytes))
 }
 
 /// A relative, forward-slash path of plain components.
@@ -214,7 +205,7 @@ impl PatchManifest {
                     if pin.is_some() || !patches.is_empty() {
                         return Err(bad(format!("line {at}: pin must come once, first")));
                     }
-                    if !is_lower_hex(id, 40) {
+                    if !valid_hex(id, 40) {
                         return Err(bad(format!("line {at}: pin must be 40 lowercase hex")));
                     }
                     pin = Some((*id).to_string());
@@ -226,7 +217,7 @@ impl PatchManifest {
                     if !is_safe_patch_name(name) {
                         return Err(bad(format!("line {at}: unsafe patch name")));
                     }
-                    if !is_lower_hex(digest, 64) {
+                    if !valid_hex(digest, 64) {
                         return Err(bad(format!("line {at}: SHA-256 must be 64 lowercase hex")));
                     }
                     if patches.iter().any(|p| p.name == *name) {
@@ -246,7 +237,7 @@ impl PatchManifest {
                     if !is_safe_relative_path(path) {
                         return Err(bad(format!("line {at}: unsafe path")));
                     }
-                    if !is_lower_hex(digest, 64) {
+                    if !valid_hex(digest, 64) {
                         return Err(bad(format!("line {at}: SHA-256 must be 64 lowercase hex")));
                     }
                     let list = if *kind == "before" {
@@ -374,7 +365,7 @@ fn list_tree(git_dir: &Path, pin: &str) -> Result<Vec<TreeEntry>, SourceError> {
         };
         if !matches!(mode, "100644" | "100755")
             || !is_safe_relative_path(path)
-            || !is_lower_hex(oid, 40)
+            || !valid_hex(oid, 40)
         {
             return Err(SourceError::UnsupportedEntry(path.to_string()));
         }
@@ -642,7 +633,7 @@ pub fn stage_relink_source(
 ) -> Result<SourceProvenance, SourceError> {
     // Validate pin syntax and presence in `git_dir`, create an exclusive `staging`
     // directory, and clean it up if export or any patch verification fails.
-    if !is_lower_hex(&manifest.pin, 40) {
+    if !valid_hex(&manifest.pin, 40) {
         return Err(SourceError::Manifest("pin must be 40 lowercase hex".into()));
     }
     verify_pin(git_dir, &manifest.pin)?;

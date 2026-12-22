@@ -8,21 +8,22 @@
 //! `b9766eba18fad132cf24f34225b66f62abd141dc` (`MIT`). See
 //! `crates/platform-support/licenses/universal-libs-MIT.txt`.
 
+use crate::macos_mach::{
+    classify_mach_magic, read_u32_le, MachMagicKind, CPU_ARM64, CPU_X86_64, MACH64_HEADER_LEN,
+};
 use std::fmt;
 
 /// Mach-O `CPU_TYPE_ARM64` constant (Apple Silicon).
-pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+pub const CPU_TYPE_ARM64: u32 = CPU_ARM64;
 
 /// Mach-O `CPU_TYPE_X86_64` constant (64-bit Intel).
-pub const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+pub const CPU_TYPE_X86_64: u32 = CPU_X86_64;
 
 /// Mach-O `LC_BUILD_VERSION` load command identifier.
 pub const LC_BUILD_VERSION: u32 = 0x32;
 
 /// Mach-O `PLATFORM_MACOS` tag.
 pub const PLATFORM_MACOS: u32 = 1;
-
-const MACH64_HEADER_LEN: usize = 32;
 
 /// Platform identifier decoded from `LC_BUILD_VERSION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,11 +104,6 @@ impl fmt::Display for MachBuildError {
 
 impl std::error::Error for MachBuildError {}
 
-/// Reads a little-endian `u32` from `bytes` at `at`.
-fn read_u32_le(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
 /// Converts a raw `LC_BUILD_VERSION` platform tag into [`BuildPlatform`].
 fn platform_from_u32(raw: u32) -> BuildPlatform {
     match raw {
@@ -121,12 +117,10 @@ fn platform_from_u32(raw: u32) -> BuildPlatform {
 
 /// Decodes `LC_BUILD_VERSION` from any thin 64-bit little-endian Mach-O binary.
 pub fn read_build_version(bytes: &[u8]) -> Result<MachBuildVersion, MachBuildError> {
-    match bytes.get(..4) {
-        Some([0xcf, 0xfa, 0xed, 0xfe]) => {}
-        Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) | Some([0xbe | 0xbf, 0xba, 0xfe, 0xca]) => {
-            return Err(MachBuildError::FatBinary);
-        }
-        _ => return Err(MachBuildError::NotMachO64),
+    match classify_mach_magic(bytes) {
+        MachMagicKind::Thin64Le => {}
+        MachMagicKind::Fat => return Err(MachBuildError::FatBinary),
+        MachMagicKind::Other => return Err(MachBuildError::NotMachO64),
     }
     if bytes.len() < MACH64_HEADER_LEN {
         return Err(MachBuildError::TruncatedOrMalformed);
@@ -179,12 +173,10 @@ pub fn read_build_version(bytes: &[u8]) -> Result<MachBuildVersion, MachBuildErr
 /// Verifies that `bytes` is a thin 64-bit `CPU_TYPE_ARM64` Mach-O binary built for
 /// `PLATFORM_MACOS` and returns its decoded `minos`/`sdk` [`MachBuildVersion`].
 pub fn verify_macos_arm64_build_version(bytes: &[u8]) -> Result<MachBuildVersion, MachBuildError> {
-    match bytes.get(..4) {
-        Some([0xcf, 0xfa, 0xed, 0xfe]) => {}
-        Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) | Some([0xbe | 0xbf, 0xba, 0xfe, 0xca]) => {
-            return Err(MachBuildError::FatBinary);
-        }
-        _ => return Err(MachBuildError::NotMachO64),
+    match classify_mach_magic(bytes) {
+        MachMagicKind::Thin64Le => {}
+        MachMagicKind::Fat => return Err(MachBuildError::FatBinary),
+        MachMagicKind::Other => return Err(MachBuildError::NotMachO64),
     }
     let cpu = read_u32_le(bytes, 4).ok_or(MachBuildError::TruncatedOrMalformed)?;
     if cpu != CPU_TYPE_ARM64 {

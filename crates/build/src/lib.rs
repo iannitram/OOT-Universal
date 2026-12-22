@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -222,6 +222,9 @@ pub mod relink_source;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod toolchain;
+/// SHA-256-pinned Windows `x86_64` toolchain and PGO profile archive provisioner (`v0.7.9.2`).
+#[cfg(any(unix, windows))]
+pub mod windows_provision;
 /// Windows `x86_64` PE32+ verification, renderer/game build orchestration, C10 receipts, and C11 retention.
 #[cfg(any(unix, windows))]
 pub mod windows_relink_game;
@@ -319,22 +322,29 @@ pub use relink_renderer::{
 #[cfg(target_os = "linux")]
 pub use relink_so::{build_relink_so, verify_relink_so_generation};
 #[cfg(any(unix, windows))]
+pub use windows_provision::{
+    provision_windows_relink_toolchain, WindowsProvisionError, WindowsProvisionOptions,
+    WindowsProvisionReport, WindowsRelinkPart, WindowsToolchainLayout,
+    WINDOWS_PROVISION_STAMP_NAME, WINDOWS_PROVISION_VERSION, WINDOWS_RELINK_PARTS,
+};
+#[cfg(any(unix, windows))]
 pub use windows_relink_game::{
     build_windows_relink_game, build_windows_relink_game_with_progress,
-    build_windows_relink_renderer, evict_windows_relink_game_generation,
-    lookup_verified_windows_relink_game_generation, minimal_pe32_plus_x64_bytes,
-    prune_windows_relink_game_generations, publish_keyed_windows_relink_game_generation,
-    publish_windows_relink_game_generation, read_windows_relink_game_key_receipt,
-    validate_windows_pe, verify_keyed_windows_relink_game_generation,
-    verify_windows_relink_game_generation, verify_windows_relink_renderer_generation,
-    WindowsGameArtifactRecord, WindowsGameBuildSpec, WindowsGameFileRecord,
-    WindowsGameGenerationLock, WindowsGameKeyReceipt, WindowsGameKeyedRecord,
-    WindowsGameRetentionError, WindowsGameRetentionPolicy, WindowsGameRetentionReport,
-    WindowsGameRetentionRequest, WindowsPeRole, WindowsRendererBuildSpec, WindowsRendererRecord,
-    WINDOWS_DEFAULT_CPU_BASELINE, WINDOWS_DEFAULT_KEEP_ROLLBACKS,
-    WINDOWS_DEFAULT_MAX_GAME_ROOT_BYTES, WINDOWS_IMAGE_BIN_NAME, WINDOWS_OPTIONAL_SIDECAR_FILES,
-    WINDOWS_RELINK_EXE_NAME, WINDOWS_RELINK_GAME_ARTIFACT_ID, WINDOWS_RELINK_RENDERER_ARTIFACT_ID,
-    WINDOWS_RELINK_VERSION, WINDOWS_RELINK_VK_DLL_NAME,
+    build_windows_relink_renderer, default_windows_compile_jobs,
+    evict_windows_relink_game_generation, is_allowed_windows_sidecar,
+    is_tolerated_windows_runtime_file, lookup_verified_windows_relink_game_generation,
+    minimal_pe32_plus_x64_bytes, prune_windows_relink_game_generations,
+    publish_keyed_windows_relink_game_generation, publish_windows_relink_game_generation,
+    read_windows_relink_game_key_receipt, validate_windows_pe,
+    verify_keyed_windows_relink_game_generation, verify_windows_relink_game_generation,
+    verify_windows_relink_renderer_generation, WindowsGameArtifactRecord, WindowsGameBuildSpec,
+    WindowsGameFileRecord, WindowsGameGenerationLock, WindowsGameKeyReceipt,
+    WindowsGameKeyedRecord, WindowsGameRetentionError, WindowsGameRetentionPolicy,
+    WindowsGameRetentionReport, WindowsGameRetentionRequest, WindowsPeRole,
+    WindowsRendererBuildSpec, WindowsRendererRecord, WINDOWS_DEFAULT_CPU_BASELINE,
+    WINDOWS_DEFAULT_KEEP_ROLLBACKS, WINDOWS_DEFAULT_MAX_GAME_ROOT_BYTES, WINDOWS_IMAGE_BIN_NAME,
+    WINDOWS_OPTIONAL_SIDECAR_FILES, WINDOWS_RELINK_EXE_NAME, WINDOWS_RELINK_GAME_ARTIFACT_ID,
+    WINDOWS_RELINK_RENDERER_ARTIFACT_ID, WINDOWS_RELINK_VERSION, WINDOWS_RELINK_VK_DLL_NAME,
 };
 #[cfg(all(
     any(unix, windows),
@@ -1669,8 +1679,143 @@ fn hash_bounded(file: fs::File) -> io::Result<(u64, [u8; 32])> {
     Ok((size, hasher.finalize().into()))
 }
 
-// Encode `bytes` as lowercase hexadecimal characters.
-fn encode_hex(bytes: &[u8]) -> String {
+/// Stream up to `limit` bytes from `file` and return `(size, lowercase_sha256)`.
+pub(crate) fn hash_limited(file: fs::File, limit: u64) -> io::Result<(u64, String)> {
+    let mut file = file.take(limit + 1);
+    let mut hasher = Sha256::new();
+    let mut size = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        if size > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file exceeds the verification size limit",
+            ));
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok((size, encode_hex(&hasher.finalize())))
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) so canonicalized paths remain
+/// compatible with Python, `llvm-mingw`, and standard Win32 CLI tools.
+pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let ext = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+        let unc = [
+            b'\\' as u16,
+            b'\\' as u16,
+            b'?' as u16,
+            b'\\' as u16,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            b'\\' as u16,
+        ];
+        if wide.starts_with(&unc) {
+            let mut out = vec![b'\\' as u16, b'\\' as u16];
+            out.extend_from_slice(&wide[unc.len()..]);
+            return PathBuf::from(OsString::from_wide(&out));
+        }
+        if wide.starts_with(&ext) {
+            let is_drive = wide.get(4..7).is_some_and(|tail| {
+                ((b'A' as u16..=b'Z' as u16).contains(&tail[0])
+                    || (b'a' as u16..=b'z' as u16).contains(&tail[0]))
+                    && tail[1] == b':' as u16
+                    && tail[2] == b'\\' as u16
+            });
+            if is_drive {
+                return PathBuf::from(OsString::from_wide(&wide[ext.len()..]));
+            }
+        }
+    }
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/')
+            {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Normalize an absolute path without `..`, NUL/CR/LF bytes, or Windows verbatim prefixes.
+pub(crate) fn normalize_absolute_no_parent(
+    path: &Path,
+    what: &'static str,
+) -> Result<PathBuf, BuildError> {
+    let bad = || BuildError::from(io::Error::new(io::ErrorKind::InvalidInput, what));
+    let has_control = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .any(|b| matches!(b, 0 | b'\r' | b'\n'));
+    if path.as_os_str().is_empty() || !path.is_absolute() || has_control {
+        return Err(bad());
+    }
+    let stripped = strip_windows_verbatim_prefix(path);
+    let mut normalized = PathBuf::new();
+    for component in stripped.components() {
+        match component {
+            Component::ParentDir => return Err(bad()),
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(bad());
+    }
+    Ok(normalized)
+}
+
+/// Walk existing components of `normalized` via `symlink_metadata`, rejecting any symlink,
+/// Win32 reparse point, or non-directory ancestor.
+pub(crate) fn check_existing_ancestors_not_symlink(
+    normalized: &Path,
+    what: &'static str,
+) -> Result<(), BuildError> {
+    let bad = || BuildError::from(io::Error::new(io::ErrorKind::InvalidInput, what));
+    let mut cursor = PathBuf::new();
+    for component in normalized.components() {
+        cursor.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if metadata_is_symlink_or_reparse(&meta) {
+                    return Err(bad());
+                }
+                if cursor != normalized && !meta.file_type().is_dir() {
+                    return Err(bad());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Encode `bytes` as lowercase hexadecimal characters.
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

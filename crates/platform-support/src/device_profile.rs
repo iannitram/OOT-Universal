@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Cross-platform device profiles and detection for OOT-Universal's four 1.0
-//! operating systems (`Linux`, `Windows`, `Mac`, `Android`).
+//! Cross-platform device profiles and detection.
+//!
+//! Active 1.0 release scope (each with a controller):
+//! - **Windows PC** (RTX 3090 Ti desktop);
+//! - **SteamOS** (ROG Flow Z13 / handheld);
+//! - **Android** (Samsung Galaxy Tab S12 `SM-X840` Mali and Google Pixel Fold Mali).
+//!
+//! **macOS** (`"mac"` profile) is **Post-1.0** — retained in code for future
+//! support and not a 1.0 release gate. Adreno/Turnip helpers remain optional
+//! library code, not a 1.0 requirement.
 //!
 //! Adapted from `iannitram/universal-libs` `v0.4.0`
 //! (`b9766eba18fad132cf24f34225b66f62abd141dc`, MIT), commits
@@ -17,7 +25,8 @@
 //! `iannitram/totk-native`, and `iannitram/potn-dev`
 //! `reference/game-targets.md` (`potn-dev#384`).
 //!
-//! Pure `std`, zero `unsafe`, 4-platform / 5-device 1.0 scope.
+//! Pure `std`, zero `unsafe`, 1.0 focus: Windows PC, SteamOS, and Android Mali
+//! (`mac` retained as Post-1.0).
 
 use crate::device_targets::{self, DeviceClass, Signals, Target, TargetOs};
 
@@ -66,7 +75,11 @@ impl DeviceProfile {
     }
 }
 
-/// Builtin 1.0 device profiles across the four active operating systems.
+/// Builtin device profiles across modeled operating systems.
+///
+/// Active 1.0 targets cover Windows PC (RTX 3090 Ti desktop), SteamOS (ROG Flow Z13 /
+/// handheld), and Android Mali (Samsung Galaxy Tab S12 `SM-X840` & Google Pixel Fold),
+/// each with a controller. The `"mac"` profile is retained as Post-1.0.
 const BUILTIN_PROFILES: [DeviceProfile; 8] = [
     DeviceProfile {
         id: "amd-handheld",
@@ -109,8 +122,8 @@ const BUILTIN_PROFILES: [DeviceProfile; 8] = [
     },
     DeviceProfile {
         id: "mac",
-        name: "macOS Apple Silicon",
-        hardware: "macOS arm64 Apple Silicon",
+        name: "macOS Apple Silicon (Post-1.0)",
+        hardware: "macOS arm64 Apple Silicon (Post-1.0)",
         os: TargetOs::Mac,
         class: DeviceClass::Computer,
         render_height: 1080,
@@ -205,7 +218,8 @@ fn is_large_apu_cpu(cpu_model: &str) -> bool {
     lower.contains("ai max") || lower.contains("strix halo") || lower.contains("395")
 }
 
-/// Returns the complete slice of builtin 1.0 [`DeviceProfile`] entries.
+/// Returns the complete slice of builtin [`DeviceProfile`] entries
+/// (including `"mac"`, retained as Post-1.0).
 pub fn builtin() -> &'static [DeviceProfile] {
     &BUILTIN_PROFILES
 }

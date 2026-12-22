@@ -341,7 +341,53 @@ pub const fn format_frame_pacing(mode: FramePacingMode) -> &'static str {
     }
 }
 
-/// Interactive U13 upscaling and frame-pacing settings intents dispatched from Slint callbacks.
+/// Selected built-in cloud save-relay provider displayed on `SavesPage`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UiRelayProvider {
+    /// Local saves only (no cloud relay connected).
+    #[default]
+    LocalOnly,
+    /// Google Drive cloud save relay.
+    GoogleDrive,
+    /// Self-hosted Nextcloud WebDAV save relay.
+    Nextcloud,
+    /// Dropbox cloud save relay.
+    Dropbox,
+}
+
+impl UiRelayProvider {
+    /// Returns the human-readable provider label rendered in Slint UI badges.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "Local Only",
+            Self::GoogleDrive => "Google Drive",
+            Self::Nextcloud => "Nextcloud",
+            Self::Dropbox => "Dropbox",
+        }
+    }
+
+    /// Parses a provider display label (`"Google Drive"`, `"Nextcloud"`, `"Dropbox"`).
+    pub fn from_label(label: &str) -> Self {
+        match label {
+            "Google Drive" => Self::GoogleDrive,
+            "Nextcloud" => Self::Nextcloud,
+            "Dropbox" => Self::Dropbox,
+            _ => Self::LocalOnly,
+        }
+    }
+
+    /// Advances to the next cloud save relay provider in UI cycle order.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::LocalOnly => Self::GoogleDrive,
+            Self::GoogleDrive => Self::Nextcloud,
+            Self::Nextcloud => Self::Dropbox,
+            Self::Dropbox => Self::LocalOnly,
+        }
+    }
+}
+
+/// Interactive U13 upscaling, frame-pacing, and built-in save-relay intents dispatched from Slint callbacks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UiIntent {
     /// Cycles the platform-native upscaler mode among modes supported on the active target.
@@ -352,6 +398,12 @@ pub enum UiIntent {
     CycleFramePacing,
     /// Adjusts U13 upscaler sharpening strength by a signed delta, clamped to `0..=100`.
     AdjustUpscalerSharpness(i32),
+    /// Cycles the Built-In Save Relay provider on `SavesPage`.
+    CycleRelayProvider,
+    /// Initiates connection or OAuth sign-in for the selected Built-In Save Relay provider.
+    ConnectRelayProvider,
+    /// Signs out of the active Built-In Save Relay account and reverts to Local Only.
+    DisconnectRelay,
 }
 
 /// Returns the next [`UpscalerMode`] supported on `target`, wrapping back to [`UpscalerMode::Auto`].
@@ -440,6 +492,9 @@ fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
             adjust_upscaler_sharpness(cfg.sharpness(), delta),
             cfg.frame_pacing(),
         ),
+        UiIntent::CycleRelayProvider
+        | UiIntent::ConnectRelayProvider
+        | UiIntent::DisconnectRelay => return false,
     };
     let Ok(updated_cfg) = UpscalingConfig::new(mode, quality, sharpness, frame_pacing) else {
         return false;
@@ -639,6 +694,29 @@ fn activate_target_on_app(app: &mut App, page_index: i32, target_focus: i32) -> 
 
 type EffectHandler = Box<dyn FnMut(AppEffect)>;
 type NavInterceptor = Box<dyn FnMut(Nav) -> bool>;
+type RelayHandler = Box<dyn FnMut(UiIntent, UiRelayProvider)>;
+
+struct UiRelayState {
+    provider: UiRelayProvider,
+    connected_provider: Option<UiRelayProvider>,
+    status: String,
+}
+
+impl Default for UiRelayState {
+    fn default() -> Self {
+        Self {
+            provider: UiRelayProvider::LocalOnly,
+            connected_provider: None,
+            status: "Not connected (local saves only)".to_owned(),
+        }
+    }
+}
+
+fn sync_relay_state_to_window(window: &MainWindow, state: &UiRelayState) {
+    window.set_saves_relay_provider(state.provider.label().into());
+    window.set_saves_relay_status(state.status.as_str().into());
+    window.set_saves_relay_connected(state.connected_provider == Some(state.provider));
+}
 
 struct ControllerCore {
     app: RefCell<App>,
@@ -646,6 +724,8 @@ struct ControllerCore {
     draining: Cell<bool>,
     on_effect: RefCell<Option<EffectHandler>>,
     nav_interceptor: RefCell<Option<NavInterceptor>>,
+    relay_state: RefCell<UiRelayState>,
+    on_relay_intent: RefCell<Option<RelayHandler>>,
 }
 
 struct DrainGuard<'a> {
@@ -698,6 +778,56 @@ impl ControllerCore {
             }
         }
     }
+
+    /// Applies one built-in save-relay [`UiIntent`], syncs `SavesPage` relay properties onto
+    /// `window`, and notifies any installed relay handler.
+    fn apply_relay_intent(&self, window: Option<&MainWindow>, intent: UiIntent) -> bool {
+        let selected_provider = {
+            let mut state = self.relay_state.borrow_mut();
+            match intent {
+                UiIntent::CycleRelayProvider => {
+                    state.provider = state.provider.next();
+                    state.status = if state.connected_provider == Some(state.provider) {
+                        format!("Connected ({})", state.provider.label())
+                    } else if state.provider == UiRelayProvider::LocalOnly {
+                        "Not connected (local saves only)".to_owned()
+                    } else {
+                        format!(
+                            "Selected {} — press Connect / Sign In",
+                            state.provider.label()
+                        )
+                    };
+                }
+                UiIntent::ConnectRelayProvider => {
+                    if state.provider == UiRelayProvider::LocalOnly {
+                        state.status =
+                            "Choose Google Drive, Nextcloud, or Dropbox first.".to_owned();
+                    } else {
+                        state.status = format!("Connecting to {}...", state.provider.label());
+                    }
+                }
+                UiIntent::DisconnectRelay => {
+                    state.connected_provider = None;
+                    state.provider = UiRelayProvider::LocalOnly;
+                    state.status = "Signed out (local saves only)".to_owned();
+                }
+                _ => return false,
+            }
+            if let Some(win) = window {
+                sync_relay_state_to_window(win, &state);
+            }
+            state.provider
+        };
+        let mut handler = self.on_relay_intent.borrow_mut().take();
+        if let Some(cb) = handler.as_mut() {
+            cb(intent, selected_provider);
+        }
+        let mut slot = self.on_relay_intent.borrow_mut();
+        if slot.is_none() {
+            *slot = handler;
+        }
+        true
+    }
 }
 
 /// Owns a bound [`MainWindow`] and [`App`], synchronizing every [`Nav`] and
@@ -720,9 +850,12 @@ impl LauncherUiController {
             draining: Cell::new(false),
             on_effect: RefCell::new(Some(Box::new(on_effect))),
             nav_interceptor: RefCell::new(None),
+            relay_state: RefCell::new(UiRelayState::default()),
+            on_relay_intent: RefCell::new(None),
         });
 
         sync_snapshot_to_window(&window, &core.app.borrow().snapshot());
+        sync_relay_state_to_window(&window, &core.relay_state.borrow());
 
         {
             let weak = window.as_weak();
@@ -883,6 +1016,42 @@ impl LauncherUiController {
             });
         }
 
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_cycle_relay_provider(move || {
+                let win = weak.upgrade();
+                if win.as_ref().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let _ = core.apply_relay_intent(win.as_ref(), UiIntent::CycleRelayProvider);
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_connect_relay_provider(move || {
+                let win = weak.upgrade();
+                if win.as_ref().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let _ = core.apply_relay_intent(win.as_ref(), UiIntent::ConnectRelayProvider);
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_disconnect_relay(move || {
+                let win = weak.upgrade();
+                if win.as_ref().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let _ = core.apply_relay_intent(win.as_ref(), UiIntent::DisconnectRelay);
+            });
+        }
+
         Self { window, core }
     }
 
@@ -892,6 +1061,28 @@ impl LauncherUiController {
         F: FnMut(Nav) -> bool + 'static,
     {
         *self.core.nav_interceptor.borrow_mut() = Some(Box::new(interceptor));
+    }
+
+    /// Installs a host callback notified when Built-In Save Relay buttons are activated on `SavesPage`.
+    pub fn set_relay_handler<F>(&self, handler: F)
+    where
+        F: FnMut(UiIntent, UiRelayProvider) + 'static,
+    {
+        *self.core.on_relay_intent.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Updates the Built-In Save Relay provider, connection flag, and redacted status text on `SavesPage`.
+    pub fn set_relay_state(
+        &self,
+        provider: UiRelayProvider,
+        connected: bool,
+        status: impl Into<String>,
+    ) {
+        let mut state = self.core.relay_state.borrow_mut();
+        state.provider = provider;
+        state.connected_provider = connected.then_some(provider);
+        state.status = redact_host_paths(&status.into());
+        sync_relay_state_to_window(&self.window, &state);
     }
 
     /// Returns a reference to the bound Slint [`MainWindow`].
@@ -914,10 +1105,18 @@ impl LauncherUiController {
         effect
     }
 
-    /// Dispatches one U13 [`UiIntent`] into the open Settings draft and re-syncs [`MainWindow`].
+    /// Dispatches one U13 or Built-In Save Relay [`UiIntent`] and re-syncs [`MainWindow`].
     ///
-    /// Returns `true` when the Settings draft was open and updated.
+    /// Returns `true` when the intent updated UI or Settings draft state.
     pub fn dispatch_intent(&self, intent: UiIntent) -> bool {
+        if matches!(
+            intent,
+            UiIntent::CycleRelayProvider
+                | UiIntent::ConnectRelayProvider
+                | UiIntent::DisconnectRelay
+        ) {
+            return self.core.apply_relay_intent(Some(&self.window), intent);
+        }
         let (updated, snapshot) = {
             let mut app = self.core.app.borrow_mut();
             let updated = apply_ui_intent_on_app(&mut app, intent);
