@@ -60,16 +60,16 @@ pub const SAVE_RELAY_BIN_MEMBER: &str = "bin/save-relay";
 /// Archive path of the optional `save-relay` SHA-256 sidecar (`bin/save-relay.sha256`).
 pub const SAVE_RELAY_SHA256_MEMBER: &str = "bin/save-relay.sha256";
 
-/// Maximum total archive size (512 MiB).
-pub const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
+/// Maximum total archive size (1 GiB).
+pub const MAX_ARCHIVE_BYTES: usize = 1024 * 1024 * 1024;
 /// Maximum manifest size (16 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 /// Maximum notice file size (256 KiB).
 pub const MAX_NOTICE_BYTES: usize = 256 * 1024;
-/// Maximum launcher binary size (128 MiB).
-pub const MAX_LAUNCHER_BYTES: usize = 128 * 1024 * 1024;
-/// Maximum helper binary size (128 MiB).
-pub const MAX_HELPER_BIN_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum launcher binary size (384 MiB).
+pub const MAX_LAUNCHER_BYTES: usize = 384 * 1024 * 1024;
+/// Maximum helper binary size (256 MiB).
+pub const MAX_HELPER_BIN_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum icon PNG size (4 MiB).
 pub const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 
@@ -362,7 +362,9 @@ pub fn verify_package_output_destination(
 pub fn verify_host_package_output_destination(
     out_path: &Path,
     guard: &OutputGuard,
+    git: GitRun<'_>,
 ) -> Result<(), PackageError> {
+    let _ = git;
     let mut run = host_git;
     verify_package_output_destination(out_path, guard, &mut run)
 }

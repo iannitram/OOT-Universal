@@ -12,7 +12,7 @@ pub mod update;
 
 pub use local_backend::{LocalOnlyBackend, LocalOnlyError};
 pub use lock::{LockError, SaveRootLock};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use relay::builtin::{
     finish_builtin_oauth_signin, open_builtin_relay_backend, open_builtin_relay_backend_at,
     setup_builtin_nextcloud, setup_builtin_nextcloud_at, sign_out_builtin_relay,

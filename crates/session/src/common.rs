@@ -2,8 +2,26 @@
 //! Shared cross-OS session helpers consolidated across the Linux, macOS, Android, and Windows
 //! lifecycle runners.
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 use oot_saves::{prune_backups, BackupLimits, PersistedSaveRelaySession, RetentionPolicy};
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 use std::path::{Path, PathBuf};
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 use std::time::SystemTime;
 
 /// Environment variable always forced to `"1"` on runtime launch (`R11`).

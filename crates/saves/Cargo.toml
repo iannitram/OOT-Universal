@@ -12,9 +12,9 @@ serde_json = "1"
 # Pinned upstream save-relay crate.
 # Bump `rev` and run `cargo update -p save-relay` (or `tools/update-save-relay.sh`) to pull updates.
 # Desktop builds embed real HTTPS (ureq + rustls) and OS credential storage (keyring v4);
-# Android stays pure Rust with the C/JNI callback seam (`ffi`).
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# Android and iOS cross-check targets stay pure Rust with the C/JNI callback seam (`ffi`).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 save-relay = { git = "https://github.com/iannitram/save-relay", rev = "fe0615c703a27c59b9ec7abd56fe958af761978a", default-features = false, features = ["http", "keyring"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 save-relay = { git = "https://github.com/iannitram/save-relay", rev = "fe0615c703a27c59b9ec7abd56fe958af761978a", default-features = false, features = ["ffi"] }
