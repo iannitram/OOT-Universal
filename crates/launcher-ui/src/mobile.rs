@@ -396,25 +396,38 @@ const CONTINUE_FOCUS_SLOTS: usize = 3;
 /// Number of selectable install sources on [`MobileScreen::ThinInstall`].
 const THIN_INSTALL_SOURCE_SLOTS: usize = MobileInstallSource::ALL.len();
 
+/// Returns `true` when `text` contains path separators, home/control markers, or a Windows drive prefix.
+fn has_mobile_path_syntax(text: &str) -> bool {
+    if text
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
+    {
+        return true;
+    }
+    text.split_whitespace().any(|word| {
+        let trimmed = word.trim_matches(|c: char| {
+            matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | ',' | ';')
+        });
+        let b = trimmed.as_bytes();
+        b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && ((b.len() == 2 && b[0].is_ascii_uppercase()) || (b.len() >= 3 && b[2] != b':'))
+    })
+}
+
 /// Redacts host path syntax from a mobile relay notice string (`M10`).
 fn redact_mobile_notice(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let has_path = trimmed
-        .chars()
-        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'));
-    if !has_path {
+    if !has_mobile_path_syntax(trimmed) {
         return trimmed.to_owned();
     }
     let mut safe_prefixes = Vec::new();
     for segment in trimmed.split(": ") {
-        if segment
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
-            || segment.len() > 96
-        {
+        if has_mobile_path_syntax(segment) || segment.len() > 96 {
             break;
         }
         safe_prefixes.push(segment);
@@ -851,10 +864,33 @@ impl MobileShellController {
         }
     }
 
+    /// Activates `source`, resuming an interrupted cloud download when the same source already has progress.
+    fn activate_or_resume_install_source(
+        &mut self,
+        source: MobileInstallSource,
+    ) -> MobileShellAction {
+        let can_resume_cloud = source.cloud_provider().is_some()
+            && self.selected_install_source == Some(source)
+            && self.last_download_progress_per_mille > 0
+            && self.relay_sync_status != MobileRelaySyncStatus::Disabled;
+        if can_resume_cloud {
+            self.focused_index = source.index();
+            self.resume_download()
+        } else {
+            self.select_install_source(source)
+        }
+    }
+
     /// Handles controller navigation on [`MobileScreen::ThinInstall`].
     fn handle_thin_install_gamepad(&mut self, button: MobileGamepadButton) -> MobileShellAction {
         match button {
             MobileGamepadButton::DpadUp | MobileGamepadButton::DpadLeft => {
+                if !matches!(
+                    self.thin_installer,
+                    ThinInstallerState::Uninstalled | ThinInstallerState::SelectingSource
+                ) {
+                    return MobileShellAction::None;
+                }
                 if self.thin_installer == ThinInstallerState::Uninstalled {
                     self.thin_installer = ThinInstallerState::SelectingSource;
                 }
@@ -865,6 +901,12 @@ impl MobileShellController {
                 MobileShellAction::None
             }
             MobileGamepadButton::DpadDown | MobileGamepadButton::DpadRight => {
+                if !matches!(
+                    self.thin_installer,
+                    ThinInstallerState::Uninstalled | ThinInstallerState::SelectingSource
+                ) {
+                    return MobileShellAction::None;
+                }
                 if self.thin_installer == ThinInstallerState::Uninstalled {
                     self.thin_installer = ThinInstallerState::SelectingSource;
                 }
@@ -882,14 +924,7 @@ impl MobileShellController {
                 }
                 ThinInstallerState::SelectingSource => {
                     let source = MobileInstallSource::from_index(self.focused_index);
-                    if self.selected_install_source == Some(source)
-                        && self.last_download_progress_per_mille > 0
-                        && self.relay_sync_status != MobileRelaySyncStatus::Disabled
-                    {
-                        self.resume_download()
-                    } else {
-                        self.select_install_source(source)
-                    }
+                    self.activate_or_resume_install_source(source)
                 }
                 ThinInstallerState::ReadyToPlay => {
                     self.active_screen = MobileScreen::Continue;
@@ -946,7 +981,7 @@ impl MobileShellController {
                 let slot = ((ny * THIN_INSTALL_SOURCE_SLOTS as f32) as usize)
                     .min(THIN_INSTALL_SOURCE_SLOTS - 1);
                 let source = MobileInstallSource::from_index(slot);
-                return self.select_install_source(source);
+                return self.activate_or_resume_install_source(source);
             }
             return MobileShellAction::None;
         }

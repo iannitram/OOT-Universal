@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
-**Last updated:** 2026-12-21 (**Audit, De-Spaghettification, Built-In Save Relay & Windows PGO Optimization**)  
-**Baseline `main`:** `635f33ae2b872f9a0a875e962d88ee625b09d02a` (plus local Wave A/B audit, real-build fixes, built-in `save-relay`, and scope shift recorded below)  
+**Last updated:** 2026-12-23 (**Wave 29 Swarm Code Review & CI Restoration**)  
+**Baseline `main`:** `635aea78e62be64e70cb147823a1c00a9cb72318` (2026-12-23 Wave 29 Swarm Code Review & CI Restoration on top of the 2026-12-21 Audit, De-Spaghettification, Built-In Save Relay & Windows PGO Optimization commit and Wave 28B `#485` `85af567e`)  
 **1.0 Scope (3 Platforms / 4 Devices):** RTX 3090 Ti desktop (Windows 11 `x86_64`), ROG Flow Z13 (SteamOS + handheld Game Mode flow), Samsung Galaxy Tab S12 (`SM-X840`, MediaTek/Mali) & Google Pixel Fold (Tensor/Mali) with controller (`M18` ACNH-style thin installer). **macOS (`M16`, Metal, MetalFX) moved to Post-1.0** (code stays in-tree).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -13,6 +13,11 @@ Honest audit against pinned ProjectReLink `v0.7.9.2` (`16cba0845075868d211c63674
 - **Built-in `save-relay` (`M2`):** Enabled `features = ["http", "keyring"]` on desktop and `features = ["ffi"]` on Android in `crates/saves/Cargo.toml` (`fe0615c703a27c59b9ec7abd56fe958af761978a`, `v1.0.0-rc.4`, MIT) with no external `save-relay.exe` required. Added `crates/saves/src/relay/builtin.rs` (`CloudRelayProvider`: Google Drive, Nextcloud, Dropbox; Google Drive OAuth requires build-time `SAVE_RELAY_GOOGLE_DESKTOP_SECRET`, Nextcloud & Dropbox work out of the box), adapted from `iannitram/ACNH-Universal` (MIT).
 - **Android thin installer (`M18`):** Zero game files in the APK; first start installs into app-private storage with choice to pull and save-sync via Google Drive, Nextcloud, or Dropbox (`MobileScreen::ThinInstall`, `MobileCloudProvider`).
 - **Owner scope shift:** macOS (`M16`, Metal, MetalFX) moved to Post-1.0; Android targets shifted from generic Adreno to Galaxy Tab S12 (`SM-X840`, MediaTek/Mali) & Google Pixel Fold (Tensor/Mali) with controller (Adreno/Turnip helpers remain optional library code).
+
+### 0.1 2026-12-23 Wave 29 Swarm Code Review & CI Restoration (`#486`, `#487`, `#377`)
+- **CI & cross-check restoration:** Fixed Linux Clippy in `lifecycle.rs`; aligned `save-relay` `ffi` / `oot_session::common` target gates to `any(target_os = "android", target_os = "ios")` for iOS cross-check builds; canonicalized temp roots on Unix in `crates/launcher/src/headless/runtime.rs` for macOS `/var -> /private/var` verification.
+- **Packaging, URL & provisioning hardening:** Adjusted `oot-package` size bounds (`384 MiB` launcher / `256 MiB` helper / `1 GiB` archive) for embedded `save-relay` debug builds; hardened `validate_https_server_url` with lowercase normalization and userinfo rejection; added macOS/NTFS ZIP symlink/reparse pre-flight checks and `M10` token redaction in `windows_provision`.
+- **UI & mobile shell hardening:** Applied `redact_host_paths` on startup `SavesPage` device summary and added a single-flight `AtomicBool` OAuth guard in `crates/launcher-ui/src/main.rs`; added Windows drive-letter `M10` redaction, mid-transfer D-pad selection lock, and touch/gamepad resume parity in `crates/launcher-ui/src/mobile.rs` (`thin_installer_blocks_mid_transfer_dpad_mutation_and_resumes_on_touch_tap_and_redacts_drive_paths` in `crates/launcher-ui/tests/mobile_shell.rs`).
 
 ## 1. Completed & Merged on `main`
 

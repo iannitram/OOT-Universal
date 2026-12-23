@@ -196,14 +196,14 @@ impl SelectedRelayBackend {
         let Some(dirs) = app_dirs else {
             return Ok(Self::LocalOnly(LocalOnlyBackend::new(limits)));
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             match builtin::open_builtin_relay_backend_at(dirs, saves_dir)? {
                 Some(embedded) => Ok(Self::from_embedded(embedded)),
                 None => Ok(Self::LocalOnly(LocalOnlyBackend::new(limits))),
             }
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = dirs;
             Ok(Self::LocalOnly(LocalOnlyBackend::new(limits)))
