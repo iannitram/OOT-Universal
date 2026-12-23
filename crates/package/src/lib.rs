@@ -362,9 +362,7 @@ pub fn verify_package_output_destination(
 pub fn verify_host_package_output_destination(
     out_path: &Path,
     guard: &OutputGuard,
-    git: GitRun<'_>,
 ) -> Result<(), PackageError> {
-    let _ = git;
     let mut run = host_git;
     verify_package_output_destination(out_path, guard, &mut run)
 }

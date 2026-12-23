@@ -69,7 +69,7 @@ impl CloudRelayProvider {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn to_service(self) -> Service {
         match self {
             Self::GoogleDrive => Service::Gdrive,
@@ -153,7 +153,7 @@ impl std::error::Error for BuiltinRelayError {}
 ///
 /// When both `config_home` and `data_home` are provided, returns `<config_home>/save-relay` and
 /// `<data_home>/save-relay`. On desktop targets, missing overrides fall back to
-/// `save_relay::platform::PathVars::current()`. On Android, omitting either override returns
+/// `save_relay::platform::PathVars::current()`. On Android and iOS, omitting either override returns
 /// [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn resolve_builtin_app_dirs(
     config_home: Option<&Path>,
@@ -165,7 +165,7 @@ pub fn resolve_builtin_app_dirs(
             data: data.join("save-relay"),
         });
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let vars = save_relay::platform::PathVars::current()
             .map_err(|err| BuiltinRelayError::Io(err.code().to_owned()))?;
@@ -177,7 +177,7 @@ pub fn resolve_builtin_app_dirs(
             .unwrap_or_else(|| vars.data.join("save-relay"));
         Ok(AppDirs { config, data })
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         Err(BuiltinRelayError::UnsupportedOnTarget)
     }
@@ -205,7 +205,7 @@ pub fn inspect_builtin_relay_account(
     }))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use super::{
         inspect_builtin_relay_account, resolve_builtin_app_dirs, BuiltinRelayAccountSummary,
@@ -275,12 +275,46 @@ mod desktop {
         if !has_https {
             return Err(BuiltinRelayError::InvalidUrl);
         }
-        let rest = &trimmed[8..];
-        let host = rest.split('/').next().unwrap_or_default();
-        if host.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        if trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#' | '@'))
+        {
             return Err(BuiltinRelayError::InvalidUrl);
         }
-        Ok(trimmed.to_owned())
+        let rest = &trimmed[8..];
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.is_empty() || authority.starts_with(':') {
+            return Err(BuiltinRelayError::InvalidUrl);
+        }
+        if authority.starts_with('[') {
+            let Some(close) = authority.find(']') else {
+                return Err(BuiltinRelayError::InvalidUrl);
+            };
+            if close <= 1 {
+                return Err(BuiltinRelayError::InvalidUrl);
+            }
+            let tail = &authority[close + 1..];
+            if !tail.is_empty() {
+                let Some(port_str) = tail.strip_prefix(':') else {
+                    return Err(BuiltinRelayError::InvalidUrl);
+                };
+                if port_str.is_empty()
+                    || !port_str.bytes().all(|b| b.is_ascii_digit())
+                    || port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+                {
+                    return Err(BuiltinRelayError::InvalidUrl);
+                }
+            }
+        } else if let Some((host, port_str)) = authority.split_once(':') {
+            if host.is_empty()
+                || port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+            {
+                return Err(BuiltinRelayError::InvalidUrl);
+            }
+        }
+        Ok(format!("https://{rest}"))
     }
 
     fn open_with_store(
@@ -733,7 +767,12 @@ mod desktop {
 
         impl TempDirs {
             fn new(label: &str) -> Self {
-                let root = std::env::temp_dir().join(format!(
+                #[cfg(unix)]
+                let base = std::fs::canonicalize(std::env::temp_dir())
+                    .unwrap_or_else(|_| std::env::temp_dir());
+                #[cfg(not(unix))]
+                let base = std::env::temp_dir();
+                let root = base.join(format!(
                     "oot-builtin-unit-{label}-{}-{}",
                     std::process::id(),
                     NEXT_DIR.fetch_add(1, Ordering::Relaxed)
@@ -795,26 +834,74 @@ mod desktop {
                 Ok("https://cloud.example.invalid".to_owned())
             );
         }
+
+        #[test]
+        fn validate_https_server_url_normalizes_scheme_and_rejects_unsafe_components() {
+            for (input, expected) in [
+                (
+                    "  HTTPS://Cloud.Example.Invalid/nc  ",
+                    "https://Cloud.Example.Invalid/nc",
+                ),
+                (
+                    "https://cloud.example.invalid:8443/nc",
+                    "https://cloud.example.invalid:8443/nc",
+                ),
+                (
+                    "https://cloud.example.invalid:8443/nextcloud/",
+                    "https://cloud.example.invalid:8443/nextcloud/",
+                ),
+                ("https://[::1]:8443/nc", "https://[::1]:8443/nc"),
+            ] {
+                let validated = validate_https_server_url(input).unwrap();
+                assert_eq!(validated, expected);
+                assert!(
+                    save_relay::creds::account(&validated, "player")
+                        .is_ok_and(|acct| !acct.is_empty()),
+                    "save_relay::creds::account rejected {validated:?}"
+                );
+            }
+            for rejected in [
+                "https://user:secret@cloud.example.invalid",
+                "https://:8443",
+                "https://cloud.example.invalid:0",
+                "https://cloud.example.invalid:99999",
+                "https://cloud.example.invalid?x=1",
+                "https://cloud.example.invalid#frag",
+                "https://cloud.example.invalid\\foo",
+                "https://cloud.example.invalid\n/nc",
+                "https://cloud.example.invalid/a b",
+                "https://[]/nc",
+                "https://[::1",
+                "https://[::1]:0",
+                "https://[::1]:99999",
+            ] {
+                assert_eq!(
+                    validate_https_server_url(rejected),
+                    Err(BuiltinRelayError::InvalidUrl),
+                    "expected InvalidUrl for {rejected:?}"
+                );
+            }
+        }
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::{
     finish_builtin_oauth_signin, open_builtin_relay_backend, open_builtin_relay_backend_at,
     setup_builtin_nextcloud, setup_builtin_nextcloud_at, sign_out_builtin_relay,
     sign_out_builtin_relay_at, start_builtin_oauth_signin, PendingBuiltinOauth,
 };
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn open_builtin_relay_backend(
     _saves_dir: &Path,
 ) -> Result<Option<crate::relay::embedded::EmbeddedSaveRelayBackend>, BuiltinRelayError> {
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn open_builtin_relay_backend_at(
     _app_dirs: &AppDirs,
     _saves_dir: &Path,
@@ -822,8 +909,8 @@ pub fn open_builtin_relay_backend_at(
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn setup_builtin_nextcloud_at(
     _app_dirs: &AppDirs,
     _server_url: &str,
@@ -834,8 +921,8 @@ pub fn setup_builtin_nextcloud_at(
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn setup_builtin_nextcloud(
     _server_url: &str,
     _username: &str,
@@ -845,14 +932,14 @@ pub fn setup_builtin_nextcloud(
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn sign_out_builtin_relay_at(_app_dirs: &AppDirs) -> Result<(), BuiltinRelayError> {
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
 
-#[cfg(target_os = "android")]
-/// Android stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Mobile (Android/iOS) stub returning [`BuiltinRelayError::UnsupportedOnTarget`].
 pub fn sign_out_builtin_relay() -> Result<(), BuiltinRelayError> {
     Err(BuiltinRelayError::UnsupportedOnTarget)
 }
