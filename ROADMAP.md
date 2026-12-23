@@ -43,6 +43,12 @@ selected pin remains `16cba0845075868d211c63674156fa37401d852e`; #180/#182
 imported no code. #183's opt-in adaptation retains its MIT provenance and does
 not implement a live Android scheduler or app-local compiler.
 
+## 2026-12-23 Wave 29 Swarm Code Review & CI Restoration (`#486`, `#487`, `#377`)
+
+- **CI restoration & target-gate alignment:** Fixed Linux Clippy in `crates/session/src/lifecycle.rs`, aligned `save-relay` `ffi` and `oot_session::common` mobile gates to `any(target_os = "android", target_os = "ios")` (matching `crates/launcher/src/headless/saves.rs` and `licenses/NOTICE-{linux,windows}.md`), and canonicalized temp roots on Unix in `crates/launcher/src/headless/runtime.rs` to eliminate macOS `/var -> /private/var` failures.
+- **Packaging, URL & provisioning hardening:** Raised `oot-package` size bounds (`384 MiB` launcher / `256 MiB` helper / `1 GiB` archive) for embedded `save-relay` debug builds; hardened `validate_https_server_url` with lowercase normalization and userinfo rejection; added macOS/NTFS ZIP symlink/reparse pre-flight checks and `M10` token redaction in `windows_provision`.
+- **Launcher UI & Android thin-installer hardening:** Added startup `redact_host_paths` and a single-flight `AtomicBool` OAuth guard in `crates/launcher-ui/src/main.rs`; added Windows drive-letter `M10` redaction, mid-transfer D-pad lock, and touch/gamepad cloud-resume parity in `crates/launcher-ui/src/mobile.rs` with regression tests in `crates/launcher-ui/tests/mobile_shell.rs`.
+
 ## 2026-12-21 Audit, De-Spaghettification, Built-In Save Relay & Windows PGO Optimization
 
 An adversarial audit against pinned ProjectReLink `v0.7.9.2` (`16cba0845075868d211c63674156fa37401d852e`) showed that the earlier "1.0 Software Code Freeze" label overstated real-world Windows build readiness: several authored/fake-runner tests passed against assumptions that broke on real `nx2/build.py` / `nx2/make_game.py` invocations, and significant duplication had accumulated across crates. On 2026-12-21, the owner also updated the 1.0 device scope.
@@ -84,7 +90,7 @@ Checkpoint `main`: `bab9121cf10154ab37132608459da4371d359406` — Waves 2–27B 
   and end-to-end Windows `ProductionSetupService` & `WindowsRuntimeShaderPrepHook` parity ([#344](https://github.com/iannitram/OOT-Universal/pull/344), `#341`).
 - **Wave 4 — macOS ARM64 Packaging, Session & Launcher Wiring (2/2 merged)**:
   `oot_platform_support::macos_paths`, deterministic `.app` bundle packager (`oot-universal.macos-app.v1`) & `M19` save-backup-gated installer/rollback/uninstaller (`oot-install *-macos`) ([#347](https://github.com/iannitram/OOT-Universal/pull/347), `#345`);
-  `oot_settings_codec::{macos_path,macos_store}` (`~/Library/Application Support/OOT-Universal/settings.json`), `oot_session::macos_lifecycle` (`run_macos_continue`, `M10` path redaction), modularized `oot-launcher` `headless/` (`mod`, `runtime`, `saves`, `setup`), and `oot-launcher-ui` macOS session/saves/settings wiring ([#348](https://github.com/iannitram/OOT-Universal/pull/348), `#346`).
+  `oot_settings_codec::{macos_path,macos_store}` (`~/Library/Application Support/OOT-Universal/settings.json`), `oot_session::macos_lifecycle` (`run_macos_continue`, `M10` path redaction), modularized `oot-launcher` `headless/`, and `oot-launcher-ui` macOS session/saves/settings wiring ([#348](https://github.com/iannitram/OOT-Universal/pull/348), `#346`).
 - **Wave 5 — Android ARM64 Runtime Planner, Packaging, Session & Launcher Wiring (2/2 merged)**:
   `oot_platform_support::android_runtime` (`plan_android_vulkan_runtime` integrating `android_cpu`, `adreno_layer_scratch`, `spirv_shuffle_xor`, `android_pad`, `android_thread_name`; `validate_android_elf_aarch64`; `resolve_android_game_library`), deterministic `oot-universal.android-apk.v1` packager/verifier & `M19` save-backup-gated per-app-sandbox installer/rollback/uninstaller (`oot-install *-android`) ([#351](https://github.com/iannitram/OOT-Universal/pull/351), `#349`);
   `oot_session::android_lifecycle` (`run_android_continue` with `LD_*`/`DYLD_*` scrubbing, `RELINK_NO_UPDATE_CHECK=1`, `SaveRootLock`, `R14` backup pruning, `M10` path redaction), `SettingsStore::AndroidFilesDir` host default via `OOT_ANDROID_FILES_DIR`, and `oot-launcher` headless Android wiring ([#352](https://github.com/iannitram/OOT-Universal/pull/352), `#350`).
