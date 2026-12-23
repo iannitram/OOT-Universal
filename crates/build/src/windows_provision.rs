@@ -1290,6 +1290,7 @@ fn clear_readonly(path: &Path, meta: &fs::Metadata) {
         }
     }
     #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
     {
         if perms.readonly() {
             perms.set_readonly(false);
