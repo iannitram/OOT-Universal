@@ -945,7 +945,7 @@ mod desktop {
                 format!(
                     "Connected ({}, device: {})",
                     summary.service_label(),
-                    summary.device
+                    redact_host_paths(&summary.device)
                 ),
             );
         }
@@ -953,6 +953,7 @@ mod desktop {
             let config_for_relay = Rc::clone(&config_rc);
             let relay_tx_for_cb = relay_tx.clone();
             let ctrl_for_relay = Rc::downgrade(&controller);
+            let oauth_in_flight = Arc::new(AtomicBool::new(false));
             controller.set_relay_handler(move |intent, provider| match intent {
                 UiIntent::ConnectRelayProvider => match provider {
                     UiRelayProvider::LocalOnly => {}
@@ -966,16 +967,47 @@ mod desktop {
                         }
                     }
                     UiRelayProvider::GoogleDrive | UiRelayProvider::Dropbox => {
+                        if oauth_in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            if let Some(ctrl) = ctrl_for_relay.upgrade() {
+                                ctrl.set_relay_state(
+                                    provider,
+                                    false,
+                                    "Browser sign-in is already in progress...",
+                                );
+                            }
+                            return;
+                        }
+                        if let Some(ctrl) = ctrl_for_relay.upgrade() {
+                            ctrl.set_relay_state(
+                                provider,
+                                false,
+                                format!("Opening browser for {} sign-in...", provider.label()),
+                            );
+                        }
                         let slug = match provider {
                             UiRelayProvider::GoogleDrive => "gdrive",
                             UiRelayProvider::Dropbox => "dropbox",
-                            _ => return,
+                            _ => {
+                                oauth_in_flight.store(false, Ordering::Release);
+                                return;
+                            }
                         };
                         let cfg = (*config_for_relay).clone();
                         let tx = relay_tx_for_cb.clone();
-                        let _ = std::thread::Builder::new()
+                        let flag_for_thread = Arc::clone(&oauth_in_flight);
+                        let spawn_res = std::thread::Builder::new()
                             .name("oot-relay-oauth".to_owned())
                             .spawn(move || {
+                                struct ResetFlag(Arc<AtomicBool>);
+                                impl Drop for ResetFlag {
+                                    fn drop(&mut self) {
+                                        self.0.store(false, Ordering::Release);
+                                    }
+                                }
+                                let _reset = ResetFlag(flag_for_thread);
                                 let completion = match run_builtin_oauth_signin_for_slug(
                                     &cfg,
                                     slug,
@@ -996,8 +1028,12 @@ mod desktop {
                                         ),
                                     },
                                 };
+                                drop(_reset);
                                 let _ = tx.send(completion);
                             });
+                        if spawn_res.is_err() {
+                            oauth_in_flight.store(false, Ordering::Release);
+                        }
                     }
                 },
                 UiIntent::DisconnectRelay => {
