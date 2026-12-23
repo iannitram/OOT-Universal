@@ -44,6 +44,9 @@ pub enum MobileCloudProvider {
 
 impl MobileCloudProvider {
     /// All supported cloud providers in UI display order.
+    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
+
+    /// Returns the human-readable cloud provider label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::GoogleDrive => "Google Drive",
@@ -51,9 +54,6 @@ impl MobileCloudProvider {
             Self::Dropbox => "Dropbox",
         }
     }
-
-    /// All supported cloud providers in UI display order.
-    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
 
     /// Returns the stable lowercase configuration slug matching `save-relay`.
     pub const fn slug(self) -> &'static str {

@@ -90,7 +90,7 @@ impl WindowsRelinkPart {
             name: Cow::Borrowed(name),
             filename: Cow::Borrowed(filename),
             url: Cow::Borrowed(url),
-            size: size,
+            size,
             sha256: Cow::Borrowed(sha256),
             strip_prefix: Cow::Borrowed(strip_prefix),
             target_subdir: Cow::Borrowed(target_subdir),
