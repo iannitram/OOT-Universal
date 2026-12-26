@@ -12,3 +12,17 @@ Everything you need to work here is in this repo. The full pipeline and rules li
 8. **No private details** in code, commits or PR text: no names, e-mail addresses, home paths or machine names. Commit as the no-reply identity.
 
 **Upstream and peers:** see `PEERS.md` at the repo root. When I say "upstream", I mean the repo in its Upstream section; reuse a peer's code only as that file allows.
+
+## Shared Foundations (`universal-libs`, `save-relay`, pipeline repo)
+
+Before designing or writing platform, launcher, packaging, controller, or save-sync code, pull and check our shared repos first (do not reinvent what already exists):
+
+1. **`universal-libs`** (`<dev root>/universal-libs`, private — tag `v0.5.0+`):
+   - **Crates:** reuse MIT crates (`universal-core`, `universal-linux`, `universal-windows`, `universal-android`, `switch`) vendored into this public GPL-3.0 repo via `python3 -I <dev root>/universal-libs/tools/port_kit.py vendor . --license mit --include-switch` with MIT `NOTICE` intact (never vendor GPL-2.0-only `ps4` into a GPL-3.0 repo).
+   - **Templates & drift check:** keep non-Rust build/CI/packaging/no-game-data scripts in sync with `python3 -I <dev root>/universal-libs/tools/port_kit.py check .` (and `sync .`).
+   - **Platform checklists & bug classes (`switch` -> `windows, android, linux`):** read `docs/port-checklist.md`, `docs/play-tests.md`, `docs/platforms/windows.md`, `docs/platforms/linux-steamos.md`, `docs/platforms/android.md`, `docs/platforms/android-mali.md`, and `docs/bug-classes/switch-android.md` (`SA1`–`SA7`).
+   - **Upstream reusable fixes:** whenever you solve a game-neutral platform/driver/packaging issue here, note or extract it back into `universal-libs` so sibling ports inherit it.
+2. **`iannitram/save-relay`** (`<dev root>/save-relay`, public):
+   - Reuse `save-relay` for save sync and thin-app prepared game-file installs (`README.md`, `docs/assets.md`, `docs/hub.md`; on Android pin `save-relay-<ver>-aarch64-linux-android.aar` or `-java.aar` per `docs/android.md`, never both).
+3. **Pipeline repo (private):**
+   - Factory rules (`RULES.md`), local merge (`tools/merge-pr/merge_pr.py`), release gate (`tools/releasecheck.py`), interactive dev-build overlay (`reference/dev-overlay-loop.md`), and shared launcher UI tokens (`design/system/`).
