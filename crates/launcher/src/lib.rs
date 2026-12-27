@@ -15,6 +15,12 @@ mod view;
 
 pub use app::{App, AppEffect, AppEvent};
 pub use input::Nav;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+))]
 pub use oot_platform_support::pad_layout::{
     pad_kind, FacePosition, Layout as PadLayout, PadKind, PositionalButton, Prompts as PadPrompts,
 };
