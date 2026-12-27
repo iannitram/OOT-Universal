@@ -548,18 +548,13 @@ pub fn init_settings_service(
         {
             SettingsStore::File(cfg_home.join("oot-universal/settings.json"))
         }
+    } else if config.allow_host_autodiscover() {
+        match SettingsStore::default_for_host() {
+            Some(store) => store,
+            None => return Ok(None),
+        }
     } else {
-        #[cfg(any(target_os = "macos", target_os = "android"))]
-        {
-            match SettingsStore::default_for_host() {
-                Some(store) => store,
-                None => return Ok(None),
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "android")))]
-        {
-            return Ok(None);
-        }
+        return Ok(None);
     };
 
     let placeholder_exe = fallback_abs_path("relink");

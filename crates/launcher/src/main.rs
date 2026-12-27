@@ -374,6 +374,10 @@ fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
     }
 
     let mut config = parse_args(std::env::args().skip(1))?;
+    if let Some(code) = try_delegate_to_sibling_gui(raw_args, &config) {
+        return Ok(RunOutcome::Delegated(code));
+    }
+
     try_resolve_env_defaults(&mut config)?;
 
     if let Some(action) = &config.relay_action {
@@ -402,10 +406,6 @@ fn run(raw_args: &[OsString]) -> Result<RunOutcome, HeadlessError> {
                 oot_launcher::services::SetupServiceError::UnsupportedOnHost,
             ));
         }
-    }
-
-    if let Some(code) = try_delegate_to_sibling_gui(raw_args, &config) {
-        return Ok(RunOutcome::Delegated(code));
     }
 
     let script_navs = if config.read_stdin {
