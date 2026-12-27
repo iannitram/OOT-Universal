@@ -1166,7 +1166,16 @@ mod desktop {
             }
             let now = start.elapsed();
             let session_state = controller_for_poll.snapshot().session;
-            let navs = poller.borrow_mut().poll_for_session(session_state, now);
+            let (navs, prompt_hint) = {
+                let mut guard = poller.borrow_mut();
+                let navs = guard.poll_for_session(session_state, now);
+                (navs, guard.active_prompt_hint())
+            };
+            if controller_for_poll.window().get_controller_prompt_hint() != prompt_hint {
+                controller_for_poll
+                    .window()
+                    .set_controller_prompt_hint(prompt_hint.into());
+            }
             for nav in navs {
                 controller_for_poll.dispatch_nav(nav);
             }
