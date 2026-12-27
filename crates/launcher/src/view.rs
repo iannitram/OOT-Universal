@@ -9,9 +9,9 @@ use oot_contracts::continue_session::State as SessionState;
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::{AttemptId, CopyRefusalReason, SetupState};
 use oot_contracts::{
-    AboutFocus, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage, SaveSyncStatus,
-    SavesFocus, Settings, SettingsFocus, SetupFocus, SteamShortcutState, TargetProfile,
-    ToolchainConsent, UpscalerMode, UpscalerQuality,
+    AboutFocus, ButtonPromptsMode, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage,
+    SaveSyncStatus, SavesFocus, Settings, SettingsFocus, SetupFocus, SteamShortcutState,
+    TargetProfile, ToolchainConsent, UpscalerMode, UpscalerQuality,
 };
 
 /// Provisional (R15): Continue card metadata derived strictly from relay
@@ -63,6 +63,8 @@ pub struct SettingsSnapshot {
     pub upscaling_filter: u8,
     pub hos_fps_cap: u32,
     pub extras_enabled: bool,
+    pub button_prompts: ButtonPromptsMode,
+    pub button_prompts_label: &'static str,
     pub dirty: bool,
 }
 

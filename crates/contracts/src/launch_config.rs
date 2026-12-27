@@ -10,9 +10,12 @@ use std::num::NonZeroU32;
 
 use crate::settings::{SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1};
 use crate::{
-    FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode, UpscalerQuality,
-    UpscalingConfig,
+    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode,
+    UpscalerQuality, UpscalingConfig,
 };
+
+/// Environment variable overriding the controller button-prompt mode in `host/prompts.c`.
+pub const ENV_HOS_BUTTON_PROMPTS: &str = "HOS_BUTTON_PROMPTS";
 
 /// Environment variable selecting the Vulkan upscaler path (`U13`).
 pub const ENV_RX_VK_UPSCALE: &str = "RX_VK_UPSCALE";
@@ -138,6 +141,7 @@ pub struct RuntimeLaunchConfig {
     upscaler: LaunchUpscaler,
     base_extras: bool,
     upscaling_config: UpscalingConfig,
+    button_prompts: ButtonPromptsMode,
 }
 
 impl RuntimeLaunchConfig {
@@ -178,7 +182,19 @@ impl RuntimeLaunchConfig {
             upscaler,
             base_extras: settings.extras_enabled(),
             upscaling_config: settings.upscaling_config(),
+            button_prompts: settings.button_prompts(),
         })
+    }
+
+    /// Returns the controller button-prompt display mode (`Auto` by default).
+    pub const fn button_prompts(self) -> ButtonPromptsMode {
+        self.button_prompts
+    }
+
+    /// Overrides the controller button-prompt display mode on this launch config.
+    pub const fn with_button_prompts(mut self, mode: ButtonPromptsMode) -> Self {
+        self.button_prompts = mode;
+        self
     }
 
     /// Returns the resolved launch-time display resolution target.
@@ -359,6 +375,7 @@ impl Default for RuntimeLaunchConfig {
             upscaler: LaunchUpscaler::Off,
             base_extras: false,
             upscaling_config: UpscalingConfig::default(),
+            button_prompts: ButtonPromptsMode::Auto,
         }
     }
 }

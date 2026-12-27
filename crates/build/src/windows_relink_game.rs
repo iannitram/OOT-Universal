@@ -104,7 +104,7 @@ fn is_mutable_windows_sidecar(name: &str) -> bool {
 
 /// Non-executable regular files that `relink-game.exe` (or `nx2/make_game.py` metadata) may
 /// write beside `relink-game.exe` in a published Windows game generation.
-pub const WINDOWS_RUNTIME_ONLY_FILES: [&str; 24] = [
+pub const WINDOWS_RUNTIME_ONLY_FILES: [&str; 26] = [
     "relink_options.ini",
     "relink_env.txt",
     "relink_env.txt.txt",
@@ -120,7 +120,9 @@ pub const WINDOWS_RUNTIME_ONLY_FILES: [&str; 24] = [
     "relink_computes.bin",
     "relink_prepared.bin",
     "relink_pipelines_warm.txt",
+    "relink_pipelines_warm.txt.stuck",
     "relink_prepare_skipped",
+    "relink_exefs_mods_told.txt",
     "mkw_vk_pipelines.bin",
     "relink_passes_hang.txt",
     "relink_driver_fault_1.spv",
@@ -131,10 +133,16 @@ pub const WINDOWS_RUNTIME_ONLY_FILES: [&str; 24] = [
     "relink_vk.dll.key",
 ];
 
-/// Returns `true` if `name` is an allowlisted non-executable runtime file that may appear
-/// inside a published Windows game generation directory.
+/// Returns `true` if `name` is an allowlisted non-executable runtime file (or a transient `.tmp`
+/// staging file for an allowlisted runtime file or mutable sidecar) that may appear inside a
+/// published Windows game generation directory.
 pub fn is_tolerated_windows_runtime_file(name: &str) -> bool {
-    WINDOWS_RUNTIME_ONLY_FILES.contains(&name)
+    if WINDOWS_RUNTIME_ONLY_FILES.contains(&name) {
+        return true;
+    }
+    name.strip_suffix(".tmp").is_some_and(|stem| {
+        WINDOWS_RUNTIME_ONLY_FILES.contains(&stem) || is_mutable_windows_sidecar(stem)
+    })
 }
 
 /// Returns `true` if `name` is an allowlisted Windows sidecar file (either in
@@ -1857,7 +1865,8 @@ fn check_windows_game_layout(
         + WINDOWS_OPTIONAL_SIDECAR_FILES.len()
         + WINDOWS_RUNTIME_ONLY_FILES.len()
         + MAX_DYNAMIC_FFMPEG_SIDECARS
-        + TOLERATED_DIRS.len();
+        + TOLERATED_DIRS.len()
+        + 8;
     let mut seen_count = 0_usize;
     let mut seen_ci = BTreeSet::new();
     let mut sidecars = Vec::new();
@@ -3158,5 +3167,21 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new("/tmp/build/out")),
             PathBuf::from("/tmp/build/out")
         );
+    }
+
+    #[test]
+    fn tolerated_runtime_files_include_stuck_told_and_safe_tmp_staging() {
+        assert!(is_tolerated_windows_runtime_file(
+            "relink_pipelines_warm.txt.stuck"
+        ));
+        assert!(is_tolerated_windows_runtime_file(
+            "relink_exefs_mods_told.txt"
+        ));
+        assert!(is_tolerated_windows_runtime_file("relink_options.ini.tmp"));
+        assert!(is_tolerated_windows_runtime_file(
+            "relink_pipelines.bin.tmp"
+        ));
+        assert!(!is_tolerated_windows_runtime_file("evil.exe.tmp"));
+        assert!(!is_tolerated_windows_runtime_file("relink-game.exe.tmp"));
     }
 }

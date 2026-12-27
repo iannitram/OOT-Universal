@@ -21,6 +21,46 @@ use std::process::{Command, Stdio};
 /// First non-comment line of a patch manifest.
 pub const MANIFEST_FORMAT: &str = "oot-relink-patches.v1";
 
+/// Embedded manifest for the default ordered ProjectReLink patch series shipped with this repo.
+pub const DEFAULT_RELINK_PATCH_MANIFEST_TEXT: &str = include_str!("../patches/patches.manifest");
+
+/// Embedded patch file name and exact LF bytes for the default ProjectReLink patch series.
+pub const DEFAULT_RELINK_PATCH_FILES: &[(&str, &[u8])] = &[(
+    "0001-adaptive-controller-prompts.patch",
+    include_bytes!("../patches/0001-adaptive-controller-prompts.patch"),
+)];
+
+/// Parses the embedded default ProjectReLink patch manifest.
+///
+/// # Panics
+/// Panics only if the compile-time embedded `patches/patches.manifest` is malformed.
+#[must_use]
+pub fn default_relink_patch_manifest() -> PatchManifest {
+    PatchManifest::parse(DEFAULT_RELINK_PATCH_MANIFEST_TEXT)
+        .expect("embedded crates/build/patches/patches.manifest must be valid")
+}
+
+/// Materialises the embedded default ProjectReLink patch files into `patch_dir` and returns the
+/// parsed [`PatchManifest`]. Each file's SHA-256 is verified against the manifest after writing.
+pub fn write_default_relink_patches(patch_dir: &Path) -> Result<PatchManifest, SourceError> {
+    let manifest = default_relink_patch_manifest();
+    fs::create_dir_all(patch_dir).map_err(|e| io_err("creating default patch directory", e))?;
+    for (name, bytes) in DEFAULT_RELINK_PATCH_FILES {
+        let dest = patch_dir.join(name);
+        fs::write(&dest, bytes).map_err(|e| io_err(&format!("writing default patch {name}"), e))?;
+    }
+    let manifest_path = patch_dir.join("patches.manifest");
+    fs::write(
+        &manifest_path,
+        DEFAULT_RELINK_PATCH_MANIFEST_TEXT.as_bytes(),
+    )
+    .map_err(|e| io_err("writing default patches.manifest", e))?;
+    for entry in &manifest.patches {
+        let _ = read_patch(patch_dir, entry)?;
+    }
+    Ok(manifest)
+}
+
 /// Largest single file read from the pinned tree.
 const MAX_BLOB_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest patch file accepted.

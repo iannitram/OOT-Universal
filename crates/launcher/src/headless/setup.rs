@@ -237,7 +237,8 @@ fn discover_windows_ffmpeg_prefix(rx_cpm: &Path) -> PathBuf {
 }
 
 /// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Windows, filling
-/// `%LOCALAPPDATA%\OOT-Universal\` defaults and an unmodified pinned patch manifest when omitted.
+/// `%LOCALAPPDATA%\OOT-Universal\` defaults and the embedded adaptive controller-prompts patch
+/// manifest when omitted.
 #[cfg(windows)]
 fn build_cli_production_setup_config(
     config: &HeadlessConfig,
@@ -246,7 +247,6 @@ fn build_cli_production_setup_config(
     use oot_build_probe::prepare_cpm::PREPARE_CPM_HEADERS_LOG_NAME;
     use oot_build_probe::relink_source::PatchManifest;
     use oot_build_probe::windows_toolchain::WindowsToolchainSpec;
-    use oot_build_probe::PROJECT_RELINK_PIN_SHA;
 
     let app_root = default_windows_app_root(config);
     let extracted_dir = config
@@ -323,16 +323,18 @@ fn build_cli_production_setup_config(
             )))?;
         (parsed, dir)
     } else {
-        // Unmodified pinned ProjectReLink builds natively on Windows without extra patches.
-        let manifest = PatchManifest {
-            pin: PROJECT_RELINK_PIN_SHA.to_owned(),
-            patches: Vec::new(),
-        };
+        // Apply the embedded adaptive controller-prompts patch series by default.
         let dir = config
             .patch_dir
             .clone()
             .or_else(|| app_root.as_ref().map(|r| r.join("build").join("patches")))
             .unwrap_or_else(|| work_dir.join("patches"));
+        let manifest =
+            oot_build_probe::relink_source::write_default_relink_patches(&dir).map_err(|_| {
+                HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                    "failed to write default relink patches",
+                ))
+            })?;
         (manifest, dir)
     };
 

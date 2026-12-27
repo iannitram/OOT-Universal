@@ -319,13 +319,22 @@ impl App {
                 toolchain_consent: self.setup_vm.toolchain_consent(),
                 focus: self.setup_vm.focus(),
             },
-            settings_view: SettingsSnapshot {
-                focus: self.settings_vm.focus(),
-                resolution_scale: self.settings_vm.resolution_scale(),
-                upscaling_filter: self.settings_vm.upscaling_filter(),
-                hos_fps_cap: self.settings_vm.hos_fps_cap(),
-                extras_enabled: self.settings_vm.extras_enabled(),
-                dirty: self.settings_vm.is_dirty(),
+            settings_view: {
+                let effective = self
+                    .settings_vm
+                    .draft()
+                    .unwrap_or_else(|| self.settings_vm.committed());
+                let bp = effective.button_prompts();
+                SettingsSnapshot {
+                    focus: self.settings_vm.focus(),
+                    resolution_scale: self.settings_vm.resolution_scale(),
+                    upscaling_filter: self.settings_vm.upscaling_filter(),
+                    hos_fps_cap: self.settings_vm.hos_fps_cap(),
+                    extras_enabled: self.settings_vm.extras_enabled(),
+                    button_prompts: bp,
+                    button_prompts_label: bp.label(),
+                    dirty: self.settings_vm.is_dirty(),
+                }
             },
             saves: SavesSnapshot {
                 focus: self.saves.focus(),

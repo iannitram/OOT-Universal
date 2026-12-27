@@ -242,6 +242,10 @@ impl RuntimeInvocation {
         if !config.base_extras() {
             options.push(IniEdit::set("frame_generation", "0"));
         }
+        options.push(IniEdit::set(
+            "button_prompts",
+            config.button_prompts().ini_value(),
+        ));
 
         let mut env_file = vec![
             IniEdit::set(
@@ -270,6 +274,9 @@ impl RuntimeInvocation {
         }
         // The runtime applies HOS_DYNRES after the ini, so a stale one would win.
         env_file.push(IniEdit::remove("HOS_DYNRES"));
+        // Remove stale HOS_BUTTON_PROMPTS overrides so relink_options.ini and live in-game
+        // Insert-menu prompt mode changes remain authoritative.
+        env_file.push(IniEdit::remove(crate::ENV_HOS_BUTTON_PROMPTS));
 
         // Propagate U13 FSR-Vulkan / MetalFX and frame-pacing env vars, scrubbing all inactive keys.
         let (upscaling_set, upscaling_remove) = config.upscaling_env_bindings();
@@ -590,6 +597,34 @@ mod metal_env_tests {
             .any(|(k, v)| k == ENV_METAL_CACHE_KEY && v == &key_hex));
         assert!(inv.env_remove.iter().any(|k| k == ENV_METAL_COMPILE_FLAGS));
         assert!(!inv.env_remove.iter().any(|k| k == ENV_METAL_BACKEND));
+    }
+
+    #[test]
+    fn invocation_writes_button_prompts_ini_and_scrubs_stale_env() {
+        let (exe, user) = abs_test_paths();
+        for mode in [
+            crate::ButtonPromptsMode::Auto,
+            crate::ButtonPromptsMode::Nintendo,
+            crate::ButtonPromptsMode::Xbox,
+            crate::ButtonPromptsMode::PlayStation,
+        ] {
+            let cfg = RuntimeLaunchConfig::default().with_button_prompts(mode);
+            let inv = RuntimeInvocation::new(&cfg, &exe, &user).unwrap();
+            assert!(
+                inv.options_ini_edits
+                    .contains(&IniEdit::set("button_prompts", mode.ini_value())),
+                "missing button_prompts={} for {mode:?}",
+                mode.ini_value()
+            );
+            assert!(inv
+                .env_remove
+                .iter()
+                .any(|k| k == crate::ENV_HOS_BUTTON_PROMPTS));
+            assert!(!inv
+                .env
+                .iter()
+                .any(|(k, _)| k == crate::ENV_HOS_BUTTON_PROMPTS));
+        }
     }
 
     #[test]

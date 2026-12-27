@@ -1,0 +1,991 @@
+diff --git a/gpu/vk/ocarina_tex.h b/gpu/vk/ocarina_tex.h
+index 819731b..fd611cf 100644
+--- a/gpu/vk/ocarina_tex.h
++++ b/gpu/vk/ocarina_tex.h
+@@ -83,9 +83,8 @@ inline int which(const Table& t, const uint8_t* blocks) {
+     return -1;
+ }
+ 
+-/// The renderer's state, as prompt_tex::Replacer's: the table read once, the family latched from the host's first
+-/// announcement and the bindings asked then, at most one line saying why the game's own notes stay and one when a
+-/// version is first used. Thread-safe
++/// The renderer's state: the table read once, the family and bindings updated whenever the host announces a change
++/// (e.g. controller hot-plug/switch in Auto mode, or menu layout/prompt change). Thread-safe.
+ class Replacer {
+ public:
+     using Load = std::function<bool(std::vector<uint8_t>& bytes, std::string& where)>;   // (false: cannot be read)
+@@ -94,26 +93,52 @@ public:
+     Replacer(Load load, Log log, Binding binding)
+         : load_(std::move(load)), log_(std::move(log)), binding_(std::move(binding)) {}
+ 
+-    /// The host's announcement (prompt_tex.h HOS_PROMPTS_TEX_VALUE): the first one counts
++    /// The host's announcement (prompt_tex.h HOS_PROMPTS_TEX_VALUE): updates the active family/bindings and bumps `gen_`
++    /// so cached ocarina note textures re-upload live on the next frame.
+     void announce(int v) {
+         if (v < 0) return;
+-        int none = -1;
+-        if (announced_.compare_exchange_strong(none, v)) std::call_once(latch_, [&] { latch(v); });
++        std::string line;
++        {
++            std::lock_guard<std::mutex> lk(mu_);
++            if (v == current_val_) return;
++            current_val_ = v;
++            line = apply_announcement_locked(v);
++            gen_.fetch_add(1, std::memory_order_release);
++        }
++        if (!line.empty()) log_(line.c_str());
+     }
+ 
+-    /// -1: no announcement yet; 0: the game's own notes for the session; 1: replaced
++    /// Monotonic generation bumped on every effective announcement change (0 before first announcement).
++    uint32_t generation() const { return gen_.load(std::memory_order_acquire); }
++
++    /// -1: no announcement yet; 0: the game's own notes currently active; 1: replaced
+     int state() {
+-        if (announced_.load() < 0) return -1;
+-        std::call_once(latch_, [&] { latch(announced_.load()); });
++        std::lock_guard<std::mutex> lk(mu_);
++        if (current_val_ < 0) return -1;
+         return on_ ? 1 : 0;
+     }
+ 
+     /// blocks (kBlocks bytes, unswizzled) replaced in place by ReLink's version: 1 when they were; 0 left alone (not one
+-    /// of the six, the game's own notes chosen, or that Switch button is not on a position with a label); -1 one of the
+-    /// six, uploaded before the announcement: left alone for now, to be uploaded again once state() is not -1
++    /// of the six, the game's own notes currently active, or that Switch button is not on a position with a label);
++    /// -1 one of the six, uploaded before the announcement: left alone for now, to be uploaded again once announced
+     int apply(uint8_t* blocks) {
+-        const int s = state();
+-        if (s == 0) return 0;
++        int s = -1;
++        int fam = 0;
++        int pos[kButtons] = {-1, -1, -1, -1, -1, -1};
++        std::string shows;
++        {
++            std::lock_guard<std::mutex> lk(mu_);
++            if (current_val_ < 0) {
++                s = -1;
++            } else if (!on_) {
++                return 0;
++            } else {
++                s = 1;
++                fam = family_;
++                std::memcpy(pos, pos_, sizeof pos);
++                shows = shows_;
++            }
++        }
+         if (s < 0) {
+             if (!table_ok() || which(table_, blocks) < 0) return 0;
+             if (!said_early_.exchange(true))
+@@ -121,10 +146,11 @@ public:
+                      "Switch's until then, and is uploaded again once the font's family is known");
+             return -1;
+         }
++        if (!table_ok()) return 0;
+         const int i = which(table_, blocks);
+-        if (i < 0 || pos_[i] < 0) return 0;
+-        std::memcpy(blocks, table_.version(i, family_ - 1, pos_[i]), kBlocks);
+-        if (!used_.exchange(true)) log_(shows_.c_str());
++        if (i < 0 || pos[i] < 0) return 0;
++        std::memcpy(blocks, table_.version(i, fam - 1, pos[i]), kBlocks);
++        if (!used_.exchange(true) && !shows.empty()) log_(shows.c_str());
+         return 1;
+     }
+ 
+@@ -142,40 +168,44 @@ private:
+         });
+         return ok_;
+     }
+-    void latch(int v) {
++    std::string apply_announcement_locked(int v) {
+         int pad[4];
+         family_ = prompt_tex::decode(v, pad);
+-        std::string line;
++        on_ = false;
++        shows_.clear();
+         if (family_ < 1 || family_ > 2) {
+             family_ = 0;
+-            line = "prompts: the ocarina's note buttons stay the Switch's (the button font is the game's own)";
+-        } else if (!table_ok()) {
+-            line = "prompts: the ocarina's note buttons stay the Switch's: " + why_;
+-        } else {
+-            on_ = true;
+-            shows_ = std::string("prompts: the ocarina's note buttons are ") + prompt_tex::kFamily[family_] + " labels:";
+-            for (int i = 0; i < kButtons; i++) {
+-                // (A, B, X and Y as the announcement has them, the font's; L and R asked now)
+-                pos_[i] = position_of_pad(i < 4 ? pad[i] : binding_ ? binding_(kSwitch[i]) : -1);
+-                shows_ += i ? ", " : " ";
+-                shows_ += kButton[i];
+-                shows_ += pos_[i] >= 0 ? std::string(" shows ") + kPositionName[family_ - 1][pos_[i]]
+-                                       : std::string(" keeps the Switch's (not on a button with a label)");
+-            }
++            return "prompts: the ocarina's note buttons are now the Switch's";
++        }
++        if (!table_ok()) {
++            return "prompts: the ocarina's note buttons stay the Switch's: " + why_;
++        }
++        on_ = true;
++        used_.store(false);
++        shows_ = std::string("prompts: the ocarina's note buttons are ") + prompt_tex::kFamily[family_] + " labels:";
++        for (int i = 0; i < kButtons; i++) {
++            // (A, B, X and Y as the announcement has them, the font's; L and R asked now)
++            pos_[i] = position_of_pad(i < 4 ? pad[i] : binding_ ? binding_(kSwitch[i]) : -1);
++            shows_ += i ? ", " : " ";
++            shows_ += kButton[i];
++            shows_ += pos_[i] >= 0 ? std::string(" shows ") + kPositionName[family_ - 1][pos_[i]]
++                                   : std::string(" keeps the Switch's (not on a button with a label)");
+         }
+-        if (!line.empty() && !said_.exchange(true)) log_(line.c_str());
++        return shows_;
+     }
+ 
+     Load load_;
+     Log log_;
+     Binding binding_;
+-    std::atomic<int> announced_{-1};
+-    std::once_flag read_, latch_;
++    std::mutex mu_;
++    int current_val_ = -1;
++    std::atomic<uint32_t> gen_{0};
++    std::once_flag read_;
+     Table table_;
+     bool ok_ = false, on_ = false;
+     int family_ = 0, pos_[kButtons] = {-1, -1, -1, -1, -1, -1};
+     std::string where_, why_, shows_;
+-    std::atomic<bool> said_{false}, said_early_{false}, used_{false};
++    std::atomic<bool> said_early_{false}, used_{false};
+ };
+ 
+ }  // namespace ocarina_tex
+@@ -183,6 +213,7 @@ private:
+ namespace mkwvk {
+ // (gpu/vk/vk_prompt_tex.cpp: the renderer's one ocarina Replacer, its file <game folder>/prompts/ocarina.bin)
+ int ocarina_tex_apply(uint8_t* blocks);   // (vk_texture.cpp upload, a texture of the shape: ocarina_tex_shape)
+-int ocarina_tex_state();                  // (vk_texture.cpp: the CPU's way while not 0; texture_touch)
++int ocarina_tex_state();                  // (vk_texture.cpp: the CPU's way; texture_touch)
++uint32_t ocarina_tex_gen();               // (vk_texture.cpp texture_touch: live hot-swap generation)
+ }  // namespace mkwvk
+ #endif
+diff --git a/gpu/vk/prompt_tex.h b/gpu/vk/prompt_tex.h
+index 3d67791..cefcbca 100644
+--- a/gpu/vk/prompt_tex.h
++++ b/gpu/vk/prompt_tex.h
+@@ -100,43 +100,67 @@ inline int which(const Table& t, const uint8_t* blocks) {
+     return -1;
+ }
+ 
+-/// The renderer's state: the table read once, the family and bindings latched from the host's first announcement, at
+-/// most one line saying why the game's own letters stay and one when a replacement is first used. Thread-safe
++/// The renderer's state: the table read once, the family and bindings updated whenever the host announces a change
++/// (e.g. controller hot-plug/switch in Auto mode, or menu layout/prompt change). Thread-safe.
+ class Replacer {
+ public:
+     using Load = std::function<bool(std::vector<uint8_t>& bytes, std::string& where)>;   // (false: cannot be read)
+     using Log = std::function<void(const char* line)>;
+     Replacer(Load load, Log log) : load_(std::move(load)), log_(std::move(log)) {}
+ 
+-    /// The host's announcement (HOS_PROMPTS_TEX_VALUE): the first one counts; the family and the bindings are latched
+-    /// then, and keytex.bin read when the family is not 0
++    /// The host's announcement (HOS_PROMPTS_TEX_VALUE): updates the active family/bindings and bumps `gen_` so
++    /// cached HUD cross textures re-upload live on the next frame.
+     void announce(int v) {
+         if (v < 0 || v > 0x3FFFFF) return;
+-        int none = -1;
+-        if (announced_.compare_exchange_strong(none, v)) std::call_once(latch_, [&] { latch(v); });
++        std::string line;
++        {
++            std::lock_guard<std::mutex> lk(mu_);
++            if (v == current_val_) return;
++            current_val_ = v;
++            line = apply_announcement_locked(v);
++            gen_.fetch_add(1, std::memory_order_release);
++        }
++        if (!line.empty()) log_(line.c_str());
+     }
+ 
+-    /// -1: no announcement yet; 0: the game's own letters for the session; 1: replaced
++    /// Monotonic generation bumped on every effective announcement change (0 before first announcement).
++    uint32_t generation() const { return gen_.load(std::memory_order_acquire); }
++
++    /// -1: no announcement yet; 0: the game's own letters currently active; 1: replaced
+     int state() {
+-        if (announced_.load() < 0) return -1;
+-        std::call_once(latch_, [&] { latch(announced_.load()); });
++        std::lock_guard<std::mutex> lk(mu_);
++        if (current_val_ < 0) return -1;
+         return on_ ? 1 : 0;
+     }
+ 
+-    /// Before the announcement and after it: whether blocks are one of the game's four letters that are (or may be)
+-    /// replaced. The GPU copy into such a texture asks, to take the CPU's way instead (vk_xfer.cpp copy_b2t)
++    /// Before and after the announcement: whether blocks are one of the game's four letters that may be replaced
++    /// (live hot-swap requires recognising them even while Nintendo prompts are currently active).
+     bool recognised(const uint8_t* blocks) {
+-        const int s = state();
+-        if (s == 0 || !table_ok()) return false;
++        if (!table_ok()) return false;
+         return which(table_, blocks) >= 0;
+     }
+ 
+     /// blocks (kBlocks bytes, unswizzled) replaced in place by the label's mask: 1 when they were; 0 left alone (not
+-    /// one of the four, the game's own letters chosen, or that Switch button is not on a face position); -1 one of the
+-    /// four, uploaded before the announcement: left alone for now, to be uploaded again once state() is not -1
++    /// one of the four, the game's own letters currently active, or that Switch button is not on a face position);
++    /// -1 one of the four, uploaded before the announcement: left alone for now, to be uploaded again once announced
+     int apply(uint8_t* blocks) {
+-        const int s = state();
+-        if (s == 0) return 0;
++        int s = -1;
++        int fam = 0;
++        int pad[4] = {-1, -1, -1, -1};
++        std::string shows;
++        {
++            std::lock_guard<std::mutex> lk(mu_);
++            if (current_val_ < 0) {
++                s = -1;
++            } else if (!on_) {
++                return 0;
++            } else {
++                s = 1;
++                fam = family_;
++                std::memcpy(pad, pad_, sizeof pad);
++                shows = shows_;
++            }
++        }
+         if (s < 0) {
+             if (!table_ok() || which(table_, blocks) < 0) return 0;
+             if (!said_early_.exchange(true))
+@@ -144,10 +168,11 @@ public:
+                      "until then, and is uploaded again once the font's family is known");
+             return -1;
+         }
++        if (!table_ok()) return 0;
+         const int i = which(table_, blocks);
+-        if (i < 0 || pad_[i] < 0 || pad_[i] > 3) return 0;
+-        std::memcpy(blocks, table_.mask[family_ - 1][pad_[i]], kBlocks);
+-        if (!used_.exchange(true)) log_(shows_.c_str());
++        if (i < 0 || pad[i] < 0 || pad[i] > 3) return 0;
++        std::memcpy(blocks, table_.mask[fam - 1][pad[i]], kBlocks);
++        if (!used_.exchange(true) && !shows.empty()) log_(shows.c_str());
+         return 1;
+     }
+ 
+@@ -165,36 +190,40 @@ private:
+         });
+         return ok_;
+     }
+-    void latch(int v) {
++    std::string apply_announcement_locked(int v) {
+         family_ = decode(v, pad_);
+-        std::string line;
++        on_ = false;
++        shows_.clear();
+         if (family_ < 1 || family_ > 2) {
+             family_ = 0;
+-            line = "prompts: the HUD cross's letters stay the Switch's (the button font is the game's own)";
+-        } else if (!table_ok()) {
+-            line = "prompts: the HUD cross's letters stay the Switch's: " + why_;
+-        } else {
+-            on_ = true;
+-            shows_ = std::string("prompts: the HUD cross's letters are ") + kFamily[family_] + " labels:";
+-            for (int i = 0; i < 4; i++) {
+-                shows_ += i ? ", " : " ";
+-                shows_ += kButton[i];
+-                shows_ += pad_[i] >= 0 && pad_[i] < 4 ? std::string(" shows ") + kLabel[family_][pad_[i]]
+-                                                       : std::string(" keeps the Switch's (not on a face button)");
+-            }
++            return "prompts: the HUD cross's letters are now the Switch's";
++        }
++        if (!table_ok()) {
++            return "prompts: the HUD cross's letters stay the Switch's: " + why_;
++        }
++        on_ = true;
++        used_.store(false);
++        shows_ = std::string("prompts: the HUD cross's letters are ") + kFamily[family_] + " labels:";
++        for (int i = 0; i < 4; i++) {
++            shows_ += i ? ", " : " ";
++            shows_ += kButton[i];
++            shows_ += pad_[i] >= 0 && pad_[i] < 4 ? std::string(" shows ") + kLabel[family_][pad_[i]]
++                                                   : std::string(" keeps the Switch's (not on a face button)");
+         }
+-        if (!line.empty() && !said_.exchange(true)) log_(line.c_str());
++        return shows_;
+     }
+ 
+     Load load_;
+     Log log_;
+-    std::atomic<int> announced_{-1};
+-    std::once_flag read_, latch_;
++    std::mutex mu_;
++    int current_val_ = -1;
++    std::atomic<uint32_t> gen_{0};
++    std::once_flag read_;
+     Table table_;
+     bool ok_ = false, on_ = false;
+     int family_ = 0, pad_[4] = {-1, -1, -1, -1};
+     std::string where_, why_, shows_;
+-    std::atomic<bool> said_{false}, said_early_{false}, used_{false};
++    std::atomic<bool> said_early_{false}, used_{false};
+ };
+ 
+ }  // namespace prompt_tex
+@@ -204,6 +233,7 @@ namespace mkwvk {
+ void prompt_tex_announce(int value);              // (vk_menu.cpp menu_option_set, HOS_PROMPTS_TEX_ID)
+ int prompt_tex_apply(uint8_t* blocks);            // (vk_texture.cpp upload, a texture of the shape: prompt_tex_shape)
+ int prompt_tex_state();                           // (vk_texture.cpp texture_touch: a letter uploaded before it was known)
++uint32_t prompt_tex_gen();                        // (vk_texture.cpp texture_touch: live hot-swap generation)
+ bool prompt_tex_recognised(const uint8_t* blocks);   // (vk_xfer.cpp copy_b2t)
+ }  // namespace mkwvk
+ #endif
+diff --git a/gpu/vk/vk_menu.cpp b/gpu/vk/vk_menu.cpp
+index af33bcc..453826d 100644
+--- a/gpu/vk/vk_menu.cpp
++++ b/gpu/vk/vk_menu.cpp
+@@ -525,14 +525,16 @@ MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the botto
+            "Bindings of your own, from the Controls page.")
+ // (relink) Button prompts: the game's button font, made for the family and the bindings at the start (host/prompts.c)
+ const char* tx_button_prompts(int v) {
+-    static const char* t[] = {"Nintendo", "Xbox", "PlayStation"};
+-    return t[std::clamp(v, 0, 2)];
++    static const char* t[] = {"Nintendo", "Xbox", "PlayStation", "Auto"};
++    return t[std::clamp(v, 0, 3)];
+ }
+ MENU_HINTS(hn_button_prompts, 0, "The game's own: the Switch's letters.",
+            "A, B, X, Y, LB, RB, LT, RT, Menu and View, drawn by ReLink, the faded letters around the HUD's action button "
+-           "too. The ocarina's notes keep the Switch's.",
++           "and ocarina notes too.",
+            "Cross, circle, square, triangle, L1, R1, L2, R2, Options and Create, drawn by ReLink, the faded letters around "
+-           "the HUD's action button too. The ocarina's notes keep the Switch's.")
++           "the HUD's action button and ocarina notes too.",
++           "Automatically adapts to the connected controller (Xbox, PlayStation, or Nintendo Switch), updating HUD and "
++           "ocarina prompts live when controllers switch.")
+ 
+ // (relink) The keys ReLink's own keyboard actions can take (Menu key, Screenshot key, Fullscreen key), by index: kept in
+ // relink_options.ini as these indexes: the list must not change (None is its length). F1 opens the menu too while no other of these rows is F1 (keyboards without Insert)
+@@ -661,9 +663,9 @@ Row rows[] = {
+      nullptr, false, true},
+     {TAB_CONTROLS, "Layout preset", &opts.pad_layout, 0, 3, 1, tx_pad_layout,
+      "Which face button is which. Binding one yourself on the Controls page makes it Custom.", hn_pad_layout},
+-    {TAB_CONTROLS, "Button prompts", &opts.button_prompts, 0, 2, 1, tx_button_prompts,   // (relink: host/prompts.c)
+-     "The buttons the game's prompts show. They follow the Layout preset and your own bindings. Applies the next time the "
+-     "game starts.", hn_button_prompts, true, true},
++    {TAB_CONTROLS, "Button prompts", &opts.button_prompts, 0, 3, 1, tx_button_prompts,   // (relink: host/prompts.c)
++     "The buttons the game's prompts show. Auto adapts to the connected controller; HUD and ocarina prompts update live "
++     "and scalable dialog fonts apply on the next restart.", hn_button_prompts, false, true},
+     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (relink: opens its page)
+      "Which gamepad button and which keys press each of the Switch's buttons."},
+     {TAB_GAMEPLAY, "Quit game", nullptr, 0, 0, 0, nullptr,   // (relink, issue 32: asks first, then closes the game)
+@@ -1085,6 +1087,10 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
+         restart_state.note(now);
+     }
+     if (keep) save();
++    if (r.value == &opts.button_prompts && can_bind()) {
++        // Trigger host/nn_hid.c::hos_bind -> hos_prompts_on_bindings_changed() without changing vk_api.h.
++        host->bind(HOS_BIND_PAD, HOS_SW_A, 0, host->binding(HOS_BIND_PAD, HOS_SW_A, 0));
++    }
+ }
+ 
+ // ---- (relink) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----
+diff --git a/gpu/vk/vk_menu.h b/gpu/vk/vk_menu.h
+index 3bfa4b2..a000820 100644
+--- a/gpu/vk/vk_menu.h
++++ b/gpu/vk/vk_menu.h
+@@ -64,8 +64,8 @@ struct Options {
+     int deadzone_r = 24;  // (relink) the right stick's
+     int fov = 100;        // (relink) the camera's field of view in percent of the game's, 70 to 150 (host/nn_vi.c, nx2/oot_fov.py)
+     int pad_layout = 0;   // 0 Nintendo (default), 1 Xbox / PC, 2 Swap Face Buttons, 3 Custom
+-    int button_prompts = 0;   // (relink) the game's button prompts: 0 its own (Nintendo), 1 Xbox, 2 PlayStation; read once, at
+-                              // the start (host/prompts.c; HOS_BUTTON_PROMPTS over it)
++    int button_prompts = 3;   // (relink) the game's button prompts: 0 Nintendo, 1 Xbox, 2 PlayStation, 3 Auto (connected
++                              // controller; host/prompts.c; HOS_BUTTON_PROMPTS over it)
+     int gyro = 1;         // motion controls from a pad's gyroscope (host/pad_sdl.c, host/hos_motion.h); on by default
+     int gyro_sens_x = 100;   // the motion aim's horizontal sensitivity in percent
+     int gyro_sens_y = 100;   // the motion aim's vertical sensitivity in percent
+diff --git a/gpu/vk/vk_prompt_tex.cpp b/gpu/vk/vk_prompt_tex.cpp
+index 3b90f73..3a3a3af 100644
+--- a/gpu/vk/vk_prompt_tex.cpp
++++ b/gpu/vk/vk_prompt_tex.cpp
+@@ -51,9 +51,11 @@ void prompt_tex_announce(int value) {
+ }
+ int prompt_tex_apply(uint8_t* blocks) { return replacer().apply(blocks); }
+ int prompt_tex_state() { return replacer().state(); }
++uint32_t prompt_tex_gen() { return replacer().generation(); }
+ bool prompt_tex_recognised(const uint8_t* blocks) { return replacer().recognised(blocks); }
+ 
+ int ocarina_tex_apply(uint8_t* blocks) { return ocarina().apply(blocks); }
+ int ocarina_tex_state() { return ocarina().state(); }
++uint32_t ocarina_tex_gen() { return ocarina().generation(); }
+ 
+ }  // namespace mkwvk
+diff --git a/gpu/vk/vk_texture.cpp b/gpu/vk/vk_texture.cpp
+index f814e11..86ed8a2 100644
+--- a/gpu/vk/vk_texture.cpp
++++ b/gpu/vk/vk_texture.cpp
+@@ -1922,9 +1922,9 @@ bool upload(Texture& tex, const Ranges* dirty) {
+                  (unsigned long long)tex.first_seen);
+         }
+     }
+-    // (relink) the ocarina's note buttons: the CPU's ASTC decode, where their blocks are at hand to be replaced
+-    // (ocarina_tex.h), while the prompts' family is not the game's own
+-    const bool ocarina = ocarina_tex_shape(tex) && ocarina_tex_state() != 0;
++    // (relink) the ocarina's note buttons: always take the CPU ASTC decode for the 6 tiny 93x93 shapes so switching
++    // controller prompt families mid-game can replace them live (ocarina_tex.h).
++    const bool ocarina = ocarina_tex_shape(tex);
+     if (tex.astc && !ocarina && upload_astc_gpu(tex, total, dirty)) return true;
+     if (tex.bc && !astc_cpu_bc()) return false;   // (no CPU path into BC3 but for the CPU-decoded ASTC, igpu-fix)
+     if (tex.async) {   // (igpu-fix: uploaded again before its background decode was copied in: all of it again)
+@@ -2079,10 +2079,14 @@ bool upload(Texture& tex, const Ranges* dirty) {
+                     st_unswizzle_ns +=
+                         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - u0).count();
+                 }
+-                if (keytex && y0 == 0 && th == g.th && block_bytes == prompt_tex::kBlocks)
++                if (keytex && y0 == 0 && th == g.th && block_bytes == prompt_tex::kBlocks) {
++                    tex.keytex_gen = prompt_tex_gen();
+                     tex.keytex_wait = prompt_tex_apply(blocks) < 0;
+-                if (ocarina && y0 == 0 && th == g.th && block_bytes == ocarina_tex::kBlocks)
++                }
++                if (ocarina && y0 == 0 && th == g.th && block_bytes == ocarina_tex::kBlocks) {
++                    tex.keytex_gen = ocarina_tex_gen();
+                     tex.keytex_wait = ocarina_tex_apply(blocks) < 0;
++                }
+                 if (tex.astc && tex.bc) {   // (igpu-fix: decoded, then encoded as BC3 into the staging)
+                     static thread_local std::vector<uint8_t> rgba;
+                     rgba.resize((size_t)g.w * px_h * g.d * 4);
+@@ -3271,12 +3275,15 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
+         tex->upload_gen = gen;
+         return tex;
+     }
+-    if (tex->keytex_wait && !tex->gpu_written) {   // (relink: a HUD cross letter or an ocarina note uploaded before its
+-                                                   // family was known: prompt_tex.h, ocarina_tex.h)
+-        const int s = ocarina_tex_shape(*tex) ? ocarina_tex_state() : prompt_tex_state();
+-        if (s >= 0) {
++    if (!tex->gpu_written && (prompt_tex_shape(*tex) || ocarina_tex_shape(*tex))) {
++        // (relink: re-upload HUD cross letters or ocarina notes when first announced or when active prompt generation changes)
++        const bool is_oc = ocarina_tex_shape(*tex);
++        const int s = is_oc ? ocarina_tex_state() : prompt_tex_state();
++        const uint32_t cur_gen = is_oc ? ocarina_tex_gen() : prompt_tex_gen();
++        if ((tex->keytex_wait && s >= 0) || (cur_gen != 0 && tex->keytex_gen != cur_gen)) {
+             tex->keytex_wait = false;
+-            if (s > 0) {   // (uploaded again, whole: replaced now)
++            tex->keytex_gen = cur_gen;
++            if (s >= 0) {
+                 tex->checked_epoch = epoch;
+                 const uint32_t gen = memory_generation();
+                 if (upload(*tex, nullptr)) tex->upload_value = rec_value, tex->upload_seg = tl_seg, tex->upload_gen = gen;
+diff --git a/gpu/vk/vk_texture.h b/gpu/vk/vk_texture.h
+index 0a17cd3..3ec54ea 100644
+--- a/gpu/vk/vk_texture.h
++++ b/gpu/vk/vk_texture.h
+@@ -85,6 +85,7 @@ struct Texture {
+     uint64_t prefetched_frame = 0;   // (relink, RX_VK_PREFETCH: the present it was made ahead at, 0: made by a draw)
+     bool drawn = false;              // (and whether a draw used it since)
+     bool keytex_wait = false;  // (relink) one of the HUD cross's letters, uploaded before its family was known (prompt_tex.h)
++    uint32_t keytex_gen = 0;   // (relink) prompt/ocarina announcement generation applied on last upload (live hot-swap)
+     std::unordered_map<uint64_t, VkImageView> views;
+     // (relink, issue 21) a compressed image the game renders into through raw views (one texel a block): a plain image of
+     // the view's format, a level's size in blocks, stands in for that level as the attachment (vk_texture.cpp stand-ins)
+diff --git a/host/hos_sdl.c b/host/hos_sdl.c
+index 90897ae..21abf71 100644
+--- a/host/hos_sdl.c
++++ b/host/hos_sdl.c
+@@ -21,6 +21,7 @@ static struct {
+     /* controllers */
+     void *PadOpen, *PadClose, *PadConnected, *PadsUpdate, *PadButton, *PadAxis, *PadName, *PadRumble;
+     void *PadHasSensor, *PadSensorEnable, *PadSensorData;   /* (motion: optional, NULL in an SDL without them) */
++    void *PadGetRealType, *PadGetType, *PadGetVendor;      /* (prompt family detection: optional) */
+     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
+     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2) */
+ } f;
+@@ -63,6 +64,10 @@ static int get_all(HMODULE m, int three) {
+     *(FARPROC *)&f.PadHasSensor = GetProcAddress(m, three ? "SDL_GamepadHasSensor" : "SDL_GameControllerHasSensor");
+     *(FARPROC *)&f.PadSensorEnable = GetProcAddress(m, three ? "SDL_SetGamepadSensorEnabled" : "SDL_GameControllerSetSensorEnabled");
+     *(FARPROC *)&f.PadSensorData = GetProcAddress(m, three ? "SDL_GetGamepadSensorData" : "SDL_GameControllerGetSensorData");
++    /* (optional gamepad type/vendor queries for automatic controller prompt adaptation) */
++    *(FARPROC *)&f.PadGetRealType = three ? GetProcAddress(m, "SDL_GetRealGamepadType") : NULL;
++    *(FARPROC *)&f.PadGetType = GetProcAddress(m, three ? "SDL_GetGamepadType" : "SDL_GameControllerGetType");
++    *(FARPROC *)&f.PadGetVendor = GetProcAddress(m, three ? "SDL_GetGamepadVendor" : "SDL_GameControllerGetVendor");
+     if (three) {
+         GET(SetWindowPosition, "SDL_SetWindowPosition");
+         GET(GetPrimaryDisplay, "SDL_GetPrimaryDisplay");
+@@ -575,6 +580,92 @@ int32_t hos_sdl_pad_id(void *pad) {
+     return version == 3 ? (int32_t)CALL(uint32_t (*)(void *), GetGamepadID)(pad)
+                         : CALL(int32_t (*)(void *), JoystickInstanceID)(CALL(void *(*)(void *), GetJoystick)(pad));
+ }
++static int contains_ci(const char *hay, const char *needle) {
++    if (!hay || !needle || !*needle) return 0;
++    const size_t nlen = strlen(needle);
++    for (; *hay; hay++) {
++        size_t i = 0;
++        while (i < nlen && hay[i]) {
++            unsigned char a = (unsigned char)hay[i], b = (unsigned char)needle[i];
++            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
++            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
++            if (a != b) break;
++            i++;
++        }
++        if (i == nlen) return 1;
++    }
++    return 0;
++}
++/* Classifies an open SDL gamepad into 0 Nintendo, 1 Xbox, 2 PlayStation, or -1 unknown. */
++int hos_sdl_pad_family(void *pad) {
++    if (!pad) return -1;
++    int t = 0;
++    if (f.PadGetRealType) t = CALL(int (*)(void *), PadGetRealType)(pad);
++    if (t == 0 && f.PadGetType) t = CALL(int (*)(void *), PadGetType)(pad);
++    if (version == 3) {
++        /* SDL3 SDL_GamepadType: 2..3 Xbox, 4..6 PlayStation, 7..10 Nintendo Switch. */
++        if (t >= 4 && t <= 6) return 2;
++        if (t >= 7 && t <= 10) return 0;
++        if (t == 2 || t == 3) return 1;
++    } else if (version == 2) {
++        /* SDL2 SDL_GameControllerType: 3,4,7 PlayStation, 5,11..13 Nintendo Switch, 1,2 Xbox. */
++        if (t == 3 || t == 4 || t == 7) return 2;
++        if (t == 5 || (t >= 11 && t <= 13)) return 0;
++        if (t == 1 || t == 2) return 1;
++    }
++    if (f.PadGetVendor) {
++        const uint16_t vid = CALL(uint16_t (*)(void *), PadGetVendor)(pad);
++        if (vid == 0x054Cu) return 2;   /* Sony Interactive Entertainment */
++        if (vid == 0x057Eu) return 0;   /* Nintendo */
++        if (vid == 0x045Eu || vid == 0x28DEu) return 1;   /* Microsoft / Valve */
++    }
++    const char *name = hos_sdl_pad_name(pad);
++    if (contains_ci(name, "dualsense") || contains_ci(name, "dualshock") || contains_ci(name, "playstation") ||
++        contains_ci(name, "ps5") || contains_ci(name, "ps4") || contains_ci(name, "ps3") || contains_ci(name, "sony"))
++        return 2;
++    if (contains_ci(name, "switch") || contains_ci(name, "joy-con") || contains_ci(name, "joycon") ||
++        contains_ci(name, "pro controller") || contains_ci(name, "nintendo"))
++        return 0;
++    if (contains_ci(name, "xbox") || contains_ci(name, "xinput") || contains_ci(name, "steam"))
++        return 1;
++    if (version == 3 && t == 1) return 1;   /* SDL_GAMEPAD_TYPE_STANDARD */
++    return -1;
++}
++#ifndef _WIN32
++int hos_display_owns_sdl(void);
++#endif
++/* Best-effort startup probe of connected SDL gamepads before the polling loop runs.
++   Prefers physical PlayStation (2) or Nintendo (0) over simultaneous virtual Xbox (1). */
++int hos_sdl_probe_connected_family(void) {
++    if (getenv("HOS_NO_SDL")) return -1;
++    const int active = hos_sdl_active_pad_family();
++    if (active >= 0) return active;
++#ifndef _WIN32
++    /* On POSIX when the window thread owns SDL, never race SDL from another thread. */
++    if (hos_display_owns_sdl()) return -1;
++#endif
++    if (!hos_sdl_load()) return -1;
++    hos_sdl_hint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
++    hos_sdl_hint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
++    if (!hos_sdl_init(HOS_SDL_GAMEPAD)) return -1;
++    hos_sdl_pads_update();
++    int32_t ids[32];
++    int opens[32];
++    const int nj = hos_sdl_pads_list(ids, opens, 32);
++    int best = -1;
++    for (int j = 0; j < nj; j++) {
++        void *gc = hos_sdl_pad_open(opens[j]);
++        if (!gc) continue;
++        const int fam = hos_sdl_pad_family(gc);
++        hos_sdl_pad_close(gc);
++        if (fam == 2 || fam == 0) {
++            best = fam;
++            break;
++        }
++        if (fam == 1 && best < 0) best = 1;
++    }
++    return best;
++}
+ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms) {
+     if (version == 3) CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
+     else CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadRumble)(pad, low, high, ms);
+diff --git a/host/hos_sdl.h b/host/hos_sdl.h
+index e64379c..ab46ba0 100644
+--- a/host/hos_sdl.h
++++ b/host/hos_sdl.h
+@@ -72,6 +72,10 @@ int hos_sdl_pad_button(void *pad, int button);
+ int16_t hos_sdl_pad_axis(void *pad, int axis);
+ const char *hos_sdl_pad_name(void *pad);
+ int32_t hos_sdl_pad_id(void *pad);
++/* Connected controller prompt family: 0 Nintendo, 1 Xbox, 2 PlayStation, -1 unknown/none. */
++int hos_sdl_pad_family(void *pad);
++int hos_sdl_probe_connected_family(void);
++int hos_sdl_active_pad_family(void);
+ void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
+ /* motion sensors (SDL_SENSOR_ACCEL m/s^2, SDL_SENSOR_GYRO rad/s, three values each): 0 when the pad or the SDL has none */
+ enum { HOS_SDL_SENSOR_ACCEL = 1, HOS_SDL_SENSOR_GYRO = 2 };
+diff --git a/host/nn_hid.c b/host/nn_hid.c
+index 1d4da96..f144b94 100644
+--- a/host/nn_hid.c
++++ b/host/nn_hid.c
+@@ -533,6 +533,25 @@ void hos_bind(int set, int button, int slot, int code) {
+                 if (code && key_bind[i][k] == code) InterlockedExchange(&key_bind[i][k], 0);
+         InterlockedExchange(&key_bind[button][slot], code);
+     }
++    if (set == HOS_BIND_PAD) {
++        void hos_prompts_on_bindings_changed(void);
++        hos_prompts_on_bindings_changed();
++    }
++}
++
++int hos_xinput_connected(void) {
++#ifdef _WIN32
++    if (!xinput_get) {
++        HMODULE x = LoadLibraryA("xinput1_4.dll");
++        if (!x) x = LoadLibraryA("xinput9_1_0.dll");
++        if (x) xinput_get = (XInputGetStateFn)GetProcAddress(x, "XInputGetState");
++    }
++    for (int p = 0; p < XUSER_MAX_COUNT && xinput_get; p++) {
++        XINPUT_STATE xs;
++        if (xinput_get((DWORD)p, &xs) == ERROR_SUCCESS) return 1;
++    }
++#endif
++    return 0;
+ }
+ 
+ static volatile LONG pad_raw_now;   /* the gamepads' inputs at the last read, 1 << HOS_PAD_* */
+@@ -588,7 +607,12 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
+             retry[p] = now + 1000000000LL;
+             continue;
+         }
+-        if (!was_connected[p]) hos_log("hid: controller %d connected", p);
++        if (!was_connected[p]) {
++            hos_log("hid: controller %d connected", p);
++            int hos_sdl_active_pad_family(void);
++            void hos_prompts_on_pad_family(int family);
++            if (hos_sdl_active_pad_family() < 0) hos_prompts_on_pad_family(1);
++        }
+         was_connected[p] = 1;
+         const WORD w = xs.Gamepad.wButtons;
+         for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
+diff --git a/host/pad_sdl.c b/host/pad_sdl.c
+index 77ea6c7..0f4a69f 100644
+--- a/host/pad_sdl.c
++++ b/host/pad_sdl.c
+@@ -22,6 +22,7 @@
+ #include "hos_sdl.h"
+ #include "hos_motion.h"
+ #include "hos_stick.h"
++#include "prompts.h"
+ #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
+ 
+ void hos_host_thread_register_self(const char *name);   /* hos_prof.c */
+@@ -46,8 +47,10 @@ static struct {
+     uint32_t serial;
+     float bias[3], bias_t;
+     int has_bias;
++    int family;   /* 0 Nintendo, 1 Xbox, 2 PlayStation, -1 unknown */
+ } pads[MAX_PADS];
+ static uint32_t pads_opened;
++static volatile LONG active_pad_family = -1;
+ static SRWLOCK state_lock = SRWLOCK_INIT;
+ static uint64_t state_buttons;
+ static int32_t state_stick[4];
+@@ -222,6 +225,7 @@ static void pads_poll(void) {
+                     pads[i].rumble_lo = pads[i].rumble_hi = 0;
+                     pads[i].rumble_ns = 0;
+                     pads[i].motion = pads[i].motion_on = 0;
++                    pads[i].family = -1;
+                 }
+             int32_t ids[32];
+             int opens[32];
+@@ -246,8 +250,12 @@ static void pads_poll(void) {
+                 pads[slot].used_ns = now, pads[slot].input_sig = 0;   /* (just connected: the one about to be used) */
+                 pads[slot].serial = ++pads_opened;
+                 pads[slot].has_bias = 0;
+-                hos_log("hid: controller \"%s\" connected (SDL)%s", hos_sdl_pad_name(gc),
+-                        pads[slot].motion ? ", with a gyroscope" : "");
++                pads[slot].family = hos_sdl_pad_family(gc);
++                static const char *const fam_label[3] = {"Nintendo", "Xbox", "PlayStation"};
++                hos_log("hid: controller \"%s\" connected (SDL)%s%s%s", hos_sdl_pad_name(gc),
++                        pads[slot].motion ? ", with a gyroscope" : "",
++                        pads[slot].family >= 0 ? ", prompts: " : "",
++                        pads[slot].family >= 0 ? fam_label[pads[slot].family] : "");
+             }
+         }
+         uint64_t b = 0;
+@@ -290,6 +298,41 @@ static void pads_poll(void) {
+             }
+         }
+         motion_poll(now, count);
++        /* Determine active controller prompt family: latest-used pad wins, except when a
++           physical PlayStation/Nintendo pad fires within 50 ms of a virtual Xbox mirror. */
++        int best_family = -1;
++        int64_t latest_used = 0;
++        for (int i = 0; i < MAX_PADS; i++) {
++            if (!pads[i].gc || pads[i].family < 0) continue;
++            if (pads[i].used_ns > latest_used) latest_used = pads[i].used_ns;
++        }
++        if (latest_used > 0) {
++            for (int i = 0; i < MAX_PADS; i++) {
++                if (!pads[i].gc || pads[i].family < 0) continue;
++                if (latest_used - pads[i].used_ns <= 50000000LL) {
++                    if (pads[i].family == 2 || pads[i].family == 0) {
++                        best_family = pads[i].family;
++                        break;
++                    }
++                    if (best_family < 0) best_family = pads[i].family;
++                }
++            }
++        }
++        if (best_family < 0) {
++            for (int i = 0; i < MAX_PADS; i++) {
++                if (!pads[i].gc || pads[i].family < 0) continue;
++                if (pads[i].family == 2 || pads[i].family == 0) {
++                    best_family = pads[i].family;
++                    break;
++                }
++                if (best_family < 0) best_family = pads[i].family;
++            }
++        }
++        if (best_family >= 0 && InterlockedExchange(&active_pad_family, best_family) != best_family) {
++            hos_prompts_on_pad_family(best_family);
++        } else if (count == 0) {
++            InterlockedExchange(&active_pad_family, -1);
++        }
+         AcquireSRWLockExclusive(&state_lock);
+         state_buttons = b;
+         memcpy(state_stick, s, sizeof s);
+@@ -359,6 +402,7 @@ int hos_sdl_motion_history(HosMotionSample *out, int max) {
+ }
+ /* (the Insert menu's Motion controls row) 0 no controller, 1 controllers with no gyroscope, 2 one with a gyroscope */
+ int hos_sdl_gyro_status(void) { return (int)gyro_status; }
++int hos_sdl_active_pad_family(void) { return (int)InterlockedCompareExchange(&active_pad_family, -1, -1); }
+ 
+ /* Vibration from the game (0..1 amplitudes of the low and high bands), for the pads that rumble. */
+ void hos_sdl_rumble(float low, float high) {
+diff --git a/host/prompts.c b/host/prompts.c
+index 1997df8..a514733 100644
+--- a/host/prompts.c
++++ b/host/prompts.c
+@@ -332,38 +332,81 @@ int prompts_make(const char *dir, const char *family, const int binding[HOS_SW_N
+ #define FONT_PATH "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
+ static const char *const family_names[3] = {"nintendo", "xbox", "playstation"};
+ 
+-/* The family chosen: HOS_BUTTON_PROMPTS, else button_prompts= in relink_options.ini beside the game, else 0 (the game's
+-   own). *from says which */
+-static int chosen_family(const char *game_dir, char sep, const char **from) {
++/* The mode chosen: HOS_BUTTON_PROMPTS, else button_prompts= in relink_options.ini beside the game, else HOS_PROMPT_AUTO (3).
++   *from says which source decided it. */
++static int chosen_mode(const char *game_dir, char sep, const char **from) {
+     const char *e = getenv("HOS_BUTTON_PROMPTS");
+     if (e && *e) {
+         *from = "HOS_BUTTON_PROMPTS";
+-        if (!strcmp(e, "1") || !_stricmp(e, "xbox")) return 1;
+-        if (!strcmp(e, "2") || !_stricmp(e, "playstation") || !_stricmp(e, "ps")) return 2;
+-        if (!strcmp(e, "0") || !_stricmp(e, "nintendo") || !_stricmp(e, "switch")) return 0;
+-        hos_log("prompts: HOS_BUTTON_PROMPTS=%s is not 0, xbox or playstation: the ini's choice", e);
++        if (!strcmp(e, "3") || !_stricmp(e, "auto")) return HOS_PROMPT_AUTO;
++        if (!strcmp(e, "1") || !_stricmp(e, "xbox")) return HOS_PROMPT_XBOX;
++        if (!strcmp(e, "2") || !_stricmp(e, "playstation") || !_stricmp(e, "ps")) return HOS_PROMPT_PLAYSTATION;
++        if (!strcmp(e, "0") || !_stricmp(e, "nintendo") || !_stricmp(e, "switch")) return HOS_PROMPT_NINTENDO;
++        hos_log("prompts: HOS_BUTTON_PROMPTS=%s is not auto, 0, xbox or playstation: the ini's choice", e);
+     }
+     *from = "button_prompts in relink_options.ini";
+     char path[MAX_PATH];
+     snprintf(path, sizeof path, "%s%crelink_options.ini", game_dir, sep);
+     FILE *f = fopen(path, "r");
+-    int v = 0;
++    int v = HOS_PROMPT_AUTO;
+     if (f) {
+         char line[80];
+         while (fgets(line, sizeof line, f))
+             if (!strncmp(line, "button_prompts=", 15)) v = atoi(line + 15);
+         fclose(f);
+     }
+-    return v >= 0 && v <= 2 ? v : 0;
++    return v >= HOS_PROMPT_NINTENDO && v <= HOS_PROMPT_AUTO ? v : HOS_PROMPT_AUTO;
+ }
+ 
+ int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
+ int hos_binding(int set, int button, int slot);              /* nn_hid.c */
++int hos_xinput_connected(void);                              /* nn_hid.c */
++int hos_sdl_active_pad_family(void);                         /* pad_sdl.c */
++int hos_sdl_probe_connected_family(void);                    /* hos_sdl.c */
+ void rx_option_set(int id, int value);                       /* rx_backend.c */
+ 
+-/* What the font was given, for the renderer's HUD cross letters (gpu/vk/prompt_tex.h): HOS_PROMPTS_TEX_VALUE, -1 not
+-   decided yet */
++/* What the font was given, for the renderer's HUD cross letters and ocarina notes (gpu/vk/prompt_tex.h):
++   HOS_PROMPTS_TEX_VALUE, -1 not decided yet. */
+ static volatile LONG tex_value = -1;
++static volatile LONG prompt_mode = -1;         /* 0..=3 (HOS_PROMPT_*), -1 not decided yet */
++static volatile LONG last_pad_family = -1;     /* latest connected controller family (0..=2) */
++static volatile LONG active_family = -1;       /* family currently announced to the renderer (0..=2) */
++static volatile LONG prompts_assets_ready = 0; /* 1 when prompts.txt exists and no RomFS font mod overrides */
++static char cached_game_dir[MAX_PATH];
++static char cached_sep = '\\';
++
++/* Detects the initial prompt family at startup: active SDL pad -> one-shot SDL probe -> XInput -> Xbox default. */
++static int detect_initial_family(const char **source) {
++    int fam = hos_sdl_active_pad_family();
++    if (fam >= 0 && fam <= 2) {
++        *source = "active SDL controller";
++        InterlockedExchange(&last_pad_family, fam);
++        return fam;
++    }
++    fam = hos_sdl_probe_connected_family();
++    if (fam >= 0 && fam <= 2) {
++        *source = "connected SDL controller";
++        InterlockedExchange(&last_pad_family, fam);
++        return fam;
++    }
++    if (hos_xinput_connected()) {
++        *source = "connected XInput controller";
++        InterlockedExchange(&last_pad_family, HOS_PROMPT_XBOX);
++        return HOS_PROMPT_XBOX;
++    }
++    *source = "auto default (no controller detected yet)";
++    return HOS_PROMPT_XBOX;
++}
++
++static void announce_prompts_family(int fam) {
++    int binding[HOS_SW_N];
++    for (int i = 0; i < HOS_SW_N; i++) binding[i] = hos_binding(HOS_BIND_PAD, i, 0);
++    const int eff = (fam >= HOS_PROMPT_XBOX && fam <= HOS_PROMPT_PLAYSTATION && prompts_assets_ready) ? fam : 0;
++    InterlockedExchange(&active_family, fam);
++    InterlockedExchange(&tex_value, HOS_PROMPTS_TEX_VALUE(eff, binding[HOS_SW_A], binding[HOS_SW_B],
++                                                          binding[HOS_SW_X], binding[HOS_SW_Y]));
++    hos_prompts_announce();
++}
+ 
+ /* The renderer told what the font was given (the family, 0 when the game's own font stays, and Switch A, B, X and Y's
+    inputs); rx_backend.c rx_start calls it again once the renderer is there, for a font opened before that */
+@@ -372,6 +415,47 @@ void hos_prompts_announce(void) {
+     if (v >= 0) rx_option_set(HOS_PROMPTS_TEX_ID, (int)v);
+ }
+ 
++void hos_prompts_on_pad_family(int family) {
++    if (family < HOS_PROMPT_NINTENDO || family > HOS_PROMPT_PLAYSTATION) return;
++    InterlockedExchange(&last_pad_family, family);
++    const LONG mode = InterlockedCompareExchange(&prompt_mode, -1, -1);
++    if (mode != HOS_PROMPT_AUTO) return;
++    const LONG cur = InterlockedCompareExchange(&active_family, -1, -1);
++    if (cur == family) return;
++    hos_log("prompts: controller changed -> %s prompts (auto)", family_names[family]);
++    announce_prompts_family(family);
++}
++
++void hos_prompts_set_mode(int mode) {
++    if (mode < HOS_PROMPT_NINTENDO || mode > HOS_PROMPT_AUTO) return;
++    InterlockedExchange(&prompt_mode, mode);
++    int eff = mode;
++    if (mode == HOS_PROMPT_AUTO) {
++        const LONG lp = InterlockedCompareExchange(&last_pad_family, -1, -1);
++        eff = (lp >= HOS_PROMPT_NINTENDO && lp <= HOS_PROMPT_PLAYSTATION) ? (int)lp : HOS_PROMPT_XBOX;
++    }
++    hos_log("prompts: mode set -> %s (active: %s)", mode == HOS_PROMPT_AUTO ? "auto" : family_names[mode],
++            family_names[eff]);
++    announce_prompts_family(eff);
++}
++
++void hos_prompts_on_bindings_changed(void) {
++    const LONG cur_mode = InterlockedCompareExchange(&prompt_mode, -1, -1);
++    if (cur_mode < 0) return;
++    int mode = (int)cur_mode;
++    if (cached_game_dir[0]) {
++        const char *from = "";
++        mode = chosen_mode(cached_game_dir, cached_sep, &from);
++        InterlockedExchange(&prompt_mode, mode);
++    }
++    int eff = mode;
++    if (mode == HOS_PROMPT_AUTO) {
++        const LONG lp = InterlockedCompareExchange(&last_pad_family, -1, -1);
++        eff = (lp >= HOS_PROMPT_NINTENDO && lp <= HOS_PROMPT_PLAYSTATION) ? (int)lp : HOS_PROMPT_XBOX;
++    }
++    announce_prompts_family(eff);
++}
++
+ /* nn_fs.c OpenFile, for a read: the file to open instead of guest's, 1 when there is one. Decided at the font's first
+    open; a later open of it gets the same answer */
+ int hos_prompts_redirect(const char *guest, char *out, size_t cap) {
+@@ -390,17 +474,35 @@ int hos_prompts_redirect(const char *guest, char *out, size_t cap) {
+         char *b = n ? strrchr(game, '\\') : NULL, *s = n ? strrchr(game, '/') : NULL;
+         char *slash = b > s ? b : s;
+         const char sep = slash ? *slash : '\\';
+-        if (slash) *slash = 0;
++        if (slash) {
++            *slash = 0;
++            snprintf(cached_game_dir, sizeof cached_game_dir, "%s", game);
++            cached_sep = sep;
++        }
+         const char *from = "";
+-        const int fam = slash ? chosen_family(game, sep, &from) : 0;
++        const int mode = slash ? chosen_mode(game, sep, &from) : HOS_PROMPT_AUTO;
++        InterlockedExchange(&prompt_mode, mode);
++        const char *det_src = from;
++        int fam = mode;
++        if (mode == HOS_PROMPT_AUTO) {
++            fam = detect_initial_family(&det_src);
++        }
+         int binding[HOS_SW_N];
+         for (int i = 0; i < HOS_SW_N; i++) binding[i] = hos_binding(HOS_BIND_PAD, i, 0);
++        int has_assets = 0;
++        if (slash && !hos_mods_romfs(rel, mod, sizeof mod)) {
++            char probe_dir[MAX_PATH], probe_txt[MAX_PATH];
++            snprintf(probe_dir, sizeof probe_dir, "%s%cprompts", game, sep);
++            snprintf(probe_txt, sizeof probe_txt, "%s%cprompts.txt", probe_dir, sep);
++            if (GetFileAttributesA(probe_txt) != INVALID_FILE_ATTRIBUTES) has_assets = 1;
++        }
++        InterlockedExchange(&prompts_assets_ready, has_assets);
+         if (!slash) {
+             hos_log("prompts: the game folder is not known: the game's own button font");
+-        } else if (fam == 0) {
+-            hos_log("prompts: the game's own button font (%s)", from);
+         } else if (hos_mods_romfs(rel, mod, sizeof mod)) {
+             hos_log("prompts: a mod gives %s (%s): it is used, not the %s labels", FONT_PATH, mod, family_names[fam]);
++        } else if (fam == HOS_PROMPT_NINTENDO) {
++            hos_log("prompts: the game's own button font (%s: %s)", from, det_src);
+         } else {
+             char dir[MAX_PATH], path[MAX_PATH], note[600];
+             snprintf(dir, sizeof dir, "%s%cprompts", game, sep);
+@@ -413,16 +515,15 @@ int hos_prompts_redirect(const char *guest, char *out, size_t cap) {
+                 snprintf(path, sizeof path, "%s%ccache%cExternal.%s.bfotf.zs", dir, sep, sep, family_names[fam]);
+                 if (prompts_make(dir, family_names[fam], binding, path, note, sizeof note)) {
+                     snprintf(cache, sizeof cache, "%s", path);
+-                    hos_log("prompts: %s labels (%s): %s; the game reads %s", family_names[fam], from, note, path);
++                    hos_log("prompts: %s labels (%s; %s): %s; the game reads %s", family_names[fam], from, det_src, note,
++                            path);
+                 } else {
+                     hos_log("prompts: %s; the game's own button font", note);
+                 }
+             }
+         }
+-        /* (the HUD cross's letters follow what the font was given: the family when the font was made, else the game's own) */
+-        InterlockedExchange(&tex_value, HOS_PROMPTS_TEX_VALUE(cache[0] ? fam : 0, binding[HOS_SW_A], binding[HOS_SW_B],
+-                                                              binding[HOS_SW_X], binding[HOS_SW_Y]));
+-        hos_prompts_announce();
++        /* (the HUD cross's letters and ocarina notes follow the active family and can hot-swap live on reconnect) */
++        announce_prompts_family(fam);
+         InterlockedExchange(&state, 2);
+     }
+     if (!cache[0]) return 0;
+diff --git a/host/prompts.h b/host/prompts.h
+index 38f0aec..99a5dcf 100644
+--- a/host/prompts.h
++++ b/host/prompts.h
+@@ -14,9 +14,23 @@ int prompts_make(const char *dir, const char *family, const int binding[HOS_SW_N
+    -1 for an input without a label (the D-pad, Home, none) */
+ int prompts_position_of_pad(int pad);
+ 
++/* Prompt family & mode constants shared by host/prompts.c, host/pad_sdl.c, and host/nn_hid.c. */
++enum {
++    HOS_PROMPT_NINTENDO = 0,
++    HOS_PROMPT_XBOX = 1,
++    HOS_PROMPT_PLAYSTATION = 2,
++    HOS_PROMPT_AUTO = 3
++};
++
+ /* nn_fs.c OpenFile: the file to read instead of guest's, 1 when there is one (the game's External font, with Xbox or
+    PlayStation prompts chosen and no mod giving it) */
+ int hos_prompts_redirect(const char *guest, char *out, size_t cap);
+ /* rx_backend.c rx_start: the renderer told again what the font was given, when it was decided before the renderer started
+    (gpu/vk/prompt_tex.h: the HUD cross's letters follow it) */
+ void hos_prompts_announce(void);
++/* pad_sdl.c / nn_hid.c: notifies prompt adaptation when the active connected controller family changes (0..=2). */
++void hos_prompts_on_pad_family(int family);
++/* nn_hid.c: re-reads mode/bindings and re-announces HUD cross & ocarina prompt textures after layout/binding changes. */
++void hos_prompts_on_bindings_changed(void);
++/* Explicit mode update (HOS_PROMPT_NINTENDO..HOS_PROMPT_AUTO). */
++void hos_prompts_set_mode(int mode);

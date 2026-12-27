@@ -13,8 +13,9 @@
 //!   parent directories, bounded reads (`MAX_SETTINGS_BYTES`), and `M10` host-path redaction.
 
 use oot_contracts::{
-    FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler, UpscalerMode,
-    UpscalerQuality, UpscalingConfig, SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1,
+    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler,
+    UpscalerMode, UpscalerQuality, UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    SETTINGS_SCHEMA_VERSION_V1,
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, num::NonZeroU32};
@@ -93,6 +94,17 @@ struct SettingsDocument {
     extras_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upscaling_config: Option<UpscalingConfigDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    button_prompts: Option<ButtonPromptsModeDocument>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ButtonPromptsModeDocument {
+    Auto,
+    Nintendo,
+    Xbox,
+    PlayStation,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,6 +197,12 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>, CodecError> {
                 FramePacingMode::Smooth => FramePacingModeDocument::Smooth,
             },
         }),
+        button_prompts: match settings.button_prompts() {
+            ButtonPromptsMode::Auto => None,
+            ButtonPromptsMode::Nintendo => Some(ButtonPromptsModeDocument::Nintendo),
+            ButtonPromptsMode::Xbox => Some(ButtonPromptsModeDocument::Xbox),
+            ButtonPromptsMode::PlayStation => Some(ButtonPromptsModeDocument::PlayStation),
+        },
     };
     let bytes = serde_json::to_vec(&document)?;
     // Enforce the encoded size ceiling so persisted files remain bounded.
@@ -281,7 +299,15 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
         document.extras_enabled,
     )
     .map_err(CodecError::Settings)?;
-    Ok(base.with_upscaling_config(upscaling_config))
+    let button_prompts = match document.button_prompts {
+        None | Some(ButtonPromptsModeDocument::Auto) => ButtonPromptsMode::Auto,
+        Some(ButtonPromptsModeDocument::Nintendo) => ButtonPromptsMode::Nintendo,
+        Some(ButtonPromptsModeDocument::Xbox) => ButtonPromptsMode::Xbox,
+        Some(ButtonPromptsModeDocument::PlayStation) => ButtonPromptsMode::PlayStation,
+    };
+    Ok(base
+        .with_upscaling_config(upscaling_config)
+        .with_button_prompts(button_prompts))
 }
 
 #[cfg(test)]
@@ -391,6 +417,33 @@ mod tests {
         let mut maximum = encode(&Settings::default()).unwrap();
         maximum.resize(MAX_SETTINGS_BYTES, b' ');
         assert_eq!(decode(&maximum).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn round_trips_button_prompts_modes_and_omits_auto_default() {
+        let auto_bytes = encode(&Settings::default()).unwrap();
+        let auto_text = std::str::from_utf8(&auto_bytes).unwrap();
+        assert!(!auto_text.contains("button_prompts"));
+        assert_eq!(
+            decode(&auto_bytes).unwrap().button_prompts(),
+            ButtonPromptsMode::Auto
+        );
+
+        let explicit_auto = br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"button_prompts":"auto"}"#;
+        assert_eq!(
+            decode(explicit_auto).unwrap().button_prompts(),
+            ButtonPromptsMode::Auto
+        );
+
+        for mode in [
+            ButtonPromptsMode::Nintendo,
+            ButtonPromptsMode::Xbox,
+            ButtonPromptsMode::PlayStation,
+        ] {
+            let value = Settings::default().with_button_prompts(mode);
+            let encoded = encode(&value).unwrap();
+            assert_eq!(decode(&encoded).unwrap(), value);
+        }
     }
 
     #[test]

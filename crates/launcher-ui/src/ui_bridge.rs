@@ -398,6 +398,8 @@ pub enum UiIntent {
     CycleFramePacing,
     /// Adjusts U13 upscaler sharpening strength by a signed delta, clamped to `0..=100`.
     AdjustUpscalerSharpness(i32),
+    /// Cycles controller button prompt display mode (`Auto -> Nintendo -> Xbox -> PlayStation`).
+    CycleButtonPrompts,
     /// Cycles the Built-In Save Relay provider on `SavesPage`.
     CycleRelayProvider,
     /// Initiates connection or OAuth sign-in for the selected Built-In Save Relay provider.
@@ -465,6 +467,11 @@ fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
     let Some(current) = snapshot.draft_settings else {
         return false;
     };
+    if intent == UiIntent::CycleButtonPrompts {
+        return app.set_draft_settings(
+            current.with_button_prompts(current.button_prompts().cycle_next()),
+        );
+    }
     let target = target_profile_from_snapshot(&snapshot);
     let cfg = current.upscaling_config();
     let (mode, quality, sharpness, frame_pacing) = match intent {
@@ -492,7 +499,8 @@ fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
             adjust_upscaler_sharpness(cfg.sharpness(), delta),
             cfg.frame_pacing(),
         ),
-        UiIntent::CycleRelayProvider
+        UiIntent::CycleButtonPrompts
+        | UiIntent::CycleRelayProvider
         | UiIntent::ConnectRelayProvider
         | UiIntent::DisconnectRelay => return false,
     };
@@ -629,6 +637,7 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_settings_upscaler_sharpness(i32::from(upscaling.sharpness));
     window.set_settings_frame_pacing(format_frame_pacing(upscaling.frame_pacing).into());
     window.set_settings_graphics_backend(graphics_backend.into());
+    window.set_settings_button_prompts(settings.button_prompts_label.into());
 
     // Saves / conflict page
     let saves = &snapshot.saves;
@@ -932,6 +941,26 @@ impl LauncherUiController {
                 };
                 let effect = core.app.borrow().trigger_steam(action);
                 core.enqueue_and_flush(Some(effect));
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_cycle_button_prompts(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::CycleButtonPrompts);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
             });
         }
 

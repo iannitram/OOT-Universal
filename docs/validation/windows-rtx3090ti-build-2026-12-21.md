@@ -52,4 +52,17 @@
 ## 5. Still Owed Under `M15`
 - Local Steam shortcut registration + Steam Fossilize coexistence check (`oot-steam`).
 - `oot-install rollback-windows` save-preservation check after a real save file exists.
-- Full 1-hour physical controller play session and multi-device `save-relay` sync round trips across the 4 active 1.0 devices.
+- Full 1-hour physical controller play session (including live controller plug/unplug prompt hot-swap across Xbox/PlayStation/Nintendo pads) and multi-device `save-relay` sync round trips across the 4 active 1.0 devices.
+
+## 6. Adaptive Controller Button Prompts Rebuild & Launcher `1.0.5` (2026-12-26)
+- **Embedded ProjectReLink patch series:** Exported LF-only `crates/build/patches/0001-adaptive-controller-prompts.patch` + `patches.manifest` (`oot-relink-patches.v1`, 13 files, `gpu/vk/vk_api.h` untouched to preserve shader-cache compatibility) and verified `stage_relink_source` applies it cleanly against the pinned commit.
+- **Launcher updates (`1.0.3` -> `1.0.4` -> `1.0.5`):**
+  - `1.0.4`: Added `ControllerPromptFamily` / `classify_controller_family` (`oot-platform-support`), `ButtonPromptsMode` (`Auto` default, `Nintendo`, `Xbox`, `PlayStation`) across `oot-contracts`, `oot-settings-codec`, `oot-launcher` (`--button-prompts`, `settings.button_prompts`), and `oot-launcher-ui` (`SettingsPage` toggle).
+  - `1.0.5`: Live boot caught `relink_pipelines_warm.txt.stuck` written during driver warm-up timeout handling; expanded `WINDOWS_RUNTIME_ONLY_FILES` to allowlist `relink_pipelines_warm.txt.stuck`, `relink_exefs_mods_told.txt`, and transient `.tmp` staging files for allowlisted runtime/mutable sidecars (`oot-install status-windows` reports `active_verified: true`).
+- **Patched full-PGO rebuild & shader-cache reuse:**
+  - `oot-universal.exe --headless --auto-setup --production-setup --grant-toolchain-consent` succeeded (`setup=Ready`, `generation_verified=true`, `relink-game.exe` `478,807,040` bytes, `relink_vk.dll` `8,386,560` bytes, all 5 prompt assets present: `keytex.bin`, `ocarina.bin`, `playstation.otf`, `xbox.otf`, `prompts.txt`).
+  - Migrated `relink_programs.bin` (`7,006,781,005` bytes) + `relink_programs.idx` (`1,072,096` bytes) into the new generation: `--prepare-shaders` kept all `46,590` program keys (`38,809` programs prepared with `0 new` in `10.8 s`, `8,520 / 8,520` driver-cache pipelines warmed in `143.1 s`, `5,030` compute pipelines precompiled, total `193.6 s`, exit code `0`).
+- **Live RTX 3090 Ti boot verification:**
+  - Initial 25 s boot: `GAME_ALIVE_AFTER_25S=True`, `4,970.8 MiB` WS, `623` frames rendered, clean window shutdown.
+  - Follow-up 25 s boot with `RX_VK_WARM=0` and `button_prompts=3`: `GAME_ALIVE_AFTER_25S=True`, `3,392.8 MiB` WS, `581` frames rendered, Vulkan 1.4 / FSR 3.1.4 active, clean shutdown.
+  - Zero-flag `oot-universal.exe --headless --print-state` returned `page=Continue`, `generation_verified=true`, `settings.button_prompts=auto`, `continue_card.can_continue=true` both before and after live runs (including with `relink_pipelines_warm.txt.stuck` present).

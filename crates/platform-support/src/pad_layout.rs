@@ -111,6 +111,101 @@ pub enum FaceLayout {
     Xbox,
 }
 
+/// Controller button-prompt glyph family matched by the runtime and launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControllerPromptFamily {
+    /// Nintendo Switch glyphs (`A/B/X/Y` right/bottom/top/left).
+    Nintendo,
+    /// Xbox / Steam Deck glyphs (`A/B/X/Y` bottom/right/left/top).
+    Xbox,
+    /// PlayStation glyphs (`Cross/Circle/Square/Triangle`).
+    PlayStation,
+}
+
+impl ControllerPromptFamily {
+    /// Returns the lowercase runtime environment token (`"nintendo"`, `"xbox"`, `"playstation"`).
+    #[must_use]
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Nintendo => "nintendo",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+        }
+    }
+
+    /// Returns the `relink_options.ini` `button_prompts` integer code (`0`, `1`, or `2`).
+    #[must_use]
+    pub const fn ini_code(self) -> u8 {
+        match self {
+            Self::Nintendo => 0,
+            Self::Xbox => 1,
+            Self::PlayStation => 2,
+        }
+    }
+
+    /// Returns the corresponding physical face-button layout preset.
+    #[must_use]
+    pub const fn face_layout(self) -> FaceLayout {
+        match self {
+            Self::Nintendo => FaceLayout::Nintendo,
+            Self::Xbox | Self::PlayStation => FaceLayout::Xbox,
+        }
+    }
+}
+
+/// Classifies a connected controller into a [`ControllerPromptFamily`] using its optional USB
+/// vendor ID, optional product ID, and human-readable device name.
+///
+/// Mirrors the runtime classification in `host/hos_sdl.c::hos_sdl_pad_family`:
+/// - Sony (`0x054C`) -> [`ControllerPromptFamily::PlayStation`]
+/// - Nintendo (`0x057E`) -> [`ControllerPromptFamily::Nintendo`]
+/// - Microsoft (`0x045E`) and Valve / Steam Deck (`0x28DE`) -> [`ControllerPromptFamily::Xbox`]
+/// - Multi-mode vendors (such as 8BitDo or Hori) and unknown IDs fall back to case-insensitive
+///   device name matching, then [`ControllerPromptFamily::Xbox`].
+#[must_use]
+pub fn classify_controller_family(
+    vendor_id: Option<u16>,
+    _product_id: Option<u16>,
+    name: &str,
+) -> ControllerPromptFamily {
+    if let Some(vid) = vendor_id {
+        match vid {
+            0x054C => return ControllerPromptFamily::PlayStation,
+            0x057E => return ControllerPromptFamily::Nintendo,
+            0x045E | 0x28DE => return ControllerPromptFamily::Xbox,
+            _ => {}
+        }
+    }
+    let lower = name.to_ascii_lowercase();
+    if [
+        "dualsense",
+        "dualshock",
+        "playstation",
+        "ps5",
+        "ps4",
+        "ps3",
+        "sony",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return ControllerPromptFamily::PlayStation;
+    }
+    if ["switch", "joy-con", "joycon", "pro controller", "nintendo"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return ControllerPromptFamily::Nintendo;
+    }
+    if ["xbox", "xinput", "steam"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return ControllerPromptFamily::Xbox;
+    }
+    ControllerPromptFamily::Xbox
+}
+
 impl FaceLayout {
     /// Returns the default face-button layout for a given host platform.
     #[must_use]
@@ -633,5 +728,68 @@ mod tests {
         assert_eq!(HatDirection::Down.to_bit(), bits::DPAD_DOWN);
         assert_eq!(HatDirection::Left.to_bit(), bits::DPAD_LEFT);
         assert_eq!(HatDirection::Right.to_bit(), bits::DPAD_RIGHT);
+    }
+
+    #[test]
+    fn classifies_controller_prompt_families_by_vid_and_name() {
+        assert_eq!(
+            classify_controller_family(Some(0x054C), Some(0x0CE6), "Wireless Controller"),
+            ControllerPromptFamily::PlayStation
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x054C), Some(0x09CC), "DualShock 4"),
+            ControllerPromptFamily::PlayStation
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x057E), Some(0x2009), "Pro Controller"),
+            ControllerPromptFamily::Nintendo
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x057E), Some(0x2006), "Joy-Con (L)"),
+            ControllerPromptFamily::Nintendo
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x045E), Some(0x0B12), "Xbox Wireless Controller"),
+            ControllerPromptFamily::Xbox
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x28DE), Some(0x11FF), "Steam Virtual Gamepad"),
+            ControllerPromptFamily::Xbox
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x2DC8), Some(0x6006), "8BitDo Switch Pro Controller"),
+            ControllerPromptFamily::Nintendo
+        );
+        assert_eq!(
+            classify_controller_family(Some(0x2DC8), Some(0x3106), "8BitDo Ultimate XInput"),
+            ControllerPromptFamily::Xbox
+        );
+        assert_eq!(
+            classify_controller_family(None, None, "PS5 DualSense Edge"),
+            ControllerPromptFamily::PlayStation
+        );
+        assert_eq!(
+            classify_controller_family(None, None, "Generic USB Gamepad"),
+            ControllerPromptFamily::Xbox
+        );
+
+        assert_eq!(ControllerPromptFamily::Nintendo.as_env_str(), "nintendo");
+        assert_eq!(ControllerPromptFamily::Xbox.as_env_str(), "xbox");
+        assert_eq!(
+            ControllerPromptFamily::PlayStation.as_env_str(),
+            "playstation"
+        );
+        assert_eq!(ControllerPromptFamily::Nintendo.ini_code(), 0);
+        assert_eq!(ControllerPromptFamily::Xbox.ini_code(), 1);
+        assert_eq!(ControllerPromptFamily::PlayStation.ini_code(), 2);
+        assert_eq!(
+            ControllerPromptFamily::Nintendo.face_layout(),
+            FaceLayout::Nintendo
+        );
+        assert_eq!(ControllerPromptFamily::Xbox.face_layout(), FaceLayout::Xbox);
+        assert_eq!(
+            ControllerPromptFamily::PlayStation.face_layout(),
+            FaceLayout::Xbox
+        );
     }
 }

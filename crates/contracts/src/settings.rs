@@ -197,6 +197,84 @@ impl Default for UpscalingConfig {
     }
 }
 
+/// Controller button-prompt display mode (`host/prompts.c` and `relink_options.ini`).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ButtonPromptsMode {
+    /// Automatically adapts prompts to the connected controller (default).
+    #[default]
+    Auto,
+    /// Forces Nintendo Switch button glyphs (`button_prompts=0`).
+    Nintendo,
+    /// Forces Xbox / Steam Deck button glyphs (`button_prompts=1`).
+    Xbox,
+    /// Forces PlayStation button glyphs (`button_prompts=2`).
+    PlayStation,
+}
+
+impl ButtonPromptsMode {
+    /// Returns the canonical lowercase token used in CLI flags and `HOS_BUTTON_PROMPTS`.
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nintendo => "nintendo",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+        }
+    }
+
+    /// Returns the `relink_options.ini` `button_prompts` integer value (`0..=3`).
+    pub const fn ini_value(self) -> &'static str {
+        match self {
+            Self::Nintendo => "0",
+            Self::Xbox => "1",
+            Self::PlayStation => "2",
+            Self::Auto => "3",
+        }
+    }
+
+    /// Returns the full user-facing label for settings UI.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Connected Controller)",
+            Self::Nintendo => "Nintendo Switch",
+            Self::Xbox => "Xbox",
+            Self::PlayStation => "PlayStation",
+        }
+    }
+
+    /// Returns the concise user-facing label for compact controls.
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Nintendo => "Nintendo",
+            Self::Xbox => "Xbox",
+            Self::PlayStation => "PlayStation",
+        }
+    }
+
+    /// Cycles through `Auto -> Nintendo -> Xbox -> PlayStation -> Auto`.
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Auto => Self::Nintendo,
+            Self::Nintendo => Self::Xbox,
+            Self::Xbox => Self::PlayStation,
+            Self::PlayStation => Self::Auto,
+        }
+    }
+
+    /// Parses a CLI or environment token (`auto`/`3`, `nintendo`/`switch`/`0`, `xbox`/`1`,
+    /// `playstation`/`ps`/`2`) case-insensitively.
+    pub fn parse_token(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" | "3" => Some(Self::Auto),
+            "nintendo" | "switch" | "0" => Some(Self::Nintendo),
+            "xbox" | "1" => Some(Self::Xbox),
+            "playstation" | "ps" | "2" => Some(Self::PlayStation),
+            _ => None,
+        }
+    }
+}
+
 /// In-memory settings values for the current schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Settings {
@@ -206,6 +284,7 @@ pub struct Settings {
     upscaler: Upscaler,
     extras_enabled: bool,
     upscaling_config: UpscalingConfig,
+    button_prompts: ButtonPromptsMode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -269,6 +348,7 @@ impl Settings {
             upscaler,
             extras_enabled,
             upscaling_config: UpscalingConfig::default(),
+            button_prompts: ButtonPromptsMode::Auto,
         })
     }
 
@@ -276,6 +356,17 @@ impl Settings {
     pub const fn with_upscaling_config(mut self, upscaling_config: UpscalingConfig) -> Self {
         self.upscaling_config = upscaling_config;
         self
+    }
+
+    /// Sets the controller button-prompt display mode (`Auto` by default).
+    pub const fn with_button_prompts(mut self, mode: ButtonPromptsMode) -> Self {
+        self.button_prompts = mode;
+        self
+    }
+
+    /// Updates the controller button-prompt display mode in place.
+    pub fn set_button_prompts(&mut self, mode: ButtonPromptsMode) {
+        self.button_prompts = mode;
     }
 
     /// Validates that the configured native upscaler mode is supported on `target`.
@@ -340,10 +431,16 @@ impl Settings {
     pub const fn frame_pacing(self) -> FramePacingMode {
         self.upscaling_config.frame_pacing()
     }
+
+    /// Returns the configured controller button-prompt display mode.
+    pub const fn button_prompts(self) -> ButtonPromptsMode {
+        self.button_prompts
+    }
 }
 
 impl Default for Settings {
-    // Defaults to native resolution, 60 FPS cap, upscaler off, extras disabled, and default U13 config.
+    // Defaults to native resolution, 60 FPS cap, upscaler off, extras disabled, default U13 config,
+    // and automatic controller button prompts.
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -352,6 +449,7 @@ impl Default for Settings {
             upscaler: Upscaler::Off,
             extras_enabled: false,
             upscaling_config: UpscalingConfig::default(),
+            button_prompts: ButtonPromptsMode::Auto,
         }
     }
 }
@@ -374,6 +472,67 @@ mod tests {
         assert_eq!(settings.upscaler_quality(), UpscalerQuality::Quality);
         assert_eq!(settings.upscaler_sharpness(), DEFAULT_UPSCALER_SHARPNESS);
         assert_eq!(settings.frame_pacing(), FramePacingMode::Auto);
+        assert_eq!(settings.button_prompts(), ButtonPromptsMode::Auto);
+    }
+
+    #[test]
+    fn button_prompts_mode_tokens_ini_values_and_cycle() {
+        assert_eq!(
+            ButtonPromptsMode::parse_token("auto"),
+            Some(ButtonPromptsMode::Auto)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("3"),
+            Some(ButtonPromptsMode::Auto)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("Nintendo"),
+            Some(ButtonPromptsMode::Nintendo)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("switch"),
+            Some(ButtonPromptsMode::Nintendo)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("0"),
+            Some(ButtonPromptsMode::Nintendo)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("XBOX"),
+            Some(ButtonPromptsMode::Xbox)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("1"),
+            Some(ButtonPromptsMode::Xbox)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("PlayStation"),
+            Some(ButtonPromptsMode::PlayStation)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("ps"),
+            Some(ButtonPromptsMode::PlayStation)
+        );
+        assert_eq!(
+            ButtonPromptsMode::parse_token("2"),
+            Some(ButtonPromptsMode::PlayStation)
+        );
+        assert_eq!(ButtonPromptsMode::parse_token("unknown"), None);
+
+        assert_eq!(ButtonPromptsMode::Auto.ini_value(), "3");
+        assert_eq!(ButtonPromptsMode::Nintendo.ini_value(), "0");
+        assert_eq!(ButtonPromptsMode::Xbox.ini_value(), "1");
+        assert_eq!(ButtonPromptsMode::PlayStation.ini_value(), "2");
+
+        let mut mode = ButtonPromptsMode::Auto;
+        mode = mode.cycle_next();
+        assert_eq!(mode, ButtonPromptsMode::Nintendo);
+        mode = mode.cycle_next();
+        assert_eq!(mode, ButtonPromptsMode::Xbox);
+        mode = mode.cycle_next();
+        assert_eq!(mode, ButtonPromptsMode::PlayStation);
+        mode = mode.cycle_next();
+        assert_eq!(mode, ButtonPromptsMode::Auto);
     }
 
     #[test]

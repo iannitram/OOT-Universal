@@ -303,6 +303,61 @@ fn headless_parse_args_and_render_state_wire_u13_upscaling_overrides() {
 }
 
 #[test]
+fn headless_cli_button_prompts_override_persists_and_renders() {
+    use oot_contracts::ButtonPromptsMode;
+    use oot_launcher::headless::{
+        parse_args, render_state, run_headless, HeadlessConfig, HeadlessError,
+    };
+
+    let bad = parse_args(
+        ["--button-prompts", "invalid"]
+            .into_iter()
+            .map(String::from),
+    );
+    assert!(matches!(bad, Err(HeadlessError::Usage(_))));
+
+    let parsed = parse_args(
+        ["--button-prompts", "playstation"]
+            .into_iter()
+            .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(parsed.button_prompts, Some(ButtonPromptsMode::PlayStation));
+
+    let dir = temp_dir("headless-button-prompts");
+    let settings_path = dir.join("settings.json");
+    let outcome = run_headless(
+        &HeadlessConfig {
+            settings_path: Some(settings_path.clone()),
+            runtime: Some(dir.join("relink")),
+            user_dir: Some(dir.join("saves")),
+            button_prompts: Some(ButtonPromptsMode::PlayStation),
+            ..HeadlessConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    let rendered = render_state(&outcome);
+    assert!(
+        rendered.contains("settings.button_prompts=playstation\n"),
+        "{rendered}"
+    );
+
+    let reloaded = SettingsService::start(
+        SettingsStore::File(settings_path),
+        dir.join("relink"),
+        dir.join("saves"),
+    )
+    .unwrap();
+    assert_eq!(
+        reloaded.current().button_prompts(),
+        ButtonPromptsMode::PlayStation
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn macos_metal_cache_dir_resolves_inside_app_support_layout() {
     use oot_launcher::headless::{macos_metal_cache_dir, MACOS_METAL_CACHE_DIR_NAME};
     use std::path::Path;

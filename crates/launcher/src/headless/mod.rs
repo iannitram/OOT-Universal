@@ -18,10 +18,10 @@ use oot_contracts::continue_session::{
 use oot_contracts::launcher_focus::Focus;
 use oot_contracts::setup_progress::SetupEvent;
 use oot_contracts::{
-    AboutSummary, Architecture, CopyIdentity, FramePacingMode, LaunchMode, LauncherPage,
-    LicenseInfo, SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect, SavesViewModel,
-    Settings, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile, ToolchainConsent,
-    UpscalerMode, UpscalerQuality, UpscalingConfig, MAX_UPSCALER_SHARPNESS,
+    AboutSummary, Architecture, ButtonPromptsMode, CopyIdentity, FramePacingMode, LaunchMode,
+    LauncherPage, LicenseInfo, SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect,
+    SavesViewModel, Settings, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile,
+    ToolchainConsent, UpscalerMode, UpscalerQuality, UpscalingConfig, MAX_UPSCALER_SHARPNESS,
 };
 
 use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
@@ -127,6 +127,8 @@ pub struct HeadlessConfig {
     pub upscaler_sharpness: Option<u8>,
     /// Optional `U13` presentation frame-pacing override (`--frame-pacing`).
     pub frame_pacing: Option<FramePacingMode>,
+    /// Optional controller button-prompt override (`--button-prompts`).
+    pub button_prompts: Option<ButtonPromptsMode>,
     pub cli_navs: Vec<Nav>,
 }
 
@@ -614,6 +616,16 @@ where
                 let raw = next_value(&mut iter, "--frame-pacing")?;
                 cfg.frame_pacing = Some(parse_frame_pacing(&raw)?);
             }
+            "--button-prompts" => {
+                let raw = next_value(&mut iter, "--button-prompts")?;
+                cfg.button_prompts = Some(ButtonPromptsMode::parse_token(&raw).ok_or_else(
+                    || {
+                        HeadlessError::Usage(format!(
+                            "invalid --button-prompts value (expected auto, nintendo, xbox, or playstation): {raw}"
+                        ))
+                    },
+                )?);
+            }
             "--nav" => {
                 let raw = next_value(&mut iter, "--nav")?;
                 cfg.cli_navs.push(parse_nav_command(&raw)?);
@@ -957,7 +969,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--provision-windows-toolchain] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--relay-status | --relay-setup-nextcloud <HTTPS_URL> <USER> | --relay-signin <gdrive|dropbox> | --relay-signout] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--provision-windows-toolchain] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--relay-status | --relay-setup-nextcloud <HTTPS_URL> <USER> | --relay-signin <gdrive|dropbox> | --relay-signout] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>] [--button-prompts <auto|nintendo|xbox|playstation>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -1276,6 +1288,10 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
     out.push_str(&format!(
         "settings.extras_enabled={}\n",
         snap.settings_view.extras_enabled
+    ));
+    out.push_str(&format!(
+        "settings.button_prompts={}\n",
+        snap.settings_view.button_prompts.as_env_str()
     ));
     out.push_str(&format!(
         "continue_card.can_continue={}\n",
@@ -1642,6 +1658,7 @@ fn apply_cli_upscaling_overrides(
         && config.upscaler_quality.is_none()
         && config.upscaler_sharpness.is_none()
         && config.frame_pacing.is_none()
+        && config.button_prompts.is_none()
     {
         return Ok(base);
     }
@@ -1653,7 +1670,9 @@ fn apply_cli_upscaling_overrides(
         config.frame_pacing.unwrap_or(current.frame_pacing()),
     )
     .map_err(SettingsServiceError::from)?;
-    let updated = base.with_upscaling_config(updated_cfg);
+    let updated = base
+        .with_upscaling_config(updated_cfg)
+        .with_button_prompts(config.button_prompts.unwrap_or(base.button_prompts()));
     updated
         .validate_for_target(target)
         .map_err(SettingsServiceError::from)?;

@@ -50,6 +50,7 @@ export component MainWindow inherits Window {
     in property <int> settings-upscaler-sharpness: 50;
     in property <string> settings-frame-pacing: "Auto";
     in property <string> settings-graphics-backend: "Vulkan";
+    in property <string> settings-button-prompts: "Auto (Connected Controller)";
 
     // Saves / conflict page state
     in property <string> saves-sync-status: "Synced";
@@ -100,6 +101,7 @@ export component MainWindow inherits Window {
     callback cycle-upscaler-quality();
     callback cycle-frame-pacing();
     callback adjust-upscaler-sharpness(int);
+    callback cycle-button-prompts();
     // Built-in cloud save-relay callbacks (Saves page)
     callback cycle-relay-provider();
     callback connect-relay-provider();
@@ -237,11 +239,13 @@ export component MainWindow inherits Window {
                 settings-upscaler-sharpness: root.settings-upscaler-sharpness;
                 settings-frame-pacing: root.settings-frame-pacing;
                 settings-graphics-backend: root.settings-graphics-backend;
+                settings-button-prompts: root.settings-button-prompts;
                 activate-target(page, target) => { root.activate-target(page, target); }
                 cycle-upscaler-mode => { root.cycle-upscaler-mode(); }
                 cycle-upscaler-quality => { root.cycle-upscaler-quality(); }
                 cycle-frame-pacing => { root.cycle-frame-pacing(); }
                 adjust-upscaler-sharpness(delta) => { root.adjust-upscaler-sharpness(delta); }
+                cycle-button-prompts => { root.cycle-button-prompts(); }
             }
 
             if root.active-page == 3 : saves_page := SavesPage {

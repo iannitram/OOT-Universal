@@ -480,7 +480,6 @@ mod manifest {
 }
 
 /// Runs only where the pinned commit is in the local object database.
-#[cfg(unix)]
 mod real_pin {
     use super::*;
 
@@ -505,6 +504,7 @@ mod real_pin {
         has.then_some(git_dir)
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_real_pin_takes_the_checked_in_series() {
         let Some(git_dir) = pinned_objects() else {
@@ -523,5 +523,33 @@ mod real_pin {
         assert_eq!(p.patched_files.len(), 4);
         assert!(p.file_count > 1000);
         assert!(staging.join("gpu/vk/vk_main.cpp").is_file());
+    }
+
+    #[test]
+    fn the_real_pin_takes_the_default_adaptive_prompt_patch_series() {
+        use oot_build_probe::relink_source::{
+            default_relink_patch_manifest, write_default_relink_patches,
+        };
+        let manifest = default_relink_patch_manifest();
+        assert_eq!(manifest.pin, "16cba0845075868d211c63674156fa37401d852e");
+        assert_eq!(manifest.patches.len(), 1);
+        assert_eq!(manifest.patches[0].before.len(), 13);
+        let tmp = TempDir::new();
+        let patch_dir = tmp.join("patches");
+        let written = write_default_relink_patches(&patch_dir).unwrap();
+        assert_eq!(written.series_digest(), manifest.series_digest());
+
+        let Some(git_dir) = pinned_objects() else {
+            eprintln!("skipped: the pinned commit is not in the local git objects");
+            return;
+        };
+        let staging = tmp.join("staging-prompts");
+        let p = stage_relink_source(&git_dir, &written, &patch_dir, &staging).unwrap();
+        assert_eq!(p.pin, "16cba0845075868d211c63674156fa37401d852e");
+        assert_eq!(p.patch_count, 1);
+        assert_eq!(p.patched_files.len(), 13);
+        assert!(p.file_count > 1000);
+        assert!(staging.join("host/prompts.c").is_file());
+        assert!(staging.join("gpu/vk/prompt_tex.h").is_file());
     }
 }

@@ -303,10 +303,47 @@ fn u13_callbacks_are_ignored_while_file_picker_modal_is_open() {
     win.invoke_cycle_upscaler_quality();
     win.invoke_cycle_frame_pacing();
     win.invoke_adjust_upscaler_sharpness(10);
+    win.invoke_cycle_button_prompts();
 
     assert_eq!(win.get_settings_upscaler_mode().as_str(), "Auto");
     assert_eq!(win.get_settings_upscaler_quality().as_str(), "Quality");
     assert_eq!(win.get_settings_frame_pacing().as_str(), "Auto");
     assert_eq!(win.get_settings_upscaler_sharpness(), 50);
+    assert_eq!(
+        win.get_settings_button_prompts().as_str(),
+        "Auto (Connected Controller)"
+    );
     assert!(!win.get_settings_dirty());
+}
+
+#[test]
+fn button_prompts_callback_cycles_all_four_modes_and_marks_dirty() {
+    let windows = TargetProfile::new(Architecture::X86_64, TargetPlatform::Windows).unwrap();
+    let (controller, _effects) = make_controller_for_target(windows, Settings::default());
+    let win = controller.window();
+
+    win.invoke_select_page(2);
+    assert_eq!(
+        win.get_settings_button_prompts().as_str(),
+        "Auto (Connected Controller)"
+    );
+
+    win.invoke_cycle_button_prompts();
+    assert_eq!(
+        win.get_settings_button_prompts().as_str(),
+        "Nintendo Switch"
+    );
+    assert!(win.get_settings_dirty());
+
+    win.invoke_cycle_button_prompts();
+    assert_eq!(win.get_settings_button_prompts().as_str(), "Xbox");
+
+    win.invoke_cycle_button_prompts();
+    assert_eq!(win.get_settings_button_prompts().as_str(), "PlayStation");
+
+    win.invoke_cycle_button_prompts();
+    assert_eq!(
+        win.get_settings_button_prompts().as_str(),
+        "Auto (Connected Controller)"
+    );
 }
