@@ -14,7 +14,7 @@ serde_json = "1"
 # Desktop builds embed real HTTPS (ureq + rustls) and OS credential storage (keyring v4);
 # Android and iOS cross-check targets stay pure Rust with the C/JNI callback seam (`ffi`).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-save-relay = { git = "https://github.com/iannitram/save-relay", rev = "fe0615c703a27c59b9ec7abd56fe958af761978a", default-features = false, features = ["http", "keyring"] }
+save-relay = { git = "https://github.com/iannitram/save-relay", rev = "e570b46b8facd1b0caed4c88680732a6dee8c99a", default-features = false, features = ["http", "keyring"] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-save-relay = { git = "https://github.com/iannitram/save-relay", rev = "fe0615c703a27c59b9ec7abd56fe958af761978a", default-features = false, features = ["ffi"] }
+save-relay = { git = "https://github.com/iannitram/save-relay", rev = "e570b46b8facd1b0caed4c88680732a6dee8c99a", default-features = false, features = ["ffi"] }
