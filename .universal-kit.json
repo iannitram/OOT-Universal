@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "kit_version": "0.5.0",
+  "kit_commit": "4ee2657",
+  "slug": "oot",
+  "repo": "OOT-Universal",
+  "profiles": [
+    "common",
+    "switch",
+    "cpp"
+  ],
+  "managed": {
+    "docs/toolchain.md": {
+      "src": "docs/toolchain.md",
+      "sha256": "704c625597b8159049a3d245ce10a9192b28427aea815c3143ea1554f0aba00c"
+    },
+    "docs/relay-pull.md": {
+      "src": "docs/relay-pull.md",
+      "sha256": "fa5d06f16fa2d04a9164ad9658ab001c70c306dd47aaed4b793941fb8bfb477e"
+    },
+    "tools/check_toolchain.py": {
+      "src": "tools/check_toolchain.py",
+      "sha256": "938b9d607fb6b512692dc21142ba5a6c83b9542c3abe2563a3a1dae2f43bc341"
+    },
+    "tools/stage_relay_pull.py": {
+      "src": "tools/stage_relay_pull.py",
+      "sha256": "8f0e9f6bc2087dee396624439a04aa361b6d257d335c9ad2f100765f42d74ee9"
+    },
+    "tools/build_common.sh": {
+      "src": "tools/build_common.sh",
+      "sha256": "19107c4ff1a8b965b3c091d8b395c862958b41882499cb8d98d20797bf7f3bd3"
+    },
+    "tools/build_version.sh": {
+      "src": "tools/build_version.sh",
+      "sha256": "1577d93601d104be425461f8dfa97d85379b274dc6416f7661a9562d5906df6f"
+    },
+    "tools/check_pins.sh": {
+      "src": "tools/check_pins.sh",
+      "sha256": "6487daf92cb4e03b9311edf985fae754ecb0de0606969d4008907151c9e4e4cd"
+    },
+    "tools/check_release_tag.sh": {
+      "src": "tools/check_release_tag.sh",
+      "sha256": "1a8658887d0cc196b6cb5d4143b6a0b48ee39b34cecf3e877bbf5f8cf25cc1e9"
+    },
+    "tools/copy_notice.sh": {
+      "src": "tools/copy_notice.sh",
+      "sha256": "e25af2142440274f8c12c6c6272c4fd5c2daabe4ffaa64c33a9ff36d082aa9b5"
+    },
+    "tools/fetch_pinned.sh": {
+      "src": "tools/fetch_pinned.sh",
+      "sha256": "0a529dc2a65464d24dd26ceab25a272417c1916a887356f7434bbe6e53cbee7e"
+    },
+    "tools/release_licences.sh": {
+      "src": "tools/release_licences.sh",
+      "sha256": "49eaecec0afc4a2429478655eea06e9a9beb6115783d1b953fcac1449c2f84b2"
+    },
+    "tools/remove_tree.sh": {
+      "src": "tools/remove_tree.sh",
+      "sha256": "d5c1c64250b245c56f68af43b09a80952ee965f9f6e1f6f8441c0df2b7df5ba9"
+    },
+    "tools/upstream_behind.sh": {
+      "src": "tools/upstream_behind.sh",
+      "sha256": "9e0248083ab1817f3c54c7f5f6e4bbfdd6838773a7b85dae13415d6e72a06360"
+    },
+    "tools/no-game-data/LICENSE": {
+      "src": "tools/no-game-data/LICENSE",
+      "sha256": "5f0a3df51f706d205dab59ff1d6952eb54095c4e3dd71b98f0a948862dcce3f4"
+    },
+    "tools/no-game-data/README.md": {
+      "src": "tools/no-game-data/README.md",
+      "sha256": "3323cb2ba20a00a70691beb6cc8676dcf79c6c7bcb2d22d6a0539c8ac420c318"
+    },
+    "tools/no-game-data/check_no_game_data.sh": {
+      "src": "tools/no-game-data/check_no_game_data.sh",
+      "sha256": "3db836407bae1673feca961ea4d3fb028e36a465999d45ad89ed61763aad4245"
+    },
+    "tools/no-game-data/check_release_files.sh": {
+      "src": "tools/no-game-data/check_release_files.sh",
+      "sha256": "a7978ca7ccd21acace7cb56ca3a6ec857620eb43727494111d7e80c2356b5a3d"
+    },
+    "tools/no-game-data/game_data_rules.sh": {
+      "src": "tools/no-game-data/game_data_rules.sh",
+      "sha256": "18cb6f4d04d8599043fd0a1f3a0fefe3de10dbad73b3a395195a84b84846b5a4"
+    },
+    "tools/playtest/frames.py": {
+      "src": "tools/playtest/frames.py",
+      "sha256": "97e1ded3819ac3ba16339753c22c8806d030911e95dc8fe3386b895fe114c6ed"
+    },
+    "tools/playtest/capture_window.ps1": {
+      "src": "tools/playtest/capture_window.ps1",
+      "sha256": "e526f5c7882153c599ee93db9b59fbe9034bbf6e336b661700c4d7add3778e1b"
+    },
+    "tools/playtest/record_window.ps1": {
+      "src": "tools/playtest/record_window.ps1",
+      "sha256": "a632796e88b304be8797a2872434cc4ce11047622a9e46298a531eb056cf1a3f"
+    },
+    "tools/no-game-data/rules-switch.sh": {
+      "src": "tools/no-game-data/rules-switch.sh",
+      "sha256": "d401ce41fea15e06280bd0718f2d5c85709bd3c7f051eb6fd57fdde4c5633506"
+    },
+    "include/universal/env_flag.h": {
+      "src": "include/env_flag.h",
+      "sha256": "f4d172fcf6099a11abe32cdf0c07c4111c025908ab03a9117ce0410e4435f3b7"
+    },
+    "include/universal/ini_file.h": {
+      "src": "include/ini_file.h",
+      "sha256": "1b784dd2148642fc9c9af6530c7c219c8d7363dadb2f65e3b91868645e875dd8"
+    }
+  }
+}

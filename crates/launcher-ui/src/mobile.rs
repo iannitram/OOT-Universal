@@ -44,9 +44,6 @@ pub enum MobileCloudProvider {
 
 impl MobileCloudProvider {
     /// All supported cloud providers in UI display order.
-    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
-
-    /// Returns the human-readable cloud provider label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::GoogleDrive => "Google Drive",
@@ -54,6 +51,9 @@ impl MobileCloudProvider {
             Self::Dropbox => "Dropbox",
         }
     }
+
+    /// All supported cloud providers in UI display order.
+    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
 
     /// Returns the stable lowercase configuration slug matching `save-relay`.
     pub const fn slug(self) -> &'static str {
@@ -216,6 +216,77 @@ impl MobileScreen {
             Self::Setup => Self::Saves,
             Self::About => Self::Setup,
             Self::ThinInstall => Self::About,
+        }
+    }
+}
+
+/// Controller family paired with an Android phone, foldable, or tablet (`M18`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MobilePadKind {
+    /// Unrecognized or generic Bluetooth/USB gamepad (`A/B/X/Y` positional prompts).
+    #[default]
+    Generic,
+    /// Xbox Wireless Controller (`A/B/X/Y`).
+    Xbox,
+    /// PlayStation DualSense (PS5) or DualShock 4 (`Cross/Circle/Square/Triangle` positional prompts).
+    PlayStation,
+    /// Nintendo Switch Pro Controller or Joy-Con (`B/A/Y/X`).
+    Switch,
+    /// Steam Deck / Valve controller (`A/B/X/Y`).
+    SteamDeck,
+}
+
+impl MobilePadKind {
+    /// Canonical lowercase C-ABI token (`"switch"`, `"xbox"`, `"playstation"`, `"deck"`, `"generic"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+            Self::SteamDeck => "deck",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// Classifies an Android `InputDevice` from `(vendor_id, product_id, name)`.
+    pub fn detect(vendor: Option<u16>, product: Option<u16>, name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        match (vendor, product) {
+            (Some(0x28de), Some(0x1205)) => return Self::SteamDeck,
+            (Some(0x057e), _) => return Self::Switch,
+            (Some(0x045e), _) => return Self::Xbox,
+            (Some(0x054c), _) => return Self::PlayStation,
+            (
+                Some(0x2dc8),
+                Some(0x6001 | 0x6002 | 0x6006 | 0x6007 | 0x6101 | 0x6102 | 0x9006 | 0x9012),
+            ) => return Self::Switch,
+            (Some(0x2dc8), Some(0x2000)) => return Self::Xbox,
+            _ => {}
+        }
+        if n.contains("nintendo") || n.contains("pro controller") || n.contains("joy-con") {
+            Self::Switch
+        } else if n.contains("xbox") {
+            Self::Xbox
+        } else if n.contains("dualsense")
+            || n.contains("dualshock")
+            || n.contains("playstation")
+            || n.contains("ps5")
+        {
+            Self::PlayStation
+        } else {
+            Self::Generic
+        }
+    }
+
+    /// Positional button prompt bar adapted to the active Android controller (`Xbox A == PS5 Cross (X)`).
+    pub const fn prompt_hint(self) -> &'static str {
+        match self {
+            Self::PlayStation => {
+                "L1/R1: Pages • Options: Settings • Cross (X): Confirm • Circle (O): Back"
+            }
+            Self::Switch => "L/R: Pages • +: Settings • B (South): Confirm • A (East): Back",
+            Self::SteamDeck => "L1/R1: Pages • Menu: Settings • A: Confirm • B: Back",
+            Self::Xbox | Self::Generic => "LB/RB: Pages • Start: Settings • A: Confirm • B: Back",
         }
     }
 }
@@ -388,6 +459,7 @@ pub struct MobileShellController {
     thin_installer: ThinInstallerState,
     selected_install_source: Option<MobileInstallSource>,
     last_download_progress_per_mille: u16,
+    connected_pad_kind: MobilePadKind,
 }
 
 /// Number of focusable primary items on the Continue screen (Launch, Settings, Saves).
@@ -456,6 +528,7 @@ impl MobileShellController {
             thin_installer: ThinInstallerState::ReadyToPlay,
             selected_install_source: None,
             last_download_progress_per_mille: 1000,
+            connected_pad_kind: MobilePadKind::Generic,
         }
     }
 
@@ -479,6 +552,7 @@ impl MobileShellController {
                 MobileCloudProvider::GoogleDrive,
             )),
             last_download_progress_per_mille: 0,
+            connected_pad_kind: MobilePadKind::Generic,
         }
     }
 
@@ -535,6 +609,28 @@ impl MobileShellController {
     /// Records a path-redacted `save-relay` status notice (`M10`).
     pub fn set_relay_notice(&mut self, notice: Option<&str>) {
         self.relay_last_notice = notice.map(redact_mobile_notice);
+    }
+
+    /// Updates the paired Android controller identity and adapts on-screen button prompts.
+    pub fn set_connected_pad(
+        &mut self,
+        vendor: Option<u16>,
+        product: Option<u16>,
+        name: &str,
+    ) -> MobilePadKind {
+        let kind = MobilePadKind::detect(vendor, product, name);
+        self.connected_pad_kind = kind;
+        kind
+    }
+
+    /// Returns the paired Android controller family.
+    pub const fn connected_pad_kind(&self) -> MobilePadKind {
+        self.connected_pad_kind
+    }
+
+    /// Returns the adaptive positional button prompt string for the paired controller.
+    pub const fn controller_prompt_hint(&self) -> &'static str {
+        self.connected_pad_kind.prompt_hint()
     }
 
     /// Returns the current Android thin-installer state.

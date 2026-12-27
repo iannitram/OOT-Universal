@@ -338,8 +338,8 @@ impl ApkToolRunner for FakeApkToolRunner {
 
         match request.tool {
             ApkToolKind::Zipalign => {
-                let src = Path::new(&request.args[4]);
-                let dst = Path::new(&request.args[5]);
+                let src = Path::new(&request.args[request.args.len() - 2]);
+                let dst = Path::new(&request.args[request.args.len() - 1]);
                 fs::copy(src, dst)?;
             }
             ApkToolKind::Apksigner if request.args.first().map(String::as_str) == Some("sign") => {
@@ -416,6 +416,7 @@ fn align_and_sign_uses_env_passwords_and_scrubs_secrets_on_failure() {
     assert_eq!(calls.len(), 4);
     assert_eq!(calls[0].tool, ApkToolKind::Aapt2);
     assert_eq!(calls[1].tool, ApkToolKind::Zipalign);
+    assert_eq!(&calls[1].args[..5], ["-P", "16", "-f", "-v", "4"]);
     assert_eq!(calls[2].tool, ApkToolKind::Apksigner);
     assert_eq!(calls[3].tool, ApkToolKind::Apksigner);
 
