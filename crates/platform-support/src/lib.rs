@@ -8,6 +8,7 @@ pub mod android_driver_trial;
 pub mod android_fold;
 pub mod android_game_mode;
 pub mod android_gpu;
+pub mod android_mali;
 pub mod android_pack;
 pub mod android_pad;
 pub mod android_paths;
