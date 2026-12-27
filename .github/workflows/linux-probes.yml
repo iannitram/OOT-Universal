@@ -11,6 +11,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'docs/validation/steamos-gpu-profiling-2026-12-10*'
       - '.github/workflows/linux-probes.yml'
   push:
     branches: [main]
@@ -24,6 +25,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
+      - 'docs/validation/steamos-gpu-profiling-2026-12-10*'
       - '.github/workflows/linux-probes.yml'
 
 permissions:
@@ -63,8 +65,13 @@ jobs:
           test_summarize_frames
           test_validate_manifest
           test_compare_wait_gpu_samples
+          test_quiet_host_gate
+          test_extract_shot_luma
+          test_capture_doc_provenance
           tools.probes.build.test_linux_package
+          tools.probes.build.test_verify_linux_release_manifest
           tools.probes.android.test_run_android_abi
+          tools.probes.android.test_run_android_compiler
           tools.probes.android.test_run_android_g2
           tools.probes.android.test_run_android_shared_library
           tools.probes.android.test_run_android_storage

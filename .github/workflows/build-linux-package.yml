@@ -80,6 +80,9 @@ jobs:
             --output "$WORK/pkg-v1b.tar"
           cmp -s "$WORK/pkg-v1a.tar" "$WORK/pkg-v1b.tar"
           ./target/debug/oot-install verify --archive "$WORK/pkg-v1a.tar"
+          python3 -B tools/probes/build/verify_linux_release_manifest.py \
+            --archive "$WORK/pkg-v1a.tar" \
+            --emit-manifest "${{ runner.temp }}/oot-universal-linux-release-manifest.txt"
 
           XDG_DATA_HOME="$WORK/xdg-data"
           FAKE_HOME="$WORK/home"
@@ -99,6 +102,14 @@ jobs:
 
           EXEC_PATH="$XDG_DATA_HOME/oot-universal/app/current/bin/oot-universal"
           test -x "$EXEC_PATH"
+          env -i \
+            HOME="$FAKE_HOME" \
+            XDG_DATA_HOME="$XDG_DATA_HOME" \
+            XDG_CONFIG_HOME="$WORK/xdg-config" \
+            XDG_STATE_HOME="$WORK/xdg-state" \
+            PATH="/usr/bin:/bin" \
+            OOT_NO_GUI=1 \
+            "$EXEC_PATH" --headless --print-state | grep -q "^page="
 
           # Register against fake Steam tree.
           ./target/debug/oot-steam register \
@@ -161,7 +172,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-application-package
-          path: ${{ runner.temp }}/oot-universal-linux-package.tar
+          path: |
+            ${{ runner.temp }}/oot-universal-linux-package.tar
+            ${{ runner.temp }}/oot-universal-linux-release-manifest.txt
           if-no-files-found: error
           retention-days: 7
       - name: Post CI failure summary comment
