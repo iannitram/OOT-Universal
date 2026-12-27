@@ -444,3 +444,135 @@ fn thin_installer_controller_and_touch_navigation_reaches_continue() {
         MobileShellAction::StartCloudAuth(MobileCloudProvider::Nextcloud)
     );
 }
+
+#[test]
+fn thin_installer_blocks_mid_transfer_dpad_mutation_and_resumes_on_touch_tap_and_redacts_drive_paths(
+) {
+    use oot_launcher_ui::{MobileCloudProvider, MobileInstallSource, ThinInstallerState};
+
+    let cfg = MobileShellConfig {
+        viewport_width: 2560,
+        viewport_height: 1600,
+        safe_area_top: 48,
+        safe_area_bottom: 48,
+        ..MobileShellConfig::default_for(MobilePlatform::AndroidNativeActivity)
+    };
+    let mut ctrl = MobileShellController::new_thin_installer(cfg);
+    let nextcloud = MobileInstallSource::CloudRelay(MobileCloudProvider::Nextcloud);
+
+    // 1. D-pad presses during Authenticating, DownloadingGame, and SyncingSaves do not mutate
+    // focused_index or selected_install_source.
+    assert_eq!(
+        ctrl.select_install_source(nextcloud),
+        MobileShellAction::StartCloudAuth(MobileCloudProvider::Nextcloud)
+    );
+    assert_eq!(
+        ctrl.thin_installer_state(),
+        ThinInstallerState::Authenticating(MobileCloudProvider::Nextcloud)
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(MobileGamepadButton::DpadUp)),
+        MobileShellAction::None
+    );
+    assert_eq!(ctrl.focused_index(), nextcloud.index());
+    assert_eq!(ctrl.selected_install_source(), Some(nextcloud));
+
+    assert_eq!(
+        ctrl.complete_cloud_auth(MobileCloudProvider::Nextcloud),
+        MobileShellAction::PullGamePayload {
+            source: nextcloud,
+            resume: false,
+        }
+    );
+    ctrl.report_download_progress(625);
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadRight
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(ctrl.focused_index(), nextcloud.index());
+    assert_eq!(ctrl.selected_install_source(), Some(nextcloud));
+
+    // Interrupt with a Windows drive-letter path and verify M10 redaction.
+    ctrl.interrupt_download(Some("io failed: C:\\Users\\player\\part.bin"));
+    assert_eq!(
+        ctrl.thin_installer_state(),
+        ThinInstallerState::SelectingSource
+    );
+    assert_eq!(ctrl.relay_last_notice(), Some("io failed: <redacted path>"));
+    ctrl.set_relay_notice(Some("bad drive: D:secret.bin"));
+    assert_eq!(ctrl.relay_last_notice(), Some("bad drive: <redacted path>"));
+    ctrl.set_relay_notice(Some("a: timeout"));
+    assert_eq!(ctrl.relay_last_notice(), Some("a: timeout"));
+
+    // 2. Touch-tapping the interrupted Nextcloud band (0.2..0.4 -> y = 500) resumes at 625‰.
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::TouchTap {
+            x: 1200.0,
+            y: 500.0
+        }),
+        MobileShellAction::PullGamePayload {
+            source: nextcloud,
+            resume: true,
+        }
+    );
+    assert_eq!(
+        ctrl.thin_installer_state(),
+        ThinInstallerState::DownloadingGame {
+            provider: Some(MobileCloudProvider::Nextcloud),
+            progress_per_mille: 625,
+            resumed: true,
+        }
+    );
+
+    // D-pad presses during SyncingSaves also do not mutate selection.
+    assert_eq!(
+        ctrl.complete_game_download(),
+        MobileShellAction::SyncCloudSaves(MobileCloudProvider::Nextcloud)
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadDown
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::GamepadInput(
+            MobileGamepadButton::DpadLeft
+        )),
+        MobileShellAction::None
+    );
+    assert_eq!(ctrl.focused_index(), nextcloud.index());
+    assert_eq!(ctrl.selected_install_source(), Some(nextcloud));
+
+    // Tapping a different cloud source band (Dropbox, band 2: 0.4..0.6 -> y = 800) resets
+    // progress to 0 and starts fresh auth for Dropbox.
+    ctrl.interrupt_download(None);
+    assert_eq!(
+        ctrl.handle_event(MobileShellEvent::TouchTap {
+            x: 1200.0,
+            y: 800.0
+        }),
+        MobileShellAction::StartCloudAuth(MobileCloudProvider::Dropbox)
+    );
+    assert_eq!(ctrl.thin_installer_state().progress_per_mille(), 0);
+    assert_eq!(
+        ctrl.selected_install_source(),
+        Some(MobileInstallSource::CloudRelay(
+            MobileCloudProvider::Dropbox
+        ))
+    );
+}

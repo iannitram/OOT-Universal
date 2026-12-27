@@ -11,6 +11,7 @@ export component MainWindow inherits Window {
 
     // Top-level state
     in property <int> active-page: 0;
+    in property <string> controller-prompt-hint: "LB/RB: Pages • Start: Settings • A: Confirm • B: Back";
     in property <bool> generation-verified: false;
 
     // Continue card state
@@ -188,7 +189,7 @@ export component MainWindow inherits Window {
                 }
 
                 Text {
-                    text: "LB/RB: Pages • Start: Settings • A: Confirm • B: Back";
+                    text: root.controller-prompt-hint;
                     color: Palette.text-muted;
                     font-size: 12px;
                     vertical-alignment: center;

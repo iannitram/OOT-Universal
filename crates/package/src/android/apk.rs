@@ -1742,7 +1742,8 @@ pub fn align_and_sign_android_apk(
         tool: ApkToolKind::Zipalign,
         program: request.zipalign_bin.clone(),
         args: vec![
-            "-p".to_owned(),
+            "-P".to_owned(),
+            "16".to_owned(),
             "-f".to_owned(),
             "-v".to_owned(),
             "4".to_owned(),

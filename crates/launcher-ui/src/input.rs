@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gilrs::{Axis, Button, EventType, Gilrs};
 use oot_contracts::continue_session::State as SessionState;
-use oot_launcher::Nav;
+use oot_launcher::{pad_kind, Nav, PadKind, PadLayout};
 
 /// Maximum number of raw `gilrs` events drained in a single [`GamepadPoller::poll`] call.
 pub const MAX_EVENTS_PER_POLL: usize = 64;
@@ -22,15 +22,39 @@ pub const MAX_DRAINED_WHILE_PAUSED: usize = 1024;
 /// Maximum number of distinct gamepad IDs tracked concurrently by [`GamepadMapper`].
 const MAX_TRACKED_DEVICES: usize = 16;
 
-/// Maps a standard gamepad button to [`Nav`].
+/// Maps a standard gamepad button to [`Nav`] under positional South=Confirm / East=Back rules.
 pub const fn map_button_to_nav(button: Button) -> Option<Nav> {
+    map_button_to_nav_for_pad(button, PadKind::Xbox, PadLayout::Xbox)
+}
+
+/// Maps a standard gamepad button by physical position for `kind` and confirm `layout`.
+///
+/// Under [`PadLayout::Auto`] and [`PadLayout::Xbox`], Xbox (`A`), PlayStation/PS5 (`Cross`),
+/// Steam Deck (`A`), and Generic pads all confirm on physical `Button::South` and cancel on
+/// `Button::East`. On a Nintendo Switch pad, [`PadLayout::Auto`] / [`PadLayout::Console`] puts
+/// Confirm on physical `Button::East` (`A`) and Back on `Button::South` (`B`), while
+/// [`PadLayout::Xbox`] uses positional `Button::South` (`B`) to confirm.
+pub const fn map_button_to_nav_for_pad(
+    button: Button,
+    kind: PadKind,
+    layout: PadLayout,
+) -> Option<Nav> {
+    let south_confirms = layout.xbox_confirm(kind);
     match button {
         Button::DPadUp => Some(Nav::Up),
         Button::DPadDown => Some(Nav::Down),
         Button::DPadLeft => Some(Nav::Left),
         Button::DPadRight => Some(Nav::Right),
-        Button::South => Some(Nav::Confirm),
-        Button::East => Some(Nav::Back),
+        Button::South => Some(if south_confirms {
+            Nav::Confirm
+        } else {
+            Nav::Back
+        }),
+        Button::East => Some(if south_confirms {
+            Nav::Back
+        } else {
+            Nav::Confirm
+        }),
         Button::Start => Some(Nav::Menu),
         Button::RightTrigger => Some(Nav::PageNext),
         Button::LeftTrigger => Some(Nav::PagePrev),
@@ -183,8 +207,9 @@ struct HeldRepeat {
     next_at: Duration,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct DeviceState {
+    kind: PadKind,
     pressed_buttons: Vec<Button>,
     last_released: Vec<(Button, Duration)>,
     last_emitted: Vec<(Nav, Duration)>,
@@ -192,6 +217,21 @@ struct DeviceState {
     axis_dpad: AxisPairState,
     held_dpad: Option<HeldRepeat>,
     held_stick: Option<HeldRepeat>,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            kind: PadKind::Xbox,
+            pressed_buttons: Vec::new(),
+            last_released: Vec::new(),
+            last_emitted: Vec::new(),
+            left_stick: AxisPairState::default(),
+            axis_dpad: AxisPairState::default(),
+            held_dpad: None,
+            held_stick: None,
+        }
+    }
 }
 
 impl DeviceState {
@@ -214,7 +254,13 @@ impl DeviceState {
     }
 
     /// Records a button press, arms directional repeat if applicable, and enforces release debounce.
-    fn on_button_down(&mut self, button: Button, now: Duration, cfg: GamepadConfig) -> Option<Nav> {
+    fn on_button_down(
+        &mut self,
+        button: Button,
+        now: Duration,
+        cfg: GamepadConfig,
+        layout: PadLayout,
+    ) -> Option<Nav> {
         if self.pressed_buttons.contains(&button) {
             return None;
         }
@@ -225,7 +271,7 @@ impl DeviceState {
         }
         self.pressed_buttons.push(button);
 
-        let nav = map_button_to_nav(button)?;
+        let nav = map_button_to_nav_for_pad(button, self.kind, layout)?;
         if is_directional(nav) {
             self.held_dpad = Some(HeldRepeat {
                 nav,
@@ -344,16 +390,58 @@ impl DeviceState {
 #[derive(Debug)]
 pub struct GamepadMapper {
     config: GamepadConfig,
+    layout: PadLayout,
+    active_kind: PadKind,
     devices: Vec<(usize, DeviceState)>,
 }
 
 impl GamepadMapper {
-    /// Creates a new mapper with `config`.
+    /// Creates a new mapper with `config` and positional [`PadLayout::Auto`] layout.
     pub fn new(config: GamepadConfig) -> Self {
         Self {
             config,
+            layout: PadLayout::Auto,
+            active_kind: PadKind::Xbox,
             devices: Vec::new(),
         }
+    }
+
+    /// Updates the confirm-button layout policy (`Auto`, `Xbox`, or `Console`).
+    pub fn set_layout(&mut self, layout: PadLayout) {
+        self.layout = layout;
+    }
+
+    /// Returns the confirm-button layout policy currently applied by this mapper.
+    pub const fn layout(&self) -> PadLayout {
+        self.layout
+    }
+
+    /// Registers or updates the hardware [`PadKind`] of `device_id` from `(vendor, product, name)`.
+    pub fn register_device_kind(
+        &mut self,
+        device_id: usize,
+        vendor: Option<u16>,
+        product: Option<u16>,
+        name: &str,
+    ) -> PadKind {
+        let kind = pad_kind(vendor, product, name);
+        if let Some(state) = self.device_state_mut(device_id) {
+            state.kind = kind;
+        }
+        if self.devices.len() == 1 {
+            self.active_kind = kind;
+        }
+        kind
+    }
+
+    /// Returns the [`PadKind`] of the most recently used controller (defaulting to [`PadKind::Xbox`]).
+    pub const fn active_pad_kind(&self) -> PadKind {
+        self.active_kind
+    }
+
+    /// Returns the adaptive launcher prompt bar text for the active controller and [`PadLayout`].
+    pub const fn active_prompt_hint(&self) -> &'static str {
+        self.active_kind.launcher_prompt_hint(self.layout)
     }
 
     /// Processes a raw [`gilrs::EventType`] for default device `0` at timestamp `now`.
@@ -389,16 +477,22 @@ impl GamepadMapper {
             return None;
         }
         let cfg = self.config;
+        let layout = self.layout;
         let state = self.device_state_mut(device_id)?;
-        match input {
-            GamepadInput::ButtonDown(button) => state.on_button_down(button, now, cfg),
+        let dev_kind = state.kind;
+        let out = match input {
+            GamepadInput::ButtonDown(button) => state.on_button_down(button, now, cfg, layout),
             GamepadInput::ButtonUp(button) => {
                 state.on_button_up(button, now, cfg);
                 None
             }
             GamepadInput::Axis(axis, value) => state.on_axis(axis, value, now, cfg),
             GamepadInput::Disconnected => None,
+        };
+        if out.is_some() {
+            self.active_kind = dev_kind;
         }
+        out
     }
 
     /// Advances repeat timers to `now`, returning the next due directional [`Nav`] if any.
@@ -551,9 +645,19 @@ impl GamepadPoller {
         let Some(gilrs) = self.gilrs.as_mut() else {
             return Vec::new();
         };
-        self.mapper.poll_events(now, || {
-            gilrs.next_event().map(|ev| (usize::from(ev.id), ev.event))
-        })
+        let mut batch = Vec::new();
+        for _ in 0..MAX_EVENTS_PER_POLL {
+            let Some(ev) = gilrs.next_event() else {
+                break;
+            };
+            let id_num = usize::from(ev.id);
+            let pad = gilrs.gamepad(ev.id);
+            self.mapper
+                .register_device_kind(id_num, pad.vendor_id(), pad.product_id(), pad.name());
+            batch.push((id_num, ev.event));
+        }
+        let mut iter = batch.into_iter();
+        self.mapper.poll_events(now, || iter.next())
     }
 
     /// Deterministic variant of [`Self::poll_for_session`] using caller-supplied events.
@@ -576,5 +680,27 @@ impl GamepadPoller {
             self.mapper.reset();
         }
         self.mapper.poll_events(now, next_event)
+    }
+
+    /// Registers a synthetic or live gamepad identity on the underlying [`GamepadMapper`].
+    pub fn register_device_kind(
+        &mut self,
+        device_id: usize,
+        vendor: Option<u16>,
+        product: Option<u16>,
+        name: &str,
+    ) -> PadKind {
+        self.mapper
+            .register_device_kind(device_id, vendor, product, name)
+    }
+
+    /// Returns the active controller [`PadKind`] driving launcher prompts.
+    pub const fn active_pad_kind(&self) -> PadKind {
+        self.mapper.active_pad_kind()
+    }
+
+    /// Returns the adaptive launcher prompt bar string for the active controller.
+    pub const fn active_prompt_hint(&self) -> &'static str {
+        self.mapper.active_prompt_hint()
     }
 }

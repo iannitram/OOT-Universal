@@ -89,6 +89,14 @@ pub const ENV_METAL_CACHE_KEY: &str = "OOT_METAL_CACHE_KEY";
 /// Environment variable carrying deterministic Apple Metal `metal -c` compile flags (`U07`).
 pub const ENV_METAL_COMPILE_FLAGS: &str = "OOT_METAL_COMPILE_FLAGS";
 /// All Apple Metal `U07` runtime environment keys managed by [`RuntimeInvocation`].
+/// Environment variable passing the active controller family (`switch|xbox|playstation|deck|generic`) to the runtime (`M5`, `M8`).
+pub const ENV_PAD_KIND: &str = "OOT_PAD_KIND";
+/// Environment variable passing the confirm-button layout policy (`auto|xbox|console`) to the runtime (`M5`, `M8`).
+pub const ENV_PAD_LAYOUT: &str = "OOT_PAD_LAYOUT";
+/// Canonical C-ABI controller family tokens accepted by [`RuntimeInvocation::with_controller_prompts`].
+pub const VALID_PAD_KIND_TOKENS: [&str; 5] = ["switch", "xbox", "playstation", "deck", "generic"];
+/// Canonical confirm-button layout tokens accepted by [`RuntimeInvocation::with_controller_prompts`].
+pub const VALID_PAD_LAYOUT_TOKENS: [&str; 3] = ["auto", "xbox", "console"];
 pub const MANAGED_METAL_ENV_KEYS: [&str; 3] = [
     ENV_METAL_BACKEND,
     ENV_METAL_CACHE_KEY,
@@ -107,6 +115,8 @@ pub enum InvocationError {
     InvalidFrameLogPath,
     /// One of the Apple Metal `U07` runtime environment values is invalid.
     InvalidMetalEnv,
+    /// Controller prompt kind or confirm-layout token is not one of the canonical C-ABI words.
+    InvalidControllerPromptEnv,
 }
 
 impl fmt::Display for InvocationError {
@@ -123,6 +133,9 @@ impl fmt::Display for InvocationError {
             }
             Self::InvalidMetalEnv => f.write_str(
                 "Apple Metal runtime environment values must be valid, single-line ASCII",
+            ),
+            Self::InvalidControllerPromptEnv => f.write_str(
+                "controller prompt environment values must match canonical pad kind and layout tokens",
             ),
         }
     }
@@ -157,6 +170,19 @@ pub struct MetalInvocationConfig {
     pub metal_cache_key: Option<String>,
     /// `OOT_METAL_COMPILE_FLAGS` (deterministic `metal -c` compile flag string).
     pub metal_compile_flags: Option<String>,
+}
+
+/// Optional adaptive controller-prompt and positional confirm-layout bindings for [`RuntimeInvocation`].
+///
+/// Mirrors `universal_core::pad::{PadKind, Layout}` C-ABI tokens so both the launcher and the
+/// runtime select matching Xbox (`A/B/X/Y`), PlayStation/PS5 (`Cross/Circle/Square/Triangle`),
+/// Switch (`B/A/Y/X`), or Steam Deck prompts by physical button location.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ControllerPromptConfig {
+    /// Active controller family (`"switch"`, `"xbox"`, `"playstation"`, `"deck"`, or `"generic"`).
+    pub pad_kind: Option<String>,
+    /// Active confirm-button layout (`"auto"`, `"xbox"`, or `"console"`).
+    pub pad_layout: Option<String>,
 }
 
 /// Everything needed to start the pinned runtime with the player's settings.
@@ -368,6 +394,50 @@ impl RuntimeInvocation {
                 Some(value) => {
                     self.env_file_edits.push(IniEdit::set(key, &value));
                     self.env.push((key.to_owned(), value));
+                }
+                None => {
+                    self.env_file_edits.push(IniEdit::remove(key));
+                    self.env_remove.push(key.to_owned());
+                }
+            }
+        }
+        self.env_file_edits.sort_by(|a, b| a.key.cmp(&b.key));
+        self.env.sort();
+        self.env_remove.sort();
+        Ok(self)
+    }
+
+    /// Applies optional adaptive controller-prompt and positional confirm-layout bindings
+    /// (`OOT_PAD_KIND`, `OOT_PAD_LAYOUT`) for the game runtime and setup-extracted `prompts/`.
+    ///
+    /// When a field is `Some`, validates it against [`VALID_PAD_KIND_TOKENS`] /
+    /// [`VALID_PAD_LAYOUT_TOKENS`] and writes it to `relink_env.txt` and `env`; when `None`,
+    /// scrubs any stale value from both `relink_env.txt` and `env_remove`.
+    pub fn with_controller_prompts(
+        mut self,
+        prompts: &ControllerPromptConfig,
+    ) -> Result<Self, InvocationError> {
+        if let Some(kind) = &prompts.pad_kind {
+            if !VALID_PAD_KIND_TOKENS.contains(&kind.as_str()) {
+                return Err(InvocationError::InvalidControllerPromptEnv);
+            }
+        }
+        if let Some(layout) = &prompts.pad_layout {
+            if !VALID_PAD_LAYOUT_TOKENS.contains(&layout.as_str()) {
+                return Err(InvocationError::InvalidControllerPromptEnv);
+            }
+        }
+        for (key, val) in [
+            (ENV_PAD_KIND, prompts.pad_kind.clone()),
+            (ENV_PAD_LAYOUT, prompts.pad_layout.clone()),
+        ] {
+            self.env_file_edits.retain(|e| e.key != key);
+            self.env.retain(|(k, _)| k != key);
+            self.env_remove.retain(|k| k != key);
+            match val {
+                Some(v) => {
+                    self.env_file_edits.push(IniEdit::set(key, &v));
+                    self.env.push((key.to_owned(), v));
                 }
                 None => {
                     self.env_file_edits.push(IniEdit::remove(key));
@@ -664,6 +734,37 @@ INJECT=1"
             )
             .unwrap_err(),
             InvocationError::InvalidMetalEnv
+        );
+    }
+
+    #[test]
+    fn controller_prompts_emit_canonical_pad_kind_and_reject_unknown_tokens() {
+        let (exe, user) = abs_test_paths();
+        let inv = RuntimeInvocation::new(&RuntimeLaunchConfig::default(), &exe, &user)
+            .unwrap()
+            .with_controller_prompts(&ControllerPromptConfig {
+                pad_kind: Some("playstation".to_owned()),
+                pad_layout: Some("auto".to_owned()),
+            })
+            .unwrap();
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_PAD_KIND && v == "playstation"));
+        assert!(inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_PAD_LAYOUT && v == "auto"));
+
+        let bad = RuntimeInvocation::new(&RuntimeLaunchConfig::default(), &exe, &user)
+            .unwrap()
+            .with_controller_prompts(&ControllerPromptConfig {
+                pad_kind: Some("ps9".to_owned()),
+                pad_layout: None,
+            });
+        assert_eq!(
+            bad.unwrap_err(),
+            InvocationError::InvalidControllerPromptEnv
         );
     }
 }

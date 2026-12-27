@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT
+# From iannitram/ACNH-Universal deny.toml at b7cc8f74405e32454a227ebd36d80239091b688a, made game-neutral.
+#
+# cargo-deny policy for a port. Goes at the repo root of the port (not under tools/).
+# Run: cargo deny --locked check
+# It fails on a known security advisory or a yanked crate, on a crate from a registry or git host not
+# named here, and on a licence not listed. Duplicate crate versions are a warning, not a failure:
+# thinning them is its own work.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# A known vulnerability fails. An advisory that cannot be fixed yet goes in `ignore`, one entry each,
+# with the reason and the issue that will remove it, for example:
+#   { id = "RUSTSEC-0000-0000", reason = "<crate> <version>: <why it cannot move yet>; removed by #<issue>" },
+# When that issue lands, delete the entry.
+ignore = []
+
+[licenses]
+confidence-threshold = 0.9
+# Permissive licences only: an MIT port takes MIT, BSD, Apache-2.0 and compatible code, never GPL.
+# A GPL port (one built on universal-libs' GPL-2.0-only ps4 crate, say) adds its GPL licence here on
+# purpose, with a comment saying why; an MIT port never does.
+# A port that needs a weak-copyleft build tool (MPL-2.0, such as cbindgen) or a crate under its own
+# licence adds that one entry with a comment naming the crate and why.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "GPL-3.0-only", # OOT-Universal root LICENSE and Slint GPL-3.0-only selection
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Each git source the port depends on, pinned by tag or rev in its manifests, is listed here, one line
+# each with a comment saying what it is.
+allow-git = [
+    "https://github.com/iannitram/save-relay", # M2 built-in save-relay (MIT)
+    "https://github.com/iannitram/craft-libs", # transitive craft-atomic (MIT)
+]

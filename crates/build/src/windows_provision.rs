@@ -1196,8 +1196,14 @@ fn validate_zip_central_directory(
         }
         if let Some(rel) = normalized.strip_prefix(prefix) {
             let unix_mode = (external_attr >> 16) & 0o170000;
-            if (version_made_by >> 8) == 3 && unix_mode == 0o120000 {
+            if unix_mode == 0o120000 {
                 return Err(bad("ZIP entry under strip_prefix is a symbolic link"));
+            }
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if matches!(version_made_by >> 8, 0 | 10 | 11 | 14)
+                && (external_attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            {
+                return Err(bad("ZIP entry under strip_prefix is a reparse point"));
             }
             if !rel.is_empty() && !rel.ends_with('/') {
                 matched_files += 1;
@@ -1263,13 +1269,78 @@ fn extract_part_safely(
         }
 
         if had_old {
-            let _ = fs::remove_dir_all(&backup_dir);
+            remove_dir_all_clearing_readonly(&backup_dir);
         }
         Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&staging);
+    remove_dir_all_clearing_readonly(&staging);
     outcome
+}
+
+fn clear_readonly(path: &Path, meta: &fs::Metadata) {
+    let mut perms = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = perms.mode();
+        if mode & 0o200 == 0 {
+            perms.set_mode(mode | 0o200);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn remove_dir_all_clearing_readonly(dir: &Path) {
+    let Ok(root_meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if metadata_is_symlink_or_reparse(&root_meta) || !root_meta.file_type().is_dir() {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0_usize)];
+    let mut seen = 0_usize;
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > MAX_EXTRACTED_DEPTH {
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if !metadata_is_symlink_or_reparse(&meta) && meta.permissions().readonly() {
+                clear_readonly(&cur, &meta);
+            }
+        }
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_EXTRACTED_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata_is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            if meta.permissions().readonly() {
+                clear_readonly(&path, &meta);
+            }
+            if meta.file_type().is_dir() {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn run_safe_extractor(
@@ -1465,25 +1536,59 @@ fn redact_paths(raw: &str) -> String {
     if trimmed.is_empty() {
         return "no diagnostic output".to_owned();
     }
+    let mut scrubbed = trimmed.to_owned();
+    let mut prefixes = Vec::new();
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(val) = std::env::var_os(key).and_then(|v| v.into_string().ok()) {
+            let p = val.trim_end_matches(['/', '\\']);
+            if !p.is_empty() && p != "/" {
+                prefixes.push(p.to_owned());
+            }
+        }
+    }
+    if let Some(tmp) = std::env::temp_dir().to_str() {
+        let p = tmp.trim_end_matches(['/', '\\']);
+        if !p.is_empty() && p != "/" {
+            prefixes.push(p.to_owned());
+        }
+    }
+    prefixes.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for prefix in prefixes {
+        scrubbed = scrubbed.replace(&prefix, "<path>");
+    }
+
     let mut out = Vec::new();
-    for token in trimmed.split_whitespace().take(64) {
-        let stripped = token.trim_matches(|c: char| {
-            matches!(
-                c,
-                '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-            )
-        });
-        let bytes = stripped.as_bytes();
-        let looks_unix = stripped.starts_with('/') && stripped.len() > 1;
-        let looks_win = (bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/'))
-            || stripped.starts_with(r"\\");
-        if looks_unix || looks_win {
-            out.push("<path>");
+    for token in scrubbed.split_whitespace().take(64) {
+        let has_drive_prefix = |s: &str| -> bool {
+            let s = s.trim_start_matches(['\'', '"', '`', '(', '[', '{']);
+            let b = s.as_bytes();
+            b.len() >= 2
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && (b.len() == 2 && b[0].is_ascii_uppercase()
+                    || b.len() >= 3
+                        && (b[2] == b'\\' || b[2] == b'/' || b[2].is_ascii_alphanumeric()))
+        };
+        let has_drive = has_drive_prefix(token)
+            || token
+                .split_once('=')
+                .is_some_and(|(_, rhs)| has_drive_prefix(rhs));
+        let has_path_char = token.contains('/') || token.contains('\\') || token.contains('~');
+        if has_path_char || has_drive {
+            if let Some((prefix, _)) = token.split_once('=') {
+                let safe_prefix = !prefix.is_empty()
+                    && prefix.len() <= 32
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+                if safe_prefix {
+                    out.push(format!("{prefix}=<path>"));
+                    continue;
+                }
+            }
+            out.push("<path>".to_owned());
         } else {
-            out.push(token);
+            out.push(token.to_owned());
         }
     }
     out.join(" ")

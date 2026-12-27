@@ -44,9 +44,6 @@ pub enum MobileCloudProvider {
 
 impl MobileCloudProvider {
     /// All supported cloud providers in UI display order.
-    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
-
-    /// Returns the human-readable cloud provider label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::GoogleDrive => "Google Drive",
@@ -54,6 +51,9 @@ impl MobileCloudProvider {
             Self::Dropbox => "Dropbox",
         }
     }
+
+    /// All supported cloud providers in UI display order.
+    pub const ALL: [Self; 3] = [Self::GoogleDrive, Self::Nextcloud, Self::Dropbox];
 
     /// Returns the stable lowercase configuration slug matching `save-relay`.
     pub const fn slug(self) -> &'static str {
@@ -216,6 +216,77 @@ impl MobileScreen {
             Self::Setup => Self::Saves,
             Self::About => Self::Setup,
             Self::ThinInstall => Self::About,
+        }
+    }
+}
+
+/// Controller family paired with an Android phone, foldable, or tablet (`M18`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MobilePadKind {
+    /// Unrecognized or generic Bluetooth/USB gamepad (`A/B/X/Y` positional prompts).
+    #[default]
+    Generic,
+    /// Xbox Wireless Controller (`A/B/X/Y`).
+    Xbox,
+    /// PlayStation DualSense (PS5) or DualShock 4 (`Cross/Circle/Square/Triangle` positional prompts).
+    PlayStation,
+    /// Nintendo Switch Pro Controller or Joy-Con (`B/A/Y/X`).
+    Switch,
+    /// Steam Deck / Valve controller (`A/B/X/Y`).
+    SteamDeck,
+}
+
+impl MobilePadKind {
+    /// Canonical lowercase C-ABI token (`"switch"`, `"xbox"`, `"playstation"`, `"deck"`, `"generic"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+            Self::SteamDeck => "deck",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// Classifies an Android `InputDevice` from `(vendor_id, product_id, name)`.
+    pub fn detect(vendor: Option<u16>, product: Option<u16>, name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        match (vendor, product) {
+            (Some(0x28de), Some(0x1205)) => return Self::SteamDeck,
+            (Some(0x057e), _) => return Self::Switch,
+            (Some(0x045e), _) => return Self::Xbox,
+            (Some(0x054c), _) => return Self::PlayStation,
+            (
+                Some(0x2dc8),
+                Some(0x6001 | 0x6002 | 0x6006 | 0x6007 | 0x6101 | 0x6102 | 0x9006 | 0x9012),
+            ) => return Self::Switch,
+            (Some(0x2dc8), Some(0x2000)) => return Self::Xbox,
+            _ => {}
+        }
+        if n.contains("nintendo") || n.contains("pro controller") || n.contains("joy-con") {
+            Self::Switch
+        } else if n.contains("xbox") {
+            Self::Xbox
+        } else if n.contains("dualsense")
+            || n.contains("dualshock")
+            || n.contains("playstation")
+            || n.contains("ps5")
+        {
+            Self::PlayStation
+        } else {
+            Self::Generic
+        }
+    }
+
+    /// Positional button prompt bar adapted to the active Android controller (`Xbox A == PS5 Cross (X)`).
+    pub const fn prompt_hint(self) -> &'static str {
+        match self {
+            Self::PlayStation => {
+                "L1/R1: Pages • Options: Settings • Cross (X): Confirm • Circle (O): Back"
+            }
+            Self::Switch => "L/R: Pages • +: Settings • B (South): Confirm • A (East): Back",
+            Self::SteamDeck => "L1/R1: Pages • Menu: Settings • A: Confirm • B: Back",
+            Self::Xbox | Self::Generic => "LB/RB: Pages • Start: Settings • A: Confirm • B: Back",
         }
     }
 }
@@ -388,6 +459,7 @@ pub struct MobileShellController {
     thin_installer: ThinInstallerState,
     selected_install_source: Option<MobileInstallSource>,
     last_download_progress_per_mille: u16,
+    connected_pad_kind: MobilePadKind,
 }
 
 /// Number of focusable primary items on the Continue screen (Launch, Settings, Saves).
@@ -396,25 +468,38 @@ const CONTINUE_FOCUS_SLOTS: usize = 3;
 /// Number of selectable install sources on [`MobileScreen::ThinInstall`].
 const THIN_INSTALL_SOURCE_SLOTS: usize = MobileInstallSource::ALL.len();
 
+/// Returns `true` when `text` contains path separators, home/control markers, or a Windows drive prefix.
+fn has_mobile_path_syntax(text: &str) -> bool {
+    if text
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
+    {
+        return true;
+    }
+    text.split_whitespace().any(|word| {
+        let trimmed = word.trim_matches(|c: char| {
+            matches!(c, '\'' | '"' | '`' | '(' | ')' | '[' | ']' | ',' | ';')
+        });
+        let b = trimmed.as_bytes();
+        b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && ((b.len() == 2 && b[0].is_ascii_uppercase()) || (b.len() >= 3 && b[2] != b':'))
+    })
+}
+
 /// Redacts host path syntax from a mobile relay notice string (`M10`).
 fn redact_mobile_notice(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    let has_path = trimmed
-        .chars()
-        .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'));
-    if !has_path {
+    if !has_mobile_path_syntax(trimmed) {
         return trimmed.to_owned();
     }
     let mut safe_prefixes = Vec::new();
     for segment in trimmed.split(": ") {
-        if segment
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | '~' | '\0' | '\r' | '\n'))
-            || segment.len() > 96
-        {
+        if has_mobile_path_syntax(segment) || segment.len() > 96 {
             break;
         }
         safe_prefixes.push(segment);
@@ -443,6 +528,7 @@ impl MobileShellController {
             thin_installer: ThinInstallerState::ReadyToPlay,
             selected_install_source: None,
             last_download_progress_per_mille: 1000,
+            connected_pad_kind: MobilePadKind::Generic,
         }
     }
 
@@ -466,6 +552,7 @@ impl MobileShellController {
                 MobileCloudProvider::GoogleDrive,
             )),
             last_download_progress_per_mille: 0,
+            connected_pad_kind: MobilePadKind::Generic,
         }
     }
 
@@ -522,6 +609,28 @@ impl MobileShellController {
     /// Records a path-redacted `save-relay` status notice (`M10`).
     pub fn set_relay_notice(&mut self, notice: Option<&str>) {
         self.relay_last_notice = notice.map(redact_mobile_notice);
+    }
+
+    /// Updates the paired Android controller identity and adapts on-screen button prompts.
+    pub fn set_connected_pad(
+        &mut self,
+        vendor: Option<u16>,
+        product: Option<u16>,
+        name: &str,
+    ) -> MobilePadKind {
+        let kind = MobilePadKind::detect(vendor, product, name);
+        self.connected_pad_kind = kind;
+        kind
+    }
+
+    /// Returns the paired Android controller family.
+    pub const fn connected_pad_kind(&self) -> MobilePadKind {
+        self.connected_pad_kind
+    }
+
+    /// Returns the adaptive positional button prompt string for the paired controller.
+    pub const fn controller_prompt_hint(&self) -> &'static str {
+        self.connected_pad_kind.prompt_hint()
     }
 
     /// Returns the current Android thin-installer state.
@@ -851,10 +960,33 @@ impl MobileShellController {
         }
     }
 
+    /// Activates `source`, resuming an interrupted cloud download when the same source already has progress.
+    fn activate_or_resume_install_source(
+        &mut self,
+        source: MobileInstallSource,
+    ) -> MobileShellAction {
+        let can_resume_cloud = source.cloud_provider().is_some()
+            && self.selected_install_source == Some(source)
+            && self.last_download_progress_per_mille > 0
+            && self.relay_sync_status != MobileRelaySyncStatus::Disabled;
+        if can_resume_cloud {
+            self.focused_index = source.index();
+            self.resume_download()
+        } else {
+            self.select_install_source(source)
+        }
+    }
+
     /// Handles controller navigation on [`MobileScreen::ThinInstall`].
     fn handle_thin_install_gamepad(&mut self, button: MobileGamepadButton) -> MobileShellAction {
         match button {
             MobileGamepadButton::DpadUp | MobileGamepadButton::DpadLeft => {
+                if !matches!(
+                    self.thin_installer,
+                    ThinInstallerState::Uninstalled | ThinInstallerState::SelectingSource
+                ) {
+                    return MobileShellAction::None;
+                }
                 if self.thin_installer == ThinInstallerState::Uninstalled {
                     self.thin_installer = ThinInstallerState::SelectingSource;
                 }
@@ -865,6 +997,12 @@ impl MobileShellController {
                 MobileShellAction::None
             }
             MobileGamepadButton::DpadDown | MobileGamepadButton::DpadRight => {
+                if !matches!(
+                    self.thin_installer,
+                    ThinInstallerState::Uninstalled | ThinInstallerState::SelectingSource
+                ) {
+                    return MobileShellAction::None;
+                }
                 if self.thin_installer == ThinInstallerState::Uninstalled {
                     self.thin_installer = ThinInstallerState::SelectingSource;
                 }
@@ -882,14 +1020,7 @@ impl MobileShellController {
                 }
                 ThinInstallerState::SelectingSource => {
                     let source = MobileInstallSource::from_index(self.focused_index);
-                    if self.selected_install_source == Some(source)
-                        && self.last_download_progress_per_mille > 0
-                        && self.relay_sync_status != MobileRelaySyncStatus::Disabled
-                    {
-                        self.resume_download()
-                    } else {
-                        self.select_install_source(source)
-                    }
+                    self.activate_or_resume_install_source(source)
                 }
                 ThinInstallerState::ReadyToPlay => {
                     self.active_screen = MobileScreen::Continue;
@@ -946,7 +1077,7 @@ impl MobileShellController {
                 let slot = ((ny * THIN_INSTALL_SOURCE_SLOTS as f32) as usize)
                     .min(THIN_INSTALL_SOURCE_SLOTS - 1);
                 let source = MobileInstallSource::from_index(slot);
-                return self.select_install_source(source);
+                return self.activate_or_resume_install_source(source);
             }
             return MobileShellAction::None;
         }

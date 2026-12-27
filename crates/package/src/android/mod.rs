@@ -657,7 +657,7 @@ pub fn render_android_manifest_xml(
     );
     let _ = writeln!(
         &mut xml,
-        r#"    <application android:label="OOT-Universal" android:extractNativeLibs="false" android:allowBackup="false">"#
+        r#"    <application android:label="OOT-Universal" android:appCategory="game" android:isGame="true" android:hasFragileUserData="true" android:extractNativeLibs="false" android:allowBackup="false">"#
     );
     let _ = writeln!(
         &mut xml,

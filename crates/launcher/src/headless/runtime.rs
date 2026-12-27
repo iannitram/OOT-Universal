@@ -601,7 +601,12 @@ mod tests {
 
     #[test]
     fn discover_installed_windows_runtime_finds_sibling_game_and_verified_generation() {
-        let base = std::env::temp_dir().join(format!(
+        #[cfg(windows)]
+        let temp_root = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp_root =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let base = temp_root.join(format!(
             "oot-win-runtime-discover-{}-{}",
             std::process::id(),
             NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed)

@@ -1,2 +1,2 @@
-*.patch text eol=lf
-*.manifest text eol=lf
+# Templates are copied into ports and run by bash on Linux, macOS and Git Bash on Windows: keep LF.
+* text eol=lf

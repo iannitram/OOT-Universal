@@ -468,3 +468,119 @@ fn provision_rejects_wrong_size_wrong_sha256_unsafe_zip_and_keeps_errors_path_fr
         provision_windows_relink_toolchain(&root, &opts, &mut |_| {}, &mut || true).unwrap_err();
     assert_eq!(err, WindowsProvisionError::Cancelled);
 }
+
+#[test]
+fn provision_rejects_macos_symlink_and_win32_reparse_point_entries() {
+    let tmp = TempDir::new("symlink-reparse");
+    let local_dir = tmp.path().join("local-zips");
+    let root = tmp.path().join("toolchain");
+    fs::create_dir_all(&local_dir).unwrap();
+
+    // macOS/Darwin (version_made_by = 0x1314) symlink entry under strip_prefix.
+    let darwin_sym_bytes = build_stored_zip(&[(
+        "ReLink/tools/work/darwin_link.dat",
+        b"/etc/passwd",
+        0x1314,
+        (0o120777_u32) << 16,
+    )]);
+    fs::write(local_dir.join("darwin-sym.zip"), &darwin_sym_bytes).unwrap();
+    let darwin_part = WindowsRelinkPart {
+        name: Cow::Borrowed("work_profile"),
+        filename: Cow::Borrowed("darwin-sym.zip"),
+        url: Cow::Borrowed("https://example.invalid/darwin-sym.zip"),
+        size: darwin_sym_bytes.len() as u64,
+        sha256: Cow::Owned(sha256_hex(&darwin_sym_bytes)),
+        strip_prefix: Cow::Borrowed("ReLink/tools/work/"),
+        target_subdir: Cow::Borrowed("work_profile"),
+    };
+    let opts = WindowsProvisionOptions::default()
+        .with_parts(vec![darwin_part])
+        .with_local_archive_dir(local_dir.clone());
+    let err =
+        provision_windows_relink_toolchain(&root, &opts, &mut |_| {}, &mut || false).unwrap_err();
+    assert!(matches!(
+        err,
+        WindowsProvisionError::UnsafeArchiveEntry { .. }
+    ));
+    assert!(!err.to_string().contains(tmp.path().to_str().unwrap()));
+
+    // Win32/NTFS (version_made_by = 0x0a14) reparse point (0x0400) under strip_prefix.
+    let reparse_bytes =
+        build_stored_zip(&[("ReLink/tools/work/reparse.dat", b"target", 0x0a14, 0x0400)]);
+    fs::write(local_dir.join("reparse.zip"), &reparse_bytes).unwrap();
+    let reparse_part = WindowsRelinkPart {
+        name: Cow::Borrowed("work_profile"),
+        filename: Cow::Borrowed("reparse.zip"),
+        url: Cow::Borrowed("https://example.invalid/reparse.zip"),
+        size: reparse_bytes.len() as u64,
+        sha256: Cow::Owned(sha256_hex(&reparse_bytes)),
+        strip_prefix: Cow::Borrowed("ReLink/tools/work/"),
+        target_subdir: Cow::Borrowed("work_profile"),
+    };
+    let opts = WindowsProvisionOptions::default()
+        .with_parts(vec![reparse_part])
+        .with_local_archive_dir(local_dir);
+    let err =
+        provision_windows_relink_toolchain(&root, &opts, &mut |_| {}, &mut || false).unwrap_err();
+    assert!(matches!(
+        err,
+        WindowsProvisionError::UnsafeArchiveEntry { .. }
+    ));
+    assert!(!err.to_string().contains(tmp.path().to_str().unwrap()));
+}
+
+#[cfg(unix)]
+#[test]
+fn provision_redacts_embedded_flag_uri_tilde_and_windows_paths_in_download_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("redact-m10");
+    let root = tmp.path().join("toolchain");
+    let fake_curl = tmp.path().join("fake-curl.sh");
+    let script = concat!(
+        "#!/bin/sh\n",
+        "echo \"curl failed: --output=/Users/alice/secret.zip file:///Users/alice/archive.zip C:\\Users\\alice\\secret.zip ~/secret/archive.zip\" >&2\n",
+        "exit 22\n"
+    );
+    fs::write(&fake_curl, script).unwrap();
+    let mut perms = fs::metadata(&fake_curl).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_curl, perms).unwrap();
+
+    let part = WindowsRelinkPart {
+        name: Cow::Borrowed("work_profile"),
+        filename: Cow::Borrowed("missing.zip"),
+        url: Cow::Borrowed("https://example.invalid/missing.zip"),
+        size: 16,
+        sha256: Cow::Owned("0".repeat(64)),
+        strip_prefix: Cow::Borrowed("ReLink/tools/work/"),
+        target_subdir: Cow::Borrowed("work_profile"),
+    };
+    let opts = WindowsProvisionOptions::default()
+        .with_parts(vec![part])
+        .with_curl_program(fake_curl);
+    let err =
+        provision_windows_relink_toolchain(&root, &opts, &mut |_| {}, &mut || false).unwrap_err();
+    let rendered = err.to_string();
+    for leak in [
+        "/Users/alice",
+        "secret.zip",
+        "archive.zip",
+        "file://",
+        "C:\\Users",
+        "~/secret",
+    ] {
+        assert!(
+            !rendered.contains(leak),
+            "M10 leak {leak:?} found in error Display: {rendered}"
+        );
+    }
+    assert!(
+        rendered.contains("--output=<path>"),
+        "expected safe flag prefix to be preserved in: {rendered}"
+    );
+    assert!(
+        rendered.contains("failed:"),
+        "expected normal colon word to be preserved in: {rendered}"
+    );
+}

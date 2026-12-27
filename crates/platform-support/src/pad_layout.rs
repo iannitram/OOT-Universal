@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: MIT
 // Adapted from:
-//   - iannitram/universal-libs (commit b9766eba18fad132cf24f34225b66f62abd141dc)
-//     Copyright (c) 2026 universal-libs contributors
-//     File: crates/universal-core/src/pad/layout.rs
+//   - iannitram/universal-libs (v0.4.0 @ b9766eba18fad132cf24f34225b66f62abd141dc
+//     and v0.5.0 @ 4ee2657d7fec9f88ab388bb25038e9a4c47a4044)
+//     Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp)
+//     Copyright (c) 2026 ACNHRecomp contributors
+//     Copyright (c) 2026 iannitram and universal-libs contributors
+//     Files: crates/universal-core/src/pad.rs, crates/universal-core/src/pad/layout.rs,
+//            crates/universal-core/src/pad/nav.rs
 //   - enjoyerofslop/droidplay-core (commit f73b0bbb65450b7c45ec4fe28cbc085d934960df)
 //     Copyright (c) 2026 enjoyerofslop, DeathKhan, and droidplay-core contributors.
 //     Copyright (c) 2026 seedds
 //     File: dm/android/front_android.c
-//! Face-button layout presets, glyph labels, and analog hat/D-pad hold-repeat state machine.
+//! Controller family classification (`PadKind`), positional button equivalence across
+//! Xbox / PlayStation (PS4/PS5 DualSense) / Nintendo Switch / Steam Deck, confirm-button
+//! `Layout`, adaptive prompt strings, stick deadzone scaling, and analog hat/D-pad repeat.
 //!
-//! Covers canonical Nintendo (`B/A/Y/X`) vs. Xbox (`A/B/X/Y`) face-button layouts across
-//! Linux/SteamOS, Windows, macOS, and Android, along with axis-merged hat/trigger state
-//! (`buttons | axis_buttons`) so Android key-repeat events never drop a held hat D-pad or
-//! analog trigger.
+//! Buttons map across controller families by **physical diamond location** rather than
+//! printed letter:
+//! - [`FacePosition::South`] (bottom): Xbox `A` = PlayStation `Cross` (`✕` / `X`) = Switch `B`
+//! - [`FacePosition::East`] (right): Xbox `B` = PlayStation `Circle` (`○` / `O`) = Switch `A`
+//! - [`FacePosition::West`] (left): Xbox `X` = PlayStation `Square` (`□`) = Switch `Y`
+//! - [`FacePosition::North`] (top): Xbox `Y` = PlayStation `Triangle` (`△`) = Switch `X`
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+
+use std::fmt;
 
 /// Bitmask constants for digital gamepad buttons.
 pub mod bits {
@@ -35,17 +45,17 @@ pub mod bits {
     pub const DPAD_LEFT: u32 = 1 << 6;
     /// D-pad right.
     pub const DPAD_RIGHT: u32 = 1 << 7;
-    /// Left analog/digital trigger (`LTRIGGER` / `BRAKE` / `ZL`).
+    /// Left analog/digital trigger (`LTRIGGER` / `BRAKE` / `L2` / `LT` / `ZL`).
     pub const TRIGGER_LEFT: u32 = 1 << 8;
-    /// Right analog/digital trigger (`RTRIGGER` / `GAS` / `ZR`).
+    /// Right analog/digital trigger (`RTRIGGER` / `GAS` / `R2` / `RT` / `ZR`).
     pub const TRIGGER_RIGHT: u32 = 1 << 9;
     /// Left shoulder bumper (`L1` / `LB` / `L`).
     pub const BUMPER_LEFT: u32 = 1 << 10;
     /// Right shoulder bumper (`R1` / `RB` / `R`).
     pub const BUMPER_RIGHT: u32 = 1 << 11;
-    /// Select / Back / View / Minus button.
+    /// Select / Back / View / Create / Minus button.
     pub const SELECT: u32 = 1 << 12;
-    /// Start / Menu / Plus button.
+    /// Start / Menu / Options / Plus button.
     pub const START: u32 = 1 << 13;
 }
 
@@ -61,6 +71,79 @@ pub const TRIGGER_RELEASE_THRESHOLD: f32 = 0.35;
 pub const DEFAULT_REPEAT_INITIAL_DELAY_MS: u64 = 400;
 /// Default steady repeat interval once repeating has started (milliseconds).
 pub const DEFAULT_REPEAT_INTERVAL_MS: u64 = 50;
+/// Maximum magnitude of a signed 16-bit stick axis (`0x7FFF`, matching SDL and console reports).
+pub const STICK_MAX_I16: i32 = i16::MAX as i32;
+
+/// Scales a normalized `-1.0..=1.0` stick axis to `-max..=max` with deadzone zeroing.
+///
+/// Values with `val.abs() < deadzone` (or non-finite inputs) return `0`; values outside
+/// `-1.0..=1.0` are clamped first and truncated toward zero.
+#[must_use]
+pub fn scale_stick_axis(val: f32, deadzone: f32, max: i32) -> i32 {
+    if !val.is_finite() || val.abs() < deadzone {
+        0
+    } else {
+        (val.clamp(-1.0, 1.0) * max as f32) as i32
+    }
+}
+
+/// Physical controller button location across the face diamond, shoulders, triggers, and system row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PositionalButton {
+    /// Bottom face button (Xbox `A`, PlayStation `Cross` / `X`, Switch `B`).
+    South,
+    /// Right face button (Xbox `B`, PlayStation `Circle` / `O`, Switch `A`).
+    East,
+    /// Left face button (Xbox `X`, PlayStation `Square`, Switch `Y`).
+    West,
+    /// Top face button (Xbox `Y`, PlayStation `Triangle`, Switch `X`).
+    North,
+    /// Left shoulder bumper (Xbox `LB`, PlayStation `L1`, Switch `L`).
+    BumperLeft,
+    /// Right shoulder bumper (Xbox `RB`, PlayStation `R1`, Switch `R`).
+    BumperRight,
+    /// Left analog/digital trigger (Xbox `LT`, PlayStation `L2`, Switch `ZL`).
+    TriggerLeft,
+    /// Right analog/digital trigger (Xbox `RT`, PlayStation `R2`, Switch `ZR`).
+    TriggerRight,
+    /// Left system button (Xbox `View`, PlayStation `Create`, Switch `-`).
+    Select,
+    /// Right system button (Xbox `Menu` / `Start`, PlayStation `Options`, Switch `+`).
+    Start,
+}
+
+impl PositionalButton {
+    /// Resolves an Xbox-style button name into its physical [`PositionalButton`] location.
+    #[must_use]
+    pub fn from_xbox_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("a") || name.eq_ignore_ascii_case("south") {
+            Some(Self::South)
+        } else if name.eq_ignore_ascii_case("b") || name.eq_ignore_ascii_case("east") {
+            Some(Self::East)
+        } else if name.eq_ignore_ascii_case("x") || name.eq_ignore_ascii_case("west") {
+            Some(Self::West)
+        } else if name.eq_ignore_ascii_case("y") || name.eq_ignore_ascii_case("north") {
+            Some(Self::North)
+        } else if name.eq_ignore_ascii_case("lb") || name.eq_ignore_ascii_case("l1") {
+            Some(Self::BumperLeft)
+        } else if name.eq_ignore_ascii_case("rb") || name.eq_ignore_ascii_case("r1") {
+            Some(Self::BumperRight)
+        } else if name.eq_ignore_ascii_case("lt") || name.eq_ignore_ascii_case("l2") {
+            Some(Self::TriggerLeft)
+        } else if name.eq_ignore_ascii_case("rt") || name.eq_ignore_ascii_case("r2") {
+            Some(Self::TriggerRight)
+        } else if name.eq_ignore_ascii_case("view")
+            || name.eq_ignore_ascii_case("back")
+            || name.eq_ignore_ascii_case("select")
+        {
+            Some(Self::Select)
+        } else if name.eq_ignore_ascii_case("menu") || name.eq_ignore_ascii_case("start") {
+            Some(Self::Start)
+        } else {
+            None
+        }
+    }
+}
 
 /// Physical face-button diamond position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,6 +156,319 @@ pub enum FacePosition {
     West,
     /// Top face button.
     North,
+}
+
+impl From<FacePosition> for PositionalButton {
+    fn from(pos: FacePosition) -> Self {
+        match pos {
+            FacePosition::South => Self::South,
+            FacePosition::East => Self::East,
+            FacePosition::West => Self::West,
+            FacePosition::North => Self::North,
+        }
+    }
+}
+
+/// Controller hardware family determining on-screen button prompts (`universal_core::pad::PadKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PadKind {
+    /// Unrecognized or generic controller (uses positional Xbox-style `A/B/X/Y` prompts).
+    #[default]
+    Generic,
+    /// Microsoft Xbox controller or Xbox-mode handheld/pad (`A/B/X/Y`).
+    Xbox,
+    /// Sony PlayStation controller (PS5 DualSense, DualSense Edge, PS4 DualShock 4: `Cross/Circle/Square/Triangle`).
+    PlayStation,
+    /// Nintendo Switch controller (Switch Pro Controller, Joy-Con, 8BitDo Switch mode: `B/A/Y/X`).
+    Switch,
+    /// Valve Steam Deck built-in controller (`A/B/X/Y` diamond with `L1/R1` & `Menu`).
+    SteamDeck,
+}
+
+impl PadKind {
+    /// All controller families in canonical C-ABI word order.
+    pub const ALL: [Self; 5] = [
+        Self::Switch,
+        Self::Xbox,
+        Self::PlayStation,
+        Self::SteamDeck,
+        Self::Generic,
+    ];
+
+    /// Canonical lowercase C-ABI token (`"switch"`, `"xbox"`, `"playstation"`, `"deck"`, `"generic"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+            Self::SteamDeck => "deck",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// Parses a lowercase C-ABI token produced by [`Self::as_str`].
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// Folds [`Self::SteamDeck`] to [`Self::Generic`] for game runtimes without dedicated Deck art,
+    /// preserving [`Self::Switch`], [`Self::Xbox`], [`Self::PlayStation`], and [`Self::Generic`].
+    #[must_use]
+    pub const fn prompt_kind(self) -> Self {
+        match self {
+            Self::SteamDeck => Self::Generic,
+            other => other,
+        }
+    }
+
+    /// Returns the human-readable button label at the physical [`PositionalButton`] location.
+    ///
+    /// Preserves positional equivalence across every controller family (for example,
+    /// [`PositionalButton::South`] is `"A"` on Xbox/Steam Deck, `"Cross"` on PS5/PlayStation,
+    /// and `"B"` on Nintendo Switch).
+    #[must_use]
+    pub const fn label_at(self, button: PositionalButton) -> &'static str {
+        match (self, button) {
+            (Self::Switch, PositionalButton::South) => "B",
+            (Self::Switch, PositionalButton::East) => "A",
+            (Self::Switch, PositionalButton::West) => "Y",
+            (Self::Switch, PositionalButton::North) => "X",
+            (Self::Switch, PositionalButton::BumperLeft) => "L",
+            (Self::Switch, PositionalButton::BumperRight) => "R",
+            (Self::Switch, PositionalButton::TriggerLeft) => "ZL",
+            (Self::Switch, PositionalButton::TriggerRight) => "ZR",
+            (Self::Switch, PositionalButton::Select) => "-",
+            (Self::Switch, PositionalButton::Start) => "+",
+
+            (Self::PlayStation, PositionalButton::South) => "Cross",
+            (Self::PlayStation, PositionalButton::East) => "Circle",
+            (Self::PlayStation, PositionalButton::West) => "Square",
+            (Self::PlayStation, PositionalButton::North) => "Triangle",
+            (Self::PlayStation, PositionalButton::BumperLeft) => "L1",
+            (Self::PlayStation, PositionalButton::BumperRight) => "R1",
+            (Self::PlayStation, PositionalButton::TriggerLeft) => "L2",
+            (Self::PlayStation, PositionalButton::TriggerRight) => "R2",
+            (Self::PlayStation, PositionalButton::Select) => "Create",
+            (Self::PlayStation, PositionalButton::Start) => "Options",
+
+            (Self::SteamDeck, PositionalButton::South) => "A",
+            (Self::SteamDeck, PositionalButton::East) => "B",
+            (Self::SteamDeck, PositionalButton::West) => "X",
+            (Self::SteamDeck, PositionalButton::North) => "Y",
+            (Self::SteamDeck, PositionalButton::BumperLeft) => "L1",
+            (Self::SteamDeck, PositionalButton::BumperRight) => "R1",
+            (Self::SteamDeck, PositionalButton::TriggerLeft) => "L2",
+            (Self::SteamDeck, PositionalButton::TriggerRight) => "R2",
+            (Self::SteamDeck, PositionalButton::Select) => "View",
+            (Self::SteamDeck, PositionalButton::Start) => "Menu",
+
+            (Self::Xbox | Self::Generic, PositionalButton::South) => "A",
+            (Self::Xbox | Self::Generic, PositionalButton::East) => "B",
+            (Self::Xbox | Self::Generic, PositionalButton::West) => "X",
+            (Self::Xbox | Self::Generic, PositionalButton::North) => "Y",
+            (Self::Xbox | Self::Generic, PositionalButton::BumperLeft) => "LB",
+            (Self::Xbox | Self::Generic, PositionalButton::BumperRight) => "RB",
+            (Self::Xbox | Self::Generic, PositionalButton::TriggerLeft) => "LT",
+            (Self::Xbox | Self::Generic, PositionalButton::TriggerRight) => "RT",
+            (Self::Xbox | Self::Generic, PositionalButton::Select) => "View",
+            (Self::Xbox | Self::Generic, PositionalButton::Start) => "Start",
+        }
+    }
+
+    /// Returns the face-button label at physical [`FacePosition`].
+    #[must_use]
+    pub const fn face_glyph(self, pos: FacePosition) -> &'static str {
+        match pos {
+            FacePosition::South => self.label_at(PositionalButton::South),
+            FacePosition::East => self.label_at(PositionalButton::East),
+            FacePosition::West => self.label_at(PositionalButton::West),
+            FacePosition::North => self.label_at(PositionalButton::North),
+        }
+    }
+
+    /// Returns the compact Unicode/ASCII glyph symbol at physical [`FacePosition`]
+    /// (`✕`/`○`/`□`/`△` on PlayStation, `B`/`A`/`Y`/`X` on Switch, `A`/`B`/`X`/`Y` on Xbox/Deck).
+    #[must_use]
+    pub const fn face_symbol(self, pos: FacePosition) -> &'static str {
+        match (self, pos) {
+            (Self::PlayStation, FacePosition::South) => "✕",
+            (Self::PlayStation, FacePosition::East) => "○",
+            (Self::PlayStation, FacePosition::West) => "□",
+            (Self::PlayStation, FacePosition::North) => "△",
+            _ => self.face_glyph(pos),
+        }
+    }
+
+    /// Converts an Xbox button name (`"A"`, `"B"`, `"X"`, `"Y"`, `"LB"`, `"RB"`, `"LT"`, `"RT"`,
+    /// `"View"`, `"Start"`/`"Menu"`) to the button at the **same physical location** on `self`.
+    #[must_use]
+    pub fn convert_xbox_button(self, xbox_button: &str) -> Option<&'static str> {
+        PositionalButton::from_xbox_name(xbox_button).map(|pos| self.label_at(pos))
+    }
+
+    /// Formats the launcher header/footer prompt hint adapted to `self` and `layout`.
+    #[must_use]
+    pub const fn launcher_prompt_hint(self, layout: Layout) -> &'static str {
+        let xbox_pos = layout.xbox_confirm(self);
+        match (self, xbox_pos) {
+            (Self::PlayStation, true) => {
+                "L1/R1: Pages • Options: Settings • Cross (X): Confirm • Circle (O): Back"
+            }
+            (Self::PlayStation, false) => {
+                "L1/R1: Pages • Options: Settings • Circle (O): Confirm • Cross (X): Back"
+            }
+            (Self::Switch, false) => "L/R: Pages • +: Settings • A: Confirm • B: Back",
+            (Self::Switch, true) => "L/R: Pages • +: Settings • B: Confirm • A: Back",
+            (Self::SteamDeck, true) => "L1/R1: Pages • Menu: Settings • A: Confirm • B: Back",
+            (Self::SteamDeck, false) => "L1/R1: Pages • Menu: Settings • B: Confirm • A: Back",
+            (Self::Xbox | Self::Generic, true) => {
+                "LB/RB: Pages • Start: Settings • A: Confirm • B: Back"
+            }
+            (Self::Xbox | Self::Generic, false) => {
+                "LB/RB: Pages • Start: Settings • B: Confirm • A: Back"
+            }
+        }
+    }
+}
+
+impl fmt::Display for PadKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Classifies a controller into [`PadKind`] from its USB `(vendor, product)` IDs and reported name.
+///
+/// Matches `universal_core::pad::pad_kind` across Valve Steam Deck (`0x28de:0x1205`), Nintendo
+/// (`0x057e`), Microsoft (`0x045e`), Sony (`0x054c`, PS4 DualShock 4 & PS5 DualSense), Lenovo
+/// Legion Go, 8BitDo Switch/XInput PIDs, Hori/PowerA/PDP licensed pads, and Bluetooth name fallbacks.
+#[must_use]
+pub fn pad_kind(vendor: Option<u16>, product: Option<u16>, name: &str) -> PadKind {
+    let n = name.to_ascii_lowercase();
+    match (vendor, product) {
+        (Some(0x28de), Some(0x1205)) => return PadKind::SteamDeck,
+        (Some(0x057e), _) => return PadKind::Switch,
+        (Some(0x045e), _) => return PadKind::Xbox,
+        (Some(0x054c), _) => return PadKind::PlayStation,
+        (Some(0x17ef), _) if n.contains("legion") => return PadKind::Xbox,
+        (
+            Some(0x2dc8),
+            Some(0x6001 | 0x6002 | 0x6006 | 0x6007 | 0x6101 | 0x6102 | 0x9006 | 0x9012),
+        ) => return PadKind::Switch,
+        (Some(0x2dc8), Some(0x2000)) => return PadKind::Xbox,
+        (Some(0x2dc8), _) if n.contains("switch") => return PadKind::Switch,
+        (Some(0x0f0d), Some(0x00ee | 0x0150)) => return PadKind::PlayStation,
+        (Some(0x20d6), Some(0xa711 | 0xa713)) => return PadKind::Switch,
+        (Some(0x0e6f), Some(0x0185 | 0x0187)) => return PadKind::Switch,
+        _ => {}
+    }
+    if n.contains("nintendo") || n.contains("pro controller") || n.contains("joy-con") {
+        PadKind::Switch
+    } else if n.contains("steam deck") {
+        PadKind::SteamDeck
+    } else if n.contains("xbox") {
+        PadKind::Xbox
+    } else if n.contains("dualsense")
+        || n.contains("dualshock")
+        || n.contains("playstation")
+        || n.contains("ps5")
+        || n.contains("ps4")
+    {
+        PadKind::PlayStation
+    } else {
+        PadKind::Generic
+    }
+}
+
+/// Confirm-button layout setting (`universal_core::pad::Layout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Layout {
+    /// Follow the active controller: positional South confirm on Xbox, PlayStation (PS5 Cross),
+    /// Steam Deck, and Generic pads; East (`A`) confirm on Nintendo Switch pads.
+    #[default]
+    Auto,
+    /// Always use positional South confirm (Xbox `A` / PlayStation `Cross` / Switch `B`).
+    Xbox,
+    /// Always use console East confirm (Switch `A` / PlayStation `Circle` / Xbox `B`).
+    Console,
+}
+
+impl Layout {
+    /// Parses a persisted layout setting (`"xbox"`, `"console"`, `"nintendo"`, or `"auto"`).
+    #[must_use]
+    pub fn parse(setting: &str) -> Self {
+        match setting {
+            "xbox" => Self::Xbox,
+            "console" | "nintendo" => Self::Console,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Returns the canonical lowercase string token (`"auto"`, `"xbox"`, or `"console"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Xbox => "xbox",
+            Self::Console => "console",
+        }
+    }
+
+    /// Returns `true` when Confirm sits on the physical South face button for `kind`.
+    #[must_use]
+    pub const fn xbox_confirm(self, kind: PadKind) -> bool {
+        match self {
+            Self::Xbox => true,
+            Self::Console => false,
+            Self::Auto => !matches!(kind, PadKind::Switch),
+        }
+    }
+
+    /// Physical [`FacePosition`] assigned to primary Confirm for `kind`.
+    #[must_use]
+    pub const fn confirm_position(self, kind: PadKind) -> FacePosition {
+        if self.xbox_confirm(kind) {
+            FacePosition::South
+        } else {
+            FacePosition::East
+        }
+    }
+
+    /// Physical [`FacePosition`] assigned to Cancel/Back for `kind`.
+    #[must_use]
+    pub const fn cancel_position(self, kind: PadKind) -> FacePosition {
+        if self.xbox_confirm(kind) {
+            FacePosition::East
+        } else {
+            FacePosition::South
+        }
+    }
+}
+
+/// Active input prompt family (`universal_core::pad::nav::Prompts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Prompts {
+    /// Keyboard navigation prompts.
+    #[default]
+    Keyboard,
+    /// Touch navigation prompts.
+    Touch,
+    /// Gamepad navigation prompts for a specific [`PadKind`].
+    Pad(PadKind),
+}
+
+impl Prompts {
+    /// Formats the launcher prompt bar text for the active input source and [`Layout`].
+    #[must_use]
+    pub const fn launcher_prompt_hint(self, layout: Layout) -> &'static str {
+        match self {
+            Self::Keyboard => "PgUp/PgDn: Pages • F1: Settings • Enter: Confirm • Esc: Back",
+            Self::Touch => "Tap tab: Pages • Settings: Configure • Tap action: Confirm",
+            Self::Pad(kind) => kind.launcher_prompt_hint(layout),
+        }
+    }
 }
 
 /// Logical confirm/cancel/action role for face buttons.
@@ -143,6 +539,16 @@ impl ControllerPromptFamily {
         }
     }
 
+    /// Maps a [`PadKind`] from `universal-libs` into the runtime's 3-family glyph set.
+    #[must_use]
+    pub const fn from_pad_kind(kind: PadKind) -> Self {
+        match kind {
+            PadKind::Switch => Self::Nintendo,
+            PadKind::PlayStation => Self::PlayStation,
+            PadKind::Xbox | PadKind::SteamDeck | PadKind::Generic => Self::Xbox,
+        }
+    }
+
     /// Returns the corresponding physical face-button layout preset.
     #[must_use]
     pub const fn face_layout(self) -> FaceLayout {
@@ -153,51 +559,40 @@ impl ControllerPromptFamily {
     }
 }
 
+impl From<PadKind> for ControllerPromptFamily {
+    fn from(kind: PadKind) -> Self {
+        Self::from_pad_kind(kind)
+    }
+}
+
 /// Classifies a connected controller into a [`ControllerPromptFamily`] using its optional USB
 /// vendor ID, optional product ID, and human-readable device name.
 ///
-/// Mirrors the runtime classification in `host/hos_sdl.c::hos_sdl_pad_family`:
-/// - Sony (`0x054C`) -> [`ControllerPromptFamily::PlayStation`]
-/// - Nintendo (`0x057E`) -> [`ControllerPromptFamily::Nintendo`]
-/// - Microsoft (`0x045E`) and Valve / Steam Deck (`0x28DE`) -> [`ControllerPromptFamily::Xbox`]
-/// - Multi-mode vendors (such as 8BitDo or Hori) and unknown IDs fall back to case-insensitive
-///   device name matching, then [`ControllerPromptFamily::Xbox`].
+/// Delegates to [`pad_kind`] (reusing the full `universal-libs v0.5.0` VID/PID table covering
+/// Sony, Nintendo, Microsoft, Valve Steam Deck, Lenovo Legion Go, 8BitDo, Hori, PowerA, and PDP)
+/// and falls back to extra Bluetooth name tokens only when [`pad_kind`] returns
+/// [`PadKind::Generic`].
 #[must_use]
 pub fn classify_controller_family(
     vendor_id: Option<u16>,
-    _product_id: Option<u16>,
+    product_id: Option<u16>,
     name: &str,
 ) -> ControllerPromptFamily {
-    if let Some(vid) = vendor_id {
-        match vid {
-            0x054C => return ControllerPromptFamily::PlayStation,
-            0x057E => return ControllerPromptFamily::Nintendo,
-            0x045E | 0x28DE => return ControllerPromptFamily::Xbox,
-            _ => {}
-        }
+    let kind = pad_kind(vendor_id, product_id, name);
+    if kind != PadKind::Generic {
+        return ControllerPromptFamily::from_pad_kind(kind);
     }
     let lower = name.to_ascii_lowercase();
-    if [
-        "dualsense",
-        "dualshock",
-        "playstation",
-        "ps5",
-        "ps4",
-        "ps3",
-        "sony",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-    {
+    if ["ps3", "sony"].iter().any(|needle| lower.contains(needle)) {
         return ControllerPromptFamily::PlayStation;
     }
-    if ["switch", "joy-con", "joycon", "pro controller", "nintendo"]
+    if ["switch", "joycon"]
         .iter()
         .any(|needle| lower.contains(needle))
     {
         return ControllerPromptFamily::Nintendo;
     }
-    if ["xbox", "xinput", "steam"]
+    if ["xinput", "steam"]
         .iter()
         .any(|needle| lower.contains(needle))
     {
@@ -215,6 +610,16 @@ impl FaceLayout {
             | HostPlatform::Windows
             | HostPlatform::MacOs
             | HostPlatform::Android => Self::Xbox,
+        }
+    }
+
+    /// Derives the positional confirm [`FaceLayout`] for `kind` under `layout`.
+    #[must_use]
+    pub const fn for_pad(kind: PadKind, layout: Layout) -> Self {
+        if layout.xbox_confirm(kind) {
+            Self::Xbox
+        } else {
+            Self::Nintendo
         }
     }
 
@@ -601,6 +1006,155 @@ impl HatRepeatState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_kind_words_and_hardware_detection_round_trip() {
+        let words: Vec<&str> = PadKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(words, ["switch", "xbox", "playstation", "deck", "generic"]);
+        for kind in PadKind::ALL {
+            assert_eq!(PadKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(kind.to_string(), kind.as_str());
+        }
+        assert_eq!(PadKind::SteamDeck.prompt_kind(), PadKind::Generic);
+        assert_eq!(PadKind::PlayStation.prompt_kind(), PadKind::PlayStation);
+
+        for (vendor, product, name, expected) in [
+            (
+                Some(0x28de),
+                Some(0x1205),
+                "Valve Steam Deck",
+                PadKind::SteamDeck,
+            ),
+            (
+                Some(0x17ef),
+                Some(0x6182),
+                "Legion Go Controller",
+                PadKind::Xbox,
+            ),
+            (
+                Some(0x045e),
+                Some(0x0b12),
+                "Xbox Wireless Controller",
+                PadKind::Xbox,
+            ),
+            (
+                Some(0x054c),
+                Some(0x0ce6),
+                "DualSense Wireless Controller",
+                PadKind::PlayStation,
+            ),
+            (
+                Some(0x054c),
+                Some(0x0df2),
+                "DualSense Edge Wireless Controller",
+                PadKind::PlayStation,
+            ),
+            (
+                Some(0x054c),
+                Some(0x09cc),
+                "DualShock 4",
+                PadKind::PlayStation,
+            ),
+            (
+                Some(0x057e),
+                Some(0x2009),
+                "Switch Pro Controller",
+                PadKind::Switch,
+            ),
+            (Some(0x2dc8), Some(0x6006), "8BitDo Pro 2", PadKind::Switch),
+            (None, None, "PS5 DualSense Bluetooth", PadKind::PlayStation),
+            (None, None, "Pro Controller", PadKind::Switch),
+            (None, None, "Unknown HID Pad", PadKind::Generic),
+        ] {
+            assert_eq!(pad_kind(vendor, product, name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn positional_buttons_convert_xbox_to_ps5_switch_and_deck_by_location() {
+        // South (bottom): Xbox A == PS5 Cross (✕) == Switch B == Deck A
+        assert_eq!(PadKind::PlayStation.convert_xbox_button("A"), Some("Cross"));
+        assert_eq!(PadKind::PlayStation.face_symbol(FacePosition::South), "✕");
+        assert_eq!(PadKind::Switch.convert_xbox_button("A"), Some("B"));
+        assert_eq!(PadKind::SteamDeck.convert_xbox_button("A"), Some("A"));
+
+        // East (right): Xbox B == PS5 Circle (○) == Switch A
+        assert_eq!(
+            PadKind::PlayStation.convert_xbox_button("B"),
+            Some("Circle")
+        );
+        assert_eq!(PadKind::PlayStation.face_symbol(FacePosition::East), "○");
+        assert_eq!(PadKind::Switch.convert_xbox_button("B"), Some("A"));
+
+        // West (left): Xbox X == PS5 Square (□) == Switch Y
+        assert_eq!(
+            PadKind::PlayStation.convert_xbox_button("X"),
+            Some("Square")
+        );
+        assert_eq!(PadKind::PlayStation.face_symbol(FacePosition::West), "□");
+        assert_eq!(PadKind::Switch.convert_xbox_button("X"), Some("Y"));
+
+        // North (top): Xbox Y == PS5 Triangle (△) == Switch X
+        assert_eq!(
+            PadKind::PlayStation.convert_xbox_button("Y"),
+            Some("Triangle")
+        );
+        assert_eq!(PadKind::PlayStation.face_symbol(FacePosition::North), "△");
+        assert_eq!(PadKind::Switch.convert_xbox_button("Y"), Some("X"));
+
+        // Shoulders, triggers, and system buttons convert by position too.
+        assert_eq!(PadKind::PlayStation.convert_xbox_button("LB"), Some("L1"));
+        assert_eq!(PadKind::PlayStation.convert_xbox_button("RT"), Some("R2"));
+        assert_eq!(
+            PadKind::PlayStation.convert_xbox_button("Start"),
+            Some("Options")
+        );
+        assert_eq!(PadKind::Switch.convert_xbox_button("LB"), Some("L"));
+        assert_eq!(PadKind::Switch.convert_xbox_button("RT"), Some("ZR"));
+        assert_eq!(PadKind::Switch.convert_xbox_button("Start"), Some("+"));
+    }
+
+    #[test]
+    fn layout_and_prompt_hints_adapt_across_pad_families() {
+        assert_eq!(Layout::parse("auto"), Layout::Auto);
+        assert_eq!(Layout::parse("xbox"), Layout::Xbox);
+        assert_eq!(Layout::parse("console"), Layout::Console);
+        assert_eq!(Layout::parse("nintendo"), Layout::Console);
+
+        // Under Auto, Xbox, PS5, Deck, and Generic confirm on physical South; Switch confirms on East.
+        assert!(Layout::Auto.xbox_confirm(PadKind::Xbox));
+        assert!(Layout::Auto.xbox_confirm(PadKind::PlayStation));
+        assert!(Layout::Auto.xbox_confirm(PadKind::SteamDeck));
+        assert!(Layout::Auto.xbox_confirm(PadKind::Generic));
+        assert!(!Layout::Auto.xbox_confirm(PadKind::Switch));
+
+        assert_eq!(
+            Prompts::Pad(PadKind::Xbox).launcher_prompt_hint(Layout::Auto),
+            "LB/RB: Pages • Start: Settings • A: Confirm • B: Back"
+        );
+        assert_eq!(
+            Prompts::Pad(PadKind::PlayStation).launcher_prompt_hint(Layout::Auto),
+            "L1/R1: Pages • Options: Settings • Cross (X): Confirm • Circle (O): Back"
+        );
+        assert_eq!(
+            Prompts::Pad(PadKind::Switch).launcher_prompt_hint(Layout::Auto),
+            "L/R: Pages • +: Settings • A: Confirm • B: Back"
+        );
+        assert_eq!(
+            Prompts::Pad(PadKind::Switch).launcher_prompt_hint(Layout::Xbox),
+            "L/R: Pages • +: Settings • B: Confirm • A: Back"
+        );
+    }
+
+    #[test]
+    fn stick_deadzone_and_clamping_match_universal_core() {
+        assert_eq!(scale_stick_axis(0.199, 0.2, STICK_MAX_I16), 0);
+        assert_eq!(scale_stick_axis(-0.199, 0.2, STICK_MAX_I16), 0);
+        assert_eq!(scale_stick_axis(f32::NAN, 0.2, STICK_MAX_I16), 0);
+        assert_eq!(scale_stick_axis(0.25, 0.25, 1000), 250);
+        assert_eq!(scale_stick_axis(1.7, 0.1, STICK_MAX_I16), 0x7FFF);
+        assert_eq!(scale_stick_axis(-3.0, 0.1, STICK_MAX_I16), -0x7FFF);
+    }
 
     #[test]
     fn layout_presets_and_glyphs_match_conventions() {

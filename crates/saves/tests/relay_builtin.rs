@@ -26,7 +26,11 @@ struct ScratchDirs {
 
 impl ScratchDirs {
     fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        #[cfg(unix)]
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let root = base.join(format!(
             "oot-relay-builtin-test-{label}-{}-{}",
             std::process::id(),
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)

@@ -409,3 +409,71 @@ fn two_gamepads_are_isolated_from_each_other() {
     // Device 0 repeat is completely intact.
     assert_eq!(mapper.tick(ms(300)), Some(Nav::Right));
 }
+
+#[test]
+fn adaptive_prompts_and_positional_buttons_switch_between_xbox_ps5_and_switch() {
+    use oot_launcher::{PadKind, PadLayout};
+    use oot_launcher_ui::input::map_button_to_nav_for_pad;
+
+    let mut mapper = GamepadMapper::new(GamepadConfig::default());
+
+    // Device 1: Xbox Wireless Controller (0x045e:0x0b12)
+    assert_eq!(
+        mapper.register_device_kind(1, Some(0x045e), Some(0x0b12), "Xbox Wireless Controller"),
+        PadKind::Xbox
+    );
+    // Device 2: Sony PS5 DualSense (0x054c:0x0ce6)
+    assert_eq!(
+        mapper.register_device_kind(
+            2,
+            Some(0x054c),
+            Some(0x0ce6),
+            "DualSense Wireless Controller"
+        ),
+        PadKind::PlayStation
+    );
+    // Device 3: Nintendo Switch Pro Controller (0x057e:0x2009)
+    assert_eq!(
+        mapper.register_device_kind(3, Some(0x057e), Some(0x2009), "Switch Pro Controller"),
+        PadKind::Switch
+    );
+
+    // Pressing physical South on Xbox (A) confirms and displays Xbox prompts.
+    assert_eq!(
+        mapper.handle_input_for_device(1, GamepadInput::ButtonDown(Button::South), ms(10)),
+        Some(Nav::Confirm)
+    );
+    assert_eq!(mapper.active_pad_kind(), PadKind::Xbox);
+    assert_eq!(
+        mapper.active_prompt_hint(),
+        "LB/RB: Pages • Start: Settings • A: Confirm • B: Back"
+    );
+
+    // Pressing physical South on PS5 DualSense (Cross / X, same physical location as Xbox A!)
+    // confirms and adapts the prompt bar to PlayStation labels.
+    assert_eq!(
+        mapper.handle_input_for_device(2, GamepadInput::ButtonDown(Button::South), ms(100)),
+        Some(Nav::Confirm)
+    );
+    assert_eq!(mapper.active_pad_kind(), PadKind::PlayStation);
+    assert_eq!(
+        mapper.active_prompt_hint(),
+        "L1/R1: Pages • Options: Settings • Cross (X): Confirm • Circle (O): Back"
+    );
+
+    // Under Auto layout, Switch Pro Controller confirms on East (A) and shows Switch prompts;
+    // under positional Xbox layout, physical South (B) confirms on Switch too.
+    assert_eq!(
+        mapper.handle_input_for_device(3, GamepadInput::ButtonDown(Button::East), ms(200)),
+        Some(Nav::Confirm)
+    );
+    assert_eq!(mapper.active_pad_kind(), PadKind::Switch);
+    assert_eq!(
+        mapper.active_prompt_hint(),
+        "L/R: Pages • +: Settings • A: Confirm • B: Back"
+    );
+    assert_eq!(
+        map_button_to_nav_for_pad(Button::South, PadKind::Switch, PadLayout::Xbox),
+        Some(Nav::Confirm)
+    );
+}

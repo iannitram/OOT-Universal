@@ -148,7 +148,7 @@ pub fn inspect_builtin_relay_for_config(
 }
 
 /// Starts a built-in loopback OAuth sign-in flow for `provider` using `config`'s relay directories.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn start_builtin_oauth_signin_for_config(
     config: &HeadlessConfig,
     provider: oot_saves::CloudRelayProvider,
@@ -164,7 +164,7 @@ pub fn start_builtin_oauth_signin_for_config(
 }
 
 /// Signs out of the built-in `save-relay` account for `config`, clearing local config and keyring entries.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn sign_out_builtin_relay_for_config(config: &HeadlessConfig) -> Result<(), HeadlessError> {
     let roots = resolve_explicit_relay_roots(config);
     let app_dirs = oot_saves::resolve_builtin_app_dirs(
@@ -180,7 +180,7 @@ pub fn sign_out_builtin_relay_for_config(config: &HeadlessConfig) -> Result<(), 
 /// invoking `on_auth_url` with the authorization URL before awaiting the loopback callback.
 ///
 /// Returns `(provider_label, redacted_device)` on success.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run_builtin_oauth_signin_for_slug(
     config: &HeadlessConfig,
     provider_slug: &str,
@@ -219,7 +219,7 @@ fn format_builtin_relay_summary(summary: &oot_saves::BuiltinRelayAccountSummary)
 }
 
 /// Reads a Nextcloud app password from `OOT_RELAY_PASSWORD` or a single bounded line on stdin.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn read_nextcloud_password() -> Result<String, HeadlessError> {
     use std::io::BufRead;
 
@@ -273,7 +273,7 @@ pub fn execute_relay_cli_action(
                 None => Ok("relay.provider=Off\nrelay.status=Not configured\n".to_owned()),
             }
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         RelayCliAction::SetupNextcloud { server_url, user } => {
             let password = read_nextcloud_password()?;
             let summary =
@@ -281,7 +281,7 @@ pub fn execute_relay_cli_action(
                     .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
             Ok(format_builtin_relay_summary(&summary))
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         RelayCliAction::SignIn { provider } => {
             use std::io::Write;
             let pending = oot_saves::start_builtin_oauth_signin(*provider, &app_dirs, None)
@@ -295,17 +295,17 @@ pub fn execute_relay_cli_action(
             .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
             Ok(format_builtin_relay_summary(&summary))
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         RelayCliAction::SignOut => {
             oot_saves::sign_out_builtin_relay_at(&app_dirs)
                 .map_err(|e| HeadlessError::Saves(redact_host_paths(&e.to_string())))?;
             Ok("relay.provider=Off\nrelay.status=Signed out\n".to_owned())
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         RelayCliAction::SetupNextcloud { .. }
         | RelayCliAction::SignIn { .. }
         | RelayCliAction::SignOut => Err(HeadlessError::Saves(
-            "built-in desktop save-relay sign-in is not supported on Android".to_owned(),
+            "built-in desktop save-relay sign-in is not supported on mobile targets".to_owned(),
         )),
     }
 }
