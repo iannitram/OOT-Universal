@@ -2,7 +2,6 @@
 
 pub mod adreno_layer_scratch;
 pub mod android_adpf;
-pub mod android_compiler_bounds;
 pub mod android_cpu;
 pub mod android_driver_file;
 pub mod android_driver_trial;
@@ -72,7 +71,6 @@ pub mod pad_choice;
 pub mod pad_layout;
 pub mod player_assemble;
 pub mod radv_wait_gpu;
-pub mod relay_pull;
 pub mod release_tag;
 pub mod run_logs;
 pub mod screen_fit;
@@ -81,11 +79,6 @@ pub mod spdx_licences;
 pub mod spirv_shuffle_xor;
 pub mod stage_stamp;
 pub mod staged_backup;
-pub mod switch_dump;
-pub mod switch_nso;
-pub mod switch_sarc;
-/// Thin-installer `save-relay` `GameFilesManifest` bridge (`M18`).
-pub mod thin_install;
 pub mod toolchain_check;
 pub mod vblank_pacing;
 pub mod vk_image_budget;
@@ -94,3 +87,12 @@ pub mod vk_rt_fetch;
 pub mod windows_fossilize;
 pub mod windows_paths;
 pub mod windows_timing;
+
+// Wave 36-38 foundations (thin-installer pull, compiler bounds, Switch formats).
+pub mod android_compiler_bounds;
+pub mod relay_pull;
+pub mod switch_dump;
+pub mod switch_nso;
+pub mod switch_sarc;
+/// Thin-installer `save-relay` `GameFilesManifest` bridge (`M18`).
+pub mod thin_install;
