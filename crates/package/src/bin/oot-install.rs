@@ -898,7 +898,7 @@ fn resolve_windows_paths(
         }
         #[cfg(windows)]
         (None, None) => WindowsAppLayout::resolve_from_env()
-            .map(|layout| WindowsAppLayout::from_layout(&layout))
+            .map(|layout| WindowsInstallPaths::from_layout(&layout))
             .map_err(|e| e.to_string()),
         #[cfg(windows)]
         (Some(local), None) => {
