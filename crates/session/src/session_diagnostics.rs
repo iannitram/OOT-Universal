@@ -152,7 +152,7 @@ fn find_next_user_home_prefix(text: &str) -> Option<(usize, usize, char)> {
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
             && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
-            && bytes[i + 8] == bytes[i + 2]
+            && matches!(bytes[i + 8], b'\\' | b'/')
             && text.is_char_boundary(i)
         {
             let sep = bytes[i + 2] as char;

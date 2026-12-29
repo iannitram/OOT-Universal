@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Wave 43 adversarial regression tests for `oot-platform-support`.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use oot_platform_support::adreno_layer_scratch::{LayerScratchPolicy, VulkanDeviceObservation};
 use oot_platform_support::android_compiler_bounds::{
     validate_android_compiler_spec, AndroidCompilerSpec, CompilerBoundsError,
@@ -14,22 +10,8 @@ use oot_platform_support::android_runtime::{
     plan_android_vulkan_runtime, AndroidVulkanRuntimeInput, DEFAULT_ANDROID_RENDER_THREAD_NAME,
 };
 use oot_platform_support::relay_pull::{is_kept_path, redact_message, validate_rel_path, Manifest};
-use oot_platform_support::switch_dump::{validate_switch_dump_layout, SwitchDumpError};
 use oot_platform_support::switch_nso::nso_to_flat_image;
 use oot_platform_support::switch_sarc::parse_sarc;
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "oot-ps-wave43-{tag}-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
-}
 
 #[test]
 fn redact_message_handles_multiple_tokens_and_case_variants() {
@@ -99,8 +81,7 @@ fn android_compiler_bounds_rejects_equality_double_slash_case_and_ld_dyld_prefix
     ));
 
     let mut env = base();
-    env.env
-        .push(("LD_CONFIG_PATH".to_owned(), "/x".to_owned()));
+    env.env.push(("LD_CONFIG_PATH".to_owned(), "/x".to_owned()));
     assert!(matches!(
         validate_android_compiler_spec(&env),
         Err(CompilerBoundsError::ForbiddenEnv(_))
@@ -161,23 +142,43 @@ fn switch_sarc_rejects_short_sfat_header_length() {
 }
 
 #[cfg(unix)]
-#[test]
-fn switch_dump_refuses_symlinked_main_npdm() {
+mod unix {
+    use std::fs;
     use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    let root = scratch_dir("dump-symlink");
-    let exefs = root.join("exefs");
-    let romfs = root.join("romfs");
-    fs::create_dir_all(&exefs).expect("create exefs");
-    fs::create_dir_all(&romfs).expect("create romfs");
-    fs::write(exefs.join("main"), b"nso").expect("write main");
-    let outside = root.join("outside.npdm");
-    fs::write(&outside, vec![0u8; 0x80]).expect("write outside");
-    symlink(&outside, exefs.join("main.npdm")).expect("symlink npdm");
+    use oot_platform_support::switch_dump::{validate_switch_dump_layout, SwitchDumpError};
 
-    let err =
-        validate_switch_dump_layout(&root, None).expect_err("symlinked main.npdm must be refused");
-    assert_eq!(err, SwitchDumpError::MissingFile("exefs/main.npdm"));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    let _ = fs::remove_dir_all(&root);
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "oot-ps-wave43-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn switch_dump_refuses_symlinked_main_npdm() {
+        let root = scratch_dir("dump-symlink");
+        let exefs = root.join("exefs");
+        let romfs = root.join("romfs");
+        fs::create_dir_all(&exefs).expect("create exefs");
+        fs::create_dir_all(&romfs).expect("create romfs");
+        fs::write(exefs.join("main"), b"nso").expect("write main");
+        let outside = root.join("outside.npdm");
+        fs::write(&outside, vec![0u8; 0x80]).expect("write outside");
+        symlink(&outside, exefs.join("main.npdm")).expect("symlink npdm");
+
+        let err = validate_switch_dump_layout(&root, None)
+            .expect_err("symlinked main.npdm must be refused");
+        assert_eq!(err, SwitchDumpError::MissingFile("exefs/main.npdm"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

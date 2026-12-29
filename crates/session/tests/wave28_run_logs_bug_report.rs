@@ -133,3 +133,21 @@ fn panic_report_redacts_host_path_and_email() {
     assert!(joined.contains("crates/session/src/lib.rs:42:7"));
     assert!(joined.contains(REDACTED_EMAIL_TOKEN));
 }
+
+#[test]
+fn panic_report_redacts_mixed_separator_windows_home_paths() {
+    for sample in [
+        r"C:\Users/alice\repo\crates\session\src\lib.rs",
+        r"C:/Users\bob\repo\crates\session\src\lib.rs",
+    ] {
+        let lines = SessionRunLogger::format_panic_report(
+            &format!("path={sample}"),
+            None,
+            Some("main"),
+            None,
+        );
+        let joined = lines.join("\n");
+        assert!(!joined.contains("alice"), "leaked alice in {joined}");
+        assert!(!joined.contains("bob"), "leaked bob in {joined}");
+    }
+}
