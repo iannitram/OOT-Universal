@@ -1996,7 +1996,7 @@ pub fn prune_android_relink_game_generations(
         let name_os = entry.file_name();
         let Some(name) = name_os.to_str() else {
             continue;
-        }
+        };
         let path = canon_root.join(name);
         let meta = fs::symlink_metadata(&path)?;
         if metadata_is_symlink_or_reparse(&meta) {
