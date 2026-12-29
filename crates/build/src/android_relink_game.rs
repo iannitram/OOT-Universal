@@ -74,46 +74,84 @@ pub const ANDROID_OPTIONAL_SIDECAR_FILES: [&str; 6] = [
     "relink_computes_shipped.bin",
 ];
 
+/// Post-launch runtime-only mutable files tolerated during Android generation verification.
+pub const ANDROID_RUNTIME_ONLY_FILES: [&str; 6] = [
+    "relink_options.ini",
+    "relink_env.txt",
+    "relink_env.txt.txt",
+    "relink_programs.idx",
+    "relink_pipelines_warm.txt.stuck",
+    "relink_exefs_mods_told.txt",
+];
+
+/// Returns `true` when `name` is an allowlisted post-launch Android runtime file or a `.tmp`
+/// sibling of an allowlisted runtime or optional sidecar file.
+pub fn is_tolerated_android_runtime_file(name: &str) -> bool {
+    if ANDROID_RUNTIME_ONLY_FILES.contains(&name) {
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".tmp") {
+        return ANDROID_RUNTIME_ONLY_FILES.contains(&stem)
+            || ANDROID_OPTIONAL_SIDECAR_FILES.contains(&stem);
+    }
+    false
+}
+
 /// Default number of last-good rollback generations retained alongside `active`.
 pub const ANDROID_DEFAULT_KEEP_ROLLBACKS: usize = 2;
 
 /// Default maximum total disk bytes retained under the Android game generation root (16 GiB).
 pub const ANDROID_DEFAULT_MAX_GAME_ROOT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-const TOLERATED_DIRS: [&str; 2] = ["romfs", "cache"];
+const TOLERATED_DIRS: [&str; 8] = [
+    "romfs",
+    "cache",
+    ".relink_exefs",
+    "mods",
+    "wheel",
+    "prompts",
+    "teleport_pictures",
+    "save_thumbnails",
+];
 const SCRATCH_NAME: &str = "scratch";
 const LOG_NAME: &str = "worker.log";
 const MAX_JOBS: u32 = 64;
 const MAX_LOG_BYTES: u64 = 64 * 1024;
 
-const MAX_GAME_MANIFEST_BYTES: usize = 4096;
+const MAX_GAME_MANIFEST_BYTES: usize = 8192;
 const MAX_GAME_KEY_RECEIPT_BYTES: usize = 512;
-const MAX_ANDROID_SO_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
-const MAX_SIDECAR_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ANDROID_SO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_SIDECAR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-const MAX_TOLERATED_ENTRIES: usize = 200_000;
+const MAX_TOLERATED_ENTRIES: usize = 500_000;
 const MAX_TOLERATED_DEPTH: usize = 64;
 const MAX_RETENTION_SCAN_ENTRIES: usize = 1024;
 
 // ELF64 little-endian ARM64 shared-object header constants.
 const ELF64_EHDR_SIZE: u64 = 64;
+const ELF64_PHDR_MIN_SIZE: u16 = 56;
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
 const EV_CURRENT: u8 = 1;
 const ET_DYN: u16 = 3;
 const EM_AARCH64: u16 = 183;
+const PT_LOAD: u32 = 1;
+const ANDROID_MIN_PT_LOAD_ALIGN: u64 = 16_384;
+const MAX_ELF_PHNUM: u16 = 256;
 
 // ---------------------------------------------------------------------------
 // ELF64 `aarch64` `ET_DYN` verifier and minimal authored fixture builder
 // ---------------------------------------------------------------------------
 
 /// Validates that `path` is a regular, non-symlink/non-reparse 64-bit little-endian ELF
-/// (`\x7fELF`, `EI_CLASS=2`, `EI_DATA=1`, `e_type=ET_DYN (3)`, `e_machine=EM_AARCH64 (183)`).
+/// (`\x7fELF`, `EI_CLASS=2`, `EI_DATA=1`, `e_type=ET_DYN (3)`, `e_machine=EM_AARCH64 (183)`),
+/// and when `PT_LOAD` program headers are present (`e_phnum > 0`), enforces Android 15+ / API 35+
+/// 16 KiB segment alignment (`SA7`).
 ///
-/// Rejects `x86_64`, `ET_EXEC`, big-endian, ELF32, truncated, non-ELF, symlink, or oversize
-/// files with strictly host-path-free errors (`VerifyError::InvalidAndroidElf`, `M10`).
+/// Rejects `x86_64`, `ET_EXEC`, big-endian, ELF32, truncated, non-ELF, symlink, oversize,
+/// or 4 KiB-aligned `PT_LOAD` files with strictly host-path-free errors (`M10`).
 pub fn validate_android_elf_aarch64_so(path: &Path) -> Result<(), VerifyError> {
     let sym = fs::symlink_metadata(path)?;
     if sym.file_type().is_symlink() {
@@ -179,6 +217,73 @@ pub fn validate_android_elf_aarch64_so(path: &Path) -> Result<(), VerifyError> {
         return Err(VerifyError::InvalidAndroidElf(format!(
             "expected ELF header version EV_CURRENT (1), found {e_version}"
         )));
+    }
+
+    // SA7: Android 15+ / API 35+ 16 KiB PT_LOAD page-alignment check when program headers exist.
+    let e_phoff = u64::from_le_bytes([
+        hdr[32], hdr[33], hdr[34], hdr[35], hdr[36], hdr[37], hdr[38], hdr[39],
+    ]);
+    let e_phentsize = u16::from_le_bytes([hdr[54], hdr[55]]);
+    let e_phnum = u16::from_le_bytes([hdr[56], hdr[57]]);
+    if e_phnum > 0 {
+        if e_phnum > MAX_ELF_PHNUM {
+            return Err(VerifyError::InvalidAndroidElf(
+                "ELF program header count exceeds safety bound".to_owned(),
+            ));
+        }
+        if e_phentsize < ELF64_PHDR_MIN_SIZE {
+            return Err(VerifyError::InvalidAndroidElf(format!(
+                "expected ELF64 e_phentsize >= {ELF64_PHDR_MIN_SIZE}, found {e_phentsize}"
+            )));
+        }
+        let table_bytes = u64::from(e_phnum)
+            .checked_mul(u64::from(e_phentsize))
+            .ok_or_else(|| {
+                VerifyError::InvalidAndroidElf("ELF program header table size overflow".to_owned())
+            })?;
+        let table_end = e_phoff.checked_add(table_bytes).ok_or_else(|| {
+            VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())
+        })?;
+        if table_end > file_size {
+            return Err(VerifyError::InvalidAndroidElf(
+                "ELF program header table extends past EOF".to_owned(),
+            ));
+        }
+        use std::io::{Seek, SeekFrom};
+        let mut phdr = vec![0_u8; usize::from(e_phentsize)];
+        for idx in 0..u64::from(e_phnum) {
+            let offset = idx
+                .checked_mul(u64::from(e_phentsize))
+                .and_then(|rel| e_phoff.checked_add(rel))
+                .ok_or_else(|| {
+                    VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())
+                })?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut phdr)?;
+            let p_type = u32::from_le_bytes([phdr[0], phdr[1], phdr[2], phdr[3]]);
+            if p_type != PT_LOAD {
+                continue;
+            }
+            let p_offset = u64::from_le_bytes([
+                phdr[8], phdr[9], phdr[10], phdr[11], phdr[12], phdr[13], phdr[14], phdr[15],
+            ]);
+            let p_vaddr = u64::from_le_bytes([
+                phdr[16], phdr[17], phdr[18], phdr[19], phdr[20], phdr[21], phdr[22], phdr[23],
+            ]);
+            let p_align = u64::from_le_bytes([
+                phdr[48], phdr[49], phdr[50], phdr[51], phdr[52], phdr[53], phdr[54], phdr[55],
+            ]);
+            if p_align < ANDROID_MIN_PT_LOAD_ALIGN || !p_align.is_power_of_two() {
+                return Err(VerifyError::InvalidAndroidElf(format!(
+                    "SA7: PT_LOAD segment {idx} p_align ({p_align}) must be a power of two >= {ANDROID_MIN_PT_LOAD_ALIGN}"
+                )));
+            }
+            if (p_offset % p_align) != (p_vaddr % p_align) {
+                return Err(VerifyError::InvalidAndroidElf(format!(
+                    "SA7: PT_LOAD segment {idx} violates (p_offset % p_align) == (p_vaddr % p_align)"
+                )));
+            }
+        }
     }
 
     Ok(())
@@ -880,7 +985,10 @@ fn check_android_game_layout(
     if metadata_is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(VerifyError::UnexpectedGameEntries);
     }
-    let max_entries = 4 + ANDROID_OPTIONAL_SIDECAR_FILES.len() + TOLERATED_DIRS.len();
+    let max_entries = 4
+        + (ANDROID_OPTIONAL_SIDECAR_FILES.len() * 2)
+        + (ANDROID_RUNTIME_ONLY_FILES.len() * 2)
+        + TOLERATED_DIRS.len();
     let mut seen_count = 0_usize;
     let mut seen_ci = BTreeSet::new();
     let mut sidecars = Vec::new();
@@ -911,6 +1019,7 @@ fn check_android_game_layout(
                     false
                 }
             }
+            other if is_tolerated_android_runtime_file(other) => file_type.is_file(),
             other if TOLERATED_DIRS.contains(&other) => file_type.is_dir(),
             _ => false,
         };
@@ -1887,7 +1996,7 @@ pub fn prune_android_relink_game_generations(
         let name_os = entry.file_name();
         let Some(name) = name_os.to_str() else {
             continue;
-        };
+        }
         let path = canon_root.join(name);
         let meta = fs::symlink_metadata(&path)?;
         if metadata_is_symlink_or_reparse(&meta) {
