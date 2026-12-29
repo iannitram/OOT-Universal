@@ -73,23 +73,66 @@ pub type GameSandbox = RendererSandbox;
 const RELINK_NAME: &str = "relink";
 const RELINK_VK_NAME: &str = "relink_vk.so";
 const IMAGE_NAME: &str = "image.bin";
-const TOLERATED_DIRS: [&str; 2] = ["romfs", "cache"];
+/// Optional allowlisted sidecar files emitted alongside `relink`, `relink_vk.so`, and `image.bin`.
+pub const LINUX_OPTIONAL_SIDECAR_FILES: [&str; 6] = [
+    "relink_shaders.bin",
+    "relink_programs.idx",
+    "relink_pipelines_warm.txt",
+    "relink_hot_chunks.txt",
+    "relink_symbol_order.txt",
+    "relink_pgo_seeds.txt",
+];
+
+/// Post-launch runtime-only mutable files tolerated during generation verification.
+pub const LINUX_RUNTIME_ONLY_FILES: [&str; 5] = [
+    "relink_options.ini",
+    "relink_env.txt",
+    "relink_env.txt.txt",
+    "relink_pipelines_warm.txt.stuck",
+    "relink_exefs_mods_told.txt",
+];
+
+const TOLERATED_DIRS: [&str; 8] = [
+    "romfs",
+    "cache",
+    ".relink_exefs",
+    "mods",
+    "wheel",
+    "prompts",
+    "teleport_pictures",
+    "save_thumbnails",
+];
 
 const SCRATCH_NAME: &str = "scratch";
 const LOG_NAME: &str = "worker.log";
 const MAX_JOBS: u32 = 64;
 const MAX_LOG_BYTES: u64 = 64 * 1024;
 
-/// The manifest is eight short lines; 1 KiB leaves room without inviting abuse.
-const MAX_GAME_MANIFEST_BYTES: usize = 1024;
+/// Leaves room for manifest fields without inviting abuse.
+const MAX_GAME_MANIFEST_BYTES: usize = 8192;
 const MAX_GAME_KEY_RECEIPT_BYTES: usize = 512;
-const MAX_RELINK_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_RELINK_VK_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
-/// Bounds the lstat-only walk of `romfs/`, `cache/`, and retention measurements.
-const MAX_TOLERATED_ENTRIES: usize = 200_000;
+const MAX_RELINK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_RELINK_VK_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Maximum size of any single optional sidecar emitted by `nx2/make_game.py` (2 GiB).
+pub const MAX_SIDECAR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Bounds the lstat-only walk of tolerated directories and retention measurements.
+const MAX_TOLERATED_ENTRIES: usize = 500_000;
 const MAX_TOLERATED_DEPTH: usize = 64;
 const MAX_RETENTION_SCAN_ENTRIES: usize = 1024;
+
+/// Returns `true` when `name` is an allowlisted post-launch Linux runtime file or a `.tmp`
+/// sibling of an allowlisted runtime or mutable sidecar file.
+pub fn is_tolerated_linux_runtime_file(name: &str) -> bool {
+    if LINUX_RUNTIME_ONLY_FILES.contains(&name) {
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".tmp") {
+        return LINUX_RUNTIME_ONLY_FILES.contains(&stem)
+            || LINUX_OPTIONAL_SIDECAR_FILES.contains(&stem);
+    }
+    false
+}
 
 /// Size and digest of one pinned file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,6 +475,26 @@ where
             })?;
             fs::rename(&built, staging.path().join(name))?;
         }
+        for name in LINUX_OPTIONAL_SIDECAR_FILES {
+            let built = scratch_out.join(name);
+            match fs::symlink_metadata(&built) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        return Err(BuildError::UnexpectedOutput(format!(
+                            "the build output {name} is not a regular file"
+                        )));
+                    }
+                    if meta.len() > MAX_SIDECAR_BYTES {
+                        return Err(BuildError::UnexpectedOutput(format!(
+                            "the build output {name} exceeds MAX_SIDECAR_BYTES"
+                        )));
+                    }
+                    fs::rename(&built, staging.path().join(name))?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         for dir in TOLERATED_DIRS {
             let src = scratch_out.join(dir);
             match fs::symlink_metadata(&src) {
@@ -513,19 +576,29 @@ fn check_layout(dir: &Path, allow_manifest: bool) -> Result<PathBuf, VerifyError
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
         return Err(VerifyError::UnexpectedGameEntries);
     }
+    let max_entries = 5
+        + TOLERATED_DIRS.len()
+        + LINUX_OPTIONAL_SIDECAR_FILES.len()
+        + (LINUX_RUNTIME_ONLY_FILES.len() * 2)
+        + LINUX_OPTIONAL_SIDECAR_FILES.len();
     let mut seen = 0_usize;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
         seen += 1;
-        if seen > 5 + TOLERATED_DIRS.len() {
+        if seen > max_entries {
             return Err(VerifyError::UnexpectedGameEntries);
         }
         let name = entry.file_name();
         let name = name.to_str().ok_or(VerifyError::UnexpectedGameEntries)?;
-        let file_type = fs::symlink_metadata(entry.path())?.file_type();
+        let entry_meta = fs::symlink_metadata(entry.path())?;
+        let file_type = entry_meta.file_type();
         let ok = match name {
             RELINK_NAME | RELINK_VK_NAME | IMAGE_NAME => file_type.is_file(),
             MANIFEST_NAME | KEY_RECEIPT_NAME => allow_manifest && file_type.is_file(),
+            other if LINUX_OPTIONAL_SIDECAR_FILES.contains(&other) => {
+                file_type.is_file() && entry_meta.len() <= MAX_SIDECAR_BYTES
+            }
+            other if is_tolerated_linux_runtime_file(other) => file_type.is_file(),
             other if TOLERATED_DIRS.contains(&other) => file_type.is_dir(),
             _ => false,
         };
