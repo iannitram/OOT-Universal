@@ -101,6 +101,34 @@ def summarize(intervals):
     }
 
 
+def summarize_steady_window(intervals, warmup_frames):
+    """Compute steady-window summary metrics after dropping `warmup_frames` leading intervals."""
+    if isinstance(warmup_frames, bool) or not isinstance(warmup_frames, int):
+        raise TypeError("warmup_frames must be an integer")
+    if warmup_frames < 0:
+        raise ValueError("warmup_frames must be non-negative")
+    if warmup_frames >= len(intervals):
+        raise ValueError(
+            f"warmup_frames ({warmup_frames}) must be smaller than frame count ({len(intervals)})"
+        )
+    steady = intervals[warmup_frames:]
+    count = len(steady)
+    span_ms = math.fsum(steady)
+    ordered = sorted(steady)
+    mid = count // 2
+    median_ms = ordered[mid] if count % 2 == 1 else (ordered[mid - 1] + ordered[mid]) / 2
+    return {
+        "warmup_frames": warmup_frames,
+        "steady_frame_count": count,
+        "steady_span_seconds": span_ms / 1000,
+        "steady_avg_fps": 1000 * count / span_ms,
+        "steady_median_ms": median_ms,
+        "steady_p95_ms": ordered[math.ceil(count * 0.95) - 1],
+        "steady_p99_ms": ordered[math.ceil(count * 0.99) - 1],
+        "steady_max_ms": ordered[-1],
+    }
+
+
 def main(argv=None):
     """CLI entrypoint parsing PresentMon or renderer frame logs and printing summary metrics."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -119,6 +147,12 @@ def main(argv=None):
         default=0.5,
         help="allow this much endpoint sampling loss for the expected duration (default: 0.5)",
     )
+    parser.add_argument(
+        "--warmup-frames",
+        type=int,
+        default=0,
+        help="drop this many leading intervals when computing additive steady_window metrics (default: 0)",
+    )
     args = parser.parse_args(argv)
     if args.renderer_log:
         start, stop = args.start_seconds, args.stop_seconds
@@ -134,10 +168,13 @@ def main(argv=None):
         0 <= args.duration_tolerance_seconds <= 1
     ):
         parser.error("duration tolerance must be finite and between 0 and 1 second")
+    if args.warmup_frames < 0:
+        parser.error("warmup frames must be non-negative")
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as capture:
             intervals = read_renderer_intervals(capture, start, stop) if args.renderer_log else read_intervals(capture)
             metrics = summarize(intervals)
+            steady = summarize_steady_window(intervals, args.warmup_frames) if args.warmup_frames > 0 else None
             if (
                 args.expected_duration_seconds is not None
                 and metrics["Observed span (s)"] + 1e-9
@@ -148,11 +185,15 @@ def main(argv=None):
                     f"the requested {args.expected_duration_seconds:.6f}s minus "
                     f"{args.duration_tolerance_seconds:.3f}s endpoint tolerance"
                 )
-    except (OSError, ValueError, OverflowError, csv.Error) as error:
+    except (OSError, ValueError, TypeError, OverflowError, csv.Error) as error:
         parser.exit(1, f"Capture error: {error}\n")
     for label, value in metrics.items():
         formatted = f"{value:.3f}" if isinstance(value, float) else str(value)
         print(f"{label}: {formatted}")
+    if steady is not None:
+        for label, value in steady.items():
+            formatted = f"{value:.3f}" if isinstance(value, float) else str(value)
+            print(f"steady_window.{label}: {formatted}")
 
 
 if __name__ == "__main__":

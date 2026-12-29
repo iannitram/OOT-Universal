@@ -5,7 +5,12 @@ import unittest
 from unittest.mock import patch
 
 from summarize_frames import main as summarize_main
-from summarize_frames import read_intervals, read_renderer_intervals, summarize
+from summarize_frames import (
+    read_intervals,
+    read_renderer_intervals,
+    summarize,
+    summarize_steady_window,
+)
 
 HEADER = "Application,ProcessID,SwapChainAddress,MsBetweenPresents\n"
 
@@ -127,3 +132,39 @@ class RendererLogTests(unittest.TestCase):
                 summarize_main(["--expected-duration-seconds", "60", capture.name])
             self.assertEqual(raised.exception.code, 1)
         self.assertEqual(output.getvalue(), "")
+
+
+class SteadyWindowTests(unittest.TestCase):
+    def test_drops_boot_spike_and_computes_steady_window_metrics(self):
+        intervals = [3189.831] + [16.639] * 50
+        steady = summarize_steady_window(intervals, warmup_frames=1)
+        self.assertEqual(steady["warmup_frames"], 1)
+        self.assertEqual(steady["steady_frame_count"], 50)
+        self.assertAlmostEqual(steady["steady_median_ms"], 16.639, places=3)
+        self.assertAlmostEqual(steady["steady_max_ms"], 16.639, places=3)
+        self.assertAlmostEqual(steady["steady_avg_fps"], 1000 / 16.639, places=2)
+
+    def test_rejects_negative_or_oversized_warmup_frames(self):
+        with self.assertRaisesRegex(ValueError, "non-negative"):
+            summarize_steady_window([16.6, 16.6], -1)
+        with self.assertRaisesRegex(ValueError, "smaller than frame count"):
+            summarize_steady_window([16.6, 16.6], 2)
+        with self.assertRaises(TypeError):
+            summarize_steady_window([16.6, 16.6], True)
+
+    def test_cli_emits_steady_window_only_when_requested(self):
+        rows = [HEADER, "fixture,123,0x1,0\n", "fixture,123,0x1,3189.831\n"]
+        rows.extend("fixture,123,0x1,16.667\n" for _ in range(10))
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as capture:
+            capture.write("".join(rows))
+            capture.flush()
+            out_default = io.StringIO()
+            with patch("sys.stdout", out_default), patch("sys.stderr", io.StringIO()):
+                summarize_main([capture.name])
+            self.assertNotIn("steady_window.", out_default.getvalue())
+
+            out_warm = io.StringIO()
+            with patch("sys.stdout", out_warm), patch("sys.stderr", io.StringIO()):
+                summarize_main(["--warmup-frames", "1", capture.name])
+            self.assertIn("steady_window.warmup_frames: 1", out_warm.getvalue())
+            self.assertIn("steady_window.steady_frame_count: 10", out_warm.getvalue())

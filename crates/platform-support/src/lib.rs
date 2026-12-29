@@ -70,6 +70,7 @@ pub mod output_guard;
 pub mod pad_choice;
 pub mod pad_layout;
 pub mod player_assemble;
+pub mod radv_wait_gpu;
 pub mod release_tag;
 pub mod run_logs;
 pub mod screen_fit;
