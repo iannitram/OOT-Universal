@@ -1,7 +1,7 @@
 # OOT-Universal 1.0 Handoff
 
-**Last updated:** 2026-12-23 (**Wave 29 Swarm Code Review & CI Restoration**)  
-**Baseline `main`:** `635aea78e62be64e70cb147823a1c00a9cb72318` (2026-12-23 Wave 29 Swarm Code Review & CI Restoration on top of the 2026-12-21 Audit, De-Spaghettification, Built-In Save Relay & Windows PGO Optimization commit and Wave 28B `#485` `85af567e`)  
+**Last updated:** 2026-12-28 (**Waves 41–45 Adversarial Bug Review & Hardening Train**)  
+**Baseline `main`:** `fa519b12b850560f93e3fc93d11049b1912b7739` (`#489`, `#490`, `#491` closing `#292`, `#492` -> `16f8f4eb`, `#493` -> `fa519b12`; built-in `save-relay` `v1.0.0-rc.5` @ `e570b46b8facd1b0caed4c88680732a6dee8c99a`, `universal-libs` `v0.5.0+` @ `4ee2657d7fec9f88ab388bb25038e9a4c47a4044`)  
 **1.0 Scope (3 Platforms / 4 Devices):** RTX 3090 Ti desktop (Windows 11 `x86_64`), ROG Flow Z13 (SteamOS + handheld Game Mode flow), Samsung Galaxy Tab S12 (`SM-X840`, MediaTek/Mali) & Google Pixel Fold (Tensor/Mali) with controller (`M18` ACNH-style thin installer). **macOS (`M16`, Metal, MetalFX) moved to Post-1.0** (code stays in-tree).  
 **1.0 Sign-Off Dossier:** [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md)
 
@@ -181,7 +181,7 @@ Honest audit against pinned ProjectReLink `v0.7.9.2` (`16cba0845075868d211c63674
 - **Open physical owner-device gates**: `#109` (non-Windows/additional steady windows), `#159` (SteamOS/ROG Flow Z13 `WAIT_GPU` capture), `#169` (deck/handheld soak), `#198` (Android on-device compile), `M15`, `M18` (live relay pull on device), `R30`, and `SPEC.md` sign-off.
 
 
-## 2026-12-28 Waves 31–40 Build, Issue & Foundations Train
+## 2026-12-28 Waves 31–40 Build, Issue & Foundations Train (`#492` -> `16f8f4eb`, `#493` -> `fa519b12`)
 
 - **Waves 31–35 (Train Car 2)**:
   - **Linux/SteamOS real-build parity**: `crates/build/patches/{0000-relink-linux-portability.patch,patches-linux.manifest}`, `relink_source.rs`, `relink_game.rs`, `crates/launcher/src/headless/setup.rs` (optional `--patch-manifest` default Linux patches), `wave31_linux_real_build.rs`, `wave31_linux_default_patches.rs`.
@@ -195,3 +195,17 @@ Honest audit against pinned ProjectReLink `v0.7.9.2` (`16cba0845075868d211c63674
   - **1.0 release readiness**: `crates/package/src/{lib.rs,release_readiness.rs,bin/oot-install.rs}` (`verify-readiness --require-current-notice`), `wave39_release_readiness.rs`.
   - **Notices & provenance**: Updated `PEERS.md`, `licenses/{NOTICE.txt,NOTICE-linux.md,NOTICE-windows.md}`, `linux_notices.rs`, and `windows_notices.rs` (retaining historical `fe0615c703a27c59b9ec7abd56fe958af761978a` prior pin while adding `v1.0.0-rc.5` `e570b46b` and `v0.5.0+` `4ee2657d`).
 - **Verification scope note**: Authored fixtures, fake runners, and cross-target `cargo check` verify software logic and packaging contracts only; physical owner-device gates (`#109`, `#159`, `#169`, `#198`, `M15`, `M18`, `R30`, `SPEC.md`) remain open.
+
+
+## 2026-12-28 Waves 41–45 Adversarial Security & Cross-Crate Hardening Train
+
+- **Train Car 1 (`Waves 41–42`: `build`, `package`, `steam`, `tools`)**:
+  - `NEON-01` + `CARBON-AUDIT-03`: Hardened `tools/probes/android/audit_compiler_sandbox.py` (strict segment normalization, case-insensitive segment-boundary `WRITABLE_SHARED_PREFIXES`, strict child check, `type(val) is int`, full `LD_*`/`DYLD_*` env prefix blocking).
+  - `NEON-02` + `CARBON-AUDIT-04`, `NEON-03`, `NEON-05`, `NEON-06`: Hardened `crates/package/src/{release_readiness.rs,macos_bundle_preflight.rs,android/apk.rs,linkage_preflight.rs}` (symlink/reparse refusal with bounded reads, AXML `declared_size >= 8`, checked CD/LFH offset math, encrypted LFH rejection, component-based `normalize_rel`).
+  - `NEON-04`: Hardened `crates/steam/src/vdf_compat.rs` (`open_regular_file` 16 MiB cap, `ensure_real_dir`, `stage_and_commit` for `.bak` and `shortcuts.vdf`).
+  - `CARBON-AUDIT-06`: Broadened `M10` Windows host-path regexes in `tools/benchmark/{validate_soak.py,evaluate_mma_bottleneck.py}` and `tools/probes/build/verify_linux_release_manifest.py` (forward/mixed slashes, case-insensitive `users`, verbatim `\\?\` / `//?/`).
+  - `CARBON-AUDIT-07`, `CARBON-AUDIT-08`: Pure-`std` `redact_paths` hardening in `crates/build/src/pinned_tools.rs`; aligned `TOLERATED_DIRS` (8 entries) and `MAX_TOLERATED_ENTRIES = 500_000` in `crates/build/src/macos_relink_game.rs`.
+- **Train Car 2 (`Waves 43–45`: `platform-support`, `session`, docs)**:
+  - `HELIUM-01..03` + `CARBON-AUDIT-01/02`: Hardened `crates/platform-support/src/relay_pull.rs` (advancing-cursor case-insensitive `redact_message` with UTF-8 boundary guard, case-insensitive `is_kept_path`, Windows reserved device names + trailing `.`/` `, symlink/reparse refusal in `pull()`, `.{file_name}.pull.tmp` staging, RFC 8259 `\b`/`\f`/`\uXXXX` + surrogate pairs).
+  - `HELIUM-04..09` + `CARBON-AUDIT-03`: Hardened `switch_nso.rs` (`256 MiB` cap, segment overlap check, atomic counter tmp naming, `redact_host_paths`), `switch_dump.rs` (symlink refusal, `1 MiB` NPDM cap, `redact_host_paths`), `switch_sarc.rs` (header length & checked offset math), `android_runtime.rs` (`checked_mul(align)`), `android_compiler_bounds.rs` (strict subpath, normalized segment storage check, full `LD_*`/`DYLD_*` blocking).
+  - `CARBON-AUDIT-05`: Fixed `crates/session/src/session_diagnostics.rs` `find_next_user_home_prefix` to match both `\` and `/`.

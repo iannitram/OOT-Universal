@@ -343,17 +343,24 @@ Spec approval remains open. All physical owner-device acceptance gates (`M15`, `
 - **Open physical owner-device gates**: `#109` (non-Windows/additional steady windows), `#159` (SteamOS/ROG Flow Z13 `WAIT_GPU` capture), `#169` (deck/handheld soak), `#198` (Android on-device compile), `M15`, `M18` (live relay pull on device), `R30`, and `SPEC.md` sign-off.
 
 
-## 2026-12-28 Waves 31–40 Build, Issue & Foundations Train
+## 2026-12-28 Waves 31–40 Build, Issue & Foundations Train (`#492` -> `16f8f4eb`, `#493` -> `fa519b12`)
 
-- **Waves 31–35 (Train Car 2)**:
+- **Waves 31–35 (`#492` -> `16f8f4eb`)**:
   - **Linux/SteamOS real-build parity**: `crates/build/patches/{0000-relink-linux-portability.patch,patches-linux.manifest}`, `relink_source.rs`, `relink_game.rs`, `crates/launcher/src/headless/setup.rs` (optional `--patch-manifest` default Linux patches), `wave31_linux_real_build.rs`, `wave31_linux_default_patches.rs`.
   - **SteamOS / Mesa RADV `#159` `WAIT_GPU` policy**: `crates/platform-support/src/radv_wait_gpu.rs`, `tools/probes/steamos/{wait_gpu_policy.h,test_wait_gpu_policy.c,test_wait_gpu_policy_probe.py}` (with `#include <stddef.h>` fix).
   - **Contracts & benchmark tooling**: `crates/contracts/src/{lib.rs,relink_invocation.rs}`, `wave33_pass_timing_invocation.rs`, `tools/benchmark/{evaluate_mma_bottleneck.py,summarize_frames.py,validate_soak.py}` + unit tests.
   - **Android ARM64 `SA7` / Mali runtime & lifecycle**: `crates/build/src/android_relink_game.rs` (16 KiB `PT_LOAD` ELF64 check with checked arithmetic), `wave35_android_real_build.rs`, `crates/platform-support/src/android_runtime.rs`, `wave35_android_mali_runtime.rs`, `crates/session/src/android_lifecycle.rs`.
-- **Waves 36–40 (Train Car 3)**:
+- **Waves 36–40 (`#493` -> `fa519b12`)**:
   - **Thin-installer pull (`M18`)**: `crates/platform-support/src/relay_pull.rs` (`universal-libs` `v0.5.0+` @ `4ee2657d`, lineage `potn-dev` `ee82aac0`, UTF-8-safe bounded JSON parser, checked headroom math, `M10` redaction), `crates/platform-support/src/thin_install.rs` (`check_thin_install_headroom` + `R28` `KEEP` path refusal), `wave36_thin_install.rs`, `wave36_37_neon.rs`.
   - **Android compiler sandbox bounds**: `crates/platform-support/src/android_compiler_bounds.rs`, `tools/probes/android/{audit_compiler_sandbox.py,test_audit_compiler_sandbox.py}` (ruff `UP035` and package-safe import fixes).
   - **Switch binary foundations**: `crates/platform-support/src/{switch_nso,switch_sarc,switch_dump}.rs` (`switch_nso.rs` deduplicated to delegate SHA-256 to `crate::fsutil`), `wave38_switch_foundations.rs`.
   - **1.0 release readiness**: `crates/package/src/{lib.rs,release_readiness.rs,bin/oot-install.rs}` (`verify-readiness --require-current-notice`), `wave39_release_readiness.rs`.
   - **Notices & provenance**: Updated `PEERS.md`, `licenses/{NOTICE.txt,NOTICE-linux.md,NOTICE-windows.md}`, `linux_notices.rs`, and `windows_notices.rs` (retaining historical `fe0615c703a27c59b9ec7abd56fe958af761978a` prior pin while adding `v1.0.0-rc.5` `e570b46b` and `v0.5.0+` `4ee2657d`).
 - **Verification scope note**: Authored fixtures, fake runners, and cross-target `cargo check` verify software logic and packaging contracts only; physical owner-device gates (`#109`, `#159`, `#169`, `#198`, `M15`, `M18`, `R30`, `SPEC.md`) remain open.
+
+
+## 2026-12-28 Waves 41–45 Adversarial Bug Review & Hardening Train
+
+- **Train Car 1 (`crates/build`, `crates/package`, `crates/steam`, `tools/{benchmark,probes}`)**: Hardened `audit_compiler_sandbox.py` (`NEON-01`/`CARBON-AUDIT-03`), `release_readiness.rs` (`NEON-02`/`CARBON-AUDIT-04`), `macos_bundle_preflight.rs` (`NEON-03`), `vdf_compat.rs` (`NEON-04`), `android/apk.rs` (`NEON-05`), `linkage_preflight.rs` (`NEON-06`), benchmark/manifest `M10` Windows path regexes (`CARBON-AUDIT-06`), pure-`std` `pinned_tools.rs` `redact_paths` (`CARBON-AUDIT-07`), and `macos_relink_game.rs` 8-dir / `500_000` allowlist (`CARBON-AUDIT-08`).
+- **Train Car 2 (`crates/platform-support`, `crates/session`, codemap/roadmaps)**: Hardened `relay_pull.rs` (`HELIUM-01..03`, `CARBON-AUDIT-01/02`), `switch_nso.rs` (`HELIUM-04/05`), `switch_dump.rs` (`HELIUM-06`), `switch_sarc.rs` (`HELIUM-07`), `android_runtime.rs` (`HELIUM-08`), `android_compiler_bounds.rs` (`HELIUM-09`/`CARBON-AUDIT-03`), and `session_diagnostics.rs` (`CARBON-AUDIT-05`).
+- **Open physical owner-device gates**: `#109`, `#159`, `#169`, `#198`, `M15`, `M18`, `R30`, and `SPEC.md` sign-off remain open.

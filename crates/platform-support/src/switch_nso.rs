@@ -238,16 +238,34 @@ where
         ("data", header.data),
     ];
 
+    /// Maximum allowed flat image allocation (256 MiB).
+    const MAX_FLAT_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+    let mut ranges: Vec<(&'static str, usize, usize)> = Vec::with_capacity(segments.len());
     let mut total_size = 0usize;
     for (name, seg) in segments {
-        let end = (seg.memory_offset as usize)
-            .checked_add(seg.decompressed_size as usize)
+        let start = seg.memory_offset as usize;
+        let len = seg.decompressed_size as usize;
+        let end = start
+            .checked_add(len)
             .ok_or(SwitchNsoError::SegmentOutOfBounds(name))?;
+        if len > 0 {
+            for &(_prev_name, prev_start, prev_end) in &ranges {
+                if start < prev_end && prev_start < end {
+                    return Err(SwitchNsoError::SegmentOutOfBounds(name));
+                }
+            }
+            ranges.push((name, start, end));
+        }
         total_size = total_size.max(end);
     }
     total_size = total_size
         .checked_add(header.bss_size as usize)
         .ok_or(SwitchNsoError::SegmentOutOfBounds("bss"))?;
+    if total_size > MAX_FLAT_IMAGE_BYTES {
+        return Err(SwitchNsoError::SegmentOutOfBounds(
+            "flat image exceeds 256 MiB",
+        ));
+    }
 
     let mut image = vec![0u8; total_size];
     for (name, seg) in segments {
@@ -305,6 +323,9 @@ where
 
 /// Atomically writes `bytes` to `destination` using a sibling temp file and rename.
 pub fn write_flat_image_atomic(destination: &Path, bytes: &[u8]) -> Result<(), SwitchNsoError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let parent = destination
         .parent()
         .ok_or_else(|| SwitchNsoError::Io("destination has no parent directory".to_owned()))?;
@@ -312,7 +333,8 @@ pub fn write_flat_image_atomic(destination: &Path, bytes: &[u8]) -> Result<(), S
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| SwitchNsoError::Io("destination has invalid file name".to_owned()))?;
-    let temp = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
     let write_res: io::Result<()> = (|| {
         fs::write(&temp, bytes)?;
         fs::rename(&temp, destination)?;
@@ -320,7 +342,9 @@ pub fn write_flat_image_atomic(destination: &Path, bytes: &[u8]) -> Result<(), S
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&temp);
-        return Err(SwitchNsoError::Io(err.to_string()));
+        return Err(SwitchNsoError::Io(crate::app_dirs::redact_host_paths(
+            &err.to_string(),
+        )));
     }
     Ok(())
 }

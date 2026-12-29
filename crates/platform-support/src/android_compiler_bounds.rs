@@ -97,14 +97,27 @@ fn is_strict_subpath(child: &str, parent: &str) -> bool {
     ) else {
         return false;
     };
-    child_segs.len() >= parent_segs.len() && child_segs[..parent_segs.len()] == parent_segs[..]
+    child_segs.len() > parent_segs.len() && child_segs[..parent_segs.len()] == parent_segs[..]
 }
 
 fn is_writable_shared_storage(path: &str) -> bool {
-    path.starts_with("/sdcard")
-        || path.starts_with("/storage/emulated")
-        || path.starts_with("/mnt/sdcard")
-        || path.starts_with("/data/local/tmp")
+    let Some(segs) = parse_posix_abs_segments(path) else {
+        return false;
+    };
+    let lower: Vec<String> = segs.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let prefixes: &[&[&str]] = &[
+        &["sdcard"],
+        &["storage", "emulated"],
+        &["mnt", "sdcard"],
+        &["data", "local", "tmp"],
+    ];
+    prefixes.iter().any(|prefix| {
+        lower.len() >= prefix.len()
+            && lower
+                .iter()
+                .zip(prefix.iter())
+                .all(|(a, b)| a.as_str() == *b)
+    })
 }
 
 /// Validates an [`AndroidCompilerSpec`] fail-closed against W^X, isolation, resource, and env bounds.
@@ -148,10 +161,7 @@ pub fn validate_android_compiler_spec(
         ));
     }
     for (key, _) in &spec.env {
-        if matches!(
-            key.as_str(),
-            "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT" | "DYLD_INSERT_LIBRARIES"
-        ) {
+        if key.starts_with("LD_") || key.starts_with("DYLD_") {
             return Err(CompilerBoundsError::ForbiddenEnv(
                 "dynamic loader injection variables are forbidden",
             ));
