@@ -61,6 +61,55 @@ pub fn write_default_relink_patches(patch_dir: &Path) -> Result<PatchManifest, S
     Ok(manifest)
 }
 
+/// Embedded manifest for the default ordered Linux/SteamOS ProjectReLink patch series.
+pub const DEFAULT_LINUX_RELINK_PATCH_MANIFEST_TEXT: &str =
+    include_str!("../patches/patches-linux.manifest");
+
+/// Embedded patch file names and exact LF bytes for the default Linux/SteamOS patch series.
+pub const DEFAULT_LINUX_RELINK_PATCH_FILES: &[(&str, &[u8])] = &[
+    (
+        "0000-relink-linux-portability.patch",
+        include_bytes!("../patches/0000-relink-linux-portability.patch"),
+    ),
+    (
+        "0001-adaptive-controller-prompts.patch",
+        include_bytes!("../patches/0001-adaptive-controller-prompts.patch"),
+    ),
+];
+
+/// Parses the embedded default Linux/SteamOS ProjectReLink patch manifest.
+///
+/// # Panics
+/// Panics only if the compile-time embedded `patches/patches-linux.manifest` is malformed.
+#[must_use]
+pub fn default_linux_relink_patch_manifest() -> PatchManifest {
+    PatchManifest::parse(DEFAULT_LINUX_RELINK_PATCH_MANIFEST_TEXT)
+        .expect("embedded crates/build/patches/patches-linux.manifest must be valid")
+}
+
+/// Materialises the embedded default Linux/SteamOS ProjectReLink patch files into `patch_dir`
+/// and returns the parsed [`PatchManifest`]. Each file's SHA-256 is verified after writing.
+pub fn write_default_linux_relink_patches(patch_dir: &Path) -> Result<PatchManifest, SourceError> {
+    let manifest = default_linux_relink_patch_manifest();
+    fs::create_dir_all(patch_dir)
+        .map_err(|e| io_err("creating default linux patch directory", e))?;
+    for (name, bytes) in DEFAULT_LINUX_RELINK_PATCH_FILES {
+        let dest = patch_dir.join(name);
+        fs::write(&dest, bytes)
+            .map_err(|e| io_err(&format!("writing default linux patch {name}"), e))?;
+    }
+    let manifest_path = patch_dir.join("patches-linux.manifest");
+    fs::write(
+        &manifest_path,
+        DEFAULT_LINUX_RELINK_PATCH_MANIFEST_TEXT.as_bytes(),
+    )
+    .map_err(|e| io_err("writing default patches-linux.manifest", e))?;
+    for entry in &manifest.patches {
+        let _ = read_patch(patch_dir, entry)?;
+    }
+    Ok(manifest)
+}
+
 /// Largest single file read from the pinned tree.
 const MAX_BLOB_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest patch file accepted.

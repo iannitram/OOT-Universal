@@ -383,7 +383,7 @@ fn build_cli_production_setup_config(
 
 /// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Linux.
 #[cfg(target_os = "linux")]
-fn build_cli_production_setup_config(
+pub fn build_cli_production_setup_config(
     config: &HeadlessConfig,
 ) -> Result<ProductionSetupConfig, HeadlessError> {
     use oot_build_probe::relink_source::PatchManifest;
@@ -399,16 +399,12 @@ fn build_cli_production_setup_config(
             .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
                 "missing --git-dir for production setup",
             )))?;
-    let patch_dir =
-        config
-            .patch_dir
-            .clone()
-            .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-                "missing --patch-dir for production setup",
-            )))?;
-    let manifest_path = config.patch_manifest.clone().ok_or(HeadlessError::Setup(
-        SetupServiceError::InvalidConfig("missing --patch-manifest for production setup"),
-    ))?;
+    let work_dir = config
+        .toolchain_work_dir
+        .clone()
+        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
+            "missing --toolchain-work-dir for production setup",
+        )))?;
     let source_staging_root = config
         .source_staging_root
         .clone()
@@ -425,22 +421,34 @@ fn build_cli_production_setup_config(
             .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
                 "missing --rx-cpm for production setup",
             )))?;
-    let work_dir = config
-        .toolchain_work_dir
-        .clone()
-        .ok_or(HeadlessError::Setup(SetupServiceError::InvalidConfig(
-            "missing --toolchain-work-dir for production setup",
-        )))?;
     if config.tool_search_dirs.is_empty() {
         return Err(HeadlessError::Setup(SetupServiceError::InvalidConfig(
             "missing --tool-search-dir for production setup",
         )));
     }
 
-    let text = read_verified_patch_manifest_text(&manifest_path)?;
-    let patch_manifest = PatchManifest::parse(&text).map_err(|_| {
-        HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
-    })?;
+    let (patch_manifest, patch_dir) = if let Some(manifest_path) = &config.patch_manifest {
+        let dir = config.patch_dir.clone().ok_or(HeadlessError::Setup(
+            SetupServiceError::InvalidConfig("missing --patch-dir for production setup"),
+        ))?;
+        let text = read_verified_patch_manifest_text(manifest_path)?;
+        let manifest = PatchManifest::parse(&text).map_err(|_| {
+            HeadlessError::Setup(SetupServiceError::InvalidConfig("invalid patch manifest"))
+        })?;
+        (manifest, dir)
+    } else {
+        let dir = config
+            .patch_dir
+            .clone()
+            .unwrap_or_else(|| work_dir.join("patches"));
+        let manifest = oot_build_probe::relink_source::write_default_linux_relink_patches(&dir)
+            .map_err(|_| {
+                HeadlessError::Setup(SetupServiceError::InvalidConfig(
+                    "failed to materialize default linux patches",
+                ))
+            })?;
+        (manifest, dir)
+    };
 
     let mut toolchain = ToolchainSpec::new(
         config.tool_search_dirs.clone(),
