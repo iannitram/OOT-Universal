@@ -258,7 +258,7 @@ impl AndroidVulkanRuntimePlan<'_> {
         let effective_limit = max_push_constants_bytes.min(128);
         if push_constant_bytes > effective_limit {
             let align = 64u32;
-            Some(push_constant_bytes.div_ceil(align) * align)
+            push_constant_bytes.div_ceil(align).checked_mul(align)
         } else {
             None
         }

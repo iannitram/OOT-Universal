@@ -178,6 +178,9 @@ pub fn parse_sarc(bytes: &[u8]) -> Result<SarcArchive<'_>, SwitchSarcError> {
         return Err(SwitchSarcError::Malformed("missing SFAT magic"));
     }
     let sfat_hdr_len = read_u16(bytes, sfat_off + 4, endian)? as usize;
+    if sfat_hdr_len < 12 {
+        return Err(SwitchSarcError::Malformed("SFAT header length < 12"));
+    }
     let node_count = read_u16(bytes, sfat_off + 6, endian)? as usize;
     let hash_key = read_u32(bytes, sfat_off + 8, endian)?;
     let nodes_off = sfat_off
@@ -194,9 +197,17 @@ pub fn parse_sarc(bytes: &[u8]) -> Result<SarcArchive<'_>, SwitchSarcError> {
         return Err(SwitchSarcError::Malformed("missing SFNT magic"));
     }
     let sfnt_hdr_len = read_u16(bytes, sfnt_off + 4, endian)? as usize;
+    if sfnt_hdr_len < 8 {
+        return Err(SwitchSarcError::Malformed("SFNT header length < 8"));
+    }
     let names_base = sfnt_off
         .checked_add(sfnt_hdr_len)
         .ok_or(SwitchSarcError::Malformed("SFNT base overflow"))?;
+    if names_base > bytes.len() || data_offset < names_base {
+        return Err(SwitchSarcError::Malformed(
+            "SFNT table overlaps header or payload",
+        ));
+    }
 
     let mut members = Vec::with_capacity(node_count);
     for idx in 0..node_count {
@@ -218,8 +229,11 @@ pub fn parse_sarc(bytes: &[u8]) -> Result<SarcArchive<'_>, SwitchSarcError> {
             .get(d_start..d_end)
             .ok_or(SwitchSarcError::Malformed("member payload out of bounds"))?;
         let name = if (attrs & 0x0100_0000) != 0 {
+            let name_rel = ((attrs & 0x00FF_FFFF) as usize)
+                .checked_mul(4)
+                .ok_or(SwitchSarcError::Malformed("SFNT name offset overflow"))?;
             let name_off = names_base
-                .checked_add(((attrs & 0x00FF_FFFF) as usize) * 4)
+                .checked_add(name_rel)
                 .ok_or(SwitchSarcError::Malformed("SFNT name offset overflow"))?;
             let tail = bytes
                 .get(name_off..)

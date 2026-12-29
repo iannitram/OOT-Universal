@@ -99,28 +99,61 @@ pub fn parse_npdm_program_id(npdm: &[u8]) -> Result<u64, SwitchDumpError> {
     ]))
 }
 
+fn is_link_like(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 /// Validates a Switch dump root directory containing `exefs/main`, `exefs/main.npdm`, and `romfs/`.
 pub fn validate_switch_dump_layout(
     dump_root: &Path,
     expected_program_id: Option<u64>,
 ) -> Result<SwitchDumpInfo, SwitchDumpError> {
+    use std::io::Read;
+    const MAX_NPDM_BYTES: usize = 1024 * 1024;
+
     let exefs = dump_root.join("exefs");
     let romfs = dump_root.join("romfs");
-    if !exefs.is_dir() {
+    let exefs_meta =
+        fs::symlink_metadata(&exefs).map_err(|_| SwitchDumpError::MissingDirectory("exefs"))?;
+    if is_link_like(&exefs_meta) || !exefs_meta.is_dir() {
         return Err(SwitchDumpError::MissingDirectory("exefs"));
     }
-    if !romfs.is_dir() {
+    let romfs_meta =
+        fs::symlink_metadata(&romfs).map_err(|_| SwitchDumpError::MissingDirectory("romfs"))?;
+    if is_link_like(&romfs_meta) || !romfs_meta.is_dir() {
         return Err(SwitchDumpError::MissingDirectory("romfs"));
     }
     let main_nso = exefs.join("main");
-    if !main_nso.is_file() {
+    let main_meta =
+        fs::symlink_metadata(&main_nso).map_err(|_| SwitchDumpError::MissingFile("exefs/main"))?;
+    if is_link_like(&main_meta) || !main_meta.is_file() {
         return Err(SwitchDumpError::MissingFile("exefs/main"));
     }
     let npdm_path = exefs.join("main.npdm");
-    if !npdm_path.is_file() {
+    let npdm_meta = fs::symlink_metadata(&npdm_path)
+        .map_err(|_| SwitchDumpError::MissingFile("exefs/main.npdm"))?;
+    if is_link_like(&npdm_meta) || !npdm_meta.is_file() {
         return Err(SwitchDumpError::MissingFile("exefs/main.npdm"));
     }
-    let npdm_bytes = fs::read(&npdm_path).map_err(|e| SwitchDumpError::Io(e.to_string()))?;
+    let npdm_file = fs::File::open(&npdm_path)
+        .map_err(|e| SwitchDumpError::Io(crate::app_dirs::redact_host_paths(&e.to_string())))?;
+    let mut npdm_bytes = Vec::new();
+    npdm_file
+        .take(MAX_NPDM_BYTES as u64 + 1)
+        .read_to_end(&mut npdm_bytes)
+        .map_err(|e| SwitchDumpError::Io(crate::app_dirs::redact_host_paths(&e.to_string())))?;
+    if npdm_bytes.len() > MAX_NPDM_BYTES {
+        return Err(SwitchDumpError::InvalidNpdm("exceeds 1 MiB limit"));
+    }
     let program_id = parse_npdm_program_id(&npdm_bytes)?;
     if let Some(expected) = expected_program_id {
         if program_id != expected {

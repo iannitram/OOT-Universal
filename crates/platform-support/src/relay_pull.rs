@@ -159,16 +159,35 @@ impl std::error::Error for PullError {}
 #[must_use]
 pub fn redact_message(raw: &str) -> String {
     let mut s = redact_host_paths(raw);
-    for key in ["Bearer ", "bearer ", "token=", "access_token=", "secret="] {
-        while let Some(idx) = s.find(key) {
+    const KEYS: [&str; 7] = [
+        "bearer ",
+        "access_token=",
+        "refresh_token=",
+        "client_secret=",
+        "password=",
+        "token=",
+        "secret=",
+    ];
+    for key in KEYS {
+        let mut cursor = 0usize;
+        while cursor < s.len() {
+            let lower = s[cursor..].to_ascii_lowercase();
+            let Some(rel_idx) = lower.find(key) else {
+                break;
+            };
+            let idx = cursor + rel_idx;
             let start = idx + key.len();
+            if start > s.len() || !s.is_char_boundary(start) {
+                cursor = idx + 1;
+                continue;
+            }
             let end = s[start..]
                 .find(|c: char| c.is_whitespace() || c == '&' || c == '"' || c == '\'')
                 .map_or(s.len(), |off| start + off);
-            if s[start..end] == *"[REDACTED]" {
-                break;
+            if &s[start..end] != "[REDACTED]" {
+                s.replace_range(start..end, "[REDACTED]");
             }
-            s.replace_range(start..end, "[REDACTED]");
+            cursor = start + "[REDACTED]".len();
         }
     }
     s
@@ -206,7 +225,7 @@ impl Source for DirSource {
         let target = self.root.join(&safe);
         let meta = fs::symlink_metadata(&target)
             .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             return Err(PullError::SymlinkRefused(safe));
         }
         if !meta.is_file() {
@@ -246,6 +265,96 @@ impl<H: Http> Source for DropboxSource<H> {
     }
 }
 
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || has_win32_reparse_attribute(meta)
+}
+
+#[cfg(windows)]
+fn has_win32_reparse_attribute(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn has_win32_reparse_attribute(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+fn ensure_real_dir_chain(root: &Path, dir: &Path) -> Result<(), PullError> {
+    let mut current = root.to_path_buf();
+    let root_meta = match fs::symlink_metadata(&current) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(PullError::Io(redact_message(&e.to_string()))),
+    };
+    if let Some(m) = root_meta {
+        if is_symlink_or_reparse(&m) {
+            return Err(PullError::SymlinkRefused("destination root".into()));
+        }
+        if !m.is_dir() {
+            return Err(PullError::Io("destination root is not a directory".into()));
+        }
+    } else {
+        fs::create_dir_all(&current).map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
+    }
+
+    let Ok(rel) = dir.strip_prefix(root) else {
+        return Ok(());
+    };
+    for comp in rel.components() {
+        current.push(comp);
+        match fs::symlink_metadata(&current) {
+            Ok(m) => {
+                if is_symlink_or_reparse(&m) {
+                    return Err(PullError::SymlinkRefused(
+                        rel.to_string_lossy().into_owned(),
+                    ));
+                }
+                if !m.is_dir() {
+                    return Err(PullError::Io("parent path is not a directory".into()));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
+            }
+            Err(e) => return Err(PullError::Io(redact_message(&e.to_string()))),
+        }
+    }
+    Ok(())
+}
+
 /// Validates that `rel` is a safe forward-slash relative path without traversal or NUL bytes.
 pub fn validate_rel_path(rel: &str) -> Result<String, PullError> {
     if rel.is_empty() || rel.contains('\0') || rel.contains('\\') || rel.starts_with('/') {
@@ -261,6 +370,9 @@ pub fn validate_rel_path(rel: &str) -> Result<String, PullError> {
                 if s.is_empty() {
                     return Err(PullError::UnsafePath("empty segment".into()));
                 }
+                if s.ends_with('.') || s.ends_with(' ') || is_windows_reserved_name(s) {
+                    return Err(PullError::UnsafePath("unsafe Windows path segment".into()));
+                }
                 parts.push(s);
             }
             _ => return Err(PullError::UnsafePath("traversal component refused".into())),
@@ -275,11 +387,13 @@ pub fn validate_rel_path(rel: &str) -> Result<String, PullError> {
 /// Returns `true` when `rel_path` falls under one of the user-owned [`KEEP`] entries.
 #[must_use]
 pub fn is_kept_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
     KEEP.iter().any(|keep| {
-        if keep.ends_with('/') {
-            rel_path.starts_with(keep) || rel_path == keep.trim_end_matches('/')
+        let k = keep.to_ascii_lowercase();
+        if k.ends_with('/') {
+            lower.starts_with(&k) || lower == k.trim_end_matches('/')
         } else {
-            rel_path == *keep
+            lower == k
         }
     })
 }
@@ -421,10 +535,10 @@ pub fn pull<S: Source, F: FnMut(PullProgress)>(
     mut on_progress: F,
 ) -> Result<PullSummary, PullError> {
     validate_manifest(manifest)?;
-    fs::create_dir_all(dest).map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
+    ensure_real_dir_chain(dest, dest)?;
 
     let partial = dest.join(PARTIAL_DIR_NAME);
-    fs::create_dir_all(&partial).map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
+    ensure_real_dir_chain(dest, &partial)?;
 
     let verified_path = partial.join(VERIFIED_FILE_NAME);
     let started_path = partial.join(STARTED_FILE_NAME);
@@ -480,7 +594,7 @@ pub fn pull<S: Source, F: FnMut(PullProgress)>(
         if verified_map.get(&rel).is_some_and(|h| h == &want_sha) && staged.is_file() {
             let meta = fs::symlink_metadata(&staged)
                 .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 return Err(PullError::SymlinkRefused(rel));
             }
             if let Ok((sz, got)) = fsutil::size_and_sha256(&staged) {
@@ -506,11 +620,15 @@ pub fn pull<S: Source, F: FnMut(PullProgress)>(
                     reason: "sha256 mismatch".into(),
                 });
             }
-            if let Some(parent) = staged.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
-            }
-            let tmp_path = staged.with_extension("pull.tmp");
+            let parent = staged
+                .parent()
+                .ok_or_else(|| PullError::UnsafePath("staged entry has no parent".into()))?;
+            ensure_real_dir_chain(&partial, parent)?;
+            let file_name = staged
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| PullError::UnsafePath("staged entry has invalid name".into()))?;
+            let tmp_path = parent.join(format!(".{file_name}.pull.tmp"));
             fs::write(&tmp_path, &data)
                 .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
             fs::rename(&tmp_path, &staged)
@@ -553,15 +671,15 @@ pub fn pull<S: Source, F: FnMut(PullProgress)>(
         let src_file = partial.join(&rel);
         let dst_file = dest.join(&rel);
         if let Some(parent) = dst_file.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
+            ensure_real_dir_chain(dest, parent)?;
         }
-        if dst_file.exists() {
-            let meta = fs::symlink_metadata(&dst_file)
-                .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
-            if meta.file_type().is_symlink() {
+        match fs::symlink_metadata(&dst_file) {
+            Ok(meta) if is_symlink_or_reparse(&meta) => {
                 return Err(PullError::SymlinkRefused(rel));
             }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(PullError::Io(redact_message(&e.to_string()))),
         }
         fs::rename(&src_file, &dst_file)
             .map_err(|e| PullError::Io(redact_message(&e.to_string())))?;
@@ -747,6 +865,27 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    fn parse_hex4(&mut self) -> Result<u16, PullError> {
+        let mut val: u16 = 0;
+        for _ in 0..4 {
+            let b = self
+                .next()
+                .ok_or_else(|| PullError::InvalidManifest("truncated \\uXXXX escape".into()))?;
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u16,
+                b'a'..=b'f' => (b - b'a' + 10) as u16,
+                b'A'..=b'F' => (b - b'A' + 10) as u16,
+                _ => {
+                    return Err(PullError::InvalidManifest(
+                        "invalid \\uXXXX hex digit".into(),
+                    ))
+                }
+            };
+            val = (val << 4) | digit;
+        }
+        Ok(val)
+    }
+
     fn parse_string(&mut self) -> Result<String, PullError> {
         if self.next() != Some(b'"') {
             return Err(PullError::InvalidManifest("expected string".into()));
@@ -762,9 +901,42 @@ impl<'a> JsonParser<'a> {
                     Some(b'"') => out.push(b'"'),
                     Some(b'\\') => out.push(b'\\'),
                     Some(b'/') => out.push(b'/'),
+                    Some(b'b') => out.push(0x08),
+                    Some(b'f') => out.push(0x0c),
                     Some(b'n') => out.push(b'\n'),
                     Some(b'r') => out.push(b'\r'),
                     Some(b't') => out.push(b'\t'),
+                    Some(b'u') => {
+                        let code = self.parse_hex4()?;
+                        let ch = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.next() != Some(b'\\') || self.next() != Some(b'u') {
+                                return Err(PullError::InvalidManifest(
+                                    "missing low surrogate in \\uXXXX escape".into(),
+                                ));
+                            }
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(PullError::InvalidManifest(
+                                    "invalid low surrogate in \\uXXXX escape".into(),
+                                ));
+                            }
+                            let scalar =
+                                0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                            char::from_u32(scalar).ok_or_else(|| {
+                                PullError::InvalidManifest("invalid Unicode scalar value".into())
+                            })?
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(PullError::InvalidManifest(
+                                "unpaired low surrogate in \\uXXXX escape".into(),
+                            ));
+                        } else {
+                            char::from_u32(code as u32).ok_or_else(|| {
+                                PullError::InvalidManifest("invalid Unicode scalar value".into())
+                            })?
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
                     _ => return Err(PullError::InvalidManifest("unsupported JSON escape".into())),
                 },
                 c => out.push(c),
