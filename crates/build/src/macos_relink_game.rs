@@ -82,7 +82,16 @@ pub const MACOS_DEFAULT_KEEP_ROLLBACKS: usize = 2;
 /// Default maximum total disk bytes retained under the macOS game generation root (64 GiB).
 pub const MACOS_DEFAULT_MAX_GAME_ROOT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
-const TOLERATED_DIRS: [&str; 2] = ["romfs", "cache"];
+const TOLERATED_DIRS: [&str; 8] = [
+    "romfs",
+    "cache",
+    ".relink_exefs",
+    "mods",
+    "wheel",
+    "prompts",
+    "teleport_pictures",
+    "save_thumbnails",
+];
 const SCRATCH_NAME: &str = "scratch";
 const LOG_NAME: &str = "worker.log";
 const MAX_JOBS: u32 = 64;
@@ -95,7 +104,7 @@ const MAX_MACHO_DYLIB_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_SIDECAR_BYTES: u64 = 512 * 1024 * 1024;
 
-const MAX_TOLERATED_ENTRIES: usize = 200_000;
+const MAX_TOLERATED_ENTRIES: usize = 500_000;
 const MAX_TOLERATED_DEPTH: usize = 64;
 const MAX_RETENTION_SCAN_ENTRIES: usize = 1024;
 

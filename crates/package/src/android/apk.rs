@@ -838,7 +838,7 @@ fn validate_apk_android_manifest(
     }
     if bytes.len() >= 8 && bytes[..4] == AXML_HEADER_MAGIC {
         let declared_size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-        if declared_size == 0 || declared_size > bytes.len() {
+        if declared_size < 8 || declared_size > bytes.len() {
             return Err(AndroidApkError::InvalidAndroidManifest(
                 "binary AXML header size is invalid",
             ));
@@ -1132,9 +1132,16 @@ fn decode_stored_zip(data: &[u8]) -> Result<Vec<DecodedZipEntry>, AndroidApkErro
         }
         let lfh_offset = read_u32_le(data, cursor + 42)? as usize;
 
-        let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        let next_cursor = name_end + extra_len + comment_len;
+        let name_start = cursor
+            .checked_add(46)
+            .ok_or(AndroidApkError::InvalidZip("central directory overflow"))?;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or(AndroidApkError::InvalidZip("central directory overflow"))?;
+        let next_cursor = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or(AndroidApkError::InvalidZip("central directory overflow"))?;
         if next_cursor > cd_end {
             return Err(AndroidApkError::InvalidZip(
                 "truncated central directory entry",
@@ -1146,8 +1153,17 @@ fn decode_stored_zip(data: &[u8]) -> Result<Vec<DecodedZipEntry>, AndroidApkErro
         cursor = next_cursor;
 
         // Validate matching local file header.
-        if lfh_offset + 30 > cd_offset || data[lfh_offset..lfh_offset + 4] != ZIP_LFH_SIG {
+        let lfh_hdr_end = lfh_offset
+            .checked_add(30)
+            .ok_or(AndroidApkError::InvalidZip("local file header overflow"))?;
+        if lfh_hdr_end > cd_offset || data[lfh_offset..lfh_offset + 4] != ZIP_LFH_SIG {
             return Err(AndroidApkError::InvalidZip("invalid local file header"));
+        }
+        let lfh_flags = read_u16_le(data, lfh_offset + 6)?;
+        if lfh_flags & 0x0001 != 0 {
+            return Err(AndroidApkError::InvalidZip(
+                "encrypted ZIP entries are forbidden",
+            ));
         }
         let lfh_method = read_u16_le(data, lfh_offset + 8)?;
         if lfh_method != 0 {
@@ -1157,9 +1173,13 @@ fn decode_stored_zip(data: &[u8]) -> Result<Vec<DecodedZipEntry>, AndroidApkErro
         }
         let lfh_name_len = read_u16_le(data, lfh_offset + 26)? as usize;
         let lfh_extra_len = read_u16_le(data, lfh_offset + 28)? as usize;
-        let lfh_name_start = lfh_offset + 30;
-        let lfh_name_end = lfh_name_start + lfh_name_len;
-        let data_offset = lfh_name_end + lfh_extra_len;
+        let lfh_name_start = lfh_hdr_end;
+        let lfh_name_end = lfh_name_start
+            .checked_add(lfh_name_len)
+            .ok_or(AndroidApkError::InvalidZip("local file header overflow"))?;
+        let data_offset = lfh_name_end
+            .checked_add(lfh_extra_len)
+            .ok_or(AndroidApkError::InvalidZip("local file header overflow"))?;
         let data_end = data_offset
             .checked_add(uncomp_size)
             .ok_or(AndroidApkError::InvalidZip("entry payload size overflow"))?;

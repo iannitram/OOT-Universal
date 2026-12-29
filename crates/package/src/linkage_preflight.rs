@@ -323,7 +323,19 @@ fn scan_stage_tree(
 
 fn normalize_rel(rel: &str) -> Result<String, LinkagePreflightError> {
     let p = Path::new(rel);
-    if rel.is_empty() || p.is_absolute() || rel.contains("..") {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains('\0')
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
         return Err(LinkagePreflightError::Io {
             entry: "<executable>".to_owned(),
             kind: "invalid relative path".to_owned(),

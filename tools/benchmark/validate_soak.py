@@ -15,7 +15,7 @@ FLOOR_FPS_FALLBACK = 30.0
 MAX_HOST_LOAD = 1.5
 
 _UNREDACTED_PATH_RE = re.compile(
-    r"(?:/home/[^\s'\"]+|/Users/[^\s'\"]+|[A-Za-z]:\\Users\\[^\s'\"]+)"
+    r"(?:/home/[^\s'\"]+|/Users/[^\s'\"]+|(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/][^\s'\"]+)"
 )
 
 

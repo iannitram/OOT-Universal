@@ -82,7 +82,7 @@ FORBIDDEN_M10_EXTENSIONS = (
 )
 
 HOST_PATH_LEAK_RE = re.compile(
-    r"(?:^|[\s=:'\"])(?:/home/|/Users/|/root/|/tmp/|/var/folders/|[A-Za-z]:\\)"
+    r"(?:^|[\s=:'\"])(?:/home/|/Users/|/root/|/tmp/|/var/folders/|(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/])"
 )
 
 

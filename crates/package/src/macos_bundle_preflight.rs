@@ -288,19 +288,28 @@ fn read_dir_files(
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let rel = format!("{rel_prefix}/{name}");
-        let meta = entry
-            .metadata()
-            .map_err(|err| MacosBundlePreflightError::IoError {
+        let path = entry.path();
+        let meta =
+            fs::symlink_metadata(&path).map_err(|err| MacosBundlePreflightError::IoError {
                 relative_path: rel.clone(),
                 detail: err.kind().to_string(),
             })?;
+        if crate::fs_util::is_link_like(&meta) {
+            return Err(MacosBundlePreflightError::IoError {
+                relative_path: rel,
+                detail: "symlink or reparse point refused".to_owned(),
+            });
+        }
         if !meta.is_file() {
             continue;
         }
-        let bytes = fs::read(entry.path()).map_err(|err| MacosBundlePreflightError::IoError {
-            relative_path: rel,
-            detail: err.kind().to_string(),
-        })?;
+        let bytes =
+            crate::fs_util::read_regular_bounded(&path, 256 * 1024 * 1024).map_err(|err| {
+                MacosBundlePreflightError::IoError {
+                    relative_path: rel,
+                    detail: err.kind().to_string(),
+                }
+            })?;
         files.insert(name, bytes);
     }
     Ok(files)

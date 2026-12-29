@@ -276,5 +276,16 @@ class ReleaseManifestVerifierTests(unittest.TestCase):
             self.assertIn("M10 contraband", bad_proc.stderr)
 
 
+    def test_host_path_leak_regex_catches_windows_variants(self) -> None:
+        for sample in (
+            r"C:\Users\alice\build",
+            "C:/Users/alice/build",
+            r"\\?\C:\Users\alice\build",
+            "//?/C:/Users/alice/build",
+            "/home/alice/build",
+        ):
+            self.assertIsNotNone(verifier.HOST_PATH_LEAK_RE.search(sample), sample)
+
+
 if __name__ == "__main__":
     unittest.main()

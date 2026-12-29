@@ -69,8 +69,10 @@ class EvaluateMmaBottleneckTests(unittest.TestCase):
             evaluate_bottleneck({"present_count": 600, "total_gpu_ms": -1.0}, _quiet_host())
 
     def test_redact_host_paths_covers_unix_and_windows(self):
-        sample = r"a /home/user/x b /Users/dev/y c C:\Users\name\z"
+        sample = (
+            r"a /home/user/x b /Users/dev/y c C:\Users\name\z "
+            r"d C:/Users/fwd/p e c:\users/mix\q f \\?\C:\Users\verb\r"
+        )
         redacted = redact_host_paths(sample)
-        self.assertNotIn("user/x", redacted)
-        self.assertNotIn("dev/y", redacted)
-        self.assertNotIn("name\\z", redacted)
+        for leak in ("user/x", "dev/y", "name\\z", "fwd/p", "mix\\q", "verb\\r"):
+            self.assertNotIn(leak, redacted)
