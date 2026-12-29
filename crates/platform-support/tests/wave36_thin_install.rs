@@ -20,7 +20,10 @@ fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let base = fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    #[cfg(not(windows))]
+    let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
     let path = base.join(format!(
         "oot-w36-thin-{label}-{}-{stamp}-{seq}",
         std::process::id()

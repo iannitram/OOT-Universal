@@ -131,9 +131,16 @@ pub fn verify_1_0_release_readiness(
         ));
     }
 
-    let notice_path = repo_root.join("licenses").join("NOTICE.txt");
-    let notice_text = fs::read_to_string(&notice_path)
+    let licenses_dir = repo_root.join("licenses");
+    let notice_path = licenses_dir.join("NOTICE.txt");
+    let mut notice_text = fs::read_to_string(&notice_path)
         .map_err(|_| ReleaseReadinessError::MissingFile("licenses/NOTICE.txt".to_owned()))?;
+    for extra in ["NOTICE-linux.md", "NOTICE-windows.md"] {
+        if let Ok(extra_text) = fs::read_to_string(licenses_dir.join(extra)) {
+            notice_text.push('\n');
+            notice_text.push_str(&extra_text);
+        }
+    }
 
     let lock_path = repo_root.join("Cargo.lock");
     let lock_meta = fs::metadata(&lock_path)

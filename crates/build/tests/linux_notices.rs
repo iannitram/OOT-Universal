@@ -492,3 +492,24 @@ fn notice_txt_embeds_full_gpl_v3_and_oot_launcher_ui_runtime_closure() {
         );
     }
 }
+
+#[test]
+fn wave36_40_provenance_markers_present() {
+    for needle in [
+        "v1.0.0-rc.5",
+        "e570b46b8facd1b0caed4c88680732a6dee8c99a",
+        "4ee2657d7fec9f88ab388bb25038e9a4c47a4044",
+        "relay_pull.rs",
+        "switch_nso.rs",
+        "switch_sarc.rs",
+        "switch_dump.rs",
+        "BelmanteGu",
+        "ACNHRecomp contributors",
+        "potn-dev",
+    ] {
+        assert!(
+            NOTICE_LINUX_MD.contains(needle),
+            "missing Wave 36-40 provenance marker {needle:?}"
+        );
+    }
+}
