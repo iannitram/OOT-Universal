@@ -10,12 +10,18 @@ use oot_contracts::relink_invocation::{
 use oot_contracts::RuntimeLaunchConfig;
 
 fn base_invocation() -> RuntimeInvocation {
-    RuntimeInvocation::new(
-        &RuntimeLaunchConfig::default(),
+    #[cfg(windows)]
+    let (exe, user) = (
+        Path::new(r"C:\opt\oot\bin\relink.exe"),
+        Path::new(r"C:\var\lib\oot\user"),
+    );
+    #[cfg(not(windows))]
+    let (exe, user) = (
         Path::new("/opt/oot/bin/relink"),
         Path::new("/var/lib/oot/user"),
-    )
-    .expect("valid base invocation")
+    );
+    RuntimeInvocation::new(&RuntimeLaunchConfig::default(), exe, user)
+        .expect("valid base invocation")
 }
 
 #[test]
@@ -74,7 +80,11 @@ fn renderer_diagnostics_preserves_pass_timing_scrub() {
 
 #[test]
 fn pass_timing_writes_to_relink_env_file_and_drops_stale_alias() {
-    let dir = std::env::temp_dir().join(format!("oot-w33-test-{}", std::process::id()));
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    #[cfg(not(windows))]
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join(format!("oot-w33-test-{}", std::process::id()));
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(dir.join("image.bin"), b"img").unwrap();
