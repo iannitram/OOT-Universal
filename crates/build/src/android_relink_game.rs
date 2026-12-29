@@ -241,9 +241,7 @@ pub fn validate_android_elf_aarch64_so(path: &Path) -> Result<(), VerifyError> {
             .ok_or_else(|| {
                 VerifyError::InvalidAndroidElf("ELF program header table size overflow".to_owned())
             })?;
-        let table_end = e_phoff.checked_add(table_bytes).ok_or_else(|| {
-            VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())
-        })?;
+        let table_end = e_phoff.checked_add(table_bytes).ok_or_else(|| {\n            VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())\n        })?;
         if table_end > file_size {
             return Err(VerifyError::InvalidAndroidElf(
                 "ELF program header table extends past EOF".to_owned(),
@@ -1996,7 +1994,7 @@ pub fn prune_android_relink_game_generations(
         let name_os = entry.file_name();
         let Some(name) = name_os.to_str() else {
             continue;
-        }
+        };
         let path = canon_root.join(name);
         let meta = fs::symlink_metadata(&path)?;
         if metadata_is_symlink_or_reparse(&meta) {

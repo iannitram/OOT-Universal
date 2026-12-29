@@ -768,10 +768,7 @@ mod metal_env_tests {
         let bad_flags = MetalInvocationConfig {
             metal_backend: Some("metal".to_owned()),
             metal_cache_key: None,
-            metal_compile_flags: Some(
-                "-O1\nINJECT=1"
-                    .to_owned(),
-            ),
+            metal_compile_flags: Some("-O1\nINJECT=1".to_owned()),
         };
         assert_eq!(
             RuntimeInvocation::from_config(
