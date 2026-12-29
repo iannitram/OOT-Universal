@@ -17,6 +17,7 @@ use oot_package::macos::{
     install_macos, rollback_macos, stage_macos_app_bundle, status_macos, uninstall_macos,
     verify_macos_app_bundle, MacosInstallOptions, MacosPackageInputs, MacosUninstallOptions,
 };
+use oot_package::release_readiness::{verify_1_0_release_readiness, ReleaseReadinessOptions};
 use oot_package::windows::{
     install_windows, rollback_windows, stage_windows_release_dir, status_windows,
     uninstall_windows, verify_windows_release, WindowsInstallPaths, WindowsPackageInput,
@@ -57,7 +58,8 @@ usage:
   oot-install install-android --bundle-dir DIR [--files-dir DIR]
   oot-install rollback-android [--files-dir DIR]
   oot-install uninstall-android [--files-dir DIR] [--purge-builds]
-  oot-install status-android [--files-dir DIR]";
+  oot-install status-android [--files-dir DIR]
+  oot-install verify-readiness --repo-root DIR [--require-current-notice]";
 
 /// Parsed `oot-install` subcommand and validated CLI arguments.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -285,6 +287,13 @@ enum Command {
     StatusAndroid {
         /// Optional app-private `<files_dir>` override (defaults to `ANDROID_FILES_DIR`).
         files_dir: Option<PathBuf>,
+    },
+    /// Verify `1.0` cross-platform release readiness against a repository root.
+    VerifyReadiness {
+        /// Repository root directory containing `Cargo.lock` and `licenses/NOTICE.txt`.
+        repo_root: PathBuf,
+        /// Fail if any expected `NOTICE.txt` pin marker is missing.
+        require_current_notice: bool,
     },
 }
 
@@ -809,6 +818,23 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Command, String> {
                 purge_builds,
             })
         }
+        "verify-readiness" => {
+            let mut repo_root = None;
+            let mut require_current_notice = false;
+            while let Some(flag) = raw.next() {
+                match flag.as_str() {
+                    "--repo-root" => {
+                        repo_root = Some(PathBuf::from(take_val(&mut raw, "--repo-root")?))
+                    }
+                    "--require-current-notice" => require_current_notice = true,
+                    other => return Err(format!("unknown option `{other}`")),
+                }
+            }
+            Ok(Command::VerifyReadiness {
+                repo_root: repo_root.ok_or("--repo-root is required")?,
+                require_current_notice,
+            })
+        }
         other => Err(format!("unknown subcommand `{other}`")),
     }
 }
@@ -872,7 +898,7 @@ fn resolve_windows_paths(
         }
         #[cfg(windows)]
         (None, None) => WindowsAppLayout::resolve_from_env()
-            .map(|layout| WindowsInstallPaths::from_layout(&layout))
+            .map(|layout| WindowsAppLayout::from_layout(&layout))
             .map_err(|e| e.to_string()),
         #[cfg(windows)]
         (Some(local), None) => {
@@ -1434,6 +1460,33 @@ fn run(cmd: Command) -> Result<(), String> {
             println!("active_bundle: {}", status.active_bundle.display());
             println!("launcher_lib: {}", status.active_launcher_lib.display());
             println!("active_verified: {}", status.active_verified);
+            Ok(())
+        }
+        Command::VerifyReadiness {
+            repo_root,
+            require_current_notice,
+        } => {
+            let report = verify_1_0_release_readiness(
+                &repo_root,
+                ReleaseReadinessOptions {
+                    require_current_notice_markers: require_current_notice,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            println!("targets: {}", report.target_count);
+            println!(
+                "android_native_lib_alignment: {}",
+                report.android_native_lib_alignment
+            );
+            println!("cargo_lock_present: {}", report.cargo_lock_present);
+            println!(
+                "pending_notice_markers: {}",
+                if report.pending_notice_markers.is_empty() {
+                    "none".to_owned()
+                } else {
+                    report.pending_notice_markers.join(",")
+                }
+            );
             Ok(())
         }
     }
