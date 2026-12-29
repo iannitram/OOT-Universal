@@ -87,3 +87,12 @@ pub mod vk_rt_fetch;
 pub mod windows_fossilize;
 pub mod windows_paths;
 pub mod windows_timing;
+
+// Wave 36-38 foundations (thin-installer pull, compiler bounds, Switch formats).
+pub mod android_compiler_bounds;
+pub mod relay_pull;
+pub mod switch_dump;
+pub mod switch_nso;
+pub mod switch_sarc;
+/// Thin-installer `save-relay` `GameFilesManifest` bridge (`M18`).
+pub mod thin_install;
