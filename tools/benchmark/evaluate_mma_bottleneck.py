@@ -21,7 +21,7 @@ TRACKED_LABELS = (
 )
 
 _HOST_PATH_RE = re.compile(
-    r"(?:/home/[^\s'\"]+|/Users/[^\s'\"]+|[A-Za-z]:\\Users\\[^\s'\"]+)"
+    r"(?:/home/[^\s'\"]+|/Users/[^\s'\"]+|(?:\\\\\?\\|//\?/)?[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/][^\s'\"]+)"
 )
 
 
