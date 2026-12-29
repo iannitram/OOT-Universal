@@ -10,7 +10,6 @@
 //! - No game-data/external-storage ambient paths or untrusted `LD_PRELOAD` overrides.
 
 use std::fmt;
-use std::path::Path;
 
 /// Maximum default parallel compile jobs allowed on an Android device.
 pub const MAX_ANDROID_COMPILER_JOBS: u32 = 4;
@@ -68,19 +67,37 @@ impl fmt::Display for CompilerBoundsError {
 
 impl std::error::Error for CompilerBoundsError {}
 
-fn is_strict_subpath(child: &str, parent: &str) -> bool {
-    if child.is_empty()
-        || parent.is_empty()
-        || child.contains('\0')
-        || parent.contains('\0')
-        || child.contains("..")
-        || parent.contains("..")
+fn parse_posix_abs_segments(path: &str) -> Option<Vec<&str>> {
+    if !path.starts_with('/')
+        || path.contains('\\')
+        || path.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n'))
     {
-        return false;
+        return None;
     }
-    let child_p = Path::new(child);
-    let parent_p = Path::new(parent);
-    child_p.is_absolute() && parent_p.is_absolute() && child_p.starts_with(parent_p)
+    let mut segs = Vec::new();
+    for seg in path.split('/').skip(1) {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return None;
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        return None;
+    }
+    Some(segs)
+}
+
+fn is_strict_subpath(child: &str, parent: &str) -> bool {
+    let (Some(child_segs), Some(parent_segs)) = (
+        parse_posix_abs_segments(child),
+        parse_posix_abs_segments(parent),
+    ) else {
+        return false;
+    };
+    child_segs.len() >= parent_segs.len() && child_segs[..parent_segs.len()] == parent_segs[..]
 }
 
 fn is_writable_shared_storage(path: &str) -> bool {
