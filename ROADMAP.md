@@ -333,3 +333,27 @@ Full checklist, exact hardware procedures, and pass criteria are maintained in t
 - **Post-1.0 Deferred (`M16`)**: Apple Silicon macOS build, Metal `U07`, MetalFX upscaling, macOS Steam discovery/guard, and `.app` rollback remain in-tree for post-1.0 work and are not 1.0 release gates.
 
 Spec approval remains open. All physical owner-device acceptance gates (`M15`, `M18`, `#198`, `#159`, `#169`, `#109`, `R30`, and `SPEC.md` approval) remain **OPEN** until recorded in [`docs/validation/1.0-release-signoff-dossier.md`](docs/validation/1.0-release-signoff-dossier.md).
+
+
+## 2026-12-28 Baseline Sync (`main` @ `fa7de8d`, Wave 30)
+
+- **Shared foundations (`#489`, `#490`)**: `universal-libs` `v0.5.0+` (`4ee2657d7fec9f88ab388bb25038e9a4c47a4044`) templates, `android_mali.rs` (`SA1`–`SA7`), `16 KiB` `zipalign -P 16` + `appCategory="game"` / `hasFragileUserData`, and `save-relay` bumped from `v1.0.0-rc.4` (`fe0615c703a27c59b9ec7abd56fe958af761978a`) to `v1.0.0-rc.5` (`e570b46b8facd1b0caed4c88680732a6dee8c99a`).
+- **Controller & UX (`4c44886`, `733106c`)**: Positional `PadKind`/`Layout`/`Prompts` prompt bars, adaptive controller HUD/ocarina hot-swap, default host settings persistence, and pre-verify GUI delegation.
+- **CI & baseline evidence (`#491`, `#292`, `#109`)**: CI probe/manifest/clean-env workflows closed `#292`; `#109` recorded Dec 27 Windows RTX 3090 Ti 60s+ steady-window baseline capture (`3,559` frames, `60.1` median FPS).
+- **Open physical owner-device gates**: `#109` (non-Windows/additional steady windows), `#159` (SteamOS/ROG Flow Z13 `WAIT_GPU` capture), `#169` (deck/handheld soak), `#198` (Android on-device compile), `M15`, `M18` (live relay pull on device), `R30`, and `SPEC.md` sign-off.
+
+
+## 2026-12-28 Waves 31–40 Build, Issue & Foundations Train
+
+- **Waves 31–35 (Train Car 2)**:
+  - **Linux/SteamOS real-build parity**: `crates/build/patches/{0000-relink-linux-portability.patch,patches-linux.manifest}`, `relink_source.rs`, `relink_game.rs`, `crates/launcher/src/headless/setup.rs` (optional `--patch-manifest` default Linux patches), `wave31_linux_real_build.rs`, `wave31_linux_default_patches.rs`.
+  - **SteamOS / Mesa RADV `#159` `WAIT_GPU` policy**: `crates/platform-support/src/radv_wait_gpu.rs`, `tools/probes/steamos/{wait_gpu_policy.h,test_wait_gpu_policy.c,test_wait_gpu_policy_probe.py}` (with `#include <stddef.h>` fix).
+  - **Contracts & benchmark tooling**: `crates/contracts/src/{lib.rs,relink_invocation.rs}`, `wave33_pass_timing_invocation.rs`, `tools/benchmark/{evaluate_mma_bottleneck.py,summarize_frames.py,validate_soak.py}` + unit tests.
+  - **Android ARM64 `SA7` / Mali runtime & lifecycle**: `crates/build/src/android_relink_game.rs` (16 KiB `PT_LOAD` ELF64 check with checked arithmetic), `wave35_android_real_build.rs`, `crates/platform-support/src/android_runtime.rs`, `wave35_android_mali_runtime.rs`, `crates/session/src/android_lifecycle.rs`.
+- **Waves 36–40 (Train Car 3)**:
+  - **Thin-installer pull (`M18`)**: `crates/platform-support/src/relay_pull.rs` (`universal-libs` `v0.5.0+` @ `4ee2657d`, lineage `potn-dev` `ee82aac0`, UTF-8-safe bounded JSON parser, checked headroom math, `M10` redaction), `crates/platform-support/src/thin_install.rs` (`check_thin_install_headroom` + `R28` `KEEP` path refusal), `wave36_thin_install.rs`, `wave36_37_neon.rs`.
+  - **Android compiler sandbox bounds**: `crates/platform-support/src/android_compiler_bounds.rs`, `tools/probes/android/{audit_compiler_sandbox.py,test_audit_compiler_sandbox.py}` (ruff `UP035` and package-safe import fixes).
+  - **Switch binary foundations**: `crates/platform-support/src/{switch_nso,switch_sarc,switch_dump}.rs` (`switch_nso.rs` deduplicated to delegate SHA-256 to `crate::fsutil`), `wave38_switch_foundations.rs`.
+  - **1.0 release readiness**: `crates/package/src/{lib.rs,release_readiness.rs,bin/oot-install.rs}` (`verify-readiness --require-current-notice`), `wave39_release_readiness.rs`.
+  - **Notices & provenance**: Updated `PEERS.md`, `licenses/{NOTICE.txt,NOTICE-linux.md,NOTICE-windows.md}`, `linux_notices.rs`, and `windows_notices.rs` (retaining historical `fe0615c703a27c59b9ec7abd56fe958af761978a` prior pin while adding `v1.0.0-rc.5` `e570b46b` and `v0.5.0+` `4ee2657d`).
+- **Verification scope note**: Authored fixtures, fake runners, and cross-target `cargo check` verify software logic and packaging contracts only; physical owner-device gates (`#109`, `#159`, `#169`, `#198`, `M15`, `M18`, `R30`, `SPEC.md`) remain open.
