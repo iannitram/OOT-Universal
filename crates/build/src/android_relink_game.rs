@@ -241,7 +241,9 @@ pub fn validate_android_elf_aarch64_so(path: &Path) -> Result<(), VerifyError> {
             .ok_or_else(|| {
                 VerifyError::InvalidAndroidElf("ELF program header table size overflow".to_owned())
             })?;
-        let table_end = e_phoff.checked_add(table_bytes).ok_or_else(|| {\n            VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())\n        })?;
+        let table_end = e_phoff.checked_add(table_bytes).ok_or_else(|| {
+            VerifyError::InvalidAndroidElf("ELF program header offset overflow".to_owned())
+        })?;
         if table_end > file_size {
             return Err(VerifyError::InvalidAndroidElf(
                 "ELF program header table extends past EOF".to_owned(),
