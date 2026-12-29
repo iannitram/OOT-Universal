@@ -89,6 +89,44 @@ pub const ENV_ANDROID_CACHE_DIR: &str = "OOT_ANDROID_CACHE_DIR";
 /// Environment variable set to the Vulkan shader cache directory on runtime launch.
 pub const ENV_VULKAN_SHADER_CACHE_DIR: &str = "OOT_VULKAN_SHADER_CACHE_DIR";
 
+/// Environment variable enabling `SA1` `FloatControls2` SPIR-V sanitization on Arm Mali.
+pub const ENV_OOT_VK_MALI_SANITIZE_FLOAT_CONTROLS2: &str = "OOT_VK_MALI_SANITIZE_FLOAT_CONTROLS2";
+
+/// Environment variable disabling sub-integer `D16_UNORM` depth bias on Arm Mali (`SA2`).
+pub const ENV_OOT_VK_MALI_NO_D16_DEPTH_BIAS: &str = "OOT_VK_MALI_NO_D16_DEPTH_BIAS";
+
+/// Environment variable enabling 64-byte SSBO staging for oversized push constants on Arm Mali (`SA4`).
+pub const ENV_OOT_VK_MALI_SSBO_PUSH_STAGE: &str = "OOT_VK_MALI_SSBO_PUSH_STAGE";
+
+/// All managed Arm Mali runtime environment keys scrubbed before applying validated overrides.
+pub const MANAGED_MALI_ENV_KEYS: [&str; 3] = [
+    ENV_OOT_VK_MALI_SANITIZE_FLOAT_CONTROLS2,
+    ENV_OOT_VK_MALI_NO_D16_DEPTH_BIAS,
+    ENV_OOT_VK_MALI_SSBO_PUSH_STAGE,
+];
+
+/// Returns validated Arm Mali (`SA1`–`SA4`) environment overrides for the runtime child process.
+pub fn android_mali_runtime_env(
+    is_arm_mali: bool,
+    supports_float_controls2: bool,
+) -> Vec<(String, String)> {
+    if !is_arm_mali {
+        return Vec::new();
+    }
+    let mut env = vec![
+        (ENV_OOT_VK_MALI_NO_D16_DEPTH_BIAS.to_owned(), "1".to_owned()),
+        (ENV_OOT_VK_MALI_SSBO_PUSH_STAGE.to_owned(), "1".to_owned()),
+    ];
+    if !supports_float_controls2 {
+        env.push((
+            ENV_OOT_VK_MALI_SANITIZE_FLOAT_CONTROLS2.to_owned(),
+            "1".to_owned(),
+        ));
+    }
+    env.sort();
+    env
+}
+
 /// Validation and filesystem creation errors for [`AndroidSessionLayout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AndroidSessionLayoutError {
@@ -918,6 +956,9 @@ where
             continue;
         }
         if MANAGED_UPSCALING_ENV_KEYS.contains(&key) {
+            continue;
+        }
+        if MANAGED_MALI_ENV_KEYS.contains(&key) {
             continue;
         }
         if invocation.env_remove.iter().any(|rem| rem == key) {

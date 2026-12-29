@@ -102,6 +102,10 @@ pub const MANAGED_METAL_ENV_KEYS: [&str; 3] = [
     ENV_METAL_CACHE_KEY,
     ENV_METAL_COMPILE_FLAGS,
 ];
+/// Environment variable controlling RADV / Vulkan serial GPU pass-timing capture (`#169`).
+pub const ENV_RX_VK_PASS_TIMING: &str = "RX_VK_PASS_TIMING";
+/// Legacy alias for GPU pass profiling, always scrubbed so it never conflicts with `RX_VK_PASS_TIMING`.
+pub const ENV_RX_VK_GPU_PROFILE: &str = "RX_VK_GPU_PROFILE";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationError {
@@ -156,6 +160,27 @@ pub struct RendererDiagnostics {
     pub fast_sync: Option<bool>,
     /// `RX_VK_FRAME_LOG=<absolute file>`: where the renderer writes its frame CSV.
     pub frame_log: Option<PathBuf>,
+}
+
+/// Opt-in serial GPU pass-timing capture level for `RX_VK_PASS_TIMING` (`#169`).
+///
+/// Always scrubbed by default so normal gameplay never triggers serial `gprof_on()` replay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PassTimingLevel {
+    /// Emits `RX_VK_PASS_TIMING=1` (per-pass summary).
+    Summary,
+    /// Emits `RX_VK_PASS_TIMING=2` (per-draw detail).
+    PerDraw,
+}
+
+impl PassTimingLevel {
+    /// Returns the environment variable value for this capture level (`"1"` or `"2"`).
+    pub const fn env_value(self) -> &'static str {
+        match self {
+            Self::Summary => "1",
+            Self::PerDraw => "2",
+        }
+    }
 }
 
 /// Optional Apple Metal `U07` runtime environment bindings for [`RuntimeInvocation`].
@@ -320,6 +345,9 @@ impl RuntimeInvocation {
         for key in MANAGED_METAL_ENV_KEYS {
             env_file.push(IniEdit::remove(key));
         }
+        // Always scrub GPU pass-timing keys by default so normal gameplay never hits serial replay.
+        env_file.push(IniEdit::remove(ENV_RX_VK_PASS_TIMING));
+        env_file.push(IniEdit::remove(ENV_RX_VK_GPU_PROFILE));
         env_file.sort_by(|a, b| a.key.cmp(&b.key));
 
         let mut env: Vec<(String, String)> = env_file
@@ -405,6 +433,27 @@ impl RuntimeInvocation {
         self.env.sort();
         self.env_remove.sort();
         Ok(self)
+    }
+
+    /// Opts into serial GPU pass-timing capture (`#169`) by setting `RX_VK_PASS_TIMING=1` or `2`
+    /// while keeping the legacy alias `RX_VK_GPU_PROFILE` scrubbed so there is never a conflicting pair.
+    pub fn with_pass_timing(mut self, level: PassTimingLevel) -> Self {
+        let value = level.env_value().to_owned();
+        for key in [ENV_RX_VK_PASS_TIMING, ENV_RX_VK_GPU_PROFILE] {
+            self.env_file_edits.retain(|e| e.key != key);
+            self.env.retain(|(k, _)| k != key);
+            self.env_remove.retain(|k| k != key);
+        }
+        self.env_file_edits
+            .push(IniEdit::set(ENV_RX_VK_PASS_TIMING, &value));
+        self.env.push((ENV_RX_VK_PASS_TIMING.to_owned(), value));
+        self.env_file_edits
+            .push(IniEdit::remove(ENV_RX_VK_GPU_PROFILE));
+        self.env_remove.push(ENV_RX_VK_GPU_PROFILE.to_owned());
+        self.env_file_edits.sort_by(|a, b| a.key.cmp(&b.key));
+        self.env.sort();
+        self.env_remove.sort();
+        self
     }
 
     /// Applies optional adaptive controller-prompt and positional confirm-layout bindings
@@ -719,11 +768,7 @@ mod metal_env_tests {
         let bad_flags = MetalInvocationConfig {
             metal_backend: Some("metal".to_owned()),
             metal_cache_key: None,
-            metal_compile_flags: Some(
-                "-O1
-INJECT=1"
-                    .to_owned(),
-            ),
+            metal_compile_flags: Some("-O1\nINJECT=1".to_owned()),
         };
         assert_eq!(
             RuntimeInvocation::from_config(

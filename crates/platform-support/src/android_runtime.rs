@@ -215,6 +215,171 @@ impl AndroidVulkanRuntimePlan<'_> {
         }
         layer_scratch_slot_count(slots, framebuffer_layers, pass_samples)
     }
+
+    /// Chains existing Qualcomm shuffle-XOR rewriting with Arm Mali `SA1`
+    /// `FloatControls2` sanitization when `supports_float_controls2` is `false`.
+    ///
+    /// Keeps [`Self::apply_spirv_workarounds`] untouched for backwards compatibility.
+    pub fn apply_all_spirv_workarounds(
+        &self,
+        words: &[u32],
+        supports_float_controls2: bool,
+    ) -> Vec<u32> {
+        let rewritten = self.apply_spirv_workarounds(words);
+        if supports_float_controls2 {
+            return rewritten.words.into_owned();
+        }
+        MaliSpirvSanitizer::strip_float_controls2(&rewritten.words)
+    }
+
+    /// Returns whether `vkCmdSetDepthBias` is allowed for the given depth format (`SA2`).
+    ///
+    /// On Arm Mali / Immortalis drivers, sub-integer `D16_UNORM` depth bias is unsafe and
+    /// must be replaced by the matched FP32 `VS`+`FS` nudge (`android_mali::MALI_D16_FP32_NUDGE`).
+    pub fn mali_depth_bias_allowed(
+        &self,
+        device: &VulkanDeviceObservation<'_>,
+        format_is_d16_unorm: bool,
+    ) -> bool {
+        !(is_arm_mali_device(device) && format_is_d16_unorm)
+    }
+
+    /// Plans `SA4` 64-byte SSBO staging fallback when push-constant bytes exceed `128` bytes
+    /// or the device's `maxPushConstantsSize`.
+    pub fn mali_push_constant_ssbo_plan(
+        &self,
+        device: &VulkanDeviceObservation<'_>,
+        push_constant_bytes: u32,
+        max_push_constants_bytes: u32,
+    ) -> Option<u32> {
+        if !is_arm_mali_device(device) {
+            return None;
+        }
+        let effective_limit = max_push_constants_bytes.min(128);
+        if push_constant_bytes > effective_limit {
+            let align = 64u32;
+            Some(push_constant_bytes.div_ceil(align) * align)
+        } else {
+            None
+        }
+    }
+}
+
+/// Pure-Rust `SA1` SPIR-V sanitizer stripping unsupported `SPV_KHR_float_controls2`
+/// capability, extension, and `OpExecutionModeId` declarations for Arm Mali drivers.
+pub struct MaliSpirvSanitizer;
+
+impl MaliSpirvSanitizer {
+    /// SPIR-V `OpExtension` opcode.
+    const OP_EXTENSION: u16 = 10;
+    /// SPIR-V `OpExecutionModeId` opcode.
+    const OP_EXECUTION_MODE_ID: u16 = 331;
+    /// SPIR-V `OpCapability` opcode.
+    const OP_CAPABILITY: u16 = 17;
+    /// `Capability::ShaderFloatControls2` (`6029`).
+    const CAP_FLOAT_CONTROLS2: u32 = 6029;
+    /// `ExecutionMode::FPFastMathDefault` (`4028`).
+    const EXEC_MODE_FP_FAST_MATH_DEFAULT: u32 = 4028;
+
+    /// Strips `ShaderFloatControls2` capability, `"SPV_KHR_float_controls2"` extension,
+    /// and `FPFastMathDefault` `OpExecutionModeId` instructions from a SPIR-V word stream.
+    pub fn strip_float_controls2(words: &[u32]) -> Vec<u32> {
+        if words.len() < 5 {
+            return words.to_vec();
+        }
+        let mut out = Vec::with_capacity(words.len());
+        out.extend_from_slice(&words[..5]);
+        let mut i = 5;
+        while i < words.len() {
+            let header = words[i];
+            let wc = (header >> 16) as usize;
+            let op = (header & 0xFFFF) as u16;
+            if wc == 0 || i + wc > words.len() {
+                out.extend_from_slice(&words[i..]);
+                break;
+            }
+            let inst = &words[i..i + wc];
+            let drop_inst = match op {
+                Self::OP_CAPABILITY => inst.len() >= 2 && inst[1] == Self::CAP_FLOAT_CONTROLS2,
+                Self::OP_EXTENSION => Self::is_float_controls2_ext(&inst[1..]),
+                Self::OP_EXECUTION_MODE_ID => {
+                    inst.len() >= 3 && inst[2] == Self::EXEC_MODE_FP_FAST_MATH_DEFAULT
+                }
+                _ => false,
+            };
+            if !drop_inst {
+                out.extend_from_slice(inst);
+            }
+            i += wc;
+        }
+        out
+    }
+
+    /// Returns `true` when an `OpExtension` operand slice decodes to `"SPV_KHR_float_controls2"`.
+    fn is_float_controls2_ext(operands: &[u32]) -> bool {
+        let mut bytes = Vec::with_capacity(operands.len() * 4);
+        for word in operands {
+            for b in word.to_le_bytes() {
+                if b == 0 {
+                    return bytes == b"SPV_KHR_float_controls2";
+                }
+                bytes.push(b);
+            }
+        }
+        bytes == b"SPV_KHR_float_controls2"
+    }
+}
+
+/// TBDR compatibility knobs applied on Arm Mali / Immortalis Android GPUs (`SA1`–`SA7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaliTbdrPolicy {
+    /// Mask unwritten MRT color targets so TBDR tile writeback never corrupts adjacent attachments.
+    pub mask_unwritten_mrt_targets: bool,
+    /// Decode BC-compressed textures on CPU when the driver lacks hardware BC sampling.
+    pub cpu_bc_texture_decode: bool,
+}
+
+/// Complete Arm Mali / Immortalis compatibility policy derived from a Vulkan device observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidMaliPolicy {
+    /// Whether the observed device matched Arm Mali / Immortalis (`0x13B5` or name match).
+    pub is_arm_mali: bool,
+    /// Whether `SPV_KHR_float_controls2` must be stripped (`SA1`).
+    pub sanitize_float_controls2: bool,
+    /// Whether sub-integer `D16_UNORM` depth bias must be disabled (`SA2`).
+    pub disable_d16_depth_bias: bool,
+    /// Whether >128 B push constants use 64-byte aligned SSBO staging (`SA4`).
+    pub ssbo_push_stage: bool,
+    /// Tile-based deferred renderer policy knobs.
+    pub tbdr: MaliTbdrPolicy,
+}
+
+/// Returns `true` if `device` identifies an Arm Mali or Immortalis GPU.
+pub fn is_arm_mali_device(device: &VulkanDeviceObservation<'_>) -> bool {
+    if device.vendor_id == crate::android_mali::ARM_MALI_VENDOR_ID {
+        return true;
+    }
+    let name = device.device_name.unwrap_or("").to_ascii_lowercase();
+    let driver = device.driver_name.unwrap_or("").to_ascii_lowercase();
+    name.contains("mali")
+        || name.contains("immortalis")
+        || driver.contains("mali")
+        || driver.contains("arm proprietary")
+}
+
+/// Computes the Arm Mali / Immortalis (`SA1`–`SA7`) policy for `device`.
+pub fn plan_android_mali_policy(device: &VulkanDeviceObservation<'_>) -> AndroidMaliPolicy {
+    let is_arm_mali = is_arm_mali_device(device);
+    AndroidMaliPolicy {
+        is_arm_mali,
+        sanitize_float_controls2: is_arm_mali,
+        disable_d16_depth_bias: is_arm_mali,
+        ssbo_push_stage: is_arm_mali,
+        tbdr: MaliTbdrPolicy {
+            mask_unwritten_mrt_targets: is_arm_mali,
+            cpu_bc_texture_decode: is_arm_mali,
+        },
+    }
 }
 
 /// Computes a deterministic [`AndroidVulkanRuntimePlan`] from hardware, topology,

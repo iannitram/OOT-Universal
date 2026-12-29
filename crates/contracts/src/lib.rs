@@ -29,6 +29,7 @@ pub use launcher_pages::{
     SettingsAction, SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect,
     SetupFocus, SetupViewModel, SteamAction, SteamShortcutState, ToolchainConsent,
 };
+pub use relink_invocation::{PassTimingLevel, ENV_RX_VK_GPU_PROFILE, ENV_RX_VK_PASS_TIMING};
 pub use settings::{
     ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler,
     UpscalerMode, UpscalerQuality, UpscalingConfig, DEFAULT_UPSCALER_SHARPNESS,
