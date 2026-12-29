@@ -24,7 +24,7 @@ use crate::shortcut::{compute_shortcut_appid, compute_shortcut_game_id};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -587,45 +587,45 @@ pub fn write_shortcut_compat(
     }
 
     let users = numeric_user_dirs(userdata_dir)?;
-    let mut staged: Vec<(PathBuf, Vec<u8>, bool)> = Vec::with_capacity(users.len());
+    let mut staged: Vec<(PathBuf, Vec<u8>, Vec<u8>)> = Vec::with_capacity(users.len());
 
     // Phase 1: read, merge, and serialize ALL users before modifying disk.
+    const MAX_VDF_BYTES: usize = 16 * 1024 * 1024;
     for user_dir in &users {
         let vdf_path = user_dir.join("config").join("shortcuts.vdf");
-        let (existing_bytes, had_nonempty_prior) = match fs::read(&vdf_path) {
-            Ok(bytes) => {
-                let nonempty = !bytes.is_empty();
-                (bytes, nonempty)
+        let existing_bytes = match crate::fs_util::open_regular_file(&vdf_path) {
+            Ok(file) => {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                file.take(MAX_VDF_BYTES as u64 + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| io_err("read_shortcuts", e))?;
+                if buf.len() > MAX_VDF_BYTES {
+                    return Err(VdfCompatError::Malformed("shortcuts.vdf exceeds 16 MiB"));
+                }
+                buf
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io_err("read_shortcuts", e)),
         };
         let parsed = vdf_read(&existing_bytes)?;
         let updated = upsert_replacing(&parsed, shortcut);
         let serialized = vdf_write(&updated)?;
-        staged.push((vdf_path, serialized, had_nonempty_prior));
+        staged.push((vdf_path, existing_bytes, serialized));
     }
 
-    // Phase 2: write backups (only for non-empty priors) and atomic `.tmp` renames.
-    for (vdf_path, bytes, had_nonempty_prior) in &staged {
+    // Phase 2: write backups (only for non-empty priors) and atomic staged commits.
+    for (vdf_path, prior_bytes, bytes) in &staged {
         if let Some(parent) = vdf_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| io_err("create_config_dir", e))?;
+            crate::fs_util::ensure_real_dir(parent).map_err(|e| io_err("create_config_dir", e))?;
         }
-        if *had_nonempty_prior {
+        if !prior_bytes.is_empty() {
             let bak = PathBuf::from(format!("{}.bak", vdf_path.to_string_lossy()));
-            fs::copy(vdf_path, &bak).map_err(|e| io_err("backup_shortcuts", e))?;
+            crate::fs_util::stage_and_commit(&bak, "shortcuts-bak", |f| f.write_all(prior_bytes))
+                .map_err(|e| io_err("backup_shortcuts", e))?;
         }
-        let tmp = PathBuf::from(format!("{}.tmp", vdf_path.to_string_lossy()));
-        let mut f = File::create(&tmp).map_err(|e| io_err("create_tmp", e))?;
-        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
-            let _ = fs::remove_file(&tmp);
-            return Err(io_err("write_tmp", e));
-        }
-        drop(f);
-        if let Err(e) = fs::rename(&tmp, vdf_path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(io_err("rename_tmp", e));
-        }
+        crate::fs_util::stage_and_commit(vdf_path, "shortcuts-vdf", |f| f.write_all(bytes))
+            .map_err(|e| io_err("write_shortcuts", e))?;
     }
 
     Ok(staged.len())

@@ -133,19 +133,43 @@ pub fn verify_1_0_release_readiness(
 
     let licenses_dir = repo_root.join("licenses");
     let notice_path = licenses_dir.join("NOTICE.txt");
-    let mut notice_text = fs::read_to_string(&notice_path)
+    let notice_bytes = crate::fs_util::read_regular_bounded(&notice_path, 4 * 1024 * 1024)
+        .map_err(|_| ReleaseReadinessError::MissingFile("licenses/NOTICE.txt".to_owned()))?;
+    let mut notice_text = String::from_utf8(notice_bytes)
         .map_err(|_| ReleaseReadinessError::MissingFile("licenses/NOTICE.txt".to_owned()))?;
     for extra in ["NOTICE-linux.md", "NOTICE-windows.md"] {
-        if let Ok(extra_text) = fs::read_to_string(licenses_dir.join(extra)) {
-            notice_text.push('\n');
-            notice_text.push_str(&extra_text);
+        let extra_path = licenses_dir.join(extra);
+        match fs::symlink_metadata(&extra_path) {
+            Ok(meta) if crate::fs_util::is_link_like(&meta) => {
+                return Err(ReleaseReadinessError::MissingFile(format!(
+                    "licenses/{extra}"
+                )));
+            }
+            Ok(meta) if meta.is_file() => {
+                let extra_bytes =
+                    crate::fs_util::read_regular_bounded(&extra_path, 4 * 1024 * 1024).map_err(
+                        |_| ReleaseReadinessError::MissingFile(format!("licenses/{extra}")),
+                    )?;
+                let extra_text = String::from_utf8(extra_bytes)
+                    .map_err(|_| ReleaseReadinessError::MissingFile(format!("licenses/{extra}")))?;
+                notice_text.push('\n');
+                notice_text.push_str(&extra_text);
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(ReleaseReadinessError::MissingFile(format!(
+                    "licenses/{extra}"
+                )));
+            }
         }
     }
 
     let lock_path = repo_root.join("Cargo.lock");
-    let lock_meta = fs::metadata(&lock_path)
+    let lock_meta = fs::symlink_metadata(&lock_path)
         .map_err(|_| ReleaseReadinessError::MissingFile("Cargo.lock".to_owned()))?;
-    let cargo_lock_present = lock_meta.is_file() && lock_meta.len() > 0;
+    let cargo_lock_present =
+        !crate::fs_util::is_link_like(&lock_meta) && lock_meta.is_file() && lock_meta.len() > 0;
     if !cargo_lock_present {
         return Err(ReleaseReadinessError::MissingFile("Cargo.lock".to_owned()));
     }

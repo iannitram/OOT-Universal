@@ -157,13 +157,22 @@ impl From<io::Error> for PinnedToolError {
     }
 }
 
-/// Redact `HOME`, `USERPROFILE`, and `std::env::temp_dir()` prefixes from text (`M10`).
+/// Redact `HOME`, `USERPROFILE`, `std::env::temp_dir()`, and generic user-home prefixes (`M10`).
 fn redact_paths(text: &str) -> String {
     let mut out = text.to_string();
     for var in ["HOME", "USERPROFILE"] {
         if let Ok(val) = std::env::var(var) {
-            if !val.is_empty() && val != "/" {
-                out = out.replace(&val, "~");
+            let trimmed = val.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() && trimmed != "/" {
+                out = out.replace(trimmed, "~");
+                let slash = trimmed.replace('\\', "/");
+                if slash != trimmed {
+                    out = out.replace(&slash, "~");
+                }
+                let backslash = trimmed.replace('/', "\\");
+                if backslash != trimmed {
+                    out = out.replace(&backslash, "~");
+                }
             }
         }
     }
@@ -172,7 +181,71 @@ fn redact_paths(text: &str) -> String {
     let trimmed = tmp_str.trim_end_matches(['/', '\\']);
     if !trimmed.is_empty() && trimmed != "/" {
         out = out.replace(trimmed, "<temp>");
+        let slash = trimmed.replace('\\', "/");
+        if slash != trimmed {
+            out = out.replace(&slash, "<temp>");
+        }
+        let backslash = trimmed.replace('/', "\\");
+        if backslash != trimmed {
+            out = out.replace(&backslash, "<temp>");
+        }
     }
+    out = scrub_generic_home_prefix(&out, "/home/", '/');
+    out = scrub_generic_home_prefix(&out, "/Users/", '/');
+    scrub_generic_windows_users_prefix(&out)
+}
+
+fn scrub_generic_home_prefix(text: &str, prefix: &str, sep: char) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find(prefix) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + prefix.len()..];
+        let user_end = after
+            .find(|c: char| c == sep || c.is_whitespace() || matches!(c, '"' | '\'' | ':' | ','))
+            .unwrap_or(after.len());
+        if user_end > 0 {
+            out.push('~');
+            rest = &after[user_end..];
+        } else {
+            out.push_str(prefix);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn scrub_generic_windows_users_prefix(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut last = 0usize;
+    while i + 9 <= bytes.len() {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+            && bytes[i + 3..i + 8].eq_ignore_ascii_case(b"users")
+            && (bytes[i + 8] == b'\\' || bytes[i + 8] == b'/')
+            && text.is_char_boundary(i)
+        {
+            out.push_str(&text[last..i]);
+            let after = &text[i + 9..];
+            let user_end = after
+                .find(|c: char| {
+                    c == '\\' || c == '/' || c.is_whitespace() || matches!(c, '"' | '\'' | ',')
+                })
+                .unwrap_or(after.len());
+            if user_end > 0 {
+                out.push('~');
+                i = i + 9 + user_end;
+                last = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[last..]);
     out
 }
 

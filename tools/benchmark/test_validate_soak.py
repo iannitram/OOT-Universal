@@ -48,7 +48,13 @@ class ValidateSoakTests(unittest.TestCase):
             validate_soak_record(_valid_soak(steady_avg_fps=29.9))
 
     def test_rejects_unredacted_host_paths_per_m10(self):
-        with self.assertRaisesRegex(ValueError, "M10"):
-            validate_soak_record(_valid_soak(notes="/home/dev/logs/soak.csv"))
-        with self.assertRaisesRegex(ValueError, "M10"):
-            validate_soak_record(_valid_soak(notes=r"C:\Users\dev\soak.csv"))
+        for bad in (
+            "/home/dev/logs/soak.csv",
+            r"C:\Users\dev\soak.csv",
+            "C:/Users/dev/soak.csv",
+            r"c:\users/dev\soak.csv",
+            r"\\?\C:\Users\dev\soak.csv",
+            "//?/C:/Users/dev/soak.csv",
+        ):
+            with self.assertRaisesRegex(ValueError, "M10"):
+                validate_soak_record(_valid_soak(notes=bad))
