@@ -148,7 +148,7 @@ pub enum AndroidApkError {
         /// Relative archive path.
         path: String,
         /// Reason the entry was rejected.
-    reason: &'static str,
+        reason: &'static str,
     },
     /// Archive contained an unlisted member outside the strict `.apk` allowlist.
     UnexpectedMember(String),
