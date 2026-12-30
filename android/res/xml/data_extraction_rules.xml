@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT
+     iannitram/universal-libs templates/android/res/xml/data_extraction_rules.xml.in, from iannitram/ACNH-Universal
+     android/res/xml/data_extraction_rules.xml at b7cc8f74405e32454a227ebd36d80239091b688a (MIT). -->
+<!-- Nothing of the app's storage goes into a cloud backup or a device-to-device transfer. The game folder under
+     the app's files is named on its own as well, so the lint can see it is covered. Its name comes from
+     tools/render.sh (default "game") and has to match the folder save-relay's install puts the game in. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="file" path="oot-universal"/>
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="external" path="."/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="file" path="oot-universal"/>
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="external" path="."/>
+    </device-transfer>
+</data-extraction-rules>

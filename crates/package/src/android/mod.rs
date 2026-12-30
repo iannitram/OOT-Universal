@@ -29,6 +29,16 @@
 
 pub mod apk;
 mod install;
+pub mod keystore;
+
+pub use keystore::{
+    keystore_env_prefix, resolve_android_keystore, resolve_android_keystore_for_os,
+    resolve_android_keystore_path, validate_keystore_slug, AndroidKeystoreConfig,
+    AndroidKeystoreError, AndroidKeystoreSource, HostConfigLayout, DEFAULT_ANDROID_KEYSTORE_SLUG,
+    DEFAULT_DEBUG_KEY_ALIAS, DEFAULT_HANGAR_RELEASE_ALIAS, HANGAR_KEYSTORE_ENV,
+    HANGAR_KEYSTORE_PASS_ENV, HANGAR_KEY_ALIAS_ENV, PER_APP_KEYSTORE_FILE, SHARED_HANGAR_ENV_FILE,
+    SHARED_HANGAR_KEYSTORE_FILE, SHARED_HANGAR_KEY_SUBDIR,
+};
 
 pub use apk::{
     align_and_sign_android_apk, build_unsigned_android_apk_bytes, scrub_apk_tool_diagnostics,
