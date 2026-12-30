@@ -611,34 +611,33 @@ impl RuntimeInvocation {
     }
 
     /// Applies stereoscopic 3D SBS and XREAL detection environment bindings (`OOT_STEREO_MODE`,
-    /// `OOT_SBS_VIDEO_SWAP`, `OOT_XREAL_DETECTED`), scrubbing unset keys while keeping
-    /// `RELINK_NO_UPDATE_CHECK=1` untouched.
+    /// `OOT_SBS_VIDEO_SWAP`, `OOT_XREAL_DETECTED`), scrubbing all stereo keys whenever
+    /// `stereo.stereo_mode` is [`StereoMode::Off`] and keeping `RELINK_NO_UPDATE_CHECK=1` untouched.
     pub fn with_stereo_env(mut self, stereo: &StereoInvocationConfig) -> Self {
-        let entries: [(&str, Option<String>); 3] =
-            if stereo.stereo_mode == StereoMode::Off && stereo.xreal_detected.is_none() {
-                [
-                    (ENV_STEREO_MODE, None),
-                    (ENV_SBS_VIDEO_SWAP, None),
-                    (ENV_XREAL_DETECTED, None),
-                ]
-            } else {
-                [
-                    (
-                        ENV_STEREO_MODE,
-                        Some(stereo.stereo_mode.as_env_str().to_owned()),
-                    ),
-                    (
-                        ENV_SBS_VIDEO_SWAP,
-                        Some(if stereo.sbs_video_swap { "1" } else { "0" }.to_owned()),
-                    ),
-                    (
-                        ENV_XREAL_DETECTED,
-                        stereo
-                            .xreal_detected
-                            .map(|d| if d { "1" } else { "0" }.to_owned()),
-                    ),
-                ]
-            };
+        let entries: [(&str, Option<String>); 3] = if stereo.stereo_mode == StereoMode::Off {
+            [
+                (ENV_STEREO_MODE, None),
+                (ENV_SBS_VIDEO_SWAP, None),
+                (ENV_XREAL_DETECTED, None),
+            ]
+        } else {
+            [
+                (
+                    ENV_STEREO_MODE,
+                    Some(stereo.stereo_mode.as_env_str().to_owned()),
+                ),
+                (
+                    ENV_SBS_VIDEO_SWAP,
+                    Some(if stereo.sbs_video_swap { "1" } else { "0" }.to_owned()),
+                ),
+                (
+                    ENV_XREAL_DETECTED,
+                    stereo
+                        .xreal_detected
+                        .map(|d| if d { "1" } else { "0" }.to_owned()),
+                ),
+            ]
+        };
 
         for (key, value) in entries {
             self.env_file_edits.retain(|e| e.key != key);
@@ -967,5 +966,16 @@ mod metal_env_tests {
             .iter()
             .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
         assert!(!xreal_inv.env_remove.iter().any(|k| k == ENV_XREAL_DETECTED));
+
+        // Even if XREAL hardware is detected, StereoMode::Off scrubs all stereo & XREAL keys.
+        let off_with_xreal = xreal_inv.with_stereo_env(&StereoInvocationConfig {
+            stereo_mode: StereoMode::Off,
+            sbs_video_swap: true,
+            xreal_detected: Some(true),
+        });
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(off_with_xreal.env_remove.iter().any(|k| k == key));
+            assert!(!off_with_xreal.env.iter().any(|(k, _)| k == key));
+        }
     }
 }

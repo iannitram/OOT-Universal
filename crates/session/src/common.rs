@@ -67,6 +67,61 @@ pub fn scrub_stereo_env(env_pairs: &mut Vec<(String, String)>, case_insensitive:
     env_pairs.retain(|(key, _)| !is_managed_stereo_env_key(key, case_insensitive));
 }
 
+/// Extracts a cross-key-validated set of canonical [`MANAGED_STEREO_ENV_KEYS`] bindings from
+/// `invocation`.
+///
+/// Enforces that `OOT_XREAL_DETECTED` and `OOT_SBS_VIDEO_SWAP` can **only** be emitted when
+/// `OOT_STEREO_MODE` is actively enabled (`"auto"`, `"full_sbs"`, or `"half_sbs"`) and not listed
+/// in `invocation.env_remove`. When `OOT_STEREO_MODE` is absent, `"off"`, removed, or malformed,
+/// returns an empty vector so all stereo/XREAL variables remain completely scrubbed.
+pub fn validated_stereo_env_from_invocation(
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    case_insensitive: bool,
+) -> Vec<(&'static str, String)> {
+    let key_eq = |a: &str, b: &str| {
+        if case_insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let is_removed = |target: &str| invocation.env_remove.iter().any(|rem| key_eq(rem, target));
+
+    if is_removed(ENV_STEREO_MODE) {
+        return Vec::new();
+    }
+
+    let mut raw_mode: Option<&str> = None;
+    let mut raw_swap: Option<&str> = None;
+    let mut raw_xreal: Option<&str> = None;
+    for (k, v) in &invocation.env {
+        if key_eq(k, ENV_STEREO_MODE) {
+            raw_mode = Some(v.as_str());
+        } else if key_eq(k, ENV_SBS_VIDEO_SWAP) {
+            raw_swap = Some(v.as_str());
+        } else if key_eq(k, ENV_XREAL_DETECTED) {
+            raw_xreal = Some(v.as_str());
+        }
+    }
+
+    let Some(mode) = raw_mode.filter(|m| matches!(*m, "auto" | "full_sbs" | "half_sbs")) else {
+        return Vec::new();
+    };
+
+    let mut out = vec![(ENV_STEREO_MODE, mode.to_owned())];
+    if !is_removed(ENV_SBS_VIDEO_SWAP) {
+        if let Some(swap) = raw_swap.filter(|v| matches!(*v, "0" | "1")) {
+            out.push((ENV_SBS_VIDEO_SWAP, swap.to_owned()));
+        }
+    }
+    if !is_removed(ENV_XREAL_DETECTED) {
+        if let Some(det) = raw_xreal.filter(|v| matches!(*v, "0" | "1")) {
+            out.push((ENV_XREAL_DETECTED, det.to_owned()));
+        }
+    }
+    out
+}
+
 /// Builds a scrubbed cross-OS child environment by stripping dynamic-linker variables
 /// (`LD_*` / `DYLD_*`), untrusted caller [`MANAGED_STEREO_ENV_KEYS`], and
 /// `invocation.env_remove`, then applying validated `invocation.env` bindings and forcing
@@ -110,7 +165,7 @@ where
 
     for (key, value) in &invocation.env {
         if key_eq(key, ENV_RELINK_NO_UPDATE_CHECK)
-            || !is_valid_stereo_env_binding(key, value, case_insensitive)
+            || is_managed_stereo_env_key(key, case_insensitive)
         {
             continue;
         }
@@ -119,6 +174,12 @@ where
         } else {
             env_pairs.push((key.clone(), value.clone()));
         }
+    }
+
+    for (stereo_key, stereo_val) in
+        validated_stereo_env_from_invocation(invocation, case_insensitive)
+    {
+        env_pairs.push((stereo_key.to_owned(), stereo_val));
     }
 
     enforce_no_update_check(&mut env_pairs, case_insensitive);
@@ -358,5 +419,36 @@ mod stereo_env_tests {
         assert!(child
             .iter()
             .any(|(k, v)| k == ENV_RELINK_NO_UPDATE_CHECK && v == "1"));
+        assert_eq!(
+            child.last(),
+            Some(&(ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()))
+        );
+
+        // Attempt to spoof OOT_XREAL_DETECTED=1 and OOT_SBS_VIDEO_SWAP=1 while stereo is Off / invalid.
+        let mut spoof_inv =
+            RuntimeInvocation::new(&RuntimeLaunchConfig::default(), &exe, &saves).unwrap();
+        spoof_inv
+            .env_remove
+            .retain(|k| !MANAGED_STEREO_ENV_KEYS.contains(&k.as_str()));
+        spoof_inv
+            .env
+            .push((ENV_STEREO_MODE.to_owned(), "off".to_owned()));
+        spoof_inv
+            .env
+            .push((ENV_XREAL_DETECTED.to_owned(), "1".to_owned()));
+        spoof_inv
+            .env
+            .push((ENV_SBS_VIDEO_SWAP.to_owned(), "1".to_owned()));
+        let spoof_child = build_scrubbed_child_env(&inherited, &spoof_inv, true);
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(
+                !spoof_child.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)),
+                "spoofed stereo key {key} leaked when stereo_mode is off"
+            );
+        }
+        assert_eq!(
+            spoof_child.last(),
+            Some(&(ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()))
+        );
     }
 }

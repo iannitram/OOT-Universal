@@ -102,7 +102,7 @@ pub mod switch_sarc;
 pub mod thin_install;
 
 pub use sbs_video::{
-    plan_sbs_video_conversion, plan_sbs_video_conversion_with_guard,
+    plan_sbs_video_conversion, plan_sbs_video_conversion_with_guard, probe_video_variants_on_disk,
     select_video_asset_for_display, validate_canonical_video_rel_path, variant_relative_path,
     AvailableVideoVariants, SbsVideoConversionParams, SbsVideoError, SbsVideoJob, SbsVideoVariant,
     VideoSwapDecision, VideoSwapFallbackReason, VideoVariantStatus,

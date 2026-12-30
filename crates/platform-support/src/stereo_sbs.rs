@@ -178,9 +178,11 @@ impl XrealDisplayMatch {
     }
 }
 
-/// Returns `true` when an EDID manufacturer PnP code matches a known XREAL / NREAL code.
+/// Returns `true` when an EDID manufacturer PnP code matches a known XREAL / NREAL code,
+/// ignoring surrounding whitespace and trailing NUL bytes from raw OS EDID descriptors.
 fn is_xreal_edid_manufacturer(edid: Option<&str>) -> bool {
-    let Some(code) = edid.map(str::trim) else {
+    let Some(code) = edid.map(|raw| raw.trim_matches(|c: char| c.is_whitespace() || c == '\0'))
+    else {
         return false;
     };
     XREAL_EDID_MANUFACTURERS
@@ -188,47 +190,90 @@ fn is_xreal_edid_manufacturer(edid: Option<&str>) -> bool {
         .any(|known| known.eq_ignore_ascii_case(code))
 }
 
-/// Returns `true` when `product_name` clearly identifies an XREAL / NREAL display.
-fn is_xreal_product_name(product_name: &str) -> bool {
-    let lower = product_name.trim().to_ascii_lowercase();
-    lower.contains("xreal") || lower.contains("nreal")
+/// Splits `product_name` into lowercase ASCII alphanumeric word tokens.
+fn tokenize_product_name(product_name: &str) -> Vec<String> {
+    product_name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
-/// Classifies the specific [`XrealModel`] from product name and USB Product ID.
+/// Returns `true` when `product_name` clearly identifies an XREAL / NREAL display on word
+/// boundaries (rejecting partial substring collisions such as `"UNREAL"` or `"XReality"`).
+fn is_xreal_product_name(product_name: &str) -> bool {
+    tokenize_product_name(product_name).iter().any(|tok| {
+        matches!(
+            tok.as_str(),
+            "xreal"
+                | "nreal"
+                | "xrealair"
+                | "xrealair2"
+                | "xrealair2pro"
+                | "xrealair2ultra"
+                | "xrealone"
+                | "xrealonepro"
+                | "nrealair"
+                | "nreallight"
+                | "nrealone"
+        )
+    })
+}
+
+/// Classifies the specific [`XrealModel`] from verified USB Product ID and tokenized product name.
 fn classify_xreal_model(product_name: &str, usb_pid: Option<u16>) -> XrealModel {
-    let lower = product_name.trim().to_ascii_lowercase();
-    // Match most-specific product name variants before shorter substrings.
-    if lower.contains("one pro") || lower.contains("one_pro") || lower.contains("one-pro") {
+    match usb_pid {
+        Some(XREAL_PID_ONE_PRO) => return XrealModel::OnePro,
+        Some(XREAL_PID_ONE) => return XrealModel::One,
+        Some(XREAL_PID_AIR2_ULTRA) => return XrealModel::Air2Ultra,
+        Some(XREAL_PID_AIR2_PRO) => return XrealModel::Air2Pro,
+        Some(XREAL_PID_AIR2) => return XrealModel::Air2,
+        Some(XREAL_PID_AIR) => return XrealModel::Air,
+        _ => {}
+    }
+
+    let tokens = tokenize_product_name(product_name);
+    let has_tok = |target: &str| tokens.iter().any(|t| t == target);
+    let has_pair = |a: &str, b: &str| tokens.windows(2).any(|w| w[0] == a && w[1] == b);
+    let has_triple = |a: &str, b: &str, c: &str| {
+        tokens
+            .windows(3)
+            .any(|w| w[0] == a && w[1] == b && w[2] == c)
+    };
+
+    if has_pair("one", "pro") || has_tok("onepro") || has_tok("xrealonepro") {
         return XrealModel::OnePro;
     }
-    if lower.contains("xreal one") || lower.contains("nreal one") {
+    if has_pair("xreal", "one")
+        || has_pair("nreal", "one")
+        || has_tok("xrealone")
+        || has_tok("nrealone")
+        || (has_tok("one") && !has_tok("air"))
+    {
         return XrealModel::One;
     }
-    if lower.contains("air 2 ultra")
-        || lower.contains("air2 ultra")
-        || lower.contains("air_2_ultra")
+    if has_triple("air", "2", "ultra")
+        || has_pair("air2", "ultra")
+        || has_tok("air2ultra")
+        || has_tok("xrealair2ultra")
     {
         return XrealModel::Air2Ultra;
     }
-    if lower.contains("air 2 pro") || lower.contains("air2 pro") || lower.contains("air_2_pro") {
+    if has_triple("air", "2", "pro")
+        || has_pair("air2", "pro")
+        || has_tok("air2pro")
+        || has_tok("xrealair2pro")
+    {
         return XrealModel::Air2Pro;
     }
-    if lower.contains("air 2") || lower.contains("air2") || lower.contains("air_2") {
+    if has_pair("air", "2") || has_tok("air2") || has_tok("xrealair2") {
         return XrealModel::Air2;
     }
-    if (lower.contains("xreal") || lower.contains("nreal")) && lower.contains("air") {
+    if has_tok("air") || has_tok("xrealair") || has_tok("nrealair") {
         return XrealModel::Air;
     }
 
-    match usb_pid {
-        Some(XREAL_PID_ONE_PRO) => XrealModel::OnePro,
-        Some(XREAL_PID_ONE) => XrealModel::One,
-        Some(XREAL_PID_AIR2_ULTRA) => XrealModel::Air2Ultra,
-        Some(XREAL_PID_AIR2_PRO) => XrealModel::Air2Pro,
-        Some(XREAL_PID_AIR2) => XrealModel::Air2,
-        Some(XREAL_PID_AIR) => XrealModel::Air,
-        _ => XrealModel::UnknownXreal,
-    }
+    XrealModel::UnknownXreal
 }
 
 /// Detects an attached XREAL AR glasses display from `displays`.
@@ -605,10 +650,24 @@ pub struct StereoEyeLayout {
 impl StereoEyeLayout {
     /// Returns the effective per-eye projection aspect ratio after compensating for
     /// [`Self::horizontal_aspect_scale`] (for example, `16.0 / 9.0` for both `3840x1080`
-    /// Full SBS and `1920x1080` Half SBS).
+    /// Full SBS and `1920x1080` Half SBS), or `0.0` if any dimension or scale is zero,
+    /// negative, or non-finite.
     #[must_use]
     pub fn effective_eye_aspect_ratio(&self) -> f32 {
-        (self.left.width as f32 / self.horizontal_aspect_scale) / (self.left.height as f32)
+        if self.left.width == 0
+            || self.left.height == 0
+            || !self.horizontal_aspect_scale.is_finite()
+            || self.horizontal_aspect_scale <= 0.0
+        {
+            return 0.0;
+        }
+        let ratio =
+            (self.left.width as f32 / self.horizontal_aspect_scale) / (self.left.height as f32);
+        if ratio.is_finite() && ratio > 0.0 {
+            ratio
+        } else {
+            0.0
+        }
     }
 }
 

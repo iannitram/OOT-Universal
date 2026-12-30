@@ -181,6 +181,7 @@ impl HeadlessConfig {
             && self.upscaler_quality.is_none()
             && self.upscaler_sharpness.is_none()
             && self.frame_pacing.is_none()
+            && self.button_prompts.is_none()
             && self.stereo_mode.is_none()
             && self.sbs_video_swap.is_none()
     }
@@ -625,21 +626,11 @@ where
             }
             "--button-prompts" => {
                 let raw = next_value(&mut iter, "--button-prompts")?;
-                cfg.button_prompts = Some(ButtonPromptsMode::parse_token(&raw).ok_or_else(
-                    || {
-                        HeadlessError::Usage(format!(
-                            "invalid --button-prompts value (expected auto, nintendo, xbox, or playstation): {raw}"
-                        ))
-                    },
-                )?);
+                cfg.button_prompts = Some(parse_button_prompts_flag(&raw)?);
             }
             "--stereo-mode" => {
                 let raw = next_value(&mut iter, "--stereo-mode")?;
-                cfg.stereo_mode = Some(StereoMode::parse_token(&raw).ok_or_else(|| {
-                    HeadlessError::Usage(format!(
-                        "invalid --stereo-mode value (expected off, auto, full-sbs, or half-sbs): {raw}"
-                    ))
-                })?);
+                cfg.stereo_mode = Some(parse_stereo_mode_flag(&raw)?);
             }
             "--sbs-video-swap" => {
                 let raw = next_value(&mut iter, "--sbs-video-swap")?;
@@ -653,10 +644,34 @@ where
                 return Err(HeadlessError::Usage(usage_text().to_owned()));
             }
             other => {
-                return Err(HeadlessError::Usage(format!(
-                    "unknown argument: {other}\n{}",
-                    usage_text()
-                )));
+                if let Some(raw) = other.strip_prefix("--button-prompts=") {
+                    if raw.is_empty() {
+                        return Err(HeadlessError::Usage(
+                            "missing value for --button-prompts".to_owned(),
+                        ));
+                    }
+                    cfg.button_prompts = Some(parse_button_prompts_flag(raw)?);
+                } else if let Some(raw) = other.strip_prefix("--stereo-mode=") {
+                    if raw.is_empty() {
+                        return Err(HeadlessError::Usage(
+                            "missing value for --stereo-mode".to_owned(),
+                        ));
+                    }
+                    cfg.stereo_mode = Some(parse_stereo_mode_flag(raw)?);
+                } else if let Some(raw) = other.strip_prefix("--sbs-video-swap=") {
+                    if raw.is_empty() {
+                        return Err(HeadlessError::Usage(
+                            "missing value for --sbs-video-swap".to_owned(),
+                        ));
+                    }
+                    cfg.sbs_video_swap = Some(parse_on_off_flag(raw, "--sbs-video-swap")?);
+                } else {
+                    return Err(HeadlessError::Usage(format!(
+                        "unknown argument: {}\n{}",
+                        redact_host_paths(other),
+                        usage_text()
+                    )));
+                }
             }
         }
     }
@@ -732,13 +747,34 @@ fn parse_frame_pacing(raw: &str) -> Result<FramePacingMode, HeadlessError> {
     }
 }
 
+/// Parses a `--button-prompts` CLI token (`auto`, `nintendo`, `xbox`, `playstation`).
+fn parse_button_prompts_flag(raw: &str) -> Result<ButtonPromptsMode, HeadlessError> {
+    ButtonPromptsMode::parse_token(raw).ok_or_else(|| {
+        HeadlessError::Usage(format!(
+            "invalid --button-prompts value (expected auto, nintendo, xbox, or playstation): {}",
+            redact_host_paths(raw)
+        ))
+    })
+}
+
+/// Parses a `--stereo-mode` CLI token (`off`, `auto`, `full-sbs`, `half-sbs`).
+fn parse_stereo_mode_flag(raw: &str) -> Result<StereoMode, HeadlessError> {
+    StereoMode::parse_token(raw).ok_or_else(|| {
+        HeadlessError::Usage(format!(
+            "invalid --stereo-mode value (expected off, auto, full-sbs, or half-sbs): {}",
+            redact_host_paths(raw)
+        ))
+    })
+}
+
 /// Parses an `on`/`off` boolean CLI token (`on|true|1`, `off|false|0`).
 fn parse_on_off_flag(raw: &str, flag: &str) -> Result<bool, HeadlessError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "on" | "true" | "1" => Ok(true),
         "off" | "false" | "0" => Ok(false),
         _ => Err(HeadlessError::Usage(format!(
-            "invalid {flag} value (expected on or off): {raw}"
+            "invalid {flag} value (expected on or off): {}",
+            redact_host_paths(raw)
         ))),
     }
 }
@@ -1684,9 +1720,9 @@ fn summarize_steam_outcome(action: SteamAction, outcome: &SteamActionOutcome) ->
     }
 }
 
-/// Applies optional CLI `U13` upscaling and frame-pacing overrides, validating against `target`
-/// and persisting through `settings_service` when active.
-fn apply_cli_upscaling_overrides(
+/// Applies optional CLI `U13` upscaling, frame-pacing, button-prompts, and 3D stereo SBS overrides,
+/// validating against `target` and persisting through `settings_service` when active.
+pub fn apply_cli_upscaling_overrides(
     config: &HeadlessConfig,
     base: Settings,
     settings_service: Option<&mut SettingsService>,
@@ -1725,7 +1761,7 @@ fn apply_cli_upscaling_overrides(
 }
 
 /// Returns the static [`TargetProfile`] corresponding to the current compile-time host target.
-fn host_target_profile() -> TargetProfile {
+pub fn host_target_profile() -> TargetProfile {
     let platform = if cfg!(target_os = "windows") {
         TargetPlatform::Windows
     } else if cfg!(target_os = "macos") {

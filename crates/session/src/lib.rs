@@ -12,8 +12,8 @@ mod common;
 
 pub use common::{
     build_scrubbed_child_env, is_managed_stereo_env_key, is_valid_stereo_env_binding,
-    scrub_stereo_env, ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE, ENV_XREAL_DETECTED,
-    MANAGED_STEREO_ENV_KEYS,
+    scrub_stereo_env, validated_stereo_env_from_invocation, ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE,
+    ENV_XREAL_DETECTED, MANAGED_STEREO_ENV_KEYS,
 };
 
 #[cfg(target_os = "linux")]

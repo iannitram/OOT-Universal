@@ -43,25 +43,64 @@ fn cli_parses_stereo_mode_and_sbs_video_swap_and_rejects_invalid_values() {
 
     for (token, expected) in [
         ("off", StereoMode::Off),
+        ("2D", StereoMode::Off),
+        ("0", StereoMode::Off),
         ("auto", StereoMode::Auto),
+        ("AUTO", StereoMode::Auto),
         ("full-sbs", StereoMode::FullSbs),
+        ("FULL_SBS", StereoMode::FullSbs),
         ("half-sbs", StereoMode::HalfSbs),
+        ("Half_Sbs", StereoMode::HalfSbs),
     ] {
         let parsed = parse_args(["--stereo-mode", token].into_iter().map(str::to_owned)).unwrap();
         assert_eq!(parsed.stereo_mode, Some(expected));
     }
 
+    // `--flag=value` syntax is supported consistently with `--button-prompts=<val>`.
+    let eq_cfg = parse_args(
+        [
+            "--stereo-mode=half-sbs",
+            "--sbs-video-swap=off",
+            "--button-prompts=xbox",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert_eq!(eq_cfg.stereo_mode, Some(StereoMode::HalfSbs));
+    assert_eq!(eq_cfg.sbs_video_swap, Some(false));
+    assert!(!eq_cfg.should_delegate_to_gui());
+
     let on_cfg = parse_args(["--sbs-video-swap", "on"].into_iter().map(str::to_owned)).unwrap();
     assert_eq!(on_cfg.sbs_video_swap, Some(true));
 
-    assert!(matches!(
-        parse_args(["--stereo-mode", "anaglyph"].into_iter().map(str::to_owned)),
-        Err(HeadlessError::Usage(_))
-    ));
-    assert!(matches!(
-        parse_args(["--sbs-video-swap", "maybe"].into_iter().map(str::to_owned)),
-        Err(HeadlessError::Usage(_))
-    ));
+    for bad_args in [
+        &["--stereo-mode"][..],
+        &["--stereo-mode", "--print-state"][..],
+        &["--stereo-mode="][..],
+        &["--stereo-mode", "anaglyph"][..],
+        &["--stereo-mode=anaglyph"][..],
+        &["--sbs-video-swap"][..],
+        &["--sbs-video-swap", "--print-state"][..],
+        &["--sbs-video-swap="][..],
+        &["--sbs-video-swap", "maybe"][..],
+        &["--sbs-video-swap=maybe"][..],
+    ] {
+        assert!(
+            matches!(
+                parse_args(bad_args.iter().copied().map(str::to_owned)),
+                Err(HeadlessError::Usage(_))
+            ),
+            "expected Usage error for {bad_args:?}"
+        );
+    }
+
+    // Invalid token containing a host home path is M10-redacted in Usage error display.
+    let leak_arg = concat!("/home/", "alice/secret");
+    let err_msg = parse_args(["--stereo-mode", leak_arg].into_iter().map(str::to_owned))
+        .unwrap_err()
+        .to_string();
+    assert!(!err_msg.contains("alice"), "leaked host path: {err_msg}");
 }
 
 #[test]

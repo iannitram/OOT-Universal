@@ -1193,6 +1193,9 @@ impl LauncherUiController {
     ///
     /// Returns `true` when the intent updated UI or Settings draft state.
     pub fn dispatch_intent(&self, intent: UiIntent) -> bool {
+        if self.window.get_picker_open() {
+            return false;
+        }
         if matches!(
             intent,
             UiIntent::CycleRelayProvider

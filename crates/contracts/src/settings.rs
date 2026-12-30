@@ -340,11 +340,11 @@ impl StereoMode {
         }
     }
 
-    /// Parses a CLI or environment token (`off`, `auto`, `full-sbs`/`full_sbs`, `half-sbs`/`half_sbs`)
-    /// case-insensitively.
+    /// Parses a CLI or environment token (`off`/`2d`/`0`, `auto`, `full-sbs`/`full_sbs`,
+    /// `half-sbs`/`half_sbs`) case-insensitively.
     pub fn parse_token(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "2d" => Some(Self::Off),
+            "off" | "2d" | "0" => Some(Self::Off),
             "auto" => Some(Self::Auto),
             "full-sbs" | "full_sbs" | "full" => Some(Self::FullSbs),
             "half-sbs" | "half_sbs" | "half" => Some(Self::HalfSbs),
@@ -597,6 +597,7 @@ mod tests {
     fn stereo_mode_tokens_labels_and_cycle() {
         assert_eq!(StereoMode::parse_token("off"), Some(StereoMode::Off));
         assert_eq!(StereoMode::parse_token("2D"), Some(StereoMode::Off));
+        assert_eq!(StereoMode::parse_token("0"), Some(StereoMode::Off));
         assert_eq!(StereoMode::parse_token("auto"), Some(StereoMode::Auto));
         assert_eq!(
             StereoMode::parse_token("full-sbs"),

@@ -38,8 +38,8 @@
 
 pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
 use crate::common::{
-    best_effort_prune_backups as prune_backups_best_effort, is_valid_stereo_env_binding,
-    MANAGED_STEREO_ENV_KEYS,
+    best_effort_prune_backups as prune_backups_best_effort, is_managed_stereo_env_key,
+    validated_stereo_env_from_invocation, MANAGED_STEREO_ENV_KEYS,
 };
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
@@ -622,7 +622,7 @@ fn build_linux_launch_env(
     for (key, value) in &invocation.env {
         if key == ENV_RELINK_NO_UPDATE_CHECK
             || !is_valid_linux_upscaling_binding(key, value)
-            || !is_valid_stereo_env_binding(key, value, false)
+            || is_managed_stereo_env_key(key, false)
         {
             continue;
         }
@@ -633,6 +633,9 @@ fn build_linux_launch_env(
         } else {
             env_set.push((os_key, os_value));
         }
+    }
+    for (stereo_key, stereo_val) in validated_stereo_env_from_invocation(invocation, false) {
+        env_set.push((OsString::from(stereo_key), OsString::from(stereo_val)));
     }
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so invocation env cannot disable it.

@@ -27,7 +27,7 @@
 pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
 use crate::common::{
     best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
-    is_managed_stereo_env_key, is_valid_stereo_env_binding,
+    is_managed_stereo_env_key, validated_stereo_env_from_invocation,
 };
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
@@ -822,9 +822,7 @@ where
         }
     }
     for (key, value) in &invocation.env {
-        if !is_valid_windows_upscaling_binding(key, value)
-            || !is_valid_stereo_env_binding(key, value, true)
-        {
+        if !is_valid_windows_upscaling_binding(key, value) || is_managed_stereo_env_key(key, true) {
             continue;
         }
         if let Some(existing) = env_pairs
@@ -835,6 +833,9 @@ where
         } else {
             env_pairs.push((key.clone(), value.clone()));
         }
+    }
+    for (stereo_key, stereo_val) in validated_stereo_env_from_invocation(invocation, true) {
+        env_pairs.push((stereo_key.to_owned(), stereo_val));
     }
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation
@@ -1390,6 +1391,49 @@ mod tests {
         assert_eq!(
             env_lookup(&child_env, ENV_RELINK_NO_UPDATE_CHECK),
             Some("1")
+        );
+        assert_eq!(
+            child_env.last(),
+            Some(&(ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn windows_child_env_scrubs_spoofed_xreal_and_stereo_keys_when_stereo_off_or_invalid() {
+        use oot_contracts::{ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE, ENV_XREAL_DETECTED};
+
+        let (exe, saves) = test_paths();
+        let mut invocation =
+            RuntimeInvocation::new(&RuntimeLaunchConfig::default(), exe, saves).unwrap();
+        invocation.env_remove.clear();
+        invocation
+            .env
+            .push(("oot_stereo_mode".to_owned(), "off".to_owned()));
+        invocation
+            .env
+            .push((ENV_XREAL_DETECTED.to_owned(), "1".to_owned()));
+        invocation
+            .env
+            .push((ENV_SBS_VIDEO_SWAP.to_owned(), "1".to_owned()));
+
+        let inherited = [
+            ("OOT_STEREO_MODE", "full_sbs"),
+            ("OOT_XREAL_DETECTED", "1"),
+            ("OOT_SBS_VIDEO_SWAP", "1"),
+            ("relink_no_update_check", "0"),
+        ];
+        let (_overlay, child_env) = build_sanitized_child_env(
+            &inherited,
+            FossilizeCallerPolicy::SuppressUnderSteam,
+            NvidiaCacheObservation::ColdOrAbsent,
+            &invocation,
+        );
+        assert_eq!(env_lookup(&child_env, ENV_STEREO_MODE), None);
+        assert_eq!(env_lookup(&child_env, ENV_XREAL_DETECTED), None);
+        assert_eq!(env_lookup(&child_env, ENV_SBS_VIDEO_SWAP), None);
+        assert_eq!(
+            child_env.last(),
+            Some(&(ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "1".to_owned()))
         );
     }
 }
