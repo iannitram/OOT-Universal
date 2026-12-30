@@ -27,6 +27,7 @@
 pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
 use crate::common::{
     best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
+    is_managed_stereo_env_key, is_valid_stereo_env_binding,
 };
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
@@ -795,6 +796,7 @@ where
         Vec::with_capacity(sanitized.len() + invocation.env.len() + 1);
     for (key, value) in sanitized {
         if is_managed_upscaling_env_key(&key)
+            || is_managed_stereo_env_key(&key, true)
             || key.eq_ignore_ascii_case(ENV_RELINK_NO_UPDATE_CHECK)
         {
             continue;
@@ -820,7 +822,9 @@ where
         }
     }
     for (key, value) in &invocation.env {
-        if !is_valid_windows_upscaling_binding(key, value) {
+        if !is_valid_windows_upscaling_binding(key, value)
+            || !is_valid_stereo_env_binding(key, value, true)
+        {
             continue;
         }
         if let Some(existing) = env_pairs

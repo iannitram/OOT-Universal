@@ -27,6 +27,104 @@ use std::time::SystemTime;
 /// Environment variable always forced to `"1"` on runtime launch (`R11`).
 pub const ENV_RELINK_NO_UPDATE_CHECK: &str = "RELINK_NO_UPDATE_CHECK";
 
+pub use oot_contracts::{
+    ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE, ENV_XREAL_DETECTED, MANAGED_STEREO_ENV_KEYS,
+    VALID_STEREO_MODE_TOKENS,
+};
+
+/// Returns `true` when `key` matches any managed stereoscopic 3D SBS / XREAL environment key.
+pub fn is_managed_stereo_env_key(key: &str, case_insensitive: bool) -> bool {
+    MANAGED_STEREO_ENV_KEYS.iter().any(|managed| {
+        if case_insensitive {
+            managed.eq_ignore_ascii_case(key)
+        } else {
+            *managed == key
+        }
+    })
+}
+
+/// Returns `true` when `(key, value)` is a validated stereo SBS / XREAL environment binding,
+/// or when `key` is not one of [`MANAGED_STEREO_ENV_KEYS`].
+pub fn is_valid_stereo_env_binding(key: &str, value: &str, case_insensitive: bool) -> bool {
+    let matches_key = |expected: &str| {
+        if case_insensitive {
+            key.eq_ignore_ascii_case(expected)
+        } else {
+            key == expected
+        }
+    };
+    if matches_key(ENV_STEREO_MODE) {
+        VALID_STEREO_MODE_TOKENS.contains(&value)
+    } else if matches_key(ENV_SBS_VIDEO_SWAP) || matches_key(ENV_XREAL_DETECTED) {
+        matches!(value, "0" | "1")
+    } else {
+        true
+    }
+}
+
+/// Strips all caller-supplied [`MANAGED_STEREO_ENV_KEYS`] from `env_pairs`.
+pub fn scrub_stereo_env(env_pairs: &mut Vec<(String, String)>, case_insensitive: bool) {
+    env_pairs.retain(|(key, _)| !is_managed_stereo_env_key(key, case_insensitive));
+}
+
+/// Builds a scrubbed cross-OS child environment by stripping dynamic-linker variables
+/// (`LD_*` / `DYLD_*`), untrusted caller [`MANAGED_STEREO_ENV_KEYS`], and
+/// `invocation.env_remove`, then applying validated `invocation.env` bindings and forcing
+/// `RELINK_NO_UPDATE_CHECK=1` (`R11`) last.
+pub fn build_scrubbed_child_env<K, V>(
+    inherited_env: &[(K, V)],
+    invocation: &oot_contracts::relink_invocation::RuntimeInvocation,
+    case_insensitive: bool,
+) -> Vec<(String, String)>
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let key_eq = |a: &str, b: &str| {
+        if case_insensitive {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+
+    let mut env_pairs: Vec<(String, String)> =
+        Vec::with_capacity(inherited_env.len() + invocation.env.len() + 1);
+
+    for (k, v) in inherited_env {
+        let key = k.as_ref();
+        if is_scrubbed_loader_var(key)
+            || is_managed_stereo_env_key(key, case_insensitive)
+            || key_eq(key, ENV_RELINK_NO_UPDATE_CHECK)
+            || invocation.env_remove.iter().any(|rem| key_eq(rem, key))
+            || invocation.env.iter().any(|(ov_k, _)| key_eq(ov_k, key))
+        {
+            continue;
+        }
+        if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| key_eq(ek, key)) {
+            *existing = (key.to_owned(), v.as_ref().to_owned());
+        } else {
+            env_pairs.push((key.to_owned(), v.as_ref().to_owned()));
+        }
+    }
+
+    for (key, value) in &invocation.env {
+        if key_eq(key, ENV_RELINK_NO_UPDATE_CHECK)
+            || !is_valid_stereo_env_binding(key, value, case_insensitive)
+        {
+            continue;
+        }
+        if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| key_eq(ek, key)) {
+            *existing = (key.clone(), value.clone());
+        } else {
+            env_pairs.push((key.clone(), value.clone()));
+        }
+    }
+
+    enforce_no_update_check(&mut env_pairs, case_insensitive);
+    env_pairs
+}
+
 /// Returns `true` for dynamic-linker / loader environment variables scrubbed before launch.
 #[allow(dead_code)]
 pub(crate) fn is_scrubbed_loader_var(key: &str) -> bool {
@@ -156,5 +254,109 @@ pub(crate) fn best_effort_prune_backups(
             Ok(report) if report.truncated => continue,
             _ => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod stereo_env_tests {
+    use super::*;
+    use oot_contracts::relink_invocation::{RuntimeInvocation, StereoInvocationConfig};
+    use oot_contracts::{RuntimeLaunchConfig, Settings, StereoMode};
+    use std::path::PathBuf;
+
+    fn test_paths() -> (PathBuf, PathBuf) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(r"C:\oot-test\relink-game.exe"),
+                PathBuf::from(r"C:\oot-test\saves"),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (
+                PathBuf::from("/oot-test/relink-game"),
+                PathBuf::from("/oot-test/saves"),
+            )
+        }
+    }
+
+    #[test]
+    fn build_scrubbed_child_env_strips_untrusted_stereo_keys_and_sets_validated_values() {
+        let (exe, saves) = test_paths();
+        let settings = Settings::default()
+            .with_stereo_mode(StereoMode::FullSbs)
+            .with_sbs_video_swap(true);
+        let cfg = RuntimeLaunchConfig::from_settings(&settings).unwrap();
+        let inv = RuntimeInvocation::new(&cfg, &exe, &saves)
+            .unwrap()
+            .with_stereo_env(&StereoInvocationConfig {
+                stereo_mode: StereoMode::FullSbs,
+                sbs_video_swap: true,
+                xreal_detected: Some(true),
+            });
+
+        let inherited = [
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("OOT_STEREO_MODE", "spoofed_mode"),
+            ("oot_sbs_video_swap", "0"),
+            ("OOT_XREAL_DETECTED", "0"),
+            ("RELINK_NO_UPDATE_CHECK", "0"),
+            ("SAFE_VAR", "keep"),
+        ];
+
+        let child = build_scrubbed_child_env(&inherited, &inv, true);
+        assert!(child.iter().any(|(k, v)| k == "SAFE_VAR" && v == "keep"));
+        assert!(!child.iter().any(|(k, _)| k == "LD_PRELOAD"));
+        assert!(child
+            .iter()
+            .any(|(k, v)| k == ENV_STEREO_MODE && v == "full_sbs"));
+        assert!(child
+            .iter()
+            .any(|(k, v)| k == ENV_SBS_VIDEO_SWAP && v == "1"));
+        assert!(child
+            .iter()
+            .any(|(k, v)| k == ENV_XREAL_DETECTED && v == "1"));
+        assert!(child
+            .iter()
+            .any(|(k, v)| k == ENV_RELINK_NO_UPDATE_CHECK && v == "1"));
+        assert_eq!(
+            child
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(ENV_SBS_VIDEO_SWAP))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn build_scrubbed_child_env_rejects_malformed_stereo_values_and_scrubs_when_off() {
+        let (exe, saves) = test_paths();
+        let mut inv =
+            RuntimeInvocation::new(&RuntimeLaunchConfig::default(), &exe, &saves).unwrap();
+        // Inject spoofed malformed stereo bindings directly into invocation.env.
+        inv.env
+            .push((ENV_STEREO_MODE.to_owned(), "invalid_token".to_owned()));
+        inv.env
+            .push((ENV_SBS_VIDEO_SWAP.to_owned(), "yes".to_owned()));
+        inv.env
+            .push((ENV_XREAL_DETECTED.to_owned(), "2".to_owned()));
+
+        let inherited = [
+            (ENV_STEREO_MODE, "full_sbs"),
+            (ENV_SBS_VIDEO_SWAP, "1"),
+            (ENV_XREAL_DETECTED, "1"),
+        ];
+
+        let child = build_scrubbed_child_env(&inherited, &inv, false);
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(
+                !child.iter().any(|(k, _)| k == key),
+                "untrusted/malformed stereo key {key} leaked into child env"
+            );
+        }
+        assert!(child
+            .iter()
+            .any(|(k, v)| k == ENV_RELINK_NO_UPDATE_CHECK && v == "1"));
     }
 }

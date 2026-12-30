@@ -52,6 +52,8 @@ export component MainWindow inherits Window {
     in property <string> settings-frame-pacing: "Auto";
     in property <string> settings-graphics-backend: "Vulkan";
     in property <string> settings-button-prompts: "Auto (Connected Controller)";
+    in property <string> settings-stereo-mode: "Off (2D)";
+    in property <bool> settings-sbs-video-swap: true;
 
     // Saves / conflict page state
     in property <string> saves-sync-status: "Synced";
@@ -103,6 +105,8 @@ export component MainWindow inherits Window {
     callback cycle-frame-pacing();
     callback adjust-upscaler-sharpness(int);
     callback cycle-button-prompts();
+    callback cycle-stereo-mode();
+    callback toggle-sbs-video-swap();
     // Built-in cloud save-relay callbacks (Saves page)
     callback cycle-relay-provider();
     callback connect-relay-provider();
@@ -241,12 +245,16 @@ export component MainWindow inherits Window {
                 settings-frame-pacing: root.settings-frame-pacing;
                 settings-graphics-backend: root.settings-graphics-backend;
                 settings-button-prompts: root.settings-button-prompts;
+                settings-stereo-mode: root.settings-stereo-mode;
+                settings-sbs-video-swap: root.settings-sbs-video-swap;
                 activate-target(page, target) => { root.activate-target(page, target); }
                 cycle-upscaler-mode => { root.cycle-upscaler-mode(); }
                 cycle-upscaler-quality => { root.cycle-upscaler-quality(); }
                 cycle-frame-pacing => { root.cycle-frame-pacing(); }
                 adjust-upscaler-sharpness(delta) => { root.adjust-upscaler-sharpness(delta); }
                 cycle-button-prompts => { root.cycle-button-prompts(); }
+                cycle-stereo-mode => { root.cycle-stereo-mode(); }
+                toggle-sbs-video-swap => { root.toggle-sbs-video-swap(); }
             }
 
             if root.active-page == 3 : saves_page := SavesPage {

@@ -202,12 +202,16 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> settings-frame-pacing: "Auto";
     in property <string> settings-graphics-backend: "Vulkan";
     in property <string> settings-button-prompts: "Auto (Connected Controller)";
+    in property <string> settings-stereo-mode: "Off (2D)";
+    in property <bool> settings-sbs-video-swap: true;
     callback activate-target(int, int);
     callback cycle-upscaler-mode();
     callback cycle-upscaler-quality();
     callback cycle-frame-pacing();
     callback adjust-upscaler-sharpness(int);
     callback cycle-button-prompts();
+    callback cycle-stereo-mode();
+    callback toggle-sbs-video-swap();
 
     spacing: 12px;
 
@@ -363,6 +367,69 @@ export component SettingsPage inherits VerticalLayout {
                 }
                 TouchArea {
                     clicked => { root.cycle-button-prompts(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                stereo_mode_row := Rectangle {
+                    height: 36px;
+                    horizontal-stretch: 3;
+                    border-radius: 6px;
+                    background: Palette.surface-alt;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    accessible-role: button;
+                    accessible-label: "Cycle 3D stereo SBS mode";
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "3D Stereo SBS (XREAL)";
+                            color: Palette.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.settings-stereo-mode;
+                            color: Palette.focus-ring;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        clicked => { root.cycle-stereo-mode(); }
+                    }
+                }
+
+                sbs_video_swap_row := Rectangle {
+                    height: 36px;
+                    horizontal-stretch: 2;
+                    border-radius: 6px;
+                    background: Palette.surface-alt;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    accessible-role: button;
+                    accessible-label: "Toggle automatic 3D SBS video swap";
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "3D Video Auto-Swap";
+                            color: Palette.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.settings-sbs-video-swap ? "On" : "Off";
+                            color: Palette.focus-ring;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-sbs-video-swap(); }
+                    }
                 }
             }
 

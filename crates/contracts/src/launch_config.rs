@@ -10,8 +10,8 @@ use std::num::NonZeroU32;
 
 use crate::settings::{SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1};
 use crate::{
-    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, Upscaler, UpscalerMode,
-    UpscalerQuality, UpscalingConfig,
+    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, StereoMode, Upscaler,
+    UpscalerMode, UpscalerQuality, UpscalingConfig,
 };
 
 /// Environment variable overriding the controller button-prompt mode in `host/prompts.c`.
@@ -142,6 +142,8 @@ pub struct RuntimeLaunchConfig {
     base_extras: bool,
     upscaling_config: UpscalingConfig,
     button_prompts: ButtonPromptsMode,
+    stereo_mode: StereoMode,
+    sbs_video_swap: bool,
 }
 
 impl RuntimeLaunchConfig {
@@ -183,6 +185,8 @@ impl RuntimeLaunchConfig {
             base_extras: settings.extras_enabled(),
             upscaling_config: settings.upscaling_config(),
             button_prompts: settings.button_prompts(),
+            stereo_mode: settings.stereo_mode(),
+            sbs_video_swap: settings.sbs_video_swap(),
         })
     }
 
@@ -194,6 +198,28 @@ impl RuntimeLaunchConfig {
     /// Overrides the controller button-prompt display mode on this launch config.
     pub const fn with_button_prompts(mut self, mode: ButtonPromptsMode) -> Self {
         self.button_prompts = mode;
+        self
+    }
+
+    /// Returns the stereoscopic 3D SBS presentation mode (`Off` by default).
+    pub const fn stereo_mode(self) -> StereoMode {
+        self.stereo_mode
+    }
+
+    /// Overrides the stereoscopic 3D SBS presentation mode on this launch config.
+    pub const fn with_stereo_mode(mut self, mode: StereoMode) -> Self {
+        self.stereo_mode = mode;
+        self
+    }
+
+    /// Returns whether automatic 2D/3D SBS video swapping is enabled (`true` by default).
+    pub const fn sbs_video_swap(self) -> bool {
+        self.sbs_video_swap
+    }
+
+    /// Overrides the automatic 2D/3D SBS video swap flag on this launch config.
+    pub const fn with_sbs_video_swap(mut self, enabled: bool) -> Self {
+        self.sbs_video_swap = enabled;
         self
     }
 
@@ -376,6 +402,8 @@ impl Default for RuntimeLaunchConfig {
             base_extras: false,
             upscaling_config: UpscalingConfig::default(),
             button_prompts: ButtonPromptsMode::Auto,
+            stereo_mode: StereoMode::Off,
+            sbs_video_swap: true,
         }
     }
 }

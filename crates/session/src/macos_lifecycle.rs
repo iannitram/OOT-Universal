@@ -30,7 +30,7 @@
 
 use crate::common::{
     best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
-    is_scrubbed_loader_var,
+    is_managed_stereo_env_key, is_scrubbed_loader_var, is_valid_stereo_env_binding,
 };
 pub use crate::common::{redact_host_paths, ENV_RELINK_NO_UPDATE_CHECK};
 use oot_contracts::continue_session::{
@@ -814,6 +814,9 @@ where
         if MANAGED_UPSCALING_ENV_KEYS.contains(&key) {
             continue;
         }
+        if is_managed_stereo_env_key(key, false) {
+            continue;
+        }
         if invocation.env_remove.iter().any(|rem| rem == key) {
             continue;
         }
@@ -841,7 +844,9 @@ where
     }
 
     for (key, value) in &invocation.env {
-        if !is_valid_macos_upscaling_binding(key, value) {
+        if !is_valid_macos_upscaling_binding(key, value)
+            || !is_valid_stereo_env_binding(key, value, false)
+        {
             continue;
         }
         if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == key) {
