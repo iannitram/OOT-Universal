@@ -275,6 +275,84 @@ impl ButtonPromptsMode {
     }
 }
 
+/// Stereoscopic 3D Side-by-Side (SBS) presentation mode for XREAL AR glasses.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum StereoMode {
+    /// Standard 2D presentation (default).
+    #[default]
+    Off,
+    /// Automatically activates Full SBS (desktop) or Half SBS (Android) when XREAL glasses are detected.
+    Auto,
+    /// Forces Full Side-by-Side (`3840x1080`) presentation.
+    FullSbs,
+    /// Forces Half Side-by-Side (`1920x1080`) presentation.
+    HalfSbs,
+}
+
+impl StereoMode {
+    /// Returns the canonical lowercase token used in `OOT_STEREO_MODE` and `--print-state`.
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::FullSbs => "full_sbs",
+            Self::HalfSbs => "half_sbs",
+        }
+    }
+
+    /// Returns the canonical hyphenated CLI flag token (`off`, `auto`, `full-sbs`, `half-sbs`).
+    pub const fn cli_token(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::FullSbs => "full-sbs",
+            Self::HalfSbs => "half-sbs",
+        }
+    }
+
+    /// Returns the full user-facing label for settings UI.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (2D)",
+            Self::Auto => "Auto (XREAL Glasses)",
+            Self::FullSbs => "Full SBS (3840x1080)",
+            Self::HalfSbs => "Half SBS (1920x1080)",
+        }
+    }
+
+    /// Returns the concise user-facing label for compact controls.
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::FullSbs => "Full SBS",
+            Self::HalfSbs => "Half SBS",
+        }
+    }
+
+    /// Cycles through `Off -> Auto -> FullSbs -> HalfSbs -> Off`.
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Off => Self::Auto,
+            Self::Auto => Self::FullSbs,
+            Self::FullSbs => Self::HalfSbs,
+            Self::HalfSbs => Self::Off,
+        }
+    }
+
+    /// Parses a CLI or environment token (`off`/`2d`/`0`, `auto`, `full-sbs`/`full_sbs`,
+    /// `half-sbs`/`half_sbs`) case-insensitively.
+    pub fn parse_token(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "2d" | "0" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            "full-sbs" | "full_sbs" | "full" => Some(Self::FullSbs),
+            "half-sbs" | "half_sbs" | "half" => Some(Self::HalfSbs),
+            _ => None,
+        }
+    }
+}
+
 /// In-memory settings values for the current schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Settings {
@@ -285,6 +363,8 @@ pub struct Settings {
     extras_enabled: bool,
     upscaling_config: UpscalingConfig,
     button_prompts: ButtonPromptsMode,
+    stereo_mode: StereoMode,
+    sbs_video_swap: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -349,6 +429,8 @@ impl Settings {
             extras_enabled,
             upscaling_config: UpscalingConfig::default(),
             button_prompts: ButtonPromptsMode::Auto,
+            stereo_mode: StereoMode::Off,
+            sbs_video_swap: true,
         })
     }
 
@@ -367,6 +449,28 @@ impl Settings {
     /// Updates the controller button-prompt display mode in place.
     pub fn set_button_prompts(&mut self, mode: ButtonPromptsMode) {
         self.button_prompts = mode;
+    }
+
+    /// Sets the stereoscopic 3D SBS presentation mode (`Off` by default).
+    pub const fn with_stereo_mode(mut self, mode: StereoMode) -> Self {
+        self.stereo_mode = mode;
+        self
+    }
+
+    /// Updates the stereoscopic 3D SBS presentation mode in place.
+    pub fn set_stereo_mode(&mut self, mode: StereoMode) {
+        self.stereo_mode = mode;
+    }
+
+    /// Sets whether converted 3D SBS game videos automatically swap in when stereo mode is active (`true` by default).
+    pub const fn with_sbs_video_swap(mut self, enabled: bool) -> Self {
+        self.sbs_video_swap = enabled;
+        self
+    }
+
+    /// Updates the automatic 3D SBS video swap flag in place.
+    pub fn set_sbs_video_swap(&mut self, enabled: bool) {
+        self.sbs_video_swap = enabled;
     }
 
     /// Validates that the configured native upscaler mode is supported on `target`.
@@ -436,11 +540,21 @@ impl Settings {
     pub const fn button_prompts(self) -> ButtonPromptsMode {
         self.button_prompts
     }
+
+    /// Returns the configured stereoscopic 3D SBS presentation mode (`Off` by default).
+    pub const fn stereo_mode(self) -> StereoMode {
+        self.stereo_mode
+    }
+
+    /// Returns whether automatic 2D/3D SBS video asset swapping is enabled (`true` by default).
+    pub const fn sbs_video_swap(self) -> bool {
+        self.sbs_video_swap
+    }
 }
 
 impl Default for Settings {
     // Defaults to native resolution, 60 FPS cap, upscaler off, extras disabled, default U13 config,
-    // and automatic controller button prompts.
+    // automatic controller button prompts, stereo SBS off, and SBS video auto-swap enabled.
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -450,6 +564,8 @@ impl Default for Settings {
             extras_enabled: false,
             upscaling_config: UpscalingConfig::default(),
             button_prompts: ButtonPromptsMode::Auto,
+            stereo_mode: StereoMode::Off,
+            sbs_video_swap: true,
         }
     }
 }
@@ -473,6 +589,48 @@ mod tests {
         assert_eq!(settings.upscaler_sharpness(), DEFAULT_UPSCALER_SHARPNESS);
         assert_eq!(settings.frame_pacing(), FramePacingMode::Auto);
         assert_eq!(settings.button_prompts(), ButtonPromptsMode::Auto);
+        assert_eq!(settings.stereo_mode(), StereoMode::Off);
+        assert!(settings.sbs_video_swap());
+    }
+
+    #[test]
+    fn stereo_mode_tokens_labels_and_cycle() {
+        assert_eq!(StereoMode::parse_token("off"), Some(StereoMode::Off));
+        assert_eq!(StereoMode::parse_token("2D"), Some(StereoMode::Off));
+        assert_eq!(StereoMode::parse_token("0"), Some(StereoMode::Off));
+        assert_eq!(StereoMode::parse_token("auto"), Some(StereoMode::Auto));
+        assert_eq!(
+            StereoMode::parse_token("full-sbs"),
+            Some(StereoMode::FullSbs)
+        );
+        assert_eq!(
+            StereoMode::parse_token("FULL_SBS"),
+            Some(StereoMode::FullSbs)
+        );
+        assert_eq!(
+            StereoMode::parse_token("half-sbs"),
+            Some(StereoMode::HalfSbs)
+        );
+        assert_eq!(
+            StereoMode::parse_token("half_sbs"),
+            Some(StereoMode::HalfSbs)
+        );
+        assert_eq!(StereoMode::parse_token("anaglyph"), None);
+
+        assert_eq!(StereoMode::Off.as_env_str(), "off");
+        assert_eq!(StereoMode::Auto.as_env_str(), "auto");
+        assert_eq!(StereoMode::FullSbs.as_env_str(), "full_sbs");
+        assert_eq!(StereoMode::HalfSbs.as_env_str(), "half_sbs");
+
+        let mut mode = StereoMode::Off;
+        mode = mode.cycle_next();
+        assert_eq!(mode, StereoMode::Auto);
+        mode = mode.cycle_next();
+        assert_eq!(mode, StereoMode::FullSbs);
+        mode = mode.cycle_next();
+        assert_eq!(mode, StereoMode::HalfSbs);
+        mode = mode.cycle_next();
+        assert_eq!(mode, StereoMode::Off);
     }
 
     #[test]

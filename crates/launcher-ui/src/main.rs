@@ -44,9 +44,9 @@ mod desktop {
     };
     use oot_launcher::file_picker::{FilePicker, FilePickerEffect, PickerEntryKind, PickerLimits};
     use oot_launcher::headless::{
-        build_production_setup_service, build_saves_view_model,
-        execute_saves_effect_with_relay_and_builtin, execute_steam_effect, init_settings_service,
-        inspect_builtin_relay_for_config, parse_args, redact_host_paths,
+        apply_cli_upscaling_overrides, build_production_setup_service, build_saves_view_model,
+        execute_saves_effect_with_relay_and_builtin, execute_steam_effect, host_target_profile,
+        init_settings_service, inspect_builtin_relay_for_config, parse_args, redact_host_paths,
         resolve_generation_runtime_executable, resolve_relay_app_dirs_for_config,
         resolve_user_dir_for_config, run_builtin_oauth_signin_for_slug, run_legacy_save_import,
         sign_out_builtin_relay_for_config, try_resolve_env_defaults, HeadlessConfig, HeadlessError,
@@ -300,12 +300,19 @@ mod desktop {
             .map_err(|e| redact_host_paths(&e.to_string()))?;
         }
 
-        let settings_service = init_settings_service(&config, effective_user_dir.as_deref())
+        let mut settings_service = init_settings_service(&config, effective_user_dir.as_deref())
             .map_err(|e| redact_host_paths(&e.to_string()))?;
 
-        let initial_settings = settings_service
+        let loaded_settings = settings_service
             .as_ref()
             .map_or_else(Settings::default, SettingsService::current);
+        let initial_settings = apply_cli_upscaling_overrides(
+            &config,
+            loaded_settings,
+            settings_service.as_mut(),
+            host_target_profile(),
+        )
+        .map_err(|e| redact_host_paths(&e.to_string()))?;
 
         let saves_vm = build_saves_view_model(
             effective_user_dir.as_deref(),

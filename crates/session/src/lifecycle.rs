@@ -36,8 +36,11 @@
 //!   the base runtime re-launches via `execvp` (safe) or fork-and-exit (would require
 //!   cgroup/subreaper waiting via `systemd-run --scope`).
 
-use crate::common::best_effort_prune_backups as prune_backups_best_effort;
 pub use crate::common::ENV_RELINK_NO_UPDATE_CHECK;
+use crate::common::{
+    best_effort_prune_backups as prune_backups_best_effort, is_managed_stereo_env_key,
+    validated_stereo_env_from_invocation, MANAGED_STEREO_ENV_KEYS,
+};
 use oot_contracts::continue_session::{
     ContinueSession, Effect, Event, Exit, OperationId, PullResult, SessionError as FlowError,
 };
@@ -595,11 +598,15 @@ fn is_valid_linux_upscaling_binding(key: &str, value: &str) -> bool {
 fn build_linux_launch_env(
     invocation: &RuntimeInvocation,
 ) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
-    let mut env_remove: Vec<OsString> =
-        Vec::with_capacity(MANAGED_UPSCALING_ENV_KEYS.len() + invocation.env_remove.len());
+    let mut env_remove: Vec<OsString> = Vec::with_capacity(
+        MANAGED_UPSCALING_ENV_KEYS.len()
+            + MANAGED_STEREO_ENV_KEYS.len()
+            + invocation.env_remove.len(),
+    );
     for key in MANAGED_UPSCALING_ENV_KEYS
         .iter()
         .copied()
+        .chain(MANAGED_STEREO_ENV_KEYS.iter().copied())
         .chain(invocation.env_remove.iter().map(String::as_str))
     {
         if key == ENV_RELINK_NO_UPDATE_CHECK {
@@ -613,7 +620,10 @@ fn build_linux_launch_env(
 
     let mut env_set: Vec<(OsString, OsString)> = Vec::with_capacity(invocation.env.len() + 1);
     for (key, value) in &invocation.env {
-        if key == ENV_RELINK_NO_UPDATE_CHECK || !is_valid_linux_upscaling_binding(key, value) {
+        if key == ENV_RELINK_NO_UPDATE_CHECK
+            || !is_valid_linux_upscaling_binding(key, value)
+            || is_managed_stereo_env_key(key, false)
+        {
             continue;
         }
         let os_key = OsString::from(key);
@@ -623,6 +633,9 @@ fn build_linux_launch_env(
         } else {
             env_set.push((os_key, os_value));
         }
+    }
+    for (stereo_key, stereo_val) in validated_stereo_env_from_invocation(invocation, false) {
+        env_set.push((OsString::from(stereo_key), OsString::from(stereo_val)));
     }
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so invocation env cannot disable it.

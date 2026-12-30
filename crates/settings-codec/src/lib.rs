@@ -13,8 +13,8 @@
 //!   parent directories, bounded reads (`MAX_SETTINGS_BYTES`), and `M10` host-path redaction.
 
 use oot_contracts::{
-    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler,
-    UpscalerMode, UpscalerQuality, UpscalingConfig, SETTINGS_SCHEMA_VERSION,
+    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, StereoMode,
+    Upscaler, UpscalerMode, UpscalerQuality, UpscalingConfig, SETTINGS_SCHEMA_VERSION,
     SETTINGS_SCHEMA_VERSION_V1,
 };
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,10 @@ struct SettingsDocument {
     upscaling_config: Option<UpscalingConfigDocument>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     button_prompts: Option<ButtonPromptsModeDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stereo_mode: Option<StereoModeDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sbs_video_swap: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +109,15 @@ enum ButtonPromptsModeDocument {
     Nintendo,
     Xbox,
     PlayStation,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StereoModeDocument {
+    Off,
+    Auto,
+    FullSbs,
+    HalfSbs,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -203,6 +216,17 @@ pub fn encode(settings: &Settings) -> Result<Vec<u8>, CodecError> {
             ButtonPromptsMode::Xbox => Some(ButtonPromptsModeDocument::Xbox),
             ButtonPromptsMode::PlayStation => Some(ButtonPromptsModeDocument::PlayStation),
         },
+        stereo_mode: match settings.stereo_mode() {
+            StereoMode::Off => None,
+            StereoMode::Auto => Some(StereoModeDocument::Auto),
+            StereoMode::FullSbs => Some(StereoModeDocument::FullSbs),
+            StereoMode::HalfSbs => Some(StereoModeDocument::HalfSbs),
+        },
+        sbs_video_swap: if settings.sbs_video_swap() {
+            None
+        } else {
+            Some(false)
+        },
     };
     let bytes = serde_json::to_vec(&document)?;
     // Enforce the encoded size ceiling so persisted files remain bounded.
@@ -291,6 +315,14 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
         }
     };
 
+    if document.schema_version == SETTINGS_SCHEMA_VERSION_V1
+        && (document.stereo_mode.is_some() || document.sbs_video_swap.is_some())
+    {
+        return Err(CodecError::Settings(
+            SettingsError::UnsupportedSchemaVersion(SETTINGS_SCHEMA_VERSION_V1),
+        ));
+    }
+
     let base = Settings::new(
         document.schema_version,
         resolution,
@@ -305,9 +337,18 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
         Some(ButtonPromptsModeDocument::Xbox) => ButtonPromptsMode::Xbox,
         Some(ButtonPromptsModeDocument::PlayStation) => ButtonPromptsMode::PlayStation,
     };
+    let stereo_mode = match document.stereo_mode {
+        None | Some(StereoModeDocument::Off) => StereoMode::Off,
+        Some(StereoModeDocument::Auto) => StereoMode::Auto,
+        Some(StereoModeDocument::FullSbs) => StereoMode::FullSbs,
+        Some(StereoModeDocument::HalfSbs) => StereoMode::HalfSbs,
+    };
+    let sbs_video_swap = document.sbs_video_swap.unwrap_or(true);
     Ok(base
         .with_upscaling_config(upscaling_config)
-        .with_button_prompts(button_prompts))
+        .with_button_prompts(button_prompts)
+        .with_stereo_mode(stereo_mode)
+        .with_sbs_video_swap(sbs_video_swap))
 }
 
 #[cfg(test)]
@@ -447,6 +488,44 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_stereo_mode_and_sbs_video_swap_with_schema_v2_backward_compat() {
+        // Default settings omit stereo_mode (Off) and sbs_video_swap (true) for clean v2 compat.
+        let default_bytes = encode(&Settings::default()).unwrap();
+        let default_text = std::str::from_utf8(&default_bytes).unwrap();
+        assert!(!default_text.contains("stereo_mode"));
+        assert!(!default_text.contains("sbs_video_swap"));
+        let decoded_default = decode(&default_bytes).unwrap();
+        assert_eq!(decoded_default.stereo_mode(), StereoMode::Off);
+        assert!(decoded_default.sbs_video_swap());
+
+        // Legacy schema v2 JSON without stereo fields decodes cleanly to Off + sbs_video_swap=true.
+        let legacy_v2 = br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false}"#;
+        let decoded_legacy = decode(legacy_v2).unwrap();
+        assert_eq!(decoded_legacy.stereo_mode(), StereoMode::Off);
+        assert!(decoded_legacy.sbs_video_swap());
+
+        // Explicit defaults in JSON also decode cleanly.
+        let explicit_defaults = br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"stereo_mode":"off","sbs_video_swap":true}"#;
+        assert_eq!(decode(explicit_defaults).unwrap(), Settings::default());
+
+        // Every StereoMode and sbs_video_swap combination round-trips losslessly.
+        for mode in [
+            StereoMode::Off,
+            StereoMode::Auto,
+            StereoMode::FullSbs,
+            StereoMode::HalfSbs,
+        ] {
+            for swap in [true, false] {
+                let value = Settings::default()
+                    .with_stereo_mode(mode)
+                    .with_sbs_video_swap(swap);
+                let encoded = encode(&value).unwrap();
+                assert_eq!(decode(&encoded).unwrap(), value);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_out_of_range_sharpness() {
         let bad_sharpness = br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"high","extras_enabled":false,"upscaling_config":{"mode":"fsr_vulkan","quality":"quality","sharpness":101,"frame_pacing":"auto"}}"#;
         assert!(matches!(
@@ -474,6 +553,8 @@ mod tests {
             br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"future":true}"#,
             br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"upscaling_config":{"mode":"fsr_vulkan","quality":"quality","sharpness":50,"frame_pacing":"auto","extra":1}}"#,
             br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"upscaling_config":{"mode":"auto","quality":"quality","sharpness":50,"frame_pacing":"auto"}}"#,
+            br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"stereo_mode":"full_sbs"}"#,
+            br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"sbs_video_swap":false}"#,
             b"{",
         ] {
             assert!(

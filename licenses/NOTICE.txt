@@ -1893,6 +1893,16 @@ Adapted peer code compiled into `oot-platform-support` (linked by
     Copyright (c) 2026 ACNHRecomp contributors; Copyright (c) 2026 iannitram
     and universal-libs contributors):
     Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`)
+- Wave 47 imported `tools/android/`, rendered `android/` shell,
+  `oot-platform-support` (`android_keyboard.rs`, `android_saf_tree.rs`), and
+  `oot-package` (`android/keystore.rs`) from `iannitram/universal-libs`
+  `v0.5.0+` (`3c544c4315b9d536cca45dd7652ce38d79566e42`; lineage
+  `iannitram/ACNH-Universal` @ `b7cc8f74405e32454a227ebd36d80239091b688a`;
+  excludes GPL-2.0-only `ps4`; Copyright (c) 2026 iannitram; Copyright (c)
+  2026 BelmanteGu (SuperMarioWonderRecomp); Copyright (c) 2026 ACNHRecomp
+  contributors):
+  Licence: MIT (`crates/platform-support/licenses/universal-libs-MIT.txt`,
+  `tools/android/LICENSE`)
 
 Additional Linux runtime dependency closure compiled into `bin/oot-launcher-ui`
 (verified via `cargo tree --locked -p oot-launcher-ui --target x86_64-unknown-linux-gnu -e normal,no-proc-macro`):

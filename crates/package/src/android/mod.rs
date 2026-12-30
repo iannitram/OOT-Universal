@@ -29,6 +29,17 @@
 
 pub mod apk;
 mod install;
+pub mod keystore;
+
+pub use keystore::{
+    keystore_env_prefix, resolve_android_keystore, resolve_android_keystore_for_os,
+    resolve_android_keystore_path, validate_keystore_alias, validate_keystore_slug,
+    AndroidKeystoreConfig, AndroidKeystoreError, AndroidKeystoreSource, HostConfigLayout,
+    DEFAULT_ANDROID_KEYSTORE_SLUG, DEFAULT_DEBUG_KEY_ALIAS, DEFAULT_HANGAR_RELEASE_ALIAS,
+    HANGAR_KEYSTORE_ENV, HANGAR_KEYSTORE_PASS_ENV, HANGAR_KEY_ALIAS_ENV, MAX_KEYSTORE_ALIAS_LEN,
+    MAX_KEYSTORE_ENV_FILE_BYTES, MAX_KEYSTORE_SLUG_LEN, PER_APP_KEYSTORE_FILE,
+    SHARED_HANGAR_ENV_FILE, SHARED_HANGAR_KEYSTORE_FILE, SHARED_HANGAR_KEY_SUBDIR,
+};
 
 pub use apk::{
     align_and_sign_android_apk, build_unsigned_android_apk_bytes, scrub_apk_tool_diagnostics,
@@ -181,9 +192,37 @@ pub(super) fn redact_host_path(path: &Path, anchor: Option<&Path>, anchor_label:
             return format!("<{anchor_label}>/{rel_str}");
         }
     }
-    match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) if !name.is_empty() => format!("<redacted>/{name}"),
-        _ => "<redacted>".to_owned(),
+    let lossy = path.to_string_lossy();
+    if lossy.as_bytes().iter().any(|&b| b < 0x20 || b == 0x7F) {
+        return "<redacted>".to_owned();
+    }
+    let home_redacted = oot_platform_support::redact_host_paths(&lossy);
+    let trimmed = home_redacted.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty()
+        || trimmed == "~"
+        || trimmed == "."
+        || trimmed == ".."
+        || (trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':')
+    {
+        return "<redacted>".to_owned();
+    }
+    let candidate = match trimmed.rsplit_once(['/', '\\']) {
+        Some((_, tail)) => tail,
+        None => {
+            let b = trimmed.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                &trimmed[2..]
+            } else {
+                trimmed
+            }
+        }
+    };
+    if candidate.is_empty() || candidate == "~" || candidate == "." || candidate == ".." {
+        "<redacted>".to_owned()
+    } else {
+        format!("<redacted>/{candidate}")
     }
 }
 

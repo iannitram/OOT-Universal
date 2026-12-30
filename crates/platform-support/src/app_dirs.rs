@@ -368,8 +368,12 @@ pub(crate) fn redact_home_prefix(text: &str, home: &str) -> String {
     let mut variants = vec![trimmed.to_owned()];
     if trimmed.contains('\\') {
         variants.push(trimmed.replace('\\', "/"));
+        variants.push(trimmed.replace('\\', "\\\\"));
     } else if trimmed.contains('/') {
         variants.push(trimmed.replace('/', "\\"));
+        if is_windows_drive_prefix(trimmed) {
+            variants.push(trimmed.replace('/', "\\\\"));
+        }
     }
     variants.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     variants.dedup();
@@ -435,27 +439,39 @@ fn match_unix_home_at(bytes: &[u8], at: usize) -> Option<usize> {
     (end > after_root).then_some(end)
 }
 
-/// Matches a Windows `<Drive>:\Users\<user>` or `<Drive>:/Users/<user>` prefix at byte offset
-/// `at` (case-insensitive `Users` segment and ASCII drive letter), returning the byte offset
-/// right after `<user>`.
+/// Matches a Windows `<Drive>:\Users\<user>`, `<Drive>:/Users/<user>`, or `Debug`-escaped
+/// `<Drive>:\\Users\\<user>` prefix at byte offset `at` (case-insensitive `Users` segment and
+/// ASCII drive letter), returning the byte offset right after `<user>`.
 fn match_windows_home_at(bytes: &[u8], at: usize) -> Option<usize> {
     let rest = &bytes[at..];
-    if rest.len() < 10 {
-        return None;
-    }
-    if !rest[0].is_ascii_alphabetic()
-        || rest[1] != b':'
-        || !matches!(rest[2], b'\\' | b'/')
-        || !rest[3..8].eq_ignore_ascii_case(b"users")
-        || !matches!(rest[8], b'\\' | b'/')
-    {
+    if rest.len() < 10 || !rest[0].is_ascii_alphabetic() || rest[1] != b':' {
         return None;
     }
     let prev = at.checked_sub(1).map(|p| bytes[p]);
     if !valid_windows_home_boundary(prev) {
         return None;
     }
-    let after_root = at + 9;
+    let sep1_len = if rest.get(2) == Some(&b'\\') && rest.get(3) == Some(&b'\\') {
+        2
+    } else if matches!(rest.get(2), Some(b'\\' | b'/')) {
+        1
+    } else {
+        return None;
+    };
+    let users_start = 2 + sep1_len;
+    let users_end = users_start + 5;
+    if rest.len() <= users_end || !rest[users_start..users_end].eq_ignore_ascii_case(b"users") {
+        return None;
+    }
+    let sep2_len = if rest.get(users_end) == Some(&b'\\') && rest.get(users_end + 1) == Some(&b'\\')
+    {
+        2
+    } else if matches!(rest.get(users_end), Some(b'\\' | b'/')) {
+        1
+    } else {
+        return None;
+    };
+    let after_root = at + users_end + sep2_len;
     let mut end = after_root;
     while end < bytes.len() && !is_home_user_delimiter(bytes[end]) {
         end += 1;
@@ -467,10 +483,11 @@ fn match_windows_home_at(bytes: &[u8], at: usize) -> Option<usize> {
 ///
 /// Handles:
 /// - Current `HOME` and `USERPROFILE` environment variable prefixes (both `/` and `\` forms,
-///   longest-prefix-first, ASCII case-insensitive for Windows drive-letter prefixes);
+///   plus `Debug`-escaped `\\`, longest-prefix-first, ASCII case-insensitive for Windows
+///   drive-letter prefixes);
 /// - Unix `/home/<user>` and `/Users/<user>` prefixes;
-/// - Windows `<Drive>:\Users\<user>` and `<Drive>:/Users/<user>` prefixes (case-insensitive
-///   `Users` segment and ASCII drive letter `A-Z`/`a-z`).
+/// - Windows `<Drive>:\Users\<user>`, `<Drive>:/Users/<user>`, and `<Drive>:\\Users\\<user>`
+///   prefixes (case-insensitive `Users` segment and ASCII drive letter `A-Z`/`a-z`).
 pub fn redact_host_paths(raw: &str) -> String {
     let mut env_prefixes = Vec::new();
     for key in ["HOME", "USERPROFILE"] {
@@ -487,8 +504,12 @@ pub fn redact_host_paths(raw: &str) -> String {
             env_prefixes.push(trimmed.to_owned());
             if trimmed.contains('\\') {
                 env_prefixes.push(trimmed.replace('\\', "/"));
+                env_prefixes.push(trimmed.replace('\\', "\\\\"));
             } else if trimmed.contains('/') {
                 env_prefixes.push(trimmed.replace('/', "\\"));
+                if is_windows_drive_prefix(trimmed) {
+                    env_prefixes.push(trimmed.replace('/', "\\\\"));
+                }
             }
         }
     }
@@ -551,6 +572,10 @@ mod redact_tests {
                 concat!("C:", "\\Users\\demo")
             ),
             "a=~/logs b=~\\saves"
+        );
+        assert_eq!(
+            redact_host_paths(concat!("dbg=\"C:", "\\\\Users\\\\demo\\\\AppData\"")),
+            "dbg=\"~\\\\AppData\""
         );
     }
 }

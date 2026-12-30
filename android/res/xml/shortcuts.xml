@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT
+     iannitram/universal-libs templates/android/res/xml/shortcuts.xml.in, from iannitram/ACNH-Universal
+     android/res/xml/shortcuts.xml at b7cc8f74405e32454a227ebd36d80239091b688a (MIT). -->
+<!-- Optional. A long press on the icon opens the launcher activity with the extra pick=true, which a port reads
+     as "choose the game folder again". What that screen shows is the install flow, Hangar's to design; this file
+     only points the shortcut at the launcher. A port with no such flow drops this file, its string and the
+     android.app.shortcuts line in the manifest. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="pick" android:enabled="true" android:icon="@mipmap/ic_launcher"
+              android:shortcutShortLabel="@string/change_folder">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="io.github.iannitram.oot_universal"
+                android:targetClass="io.github.iannitram.oot_universal.Launcher">
+            <extra android:name="pick" android:value="true"/>
+        </intent>
+    </shortcut>
+</shortcuts>

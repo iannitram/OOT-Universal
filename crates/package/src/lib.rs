@@ -7,6 +7,10 @@
 //! and are never shipped prebuilt inside an application package.
 
 pub mod android;
+pub use android::{
+    resolve_android_keystore, resolve_android_keystore_path, AndroidKeystoreConfig,
+    AndroidKeystoreError, AndroidKeystoreSource,
+};
 pub mod archive;
 mod fs_util;
 #[cfg(unix)]

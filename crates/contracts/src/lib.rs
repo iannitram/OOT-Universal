@@ -29,10 +29,14 @@ pub use launcher_pages::{
     SettingsAction, SettingsEffect, SettingsFocus, SettingsViewModel, SetupAction, SetupEffect,
     SetupFocus, SetupViewModel, SteamAction, SteamShortcutState, ToolchainConsent,
 };
-pub use relink_invocation::{PassTimingLevel, ENV_RX_VK_GPU_PROFILE, ENV_RX_VK_PASS_TIMING};
+pub use relink_invocation::{
+    PassTimingLevel, StereoInvocationConfig, ENV_RX_VK_GPU_PROFILE, ENV_RX_VK_PASS_TIMING,
+    ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE, ENV_XREAL_DETECTED, MANAGED_STEREO_ENV_KEYS,
+    VALID_STEREO_MODE_TOKENS,
+};
 pub use settings::{
-    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, Upscaler,
-    UpscalerMode, UpscalerQuality, UpscalingConfig, DEFAULT_UPSCALER_SHARPNESS,
+    ButtonPromptsMode, FrameCap, FramePacingMode, Resolution, Settings, SettingsError, StereoMode,
+    Upscaler, UpscalerMode, UpscalerQuality, UpscalingConfig, DEFAULT_UPSCALER_SHARPNESS,
     MAX_UPSCALER_SHARPNESS, SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION_V1,
 };
 pub use target::{

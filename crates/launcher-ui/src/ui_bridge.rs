@@ -400,6 +400,10 @@ pub enum UiIntent {
     AdjustUpscalerSharpness(i32),
     /// Cycles controller button prompt display mode (`Auto -> Nintendo -> Xbox -> PlayStation`).
     CycleButtonPrompts,
+    /// Cycles stereoscopic 3D SBS presentation mode (`Off -> Auto -> FullSbs -> HalfSbs`).
+    CycleStereoMode,
+    /// Toggles automatic 2D/3D SBS game video asset swapping (`true <-> false`).
+    ToggleSbsVideoSwap,
     /// Cycles the Built-In Save Relay provider on `SavesPage`.
     CycleRelayProvider,
     /// Initiates connection or OAuth sign-in for the selected Built-In Save Relay provider.
@@ -472,6 +476,13 @@ fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
             current.with_button_prompts(current.button_prompts().cycle_next()),
         );
     }
+    if intent == UiIntent::CycleStereoMode {
+        return app
+            .set_draft_settings(current.with_stereo_mode(current.stereo_mode().cycle_next()));
+    }
+    if intent == UiIntent::ToggleSbsVideoSwap {
+        return app.set_draft_settings(current.with_sbs_video_swap(!current.sbs_video_swap()));
+    }
     let target = target_profile_from_snapshot(&snapshot);
     let cfg = current.upscaling_config();
     let (mode, quality, sharpness, frame_pacing) = match intent {
@@ -500,6 +511,8 @@ fn apply_ui_intent_on_app(app: &mut App, intent: UiIntent) -> bool {
             cfg.frame_pacing(),
         ),
         UiIntent::CycleButtonPrompts
+        | UiIntent::CycleStereoMode
+        | UiIntent::ToggleSbsVideoSwap
         | UiIntent::CycleRelayProvider
         | UiIntent::ConnectRelayProvider
         | UiIntent::DisconnectRelay => return false,
@@ -638,6 +651,8 @@ pub fn sync_snapshot_to_window(window: &MainWindow, snapshot: &Snapshot) {
     window.set_settings_frame_pacing(format_frame_pacing(upscaling.frame_pacing).into());
     window.set_settings_graphics_backend(graphics_backend.into());
     window.set_settings_button_prompts(settings.button_prompts_label.into());
+    window.set_settings_stereo_mode(settings.stereo_mode_label.into());
+    window.set_settings_sbs_video_swap(settings.sbs_video_swap);
 
     // Saves / conflict page
     let saves = &snapshot.saves;
@@ -967,6 +982,46 @@ impl LauncherUiController {
         {
             let weak = window.as_weak();
             let core = Rc::clone(&core);
+            window.on_cycle_stereo_mode(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::CycleStereoMode);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
+            window.on_toggle_sbs_video_swap(move || {
+                if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
+                    return;
+                }
+                let (updated, snapshot) = {
+                    let mut app = core.app.borrow_mut();
+                    let updated = apply_ui_intent_on_app(&mut app, UiIntent::ToggleSbsVideoSwap);
+                    (updated, app.snapshot())
+                };
+                if updated {
+                    if let Some(win) = weak.upgrade() {
+                        sync_snapshot_to_window(&win, &snapshot);
+                    }
+                }
+            });
+        }
+
+        {
+            let weak = window.as_weak();
+            let core = Rc::clone(&core);
             window.on_cycle_upscaler_mode(move || {
                 if weak.upgrade().is_some_and(|w| w.get_picker_open()) {
                     return;
@@ -1138,6 +1193,9 @@ impl LauncherUiController {
     ///
     /// Returns `true` when the intent updated UI or Settings draft state.
     pub fn dispatch_intent(&self, intent: UiIntent) -> bool {
+        if self.window.get_picker_open() {
+            return false;
+        }
         if matches!(
             intent,
             UiIntent::CycleRelayProvider

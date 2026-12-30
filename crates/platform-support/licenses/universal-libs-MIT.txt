@@ -32,3 +32,17 @@ Adapted from `iannitram/universal-libs` at commit
   Upstream lineage includes ACNHRecomp contributors (`MIT`).
 - `macos_build_platform.rs`: from `build_platform.rs` and `mach.rs`. Upstream
   lineage includes ACNHRecomp contributors (`MIT`).
+
+Provenance note (OOT-Universal Wave 47):
+Imported/adapted from `iannitram/universal-libs` `v0.5.0+` at commit
+`3c544c4315b9d536cca45dd7652ce38d79566e42` (`MIT`, excluding GPL-2.0-only `ps4`):
+- `tools/android/` (`android_env.sh`, `build_apk.sh`, `tools/*.sh`, `LICENSE`, `README.md`)
+- `android/` (rendered `AndroidManifest.xml`, `res/`, `java/`, `jni/`, `kotlin/FoldBridge.kt`)
+- `crates/platform-support/src/android_keyboard.rs` (from `crates/android/src/{lib,keyboard}.rs`)
+- `crates/platform-support/src/android_saf_tree.rs` (from `crates/android/src/saf.rs`)
+- `crates/package/src/android/keystore.rs` (shared Hangar keystore lookup from `build_apk.sh`)
+Additional copyright notices (lineage `iannitram/ACNH-Universal` @
+`b7cc8f74405e32454a227ebd36d80239091b688a`, MIT):
+- Copyright (c) 2026 iannitram
+- Copyright (c) 2026 BelmanteGu (SuperMarioWonderRecomp)
+- Copyright (c) 2026 ACNHRecomp contributors

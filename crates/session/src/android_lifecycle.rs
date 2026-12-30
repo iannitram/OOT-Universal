@@ -38,7 +38,7 @@
 
 use crate::common::{
     best_effort_prune_backups as prune_backups_best_effort, enforce_no_update_check,
-    is_scrubbed_loader_var,
+    is_managed_stereo_env_key, is_scrubbed_loader_var, validated_stereo_env_from_invocation,
 };
 pub use crate::common::{redact_host_paths, ENV_RELINK_NO_UPDATE_CHECK};
 use oot_contracts::continue_session::{
@@ -958,6 +958,9 @@ where
         if MANAGED_UPSCALING_ENV_KEYS.contains(&key) {
             continue;
         }
+        if is_managed_stereo_env_key(key, false) {
+            continue;
+        }
         if MANAGED_MALI_ENV_KEYS.contains(&key) {
             continue;
         }
@@ -983,7 +986,8 @@ where
     ));
 
     for (key, value) in &invocation.env {
-        if !is_valid_android_upscaling_binding(key, value) {
+        if !is_valid_android_upscaling_binding(key, value) || is_managed_stereo_env_key(key, false)
+        {
             continue;
         }
         if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == key) {
@@ -991,6 +995,9 @@ where
         } else {
             env_pairs.push((key.clone(), value.clone()));
         }
+    }
+    for (stereo_key, stereo_val) in validated_stereo_env_from_invocation(invocation, false) {
+        env_pairs.push((stereo_key.to_owned(), stereo_val));
     }
 
     // Always enforce R11 (`RELINK_NO_UPDATE_CHECK=1`) last so neither inherited nor invocation

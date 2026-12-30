@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT
+     iannitram/universal-libs templates/android/res/xml/game_mode_config.xml, from iannitram/ACNH-Universal
+     android/res/xml/game_mode_config.xml at b7cc8f74405e32454a227ebd36d80239091b688a (MIT). -->
+<!-- Android Game Mode. The player, or the OS game dashboard, can pick performance or battery; the runtime maps
+     them to its own power modes. The OS may not lower the game's resolution or frame rate, or swap in ANGLE:
+     the runtime keeps my targets itself (potn-dev reference/game-targets.md, 2026-12-03): tablets 60 fps at
+     1080p, phones and foldables 30 fps at 720p, the class picked at run time from what the device reports,
+     never from a list of models. -->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsPerformanceGameMode="true"
+    android:supportsBatteryGameMode="true"
+    android:allowGameDownscaling="false"
+    android:allowGameFpsOverride="false"
+    android:allowGameAngleDriver="false" />

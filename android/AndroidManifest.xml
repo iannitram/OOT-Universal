@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT
+     iannitram/universal-libs templates/android/AndroidManifest.xml.in, cut down from iannitram/ACNH-Universal
+     android/AndroidManifest.xml at b7cc8f74405e32454a227ebd36d80239091b688a (MIT) to the game-neutral app shell.
+     tools/render.sh fills in the port's names; tools/check_android_app.sh lints the result (README.md). -->
+<!-- The port's launcher activity is the icon and starts NativeActivity, which runs the port's native library.
+     The APK holds nothing of the game: the game files sit in the app's private storage. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="io.github.iannitram.oot_universal"
+          android:versionCode="1" android:versionName="dev">
+    <!-- Android 10 is the floor (scoped storage, Vulkan 1.1 drivers); the target is the level the Play Store asks for. -->
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <!-- Vulkan 1.1 (0x401000) is required: a device without it is not offered the app. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true"/>
+    <!-- GLES 3.0, which every Vulkan 1.1 device has, for anything the port still draws with GL. -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+    <!-- Controller and touch rumble. -->
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- No network permission here. A port that opens its own sockets (local multiplayer, say) adds
+         android.permission.INTERNET itself. Cloud saves and the game download are save-relay's: it brings its own
+         permissions and services, and the lint refuses them unless the port lets each one in by name. -->
+    <!-- A game (isGame, appCategory) with a large heap. Native libraries are unpacked to files at install
+         (extractNativeLibs). Nothing of the app's storage leaves the device: no backup, and the data-extraction
+         rules exclude everything, the game folder by name. -->
+    <application android:label="OOT-Universal" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
+                 android:hasCode="true" android:extractNativeLibs="true"
+                 android:isGame="true" android:appCategory="game" android:largeHeap="true"
+                 android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules">
+        <!-- Android Game Mode: res/xml/game_mode_config.xml. -->
+        <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config"/>
+        <!-- The icon, and the only exported activity. It answers MAIN/LAUNCHER and nothing else from outside. -->
+        <activity android:name="io.github.iannitram.oot_universal.Launcher" android:exported="true" android:launchMode="singleTask"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- Optional: the long-press shortcuts in res/xml/shortcuts.xml. A port with none drops this line and that file. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+        </activity>
+        <!-- The game. Only the launcher starts it. Landscape either way up. resizeableActivity, max_aspect 3.0 and
+             configChanges make a fold, unfold, rotation or window resize a live resize, not a restart, so the game
+             adapts to 6:5 foldable, 3:2 tablet, 16:9 and 16:10 screens. The keyboard for in-game text fields goes
+             over the game, which keeps its window size, and comes up only when asked for. -->
+        <activity android:name="android.app.NativeActivity" android:exported="false"
+                  android:screenOrientation="sensorLandscape" android:resizeableActivity="true"
+                  android:windowSoftInputMode="stateAlwaysHidden|adjustNothing"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"
+                  android:theme="@style/Game">
+            <meta-data android:name="android.app.lib_name" android:value="oot_launcher"/>
+            <meta-data android:name="android.max_aspect" android:value="3.0"/>
+        </activity>
+        <!-- Translucent non-exported SAF folder picker / open-folder helper driven by jni/picker.cpp. -->
+        <activity android:name="io.github.iannitram.oot_universal.Picker" android:exported="false"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"/>
+    </application>
+</manifest>

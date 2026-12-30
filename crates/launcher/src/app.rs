@@ -325,6 +325,7 @@ impl App {
                     .draft()
                     .unwrap_or_else(|| self.settings_vm.committed());
                 let bp = effective.button_prompts();
+                let stereo = effective.stereo_mode();
                 SettingsSnapshot {
                     focus: self.settings_vm.focus(),
                     resolution_scale: self.settings_vm.resolution_scale(),
@@ -333,6 +334,9 @@ impl App {
                     extras_enabled: self.settings_vm.extras_enabled(),
                     button_prompts: bp,
                     button_prompts_label: bp.label(),
+                    stereo_mode: stereo,
+                    stereo_mode_label: stereo.label(),
+                    sbs_video_swap: effective.sbs_video_swap(),
                     dirty: self.settings_vm.is_dirty(),
                 }
             },

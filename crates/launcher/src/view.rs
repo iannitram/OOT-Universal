@@ -11,7 +11,7 @@ use oot_contracts::setup_progress::{AttemptId, CopyRefusalReason, SetupState};
 use oot_contracts::{
     AboutFocus, ButtonPromptsMode, FramePacingMode, GraphicsBackend, LaunchMode, LauncherPage,
     SaveSyncStatus, SavesFocus, Settings, SettingsFocus, SetupFocus, SteamShortcutState,
-    TargetProfile, ToolchainConsent, UpscalerMode, UpscalerQuality,
+    StereoMode, TargetProfile, ToolchainConsent, UpscalerMode, UpscalerQuality,
 };
 
 /// Provisional (R15): Continue card metadata derived strictly from relay
@@ -65,6 +65,9 @@ pub struct SettingsSnapshot {
     pub extras_enabled: bool,
     pub button_prompts: ButtonPromptsMode,
     pub button_prompts_label: &'static str,
+    pub stereo_mode: StereoMode,
+    pub stereo_mode_label: &'static str,
+    pub sbs_video_swap: bool,
     pub dirty: bool,
 }
 
