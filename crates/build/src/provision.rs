@@ -75,8 +75,11 @@ pub struct ProvisionSpec {
     pub data_home: PathBuf,
     /// Optional `XDG_RUNTIME_DIR` passed to `flatpak --user`.
     pub runtime_dir: Option<PathBuf>,
-    /// Explicit `python3` binary used to create the isolated venv. When `None`,
-    /// resolves to the user Flatpak SDK `python3` under `data_home`.
+    /// Explicit `python3` binary used to create the isolated venv directly on the
+    /// host. When `None`, venv creation and package installation run inside the
+    /// user Flatpak SDK (`flatpak run --user --devel ... --command=/usr/bin/python3`)
+    /// so the SDK's `python3` always executes against its own glibc/runtime rather
+    /// than the host's (preventing `GLIBC_2.44` mismatch crashes on SteamOS).
     pub python: Option<PathBuf>,
     /// Destination directory for the isolated Python virtual environment.
     pub venv_dir: PathBuf,
@@ -144,17 +147,6 @@ impl ProvisionSpec {
     pub fn with_cpm_pins(mut self, pins: Vec<CpmPackagePin>) -> Self {
         self.cpm_pins = Some(pins);
         self
-    }
-
-    /// Return the caller-supplied `python` path or derive the user Flatpak SDK `python3`.
-    fn effective_python(&self) -> PathBuf {
-        self.python.clone().unwrap_or_else(|| {
-            self.data_home
-                .join("flatpak/runtime/org.freedesktop.Sdk")
-                .join(&self.arch)
-                .join(&self.branch)
-                .join("active/files/bin/python3")
-        })
     }
 }
 
@@ -370,22 +362,6 @@ pub fn plan_provisioning(
         ));
     }
     if need_python {
-        let py_env = python_worker_env(spec)?;
-        let base_python = spec.effective_python();
-        steps.push(ProvisionStep {
-            kind: ProvisionStepKind::CreatePythonVenv,
-            program: base_python,
-            args: vec![
-                OsString::from("-I"),
-                OsString::from("-m"),
-                OsString::from("venv"),
-                OsString::from("--clear"),
-                spec.venv_dir.clone().into_os_string(),
-            ],
-            env: py_env.clone(),
-            summary: "create isolated Python virtual environment".to_owned(),
-        });
-
         let mut pip_args = vec![
             OsString::from("-I"),
             OsString::from("-m"),
@@ -401,16 +377,102 @@ pub fn plan_provisioning(
         for pkg in &spec.python_packages {
             pip_args.push(OsString::from(pkg));
         }
-        steps.push(ProvisionStep {
-            kind: ProvisionStepKind::InstallPythonPackages,
-            program: spec.venv_dir.join("bin/python3"),
-            args: pip_args,
-            env: py_env,
-            summary: format!(
-                "install Python packages into venv ({})",
-                spec.python_packages.join(", ")
-            ),
-        });
+        let pip_summary = format!(
+            "install Python packages into venv ({})",
+            spec.python_packages.join(", ")
+        );
+
+        if let Some(host_python) = &spec.python {
+            let py_env = python_worker_env(spec)?;
+            steps.push(ProvisionStep {
+                kind: ProvisionStepKind::CreatePythonVenv,
+                program: host_python.clone(),
+                args: vec![
+                    OsString::from("-I"),
+                    OsString::from("-m"),
+                    OsString::from("venv"),
+                    OsString::from("--clear"),
+                    spec.venv_dir.clone().into_os_string(),
+                ],
+                env: py_env.clone(),
+                summary: "create isolated Python virtual environment".to_owned(),
+            });
+            steps.push(ProvisionStep {
+                kind: ProvisionStepKind::InstallPythonPackages,
+                program: spec.venv_dir.join("bin/python3"),
+                args: pip_args,
+                env: py_env,
+                summary: pip_summary,
+            });
+        } else {
+            // Run SDK Python inside `flatpak run --user --devel` so it links against
+            // the Flatpak runtime's glibc rather than the host OS's (e.g. SteamOS glibc 2.43
+            // vs Freedesktop SDK 26.08 glibc 2.44).
+            let venv_mount = spec
+                .venv_dir
+                .parent()
+                .filter(|p| p.parent().is_some())
+                .map(|p| flatpak_fs_arg(p, ""))
+                .unwrap_or_else(|| flatpak_fs_arg(&spec.venv_dir, ":create"))?;
+            let venv_args = vec![
+                OsString::from("run"),
+                OsString::from("--user"),
+                OsString::from("--devel"),
+                OsString::from("--unshare=network"),
+                OsString::from("--nofilesystem=host"),
+                OsString::from("--nofilesystem=home"),
+                venv_mount,
+                OsString::from("--env=LC_ALL=C"),
+                OsString::from("--command=/usr/bin/python3"),
+                OsString::from(&spec.sdk_ref),
+                OsString::from("-I"),
+                OsString::from("-m"),
+                OsString::from("venv"),
+                OsString::from("--clear"),
+                spec.venv_dir.clone().into_os_string(),
+            ];
+            steps.push(ProvisionStep {
+                kind: ProvisionStepKind::CreatePythonVenv,
+                program: spec.flatpak.clone(),
+                args: venv_args,
+                env: flatpak_env.clone(),
+                summary: "create isolated Python virtual environment".to_owned(),
+            });
+
+            let venv_python_path = spec.venv_dir.join("bin/python3");
+            let venv_python_str = plain_utf8_path(
+                &venv_python_path,
+                "venv_dir must be valid UTF-8 without ':' for Flatpak",
+            )?;
+            let mut fp_pip_args = vec![
+                OsString::from("run"),
+                OsString::from("--user"),
+                OsString::from("--devel"),
+            ];
+            if spec.wheel_dir.is_some() {
+                fp_pip_args.push(OsString::from("--unshare=network"));
+            }
+            fp_pip_args.push(OsString::from("--nofilesystem=host"));
+            fp_pip_args.push(OsString::from("--nofilesystem=home"));
+            fp_pip_args.push(flatpak_fs_arg(&spec.venv_dir, "")?);
+            if let Some(wheel_dir) = &spec.wheel_dir {
+                fp_pip_args.push(flatpak_fs_arg(wheel_dir, ":ro")?);
+            }
+            fp_pip_args.push(OsString::from("--env=LC_ALL=C"));
+            fp_pip_args.push(OsString::from("--env=PIP_NO_CACHE_DIR=1"));
+            fp_pip_args.push(OsString::from("--env=PIP_DISABLE_PIP_VERSION_CHECK=1"));
+            fp_pip_args.push(OsString::from(format!("--command={venv_python_str}")));
+            fp_pip_args.push(OsString::from(&spec.sdk_ref));
+            fp_pip_args.extend(pip_args);
+
+            steps.push(ProvisionStep {
+                kind: ProvisionStepKind::InstallPythonPackages,
+                program: spec.flatpak.clone(),
+                args: fp_pip_args,
+                env: flatpak_env.clone(),
+                summary: pip_summary,
+            });
+        }
     }
 
     if need_cpm {
@@ -687,6 +749,21 @@ fn ensure_private_dir(path: &Path, label: &'static str) -> Result<(), ProvisionE
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         .map_err(|err| ProvisionError::Io(format!("setting {label} permissions: {err}")))?;
     Ok(())
+}
+
+// Validate a path as UTF-8 without `:` (Flatpak `--filesystem=` uses `:` for suffixes).
+fn plain_utf8_path<'a>(path: &'a Path, reason: &'static str) -> Result<&'a str, ProvisionError> {
+    let text = path.to_str().ok_or(ProvisionError::InvalidSpec(reason))?;
+    if text.contains(':') {
+        return Err(ProvisionError::InvalidSpec(reason));
+    }
+    Ok(text)
+}
+
+// Build a `--filesystem=<path><suffix>` Flatpak bind-mount argument.
+fn flatpak_fs_arg(path: &Path, suffix: &str) -> Result<OsString, ProvisionError> {
+    let text = plain_utf8_path(path, "Flatpak filesystem path must be UTF-8 without ':'")?;
+    Ok(OsString::from(format!("--filesystem={text}{suffix}")))
 }
 
 // Build a non-interactive `flatpak install --user` worker step.

@@ -690,15 +690,20 @@ fn planner_defaults_python_to_user_flatpak_sdk_and_handles_online_pip_mode() {
 
     let plan = plan_provisioning(&spec, None).unwrap();
     assert_eq!(plan.steps()[2].kind(), ProvisionStepKind::CreatePythonVenv);
-    assert_eq!(
-        plan.steps()[2].program(),
-        spec.data_home
-            .join("flatpak/runtime/org.freedesktop.Sdk/x86_64/26.08/active/files/bin/python3")
-    );
+    assert_eq!(plan.steps()[2].program(), spec.flatpak.as_path());
+    assert!(plan.steps()[2]
+        .args()
+        .iter()
+        .any(|arg| arg == "--command=/usr/bin/python3"));
+    assert!(plan.steps()[2]
+        .args()
+        .iter()
+        .any(|arg| arg == FLATPAK_SDK_REF));
     assert_eq!(
         plan.steps()[3].kind(),
         ProvisionStepKind::InstallPythonPackages
     );
+    assert_eq!(plan.steps()[3].program(), spec.flatpak.as_path());
     assert!(!plan.steps()[3]
         .args()
         .iter()
@@ -847,4 +852,110 @@ exit 0"#,
         .iter()
         .any(|(step, line)| *step == ProvisionStepKind::PrepareCpmHeaders
             && line.contains("RX_CPM ready")));
+}
+
+#[test]
+fn default_python_runs_venv_and_pip_inside_flatpak_sdk_runtime() {
+    let temp = TempDir::new();
+    let mut spec = base_spec(&temp.0);
+    spec.python = None;
+
+    // Online pip mode (no wheel_dir): venv creation unshares network, pip retains network.
+    let plan = plan_provisioning(&spec, None).unwrap();
+    let venv_step = plan
+        .steps()
+        .iter()
+        .find(|s| s.kind() == ProvisionStepKind::CreatePythonVenv)
+        .unwrap();
+    let pip_step = plan
+        .steps()
+        .iter()
+        .find(|s| s.kind() == ProvisionStepKind::InstallPythonPackages)
+        .unwrap();
+
+    assert_eq!(venv_step.program(), spec.flatpak.as_path());
+    let venv_args: Vec<String> = venv_step
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    for want in [
+        "run".to_owned(),
+        "--user".to_owned(),
+        "--devel".to_owned(),
+        "--unshare=network".to_owned(),
+        "--nofilesystem=host".to_owned(),
+        "--nofilesystem=home".to_owned(),
+        format!("--filesystem={}", spec.venv_dir.parent().unwrap().display()),
+        "--command=/usr/bin/python3".to_owned(),
+        FLATPAK_SDK_REF.to_owned(),
+        "-I".to_owned(),
+        "-m".to_owned(),
+        "venv".to_owned(),
+        "--clear".to_owned(),
+        spec.venv_dir.display().to_string(),
+    ] {
+        assert!(
+            venv_args.iter().any(|a| a == &want),
+            "missing {want} in {venv_args:?}"
+        );
+    }
+
+    assert_eq!(pip_step.program(), spec.flatpak.as_path());
+    let pip_args: Vec<String> = pip_step
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !pip_args.iter().any(|a| a == "--unshare=network"),
+        "online pip install must not pass --unshare=network"
+    );
+    for want in [
+        "run".to_owned(),
+        "--user".to_owned(),
+        "--devel".to_owned(),
+        "--nofilesystem=host".to_owned(),
+        "--nofilesystem=home".to_owned(),
+        format!("--filesystem={}", spec.venv_dir.display()),
+        "--env=PIP_NO_CACHE_DIR=1".to_owned(),
+        "--env=PIP_DISABLE_PIP_VERSION_CHECK=1".to_owned(),
+        format!("--command={}/bin/python3", spec.venv_dir.display()),
+        FLATPAK_SDK_REF.to_owned(),
+    ] {
+        assert!(
+            pip_args.iter().any(|a| a == &want),
+            "missing {want} in {pip_args:?}"
+        );
+    }
+
+    // Offline wheelhouse mode: pip install unshares network and mounts wheel_dir read-only.
+    let wheel_dir = temp.0.join("wheels");
+    fs::create_dir_all(&wheel_dir).unwrap();
+    spec.wheel_dir = Some(wheel_dir.clone());
+    let offline_plan = plan_provisioning(&spec, None).unwrap();
+    let offline_pip = offline_plan
+        .steps()
+        .iter()
+        .find(|s| s.kind() == ProvisionStepKind::InstallPythonPackages)
+        .unwrap();
+    let offline_args: Vec<String> = offline_pip
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(offline_args.iter().any(|a| a == "--unshare=network"));
+    assert!(offline_args
+        .iter()
+        .any(|a| a == &format!("--filesystem={}:ro", wheel_dir.display())));
+    assert!(offline_args.iter().any(|a| a == "--no-index"));
+
+    // Reject ':' in venv_dir when mounting into Flatpak.
+    let mut bad = base_spec(&temp.0);
+    bad.python = None;
+    bad.venv_dir = temp.0.join("bad:venv");
+    assert!(matches!(
+        plan_provisioning(&bad, None),
+        Err(ProvisionError::InvalidSpec(_))
+    ));
 }

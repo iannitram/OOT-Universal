@@ -172,7 +172,9 @@ pub struct GameKeyedRecord {
 /// Inputs for building a Linux game install generation via pinned `nx2/make_game.py`.
 #[derive(Debug, Clone)]
 pub struct GameBuildSpec {
-    /// Staged, patched ProjectReLink source tree (absolute). It is only read.
+    /// Staged, patched ProjectReLink source tree (absolute). Mounted writable inside Flatpak
+    /// game builds so `nx2/zbic.py` and `third_party/a64-kit/lift/build_emit.py` can compile
+    /// helper shared libraries (`zbic.so`, `liba64emit.so`) into the private staged tree.
     pub source: PathBuf,
     /// Verified extracted copy directory holding `extract.manifest`, `exefs/`, and `romfs/` (absolute).
     pub extracted: PathBuf,
@@ -332,6 +334,7 @@ pub(crate) fn launch_game(spec: &GameBuildSpec, scratch: &Path) -> Result<Launch
         &spec.sandbox,
         &spec.python,
         &spec.source,
+        true,
         &spec.cpm,
         scratch,
         std::slice::from_ref(&extracted),
@@ -1805,7 +1808,7 @@ mod tests {
             "--command=/b/venv/bin/python",
             "--cwd=/b/src",
             "--filesystem=/b/scratch",
-            "--filesystem=/b/src:ro",
+            "--filesystem=/b/src",
             "--filesystem=/b/cpm:ro",
             "--filesystem=/b/extracted:ro",
             "--filesystem=/b/venv:ro",
