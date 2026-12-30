@@ -1,2 +1,15 @@
 # Templates are copied into ports and run by bash on Linux, macOS and Git Bash on Windows: keep LF.
-* text eol=lf
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.woff2 binary
+*.zip binary
+*.tar binary
+*.gz binary
+*.zst binary

@@ -408,6 +408,7 @@ fn windows_and_macos_shared_hangar_fallback_roots_and_m10_redaction() {
         "C:/Users/secretuser/keys/missing.keystore",
         r"C:\Users\secretuser",
         "/home/secretuser",
+        "/var/home/secretuser",
         "/Users/secretuser",
     ] {
         let mut e = BTreeMap::new();

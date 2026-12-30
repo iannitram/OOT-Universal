@@ -164,10 +164,12 @@ class VerifierTests(unittest.TestCase):
                 (generation / "probe").write_bytes(probe)
 
             try:
+                fake_clang = Path(temp) / "fake-clang"
+                fake_clang.write_bytes(b"")
                 packager._run = local_generation
                 packager._tar_bytes = lambda _members: b"invalid archive"
                 with self.assertRaises(PackageError):
-                    packager.package(output, clang="/usr/bin/clang")
+                    packager.package(output, clang=str(fake_clang))
             finally:
                 packager._run = original_run
                 packager._tar_bytes = original_writer
@@ -231,9 +233,11 @@ class PublicationTests(unittest.TestCase):
                 def fail_run(*args: object, **kwargs: object) -> None:
                     raise RuntimeError("injected build failure")
 
+                fake_clang = Path(temp) / "fake-clang"
+                fake_clang.write_bytes(b"")
                 packager._run = fail_run  # type: ignore[assignment]
                 with self.assertRaisesRegex(RuntimeError, "injected build failure"):
-                    packager.package(output, clang="/usr/bin/clang")
+                    packager.package(output, clang=str(fake_clang))
                 self.assertFalse(output.exists())
                 self.assertEqual(list(scratch.iterdir()), [])
                 packager._run = original_run

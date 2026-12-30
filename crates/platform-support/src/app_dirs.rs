@@ -405,7 +405,7 @@ fn is_home_user_delimiter(b: u8) -> bool {
         )
 }
 
-/// Returns `true` when a Unix `/home/<user>` or `/Users/<user>` prefix can begin after `prev`.
+/// Returns `true` when a Unix `/home/<user>`, `/var/home/<user>`, or `/Users/<user>` prefix can begin after `prev`.
 fn valid_unix_home_boundary(prev: Option<u8>) -> bool {
     !prev.is_some_and(|b| {
         b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b'\\')
@@ -417,11 +417,13 @@ fn valid_windows_home_boundary(prev: Option<u8>) -> bool {
     !prev.is_some_and(|b| b.is_ascii_alphanumeric())
 }
 
-/// Matches a Unix `/home/<user>` or `/Users/<user>` prefix at byte offset `at`, returning the
-/// byte offset right after `<user>` (before any trailing separator/delimiter).
+/// Matches a Unix `/home/<user>`, `/var/home/<user>`, or `/Users/<user>` prefix at byte offset
+/// `at`, returning the byte offset right after `<user>` (before any trailing separator/delimiter).
 fn match_unix_home_at(bytes: &[u8], at: usize) -> Option<usize> {
     let rest = &bytes[at..];
-    let after_root = if rest.starts_with(b"/home/") {
+    let after_root = if rest.starts_with(b"/var/home/") {
+        at + 10
+    } else if rest.starts_with(b"/home/") {
         at + 6
     } else if rest.starts_with(b"/Users/") {
         at + 7
@@ -485,7 +487,7 @@ fn match_windows_home_at(bytes: &[u8], at: usize) -> Option<usize> {
 /// - Current `HOME` and `USERPROFILE` environment variable prefixes (both `/` and `\` forms,
 ///   plus `Debug`-escaped `\\`, longest-prefix-first, ASCII case-insensitive for Windows
 ///   drive-letter prefixes);
-/// - Unix `/home/<user>` and `/Users/<user>` prefixes;
+/// - Unix `/home/<user>`, `/var/home/<user>`, and `/Users/<user>` prefixes;
 /// - Windows `<Drive>:\Users\<user>`, `<Drive>:/Users/<user>`, and `<Drive>:\\Users\\<user>`
 ///   prefixes (case-insensitive `Users` segment and ASCII drive letter `A-Z`/`a-z`).
 pub fn redact_host_paths(raw: &str) -> String {
@@ -551,8 +553,8 @@ mod redact_tests {
     #[test]
     fn redact_host_paths_handles_unix_and_windows_profiles() {
         assert_eq!(
-            redact_host_paths("a=/home/demo/.config b=/Users/demo/Library"),
-            "a=~/.config b=~/Library"
+            redact_host_paths("a=/home/demo/.config b=/Users/demo/Library c=/var/home/demo/data"),
+            "a=~/.config b=~/Library c=~/data"
         );
         assert_eq!(
             redact_host_paths(concat!(

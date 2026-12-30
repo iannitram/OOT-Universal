@@ -1128,11 +1128,12 @@ fn carbon_sbs_03_04_05_06_video_security_overlap_intermediate_links_debug_redact
         Some(VideoSwapFallbackReason::VariantCorruptOrUnverified)
     );
 
-    // CARBON-SBS-05: Both Display AND Debug on SbsVideoError redact Unix and Windows home paths.
+    // CARBON-SBS-05: Both Display AND Debug on SbsVideoError redact Unix (/home, /var/home) and Windows home paths.
     let unix_leak = concat!("/home/", "alice/secret/clip.mp4");
+    let ostree_leak = concat!("/var/home/", "alice/secret/clip.mp4");
     let win_bs_leak = concat!("C:", "\\Users\\alice\\Videos\\clip.mp4");
     let win_fs_leak = concat!("C:", "/Users/alice/Videos/clip.mp4");
-    for sample in [unix_leak, win_bs_leak, win_fs_leak] {
+    for sample in [unix_leak, ostree_leak, win_bs_leak, win_fs_leak] {
         let errs = [
             SbsVideoError::InvalidRoot {
                 role: "output_root",
@@ -1152,6 +1153,78 @@ fn carbon_sbs_03_04_05_06_video_security_overlap_intermediate_links_debug_redact
             assert!(dbg.contains('~'), "Debug missing `~`: {dbg}");
         }
     }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_hardlink_aliasing_and_symlinked_output_root_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let base = std::env::temp_dir().join(format!(
+        "oot-wave46-unix-hardlink-symlink-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let input_root = base.join("in_root");
+    let output_root = base.join("out_root");
+    std::fs::create_dir_all(input_root.join("movies")).unwrap();
+    std::fs::create_dir_all(output_root.join("sbs3d/full/movies")).unwrap();
+
+    let src_file = input_root.join("movies/clip.mp4");
+    let dst_hardlink = output_root.join("sbs3d/full/movies/clip.mp4");
+    std::fs::write(&src_file, b"original-2d-video-bytes").unwrap();
+    std::fs::hard_link(&src_file, &dst_hardlink).unwrap();
+
+    let guard = OutputGuard::new(
+        OutputGuardOs::current(),
+        None,
+        Some(input_root.clone()),
+        None,
+        Vec::new(),
+    );
+    let mut outside = git_outside;
+
+    // Hardlinked input/output aliasing on the same Unix (dev, ino) MUST be refused.
+    let hardlink_err = plan_sbs_video_conversion_with_guard(
+        &input_root,
+        &output_root,
+        &["movies/clip.mp4"],
+        &SbsVideoConversionParams::default(),
+        &guard,
+        &mut outside,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(hardlink_err, SbsVideoError::UnsafeFilePath(_)),
+        "expected UnsafeFilePath for Unix hardlink alias, got {hardlink_err:?}"
+    );
+
+    // Symlinked output_root MUST be refused before planning.
+    let real_out = base.join("real_out");
+    std::fs::create_dir_all(&real_out).unwrap();
+    let symlink_out = base.join("symlink_out");
+    symlink(&real_out, &symlink_out).unwrap();
+    let symlink_err = plan_sbs_video_conversion_with_guard(
+        &input_root,
+        &symlink_out,
+        &["movies/clip.mp4"],
+        &SbsVideoConversionParams::default(),
+        &guard,
+        &mut outside,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            symlink_err,
+            SbsVideoError::InvalidRoot {
+                role: "output_root",
+                ..
+            }
+        ),
+        "expected InvalidRoot for symlinked output_root, got {symlink_err:?}"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }

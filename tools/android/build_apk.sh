@@ -130,14 +130,26 @@ load_hangar_env_file() {
     v="${v#"${v%%[![:space:]]*}"}"
     v="${v%"${v##*[![:space:]]}"}"
     case $v in
-      \"*\")
-        v=${v#\"}
-        v=${v%\"}
+      \"*)
+        local inner=${v#\"}
+        case $inner in *\"*) ;; *) die "unterminated double-quoted value in $env_file" ;; esac
+        local tail=${inner#*\"}
+        inner=${inner%%\"*}
+        tail="${tail#"${tail%%[![:space:]]*}"}"
+        case $tail in "" | \#*) ;; *) die "unexpected trailing characters in $env_file" ;; esac
+        v=$inner
         case $v in *'$'* | *'`'*) die "shell expansion is not permitted in $env_file" ;; esac ;;
-      \'*\')
-        v=${v#\'}
-        v=${v%\'} ;;
+      \'*)
+        local inner=${v#\'}
+        case $inner in *\'*) ;; *) die "unterminated single-quoted value in $env_file" ;; esac
+        local tail=${inner#*\'}
+        inner=${inner%%\'*}
+        tail="${tail#"${tail%%[![:space:]]*}"}"
+        case $tail in "" | \#*) ;; *) die "unexpected trailing characters in $env_file" ;; esac
+        v=$inner ;;
       *)
+        case $v in *[[:space:]]\#*) v=${v%%[[:space:]]\#*} ;; esac
+        v="${v%"${v##*[![:space:]]}"}"
         case $v in *'$'* | *'`'* | *';'* | *'|'* | *'&'*) die "shell expansion is not permitted in $env_file" ;; esac ;;
     esac
     case $k in
@@ -187,9 +199,9 @@ if [ -n "${!KEY_VAR:-}" ]; then
   [ -f "$KEY" ] || die "$KEY_VAR names $KEY, which is not there"
   export UNIVERSAL_APK_KEY_PASS=${!PASS_VAR:-android}
   KEY_ALIAS=${!ALIAS_VAR:-debug}
-elif [ -f "$SHARED_KEY_DIR/android-release.keystore" ]; then
+elif [ -L "$SHARED_KEY_DIR/android-release.keystore" ] || [ -f "$SHARED_KEY_DIR/android-release.keystore" ]; then
   [ ! -L "$SHARED_KEY_DIR/android-release.keystore" ] || die "refusing symlinked Hangar release keystore"
-  if [ -f "$SHARED_KEY_DIR/android-release.env" ]; then
+  if [ -L "$SHARED_KEY_DIR/android-release.env" ] || [ -f "$SHARED_KEY_DIR/android-release.env" ]; then
     load_hangar_env_file "$SHARED_KEY_DIR/android-release.env"
   fi
   KEY=${HANGAR_ANDROID_KEYSTORE:-$SHARED_KEY_DIR/android-release.keystore}

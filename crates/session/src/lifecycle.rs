@@ -901,4 +901,86 @@ mod tests {
         assert_eq!(env_lookup(&env_set, ENV_RX_VK_FRAME_PACING), Some("smooth"));
         assert_eq!(env_lookup(&env_set, ENV_RELINK_NO_UPDATE_CHECK), Some("1"));
     }
+
+    #[test]
+    fn linux_launch_env_scrubs_managed_stereo_keys_and_enforces_r11_last() {
+        use crate::common::{ENV_SBS_VIDEO_SWAP, ENV_STEREO_MODE, ENV_XREAL_DETECTED};
+        use oot_contracts::relink_invocation::StereoInvocationConfig;
+        use oot_contracts::StereoMode;
+
+        // 1. Default (stereo off) + spoofed stereo vars -> all managed stereo keys scrubbed, R11 last.
+        let default_cfg = RuntimeLaunchConfig::from_settings(&Settings::default()).unwrap();
+        let mut spoofed = RuntimeInvocation::new(
+            &default_cfg,
+            Path::new("/opt/oot/relink"),
+            Path::new("/var/tmp/oot-saves"),
+        )
+        .unwrap();
+        spoofed
+            .env_remove
+            .retain(|k| !MANAGED_STEREO_ENV_KEYS.contains(&k.as_str()));
+        spoofed
+            .env
+            .push((ENV_STEREO_MODE.to_owned(), "off".to_owned()));
+        spoofed
+            .env
+            .push((ENV_XREAL_DETECTED.to_owned(), "1".to_owned()));
+        spoofed
+            .env
+            .push((ENV_SBS_VIDEO_SWAP.to_owned(), "1".to_owned()));
+        spoofed
+            .env
+            .push((ENV_RELINK_NO_UPDATE_CHECK.to_owned(), "0".to_owned()));
+
+        let (env_remove, env_set) = build_linux_launch_env(&spoofed);
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(
+                env_remove.contains(&OsString::from(key)),
+                "Linux launch must scrub {key} from inherited env"
+            );
+            assert_eq!(
+                env_lookup(&env_set, key),
+                None,
+                "spoofed {key} must not leak when stereo is off"
+            );
+        }
+        assert_eq!(
+            env_set.last(),
+            Some(&(
+                OsString::from(ENV_RELINK_NO_UPDATE_CHECK),
+                OsString::from("1")
+            ))
+        );
+
+        // 2. Active Full SBS -> validated stereo env emitted, R11 still forced strictly last.
+        let sbs_settings = Settings::default()
+            .with_stereo_mode(StereoMode::FullSbs)
+            .with_sbs_video_swap(true);
+        let sbs_cfg = RuntimeLaunchConfig::from_settings(&sbs_settings).unwrap();
+        let active = RuntimeInvocation::new(
+            &sbs_cfg,
+            Path::new("/opt/oot/relink"),
+            Path::new("/var/tmp/oot-saves"),
+        )
+        .unwrap()
+        .with_stereo_env(&StereoInvocationConfig {
+            stereo_mode: StereoMode::FullSbs,
+            sbs_video_swap: true,
+            xreal_detected: Some(true),
+        });
+        let (active_remove, active_set) = build_linux_launch_env(&active);
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(active_remove.contains(&OsString::from(key)));
+        }
+        assert_eq!(env_lookup(&active_set, ENV_STEREO_MODE), Some("full_sbs"));
+        assert_eq!(env_lookup(&active_set, ENV_SBS_VIDEO_SWAP), Some("1"));
+        assert_eq!(env_lookup(&active_set, ENV_XREAL_DETECTED), Some("1"));
+        assert_eq!(
+            active_set.last(),
+            Some(&(
+                OsString::from(ENV_RELINK_NO_UPDATE_CHECK),
+                OsString::from("1")
+            ))
+        );
+    }
 }

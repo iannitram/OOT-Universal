@@ -7,6 +7,11 @@ import unittest
 from pathlib import Path
 
 import quiet_host_gate as gate
+
+STEAMOS_PROBES = Path(__file__).resolve().parent.parent / "probes" / "steamos"
+if str(STEAMOS_PROBES) not in sys.path:
+    sys.path.insert(0, str(STEAMOS_PROBES))
+
 from compare_wait_gpu_samples import read_metadata
 from parse_gpu_pass_timing import METADATA_KEYS, validate_metadata
 
