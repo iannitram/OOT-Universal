@@ -73,12 +73,14 @@ pub mod player_assemble;
 pub mod radv_wait_gpu;
 pub mod release_tag;
 pub mod run_logs;
+pub mod sbs_video;
 pub mod screen_fit;
 pub mod settings_store;
 pub mod spdx_licences;
 pub mod spirv_shuffle_xor;
 pub mod stage_stamp;
 pub mod staged_backup;
+pub mod stereo_sbs;
 pub mod toolchain_check;
 pub mod vblank_pacing;
 pub mod vk_image_budget;
@@ -96,3 +98,16 @@ pub mod switch_nso;
 pub mod switch_sarc;
 /// Thin-installer `save-relay` `GameFilesManifest` bridge (`M18`).
 pub mod thin_install;
+
+pub use sbs_video::{
+    plan_sbs_video_conversion, plan_sbs_video_conversion_with_guard,
+    select_video_asset_for_display, validate_canonical_video_rel_path, variant_relative_path,
+    AvailableVideoVariants, SbsVideoConversionParams, SbsVideoError, SbsVideoJob, SbsVideoVariant,
+    VideoSwapDecision, VideoSwapFallbackReason, VideoVariantStatus,
+};
+pub use stereo_sbs::{
+    compute_sbs_eye_viewports, detect_sbs_display_capability, detect_xreal_display,
+    resolve_stereo_mode, DisplayDescriptor, ResolvedStereoMode, SbsDisplayCapability,
+    StereoEyeLayout, StereoEyeRect, StereoLayoutError, StereoModeResolution, StereoPolicyNote,
+    StereoSbsMode, StereoTargetPlatform, XrealDisplayMatch, XrealModel, XREAL_USB_VENDOR_ID,
+};

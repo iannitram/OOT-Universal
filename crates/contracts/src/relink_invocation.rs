@@ -61,7 +61,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::launch_config::{LaunchFrameCap, LaunchResolution, LaunchUpscaler};
 use crate::options_ini::{apply_file, apply_file_exact, IniEdit};
-use crate::RuntimeLaunchConfig;
+use crate::{RuntimeLaunchConfig, StereoMode};
 
 /// Image name the runtime opens, relative to its working folder.
 pub const IMAGE_NAME: &str = "image.bin";
@@ -106,6 +106,17 @@ pub const MANAGED_METAL_ENV_KEYS: [&str; 3] = [
 pub const ENV_RX_VK_PASS_TIMING: &str = "RX_VK_PASS_TIMING";
 /// Legacy alias for GPU pass profiling, always scrubbed so it never conflicts with `RX_VK_PASS_TIMING`.
 pub const ENV_RX_VK_GPU_PROFILE: &str = "RX_VK_GPU_PROFILE";
+/// Environment variable passing the requested/active stereoscopic 3D SBS mode (`off|auto|full_sbs|half_sbs`).
+pub const ENV_STEREO_MODE: &str = "OOT_STEREO_MODE";
+/// Environment variable controlling automatic 2D/3D SBS video asset swapping (`0|1`).
+pub const ENV_SBS_VIDEO_SWAP: &str = "OOT_SBS_VIDEO_SWAP";
+/// Environment variable reporting whether XREAL AR glasses were detected (`0|1`).
+pub const ENV_XREAL_DETECTED: &str = "OOT_XREAL_DETECTED";
+/// All stereoscopic 3D SBS and XREAL environment keys managed by [`RuntimeInvocation`].
+pub const MANAGED_STEREO_ENV_KEYS: [&str; 3] =
+    [ENV_STEREO_MODE, ENV_SBS_VIDEO_SWAP, ENV_XREAL_DETECTED];
+/// Canonical lowercase tokens accepted for `OOT_STEREO_MODE`.
+pub const VALID_STEREO_MODE_TOKENS: [&str; 4] = ["off", "auto", "full_sbs", "half_sbs"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationError {
@@ -208,6 +219,28 @@ pub struct ControllerPromptConfig {
     pub pad_kind: Option<String>,
     /// Active confirm-button layout (`"auto"`, `"xbox"`, or `"console"`).
     pub pad_layout: Option<String>,
+}
+
+/// Stereoscopic 3D SBS and XREAL detection environment bindings for [`RuntimeInvocation`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StereoInvocationConfig {
+    /// Requested or resolved stereo SBS mode (`Off` by default).
+    pub stereo_mode: StereoMode,
+    /// Whether automatic 2D/3D SBS video swapping is enabled (`true` by default).
+    pub sbs_video_swap: bool,
+    /// Optional XREAL AR glasses detection result propagated as `OOT_XREAL_DETECTED=0|1`.
+    pub xreal_detected: Option<bool>,
+}
+
+impl Default for StereoInvocationConfig {
+    /// Defaults to stereo off, SBS video auto-swap enabled, and no XREAL override.
+    fn default() -> Self {
+        Self {
+            stereo_mode: StereoMode::Off,
+            sbs_video_swap: true,
+            xreal_detected: None,
+        }
+    }
 }
 
 /// Everything needed to start the pinned runtime with the player's settings.
@@ -348,6 +381,22 @@ impl RuntimeInvocation {
         // Always scrub GPU pass-timing keys by default so normal gameplay never hits serial replay.
         env_file.push(IniEdit::remove(ENV_RX_VK_PASS_TIMING));
         env_file.push(IniEdit::remove(ENV_RX_VK_GPU_PROFILE));
+        // Propagate stereoscopic 3D SBS settings or scrub stale stereo env keys when Off.
+        match config.stereo_mode() {
+            StereoMode::Off => {
+                for key in MANAGED_STEREO_ENV_KEYS {
+                    env_file.push(IniEdit::remove(key));
+                }
+            }
+            mode => {
+                env_file.push(IniEdit::set(ENV_STEREO_MODE, mode.as_env_str()));
+                env_file.push(IniEdit::set(
+                    ENV_SBS_VIDEO_SWAP,
+                    if config.sbs_video_swap() { "1" } else { "0" },
+                ));
+                env_file.push(IniEdit::remove(ENV_XREAL_DETECTED));
+            }
+        }
         env_file.sort_by(|a, b| a.key.cmp(&b.key));
 
         let mut env: Vec<(String, String)> = env_file
@@ -559,6 +608,57 @@ impl RuntimeInvocation {
         self.env.sort();
         self.env_remove.sort();
         Ok(self)
+    }
+
+    /// Applies stereoscopic 3D SBS and XREAL detection environment bindings (`OOT_STEREO_MODE`,
+    /// `OOT_SBS_VIDEO_SWAP`, `OOT_XREAL_DETECTED`), scrubbing unset keys while keeping
+    /// `RELINK_NO_UPDATE_CHECK=1` untouched.
+    pub fn with_stereo_env(mut self, stereo: &StereoInvocationConfig) -> Self {
+        let entries: [(&str, Option<String>); 3] =
+            if stereo.stereo_mode == StereoMode::Off && stereo.xreal_detected.is_none() {
+                [
+                    (ENV_STEREO_MODE, None),
+                    (ENV_SBS_VIDEO_SWAP, None),
+                    (ENV_XREAL_DETECTED, None),
+                ]
+            } else {
+                [
+                    (
+                        ENV_STEREO_MODE,
+                        Some(stereo.stereo_mode.as_env_str().to_owned()),
+                    ),
+                    (
+                        ENV_SBS_VIDEO_SWAP,
+                        Some(if stereo.sbs_video_swap { "1" } else { "0" }.to_owned()),
+                    ),
+                    (
+                        ENV_XREAL_DETECTED,
+                        stereo
+                            .xreal_detected
+                            .map(|d| if d { "1" } else { "0" }.to_owned()),
+                    ),
+                ]
+            };
+
+        for (key, value) in entries {
+            self.env_file_edits.retain(|e| e.key != key);
+            self.env.retain(|(k, _)| k != key);
+            self.env_remove.retain(|k| k != key);
+            match value {
+                Some(v) => {
+                    self.env_file_edits.push(IniEdit::set(key, &v));
+                    self.env.push((key.to_owned(), v));
+                }
+                None => {
+                    self.env_file_edits.push(IniEdit::remove(key));
+                    self.env_remove.push(key.to_owned());
+                }
+            }
+        }
+        self.env_file_edits.sort_by(|a, b| a.key.cmp(&b.key));
+        self.env.sort();
+        self.env_remove.sort();
+        self
     }
 
     /// Merges the settings into `relink_options.ini` and `relink_env.txt`
@@ -811,5 +911,61 @@ mod metal_env_tests {
             bad.unwrap_err(),
             InvocationError::InvalidControllerPromptEnv
         );
+    }
+
+    #[test]
+    fn stereo_env_scrubs_by_default_and_propagates_validated_settings_keeping_r11() {
+        let (exe, user) = abs_test_paths();
+        let default_inv =
+            RuntimeInvocation::new(&RuntimeLaunchConfig::default(), &exe, &user).unwrap();
+        assert!(default_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
+        for key in MANAGED_STEREO_ENV_KEYS {
+            assert!(default_inv.env_remove.iter().any(|k| k == key));
+            assert!(!default_inv.env.iter().any(|(k, _)| k == key));
+        }
+
+        let cfg = RuntimeLaunchConfig::default()
+            .with_stereo_mode(StereoMode::Auto)
+            .with_sbs_video_swap(false);
+        let auto_inv = RuntimeInvocation::new(&cfg, &exe, &user).unwrap();
+        assert!(auto_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_STEREO_MODE && v == "auto"));
+        assert!(auto_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_SBS_VIDEO_SWAP && v == "0"));
+        assert!(auto_inv.env_remove.iter().any(|k| k == ENV_XREAL_DETECTED));
+        assert!(auto_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
+
+        let xreal_inv = auto_inv.with_stereo_env(&StereoInvocationConfig {
+            stereo_mode: StereoMode::FullSbs,
+            sbs_video_swap: true,
+            xreal_detected: Some(true),
+        });
+        assert!(xreal_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_STEREO_MODE && v == "full_sbs"));
+        assert!(xreal_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_SBS_VIDEO_SWAP && v == "1"));
+        assert!(xreal_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == ENV_XREAL_DETECTED && v == "1"));
+        assert!(xreal_inv
+            .env
+            .iter()
+            .any(|(k, v)| k == "RELINK_NO_UPDATE_CHECK" && v == "1"));
+        assert!(!xreal_inv.env_remove.iter().any(|k| k == ENV_XREAL_DETECTED));
     }
 }

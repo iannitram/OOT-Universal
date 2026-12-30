@@ -20,8 +20,9 @@ use oot_contracts::setup_progress::SetupEvent;
 use oot_contracts::{
     AboutSummary, Architecture, ButtonPromptsMode, CopyIdentity, FramePacingMode, LaunchMode,
     LauncherPage, LicenseInfo, SaveBackupSummary, SaveSlotSummary, SaveSyncStatus, SavesEffect,
-    SavesViewModel, Settings, SteamAction, SteamShortcutState, TargetPlatform, TargetProfile,
-    ToolchainConsent, UpscalerMode, UpscalerQuality, UpscalingConfig, MAX_UPSCALER_SHARPNESS,
+    SavesViewModel, Settings, SteamAction, SteamShortcutState, StereoMode, TargetPlatform,
+    TargetProfile, ToolchainConsent, UpscalerMode, UpscalerQuality, UpscalingConfig,
+    MAX_UPSCALER_SHARPNESS,
 };
 
 use crate::file_picker::{FilePicker, FilePickerEffect, FilePickerError, PickerLimits};
@@ -129,6 +130,10 @@ pub struct HeadlessConfig {
     pub frame_pacing: Option<FramePacingMode>,
     /// Optional controller button-prompt override (`--button-prompts`).
     pub button_prompts: Option<ButtonPromptsMode>,
+    /// Optional stereoscopic 3D SBS presentation mode override (`--stereo-mode`).
+    pub stereo_mode: Option<StereoMode>,
+    /// Optional automatic 2D/3D SBS video asset swap override (`--sbs-video-swap`).
+    pub sbs_video_swap: Option<bool>,
     pub cli_navs: Vec<Nav>,
 }
 
@@ -176,6 +181,8 @@ impl HeadlessConfig {
             && self.upscaler_quality.is_none()
             && self.upscaler_sharpness.is_none()
             && self.frame_pacing.is_none()
+            && self.stereo_mode.is_none()
+            && self.sbs_video_swap.is_none()
     }
 }
 
@@ -626,6 +633,18 @@ where
                     },
                 )?);
             }
+            "--stereo-mode" => {
+                let raw = next_value(&mut iter, "--stereo-mode")?;
+                cfg.stereo_mode = Some(StereoMode::parse_token(&raw).ok_or_else(|| {
+                    HeadlessError::Usage(format!(
+                        "invalid --stereo-mode value (expected off, auto, full-sbs, or half-sbs): {raw}"
+                    ))
+                })?);
+            }
+            "--sbs-video-swap" => {
+                let raw = next_value(&mut iter, "--sbs-video-swap")?;
+                cfg.sbs_video_swap = Some(parse_on_off_flag(&raw, "--sbs-video-swap")?);
+            }
             "--nav" => {
                 let raw = next_value(&mut iter, "--nav")?;
                 cfg.cli_navs.push(parse_nav_command(&raw)?);
@@ -709,6 +728,17 @@ fn parse_frame_pacing(raw: &str) -> Result<FramePacingMode, HeadlessError> {
         "smooth" => Ok(FramePacingMode::Smooth),
         _ => Err(HeadlessError::Usage(format!(
             "invalid --frame-pacing value (expected auto, low-latency, or smooth): {raw}"
+        ))),
+    }
+}
+
+/// Parses an `on`/`off` boolean CLI token (`on|true|1`, `off|false|0`).
+fn parse_on_off_flag(raw: &str, flag: &str) -> Result<bool, HeadlessError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        _ => Err(HeadlessError::Usage(format!(
+            "invalid {flag} value (expected on or off): {raw}"
         ))),
     }
 }
@@ -969,7 +999,7 @@ fn validate_cpm_base_url_cli(raw: &str) -> Result<(), HeadlessError> {
 
 /// Help text for `oot-launcher`.
 pub const fn usage_text() -> &'static str {
-    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--provision-windows-toolchain] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--relay-status | --relay-setup-nextcloud <HTTPS_URL> <USER> | --relay-signin <gdrive|dropbox> | --relay-signout] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>] [--button-prompts <auto|nintendo|xbox|playstation>]"
+    "Usage: oot-launcher [--headless] [--continue] [--print-state] [--stdin] [--nav <CMD>] [--verified] [--auto-setup] [--production-setup | --synthetic-setup] [--provision-toolchains] [--provision-windows-toolchain] [--cpm-base-url <URL>] [--nup <PATH>] [--setup-nup <PATH>] [--source <PATH>] [--build-root <PATH>] [--grant-toolchain-consent] [--prepare-shaders] [--browse-root <PATH>] [--import-legacy-saves] [--game-mode] [--add-to-steam | --remove-from-steam | --steam-status] [--steam-root <PATH>] [--steam-home <PATH>] [--steam-user <ID>] [--steam-exe <PATH>] [--allow-running-steam] [--settings-path <PATH>] [--config-home <PATH>] [--data-home <PATH>] [--state-home <PATH>] [--runtime <PATH>] [--user-dir <PATH>] [--save-relay-bin <PATH>] [--save-relay-sha256 <HEX>] [--save-relay-manifest <PATH>] [--relay-status | --relay-setup-nextcloud <HTTPS_URL> <USER> | --relay-signin <gdrive|dropbox> | --relay-signout] [--upscaler-mode <MODE>] [--upscaler-quality <QUALITY>] [--upscaler-sharpness <0..100>] [--frame-pacing <MODE>] [--button-prompts <auto|nintendo|xbox|playstation>] [--stereo-mode <off|auto|full-sbs|half-sbs>] [--sbs-video-swap <on|off>]"
 }
 
 /// Runs the headless launcher with `config` and pre-parsed `script_navs`.
@@ -1292,6 +1322,14 @@ pub fn render_state(outcome: &HeadlessOutcome) -> String {
     out.push_str(&format!(
         "settings.button_prompts={}\n",
         snap.settings_view.button_prompts.as_env_str()
+    ));
+    out.push_str(&format!(
+        "settings.stereo_mode={}\n",
+        snap.settings_view.stereo_mode.as_env_str()
+    ));
+    out.push_str(&format!(
+        "settings.sbs_video_swap={}\n",
+        snap.settings_view.sbs_video_swap
     ));
     out.push_str(&format!(
         "continue_card.can_continue={}\n",
@@ -1659,6 +1697,8 @@ fn apply_cli_upscaling_overrides(
         && config.upscaler_sharpness.is_none()
         && config.frame_pacing.is_none()
         && config.button_prompts.is_none()
+        && config.stereo_mode.is_none()
+        && config.sbs_video_swap.is_none()
     {
         return Ok(base);
     }
@@ -1672,7 +1712,9 @@ fn apply_cli_upscaling_overrides(
     .map_err(SettingsServiceError::from)?;
     let updated = base
         .with_upscaling_config(updated_cfg)
-        .with_button_prompts(config.button_prompts.unwrap_or(base.button_prompts()));
+        .with_button_prompts(config.button_prompts.unwrap_or(base.button_prompts()))
+        .with_stereo_mode(config.stereo_mode.unwrap_or(base.stereo_mode()))
+        .with_sbs_video_swap(config.sbs_video_swap.unwrap_or(base.sbs_video_swap()));
     updated
         .validate_for_target(target)
         .map_err(SettingsServiceError::from)?;
