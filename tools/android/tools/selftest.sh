@@ -46,4 +46,11 @@ case_ "another max_aspect" fail 's|android:value="3.0"|android:value="2.1"|'
 case_ "short configChanges" fail 's#|uiMode|density|navigation"#"#'
 case_ "an unrendered name" fail 's|package="org.example.universal"|package="@PACKAGE@"|'
 case_ "a second launcher" fail 's|<meta-data android:name="android.app.lib_name"|<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>&|'
+
+repo_android=$(cd "$here/../../.." && pwd)/android
+if [ -f "$repo_android/AndroidManifest.xml" ] && [ -d "$repo_android/res" ]; then
+    bash "$here/check_android_app.sh" --manifest "$repo_android/AndroidManifest.xml" --res "$repo_android/res" \
+        --package io.github.iannitram.oot_universal --launcher io.github.iannitram.oot_universal.Launcher \
+        --game-dir oot-universal
+fi
 printf 'selftest: all cases OK\n'

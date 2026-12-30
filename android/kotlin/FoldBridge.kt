@@ -29,9 +29,9 @@
 // Use the fold for the device class and hinge-safe UI only. The render size follows the window:
 // FoldingFeature has no "cover screen" value.
 //
-// The native function (C, JNI name from the package and class), for a port that does not
+// The native function (C, JNI-escaped name where '_' becomes '_1'), for a port that does not
 // register it with RegisterNatives:
-//   Java_<package_with_underscores>_DisplayActivity_nativeDisplayChanged(
+//   Java_io_github_iannitram_oot_1universal_DisplayActivity_nativeDisplayChanged(
 //       JNIEnv*, jobject, jint winW, jint winH, jint maxW, jint maxH, jint densityDpi,
 //       jint foldState, jboolean foldVertical, jboolean foldSeparating,
 //       jint foldX, jint foldY, jint foldW, jint foldH)

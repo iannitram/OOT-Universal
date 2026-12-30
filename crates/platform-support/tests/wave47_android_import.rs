@@ -27,7 +27,8 @@ use oot_platform_support::android_keyboard::{
     SOURCE_TOUCHSCREEN,
 };
 use oot_platform_support::android_saf_tree::{
-    saf_document_id, saf_tree_path, EXTERNAL_STORAGE_AUTHORITY, STORAGE_MOUNTS,
+    saf_document_id, saf_tree_path, EXTERNAL_STORAGE_AUTHORITY, MAX_SAF_TREE_PATH_BYTES,
+    STORAGE_MOUNTS,
 };
 
 const SOURCE_MOUSE: i32 = 0x0000_2002;
@@ -144,11 +145,31 @@ fn android_keyboard_detects_real_keyboards_and_rejects_noise() {
     assert!(!is_keyboard_event_source(pad_with_kb));
     assert!(!is_keyboard_event_source(stick_with_kb));
 
-    // Partial bit masks must not match.
+    // Partial bit masks and signed negative / zero i32 masks (SOURCE_ANY = -256, -1 sentinel) must not match.
     assert!(!has_keyboard_source(0x1));
     assert!(!has_keyboard_source(0x100));
     assert!(!is_pad_source(0x400));
     assert!(!is_pad_source(0x10));
+    for neg in [0, -1, -256, -255, i32::MIN, i32::MIN | SOURCE_KEYBOARD] {
+        assert!(
+            !has_keyboard_source(neg),
+            "unexpected keyboard source: {neg}"
+        );
+        assert!(!is_pad_source(neg), "unexpected pad source: {neg}");
+        assert!(
+            !is_physical_pad(neg, false),
+            "unexpected physical pad: {neg}"
+        );
+        assert!(!is_touch_only_source(neg), "unexpected touch source: {neg}");
+        assert!(
+            !is_hardware_keyboard(neg, KEYBOARD_TYPE_ALPHABETIC, false),
+            "unexpected hardware keyboard: {neg}"
+        );
+        assert!(
+            !is_keyboard_event_source(neg),
+            "unexpected keyboard event source: {neg}"
+        );
+    }
 
     let no_kb_tablet = [
         (SOURCE_KEYBOARD, KEYBOARD_TYPE_ALPHABETIC, true),
@@ -341,14 +362,36 @@ fn android_saf_tree_maps_external_storage_and_rejects_traversal_and_cloud() {
         "",
         ":Games",
         "-:Games",
+        "-7EFF:Games",
+        "7EFF-:Games",
+        "7EFF--EC74:Games",
+        "a:Games",
         "primary:../x",
         "primary:a/../../x",
         "7EFF-EC74:./x",
         "primary:/x",
         "primary:a//b",
+        "primary:a\\b",
+        "primary:..\\..\\secret",
+        "primary:C:",
+        "primary:D:/secret",
+        "primary::Games",
+        "primary:Games\0evil",
+        "primary:Games\nevil",
+        "primary:Games\revil",
+        "PRIMARY:Games",
+        "Primary:Games",
+        "HOME:Example",
     ] {
         assert_eq!(path(bad), None, "expected None for {bad:?}");
     }
+    let long_vol = format!("{}:Games", "a".repeat(65));
+    assert_eq!(path(&long_vol), None);
+    let long_id = format!("primary:{}", "a".repeat(MAX_SAF_TREE_PATH_BYTES + 1));
+    assert_eq!(path(&long_id), None);
+    assert_eq!(saf_tree_path("primary:Games", Path::new("")), None);
+    assert_eq!(saf_tree_path("primary:Games", Path::new("/")), None);
+    assert_eq!(saf_tree_path("primary:Games", Path::new("relative")), None);
 
     assert_eq!(
         saf_document_id(SAF_ROOT, SAF_ROOT).as_deref(),
@@ -365,6 +408,16 @@ fn android_saf_tree_maps_external_storage_and_rejects_traversal_and_cloud() {
         ),
         None
     );
+    assert_eq!(
+        saf_document_id("/data/user/0/io.github.iannitram.oot_universal/files", ""),
+        None
+    );
+    assert_eq!(
+        saf_document_id("/data/user/0/io.github.iannitram.oot_universal/files", "/"),
+        None
+    );
+    assert_eq!(saf_document_id("/storage/emulated/0/a\\b", SAF_ROOT), None);
+    assert_eq!(saf_document_id("/storage/emulated/0/a\0b", SAF_ROOT), None);
     assert_eq!(saf_document_id("/storage/emulated/10/X", SAF_ROOT), None);
     assert_eq!(saf_document_id("/storage/self/primary", SAF_ROOT), None);
     assert_eq!(saf_document_id("/storage", SAF_ROOT), None);
@@ -424,6 +477,7 @@ fn rendered_android_shell_satisfies_invariants_without_placeholders() {
         r#"android:name="android.max_aspect" android:value="3.0""#,
         r#"android:name="android.app.lib_name" android:value="oot_launcher""#,
         r#"android:name="io.github.iannitram.oot_universal.Launcher" android:exported="true""#,
+        r#"android:name="io.github.iannitram.oot_universal.Picker" android:exported="false""#,
     ] {
         assert!(
             manifest.contains(required),
@@ -431,7 +485,7 @@ fn rendered_android_shell_satisfies_invariants_without_placeholders() {
         );
     }
     let config_attr = format!(r#"android:configChanges="{EXPECTED_CONFIG_CHANGES}""#);
-    assert_eq!(manifest.matches(&config_attr).count(), 2);
+    assert_eq!(manifest.matches(&config_attr).count(), 3);
 
     let manifest_lower = manifest.to_ascii_lowercase();
     for banned in [
@@ -527,10 +581,32 @@ fn tools_android_build_apk_enforces_16k_zipalign_and_hangar_keystore_lookup() {
     assert!(build_apk.contains("craft-launcher/keys"));
     assert!(build_apk.contains("android-release.keystore"));
     assert!(build_apk.contains("HANGAR_ANDROID_KEYSTORE"));
+    assert!(build_apk.contains("load_hangar_env_file"));
+    assert!(!build_apk.contains(". \"$SHARED_KEY_DIR/android-release.env\""));
     assert!(build_apk.contains("env:UNIVERSAL_APK_KEY_PASS"));
     assert!(build_apk.contains("SPDX-License-Identifier: MIT"));
     assert!(android_env.contains("SPDX-License-Identifier: MIT"));
     assert!(license.contains("MIT License"));
-    assert!(!build_apk.contains("C:\\Users") && !build_apk.contains("B:\\dev"));
-    assert!(!android_env.contains("C:\\Users") && !android_env.contains("B:\\dev"));
+
+    let mut stack = vec![root.join("tools/android")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("read tools/android dir") {
+            let p = entry.expect("entry").path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let text = fs::read_to_string(&p).expect("read tools/android file");
+            assert!(
+                !text.contains('\r'),
+                "tools/android file must use LF line endings: {:?}",
+                p.file_name()
+            );
+            assert!(
+                !text.contains("C:\\Users") && !text.contains("B:\\dev"),
+                "host path leaked in {:?}",
+                p.file_name()
+            );
+        }
+    }
 }

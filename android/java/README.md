@@ -61,4 +61,4 @@ It needs a JDK, not the Android SDK. It fails on game or port names in `java/` a
 
 ## Where it came from
 
-From iannitram/ACNH-Universal at b7cc8f74405e32454a227ebd36d80239091b688a (MIT), its `android/java` folder and `tests/` folder; each file's header names its source. Credits: [NOTICE](../../../NOTICE).
+From iannitram/ACNH-Universal at b7cc8f74405e32454a227ebd36d80239091b688a (MIT), its `android/java` folder and `tests/` folder; each file's header names its source. Credits: [universal-libs-MIT.txt](../../crates/platform-support/licenses/universal-libs-MIT.txt).

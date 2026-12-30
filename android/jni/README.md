@@ -104,4 +104,4 @@ Without that define the glue's own `ANativeActivity_onCreate` clashes with the t
 
 ## Where it came from
 
-From iannitram/ACNH-Universal runtime/src/platform_android_wrapper.cpp at b7cc8f74405e32454a227ebd36d80239091b688a (MIT); each file's header names its lines. The game's own calls became the hooks above, and the game-specific pieces next to them (its game loading, its save and download glue, its profiling) are not here. Credits: [NOTICE](../../../NOTICE).
+From iannitram/ACNH-Universal runtime/src/platform_android_wrapper.cpp at b7cc8f74405e32454a227ebd36d80239091b688a (MIT); each file's header names its lines. The game's own calls became the hooks above, and the game-specific pieces next to them (its game loading, its save and download glue, its profiling) are not here. Credits: [universal-libs-MIT.txt](../../crates/platform-support/licenses/universal-libs-MIT.txt).

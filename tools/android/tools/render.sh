@@ -37,10 +37,33 @@ for v in "$package" "$label" "$lib" "$launcher" "$game_dir"; do
 done
 
 mkdir -p "$out"
-(cd "$here" && find AndroidManifest.xml.in res -type f) | while IFS= read -r f; do
-    dest="$out/${f%.in}"
-    mkdir -p "$(dirname "$dest")"
-    sed -e "s|@PACKAGE@|$package|g" -e "s|@LABEL@|$label|g" -e "s|@LIB@|$lib|g" \
-        -e "s|@LAUNCHER_ACTIVITY@|$launcher|g" -e "s|@GAME_DIR@|$game_dir|g" "$here/$f" > "$dest"
-done
+if [ -f "$here/AndroidManifest.xml.in" ] && [ -d "$here/res" ]; then
+    (cd "$here" && find AndroidManifest.xml.in res -type f) | while IFS= read -r f; do
+        dest="$out/${f%.in}"
+        mkdir -p "$(dirname "$dest")"
+        sed -e "s|@PACKAGE@|$package|g" -e "s|@LABEL@|$label|g" -e "s|@LIB@|$lib|g" \
+            -e "s|@LAUNCHER_ACTIVITY@|$launcher|g" -e "s|@GAME_DIR@|$game_dir|g" "$here/$f" > "$dest"
+    done
+else
+    android_dir=$(cd "$here/../.." && pwd)/android
+    [ -f "$android_dir/AndroidManifest.xml" ] && [ -d "$android_dir/res" ] || {
+        printf 'render.sh: cannot locate AndroidManifest.xml and res/ from %s\n' "$here" >&2
+        exit 1
+    }
+    (cd "$android_dir" && find AndroidManifest.xml res -type f) | while IFS= read -r f; do
+        dest="$out/${f%.in}"
+        mkdir -p "$(dirname "$dest")"
+        sed -e "s|@LAUNCHER_ACTIVITY@|$launcher|g" \
+            -e "s|io\.github\.iannitram\.oot_universal\.Launcher|$launcher|g" \
+            -e "s|@PACKAGE@|$package|g" \
+            -e "s|io\.github\.iannitram\.oot_universal|$package|g" \
+            -e "s|@LABEL@|$label|g" \
+            -e "s|android:label=\"OOT-Universal\"|android:label=\"$label\"|g" \
+            -e "s|@LIB@|$lib|g" \
+            -e "s|oot_launcher|$lib|g" \
+            -e "s|@GAME_DIR@|$game_dir|g" \
+            -e "s|path=\"oot-universal\"|path=\"$game_dir\"|g" \
+            "$android_dir/$f" > "$dest"
+    done
+fi
 printf 'render.sh: rendered %s for %s\n' "$out" "$package"

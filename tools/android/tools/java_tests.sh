@@ -11,16 +11,25 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ -d "$here/java" ] && [ -d "$here/jni" ]; then
+    android_dir=$here
+else
+    android_dir=$(cd "$here/../.." && pwd)/android
+fi
+[ -d "$android_dir/java" ] && [ -d "$android_dir/jni" ] || {
+    printf 'java_tests.sh: cannot locate android/java and android/jni from %s\n' "$here" >&2
+    exit 1
+}
 package=org.example.universal.test
 
 # 1. Names. A line that credits the source (it names the commit, or is a copyright line) may name it.
 names='acnhrecomp|acnh|island|amiibo|nx::|relay|dropbox'
-if hits=$(grep -rniE "$names" "$here/java" "$here/jni" | grep -vE 'b7cc8f74|Copyright \(c\)'); then
+if hits=$(grep -rniE "$names" "$android_dir/java" "$android_dir/jni" | grep -vE 'b7cc8f74|Copyright \(c\)'); then
     printf 'java_tests.sh: game or port names in the templates:\n%s\n' "$hits" >&2
     exit 1
 fi
-if grep -rn 'loadLibrary("[^@]' "$here/java" >/dev/null; then
-    printf 'java_tests.sh: a library name is written out; use @LIB@\n' >&2
+if grep -rn 'loadLibrary("' "$android_dir/java" | grep -vE 'loadLibrary\("(@LIB@|oot_launcher)"\)' >/dev/null; then
+    printf 'java_tests.sh: unexpected library name in loadLibrary; expected @LIB@ or oot_launcher\n' >&2
     exit 1
 fi
 
@@ -34,7 +43,9 @@ trap 'rm -rf "$work"' EXIT
 src="$work/src/${package//.//}"
 mkdir -p "$src" "$work/classes"
 for f in HomeArrival TreePath CpuFeatures InputClassifier tests/HomeArrivalTest tests/TreePathTest tests/CpuFeaturesTest tests/InputClassifierTest; do
-    sed -e "s|@PACKAGE@|$package|g" -e 's|@LIB@|example|g' "$here/java/$f.java" > "$src/$(basename "$f").java"
+    sed -e "s|@PACKAGE@|$package|g" -e "s|io\.github\.iannitram\.oot_universal|$package|g" \
+        -e 's|@LIB@|example|g' -e 's|oot_launcher|example|g' \
+        "$android_dir/java/$f.java" > "$src/$(basename "$f").java"
 done
 javac -encoding UTF-8 -nowarn -d "$work/classes" "$src"/*.java
 for t in HomeArrivalTest TreePathTest CpuFeaturesTest InputClassifierTest; do

@@ -57,7 +57,7 @@ Save sync, the cloud sign-in return and the game download (services, notificatio
 
 ## The APK build
 
-Two bash files a -Universal port copies into its own repo (for example `tools/android/`) to pack and sign its arm64 APK. MIT ([../LICENSE](../LICENSE)). They hold nothing of any game and nothing of the save sync or the game download: those come from the port and from save-relay.
+Two bash files a -Universal port copies into its own repo (for example `tools/android/`) to pack and sign its arm64 APK. MIT ([LICENSE](LICENSE)). They hold nothing of any game and nothing of the save sync or the game download: those come from the port and from save-relay.
 
 | File | What it does |
 |---|---|

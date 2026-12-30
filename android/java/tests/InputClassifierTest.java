@@ -93,6 +93,15 @@ public class InputClassifierTest {
                 InputClassifier.CONFIG_KEYBOARD_12KEY, InputClassifier.HARDKEYBOARDHIDDEN_NO),
                 "12KEY is not QWERTY hardware keyboard");
 
+        // Signed negative i32 edge cases (SOURCE_ANY = -256, -1 sentinel, Integer.MIN_VALUE | SOURCE_KEYBOARD).
+        for (int neg : new int[] {0, -1, -256, -255, Integer.MIN_VALUE, Integer.MIN_VALUE | InputClassifier.SOURCE_KEYBOARD}) {
+            check(!InputClassifier.isPadSource(neg), "non-positive mask is not pad: " + neg);
+            check(!InputClassifier.isTouchOnlySource(neg), "non-positive mask is not touch: " + neg);
+            check(!InputClassifier.isHardwareKeyboard(neg, InputClassifier.KEYBOARD_TYPE_ALPHABETIC, false),
+                    "non-positive mask is not hardware keyboard: " + neg);
+            check(!InputClassifier.isKeyboardEventSource(neg), "non-positive mask is not keyboard event: " + neg);
+        }
+
         if (failed > 0) {
             System.err.println(failed + " failed");
             System.exit(1);

@@ -59,7 +59,19 @@ pub const DEFAULT_DEBUG_KEY_ALIAS: &str = "debug";
 pub const DEFAULT_HANGAR_RELEASE_ALIAS: &str = "hangar-release";
 
 /// Maximum byte size accepted when reading `android-release.env` (16 KiB).
-const MAX_KEYSTORE_ENV_FILE_BYTES: usize = 16 * 1024;
+pub const MAX_KEYSTORE_ENV_FILE_BYTES: usize = 16 * 1024;
+
+/// Maximum permitted byte length for a port keystore slug (`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`).
+pub const MAX_KEYSTORE_SLUG_LEN: usize = 64;
+
+/// Maximum permitted byte length for an Android keystore key alias.
+pub const MAX_KEYSTORE_ALIAS_LEN: usize = 128;
+
+/// Win32 reserved DOS device stems forbidden as `<slug>` (since `<slug>.apk` maps to a DOS device on Windows).
+const WINDOWS_RESERVED_SLUGS: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
 
 /// Host OS config directory layout selector for pure deterministic testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +110,7 @@ pub enum AndroidKeystoreSource {
 
 /// Resolved Android signing keystore location and env-only alias/password metadata.
 ///
-/// Raw password values are never stored or rendered by [`fmt::Debug`] or [`fmt::Display`],
+/// Raw password and key alias values are never rendered by [`fmt::Debug`] or [`fmt::Display`],
 /// and host filesystem paths are redacted per `M10`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AndroidKeystoreConfig {
@@ -123,7 +135,7 @@ pub struct AndroidKeystoreConfig {
 }
 
 impl fmt::Debug for AndroidKeystoreConfig {
-    /// Formats keystore metadata with `M10`-redacted paths and zero secret exposure.
+    /// Formats keystore metadata with `M10`-redacted paths and zero password/alias exposure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let redacted_path = redact_host_path(&self.path, None, "keystore");
         let redacted_env = self
@@ -134,7 +146,7 @@ impl fmt::Debug for AndroidKeystoreConfig {
             .field("slug", &self.slug)
             .field("path", &redacted_path)
             .field("source", &self.source)
-            .field("key_alias", &self.key_alias)
+            .field("key_alias", &"<redacted>")
             .field("password_env_var", &self.password_env_var)
             .field("alias_env_var", &self.alias_env_var)
             .field("password_present", &self.password_present)
@@ -150,20 +162,21 @@ impl fmt::Display for AndroidKeystoreConfig {
         let redacted_path = redact_host_path(&self.path, None, "keystore");
         write!(
             f,
-            "Android keystore ({:?}) at {redacted_path} [alias={}, pass_env={}, pass_set={}, exists={}]",
-            self.source, self.key_alias, self.password_env_var, self.password_present, self.exists
+            "Android keystore ({:?}) at {redacted_path} [alias=<redacted>, alias_env={}, pass_env={}, pass_set={}, exists={}]",
+            self.source, self.alias_env_var, self.password_env_var, self.password_present, self.exists
         )
     }
 }
 
 /// Errors returned while resolving or validating an Android signing keystore location (`M10`).
-#[derive(Debug)]
 pub enum AndroidKeystoreError {
-    /// Port slug did not match `^[a-z0-9][a-z0-9-]*$`.
+    /// Port slug failed format, length, trailing-hyphen, or Win32 reserved-device validation.
     InvalidSlug(&'static str),
+    /// Key alias contained forbidden control characters, CLI option prefix, or shell syntax.
+    InvalidKeyAlias(&'static str),
     /// Required host config directory env vars were missing or empty.
     MissingConfigDir(&'static str),
-    /// Candidate path contained `..` traversal (`M10`-redacted).
+    /// Candidate path contained `..` traversal or invalid relative drive syntax (`M10`-redacted).
     PathTraversal(String),
     /// Candidate path or existing ancestor was a symlink or Win32 reparse point (`M10`-redacted).
     ForbiddenLinkOrReparse(String),
@@ -178,8 +191,33 @@ pub enum AndroidKeystoreError {
     },
     /// Companion `android-release.env` was oversized, non-UTF-8, or contained unsafe syntax.
     InvalidEnvFile(&'static str),
-    /// Filesystem I/O failure (`io::ErrorKind` only; never raw host paths).
+    /// Filesystem I/O failure (`io::ErrorKind` only; never raw host paths in `Debug` or `Display`).
     Io(io::Error),
+}
+
+impl fmt::Debug for AndroidKeystoreError {
+    /// Formats an `M10`-redacted debug representation (`Io` emits `ErrorKind` only).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSlug(reason) => f.debug_tuple("InvalidSlug").field(reason).finish(),
+            Self::InvalidKeyAlias(reason) => {
+                f.debug_tuple("InvalidKeyAlias").field(reason).finish()
+            }
+            Self::MissingConfigDir(var) => f.debug_tuple("MissingConfigDir").field(var).finish(),
+            Self::PathTraversal(p) => f.debug_tuple("PathTraversal").field(p).finish(),
+            Self::ForbiddenLinkOrReparse(p) => {
+                f.debug_tuple("ForbiddenLinkOrReparse").field(p).finish()
+            }
+            Self::NotARegularFile(p) => f.debug_tuple("NotARegularFile").field(p).finish(),
+            Self::MissingKeystore { source, path } => f
+                .debug_struct("MissingKeystore")
+                .field("source", source)
+                .field("path", path)
+                .finish(),
+            Self::InvalidEnvFile(reason) => f.debug_tuple("InvalidEnvFile").field(reason).finish(),
+            Self::Io(e) => f.debug_tuple("Io").field(&e.kind()).finish(),
+        }
+    }
 }
 
 impl fmt::Display for AndroidKeystoreError {
@@ -187,6 +225,9 @@ impl fmt::Display for AndroidKeystoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSlug(reason) => write!(f, "invalid Android keystore slug: {reason}"),
+            Self::InvalidKeyAlias(reason) => {
+                write!(f, "invalid Android keystore key alias: {reason}")
+            }
             Self::MissingConfigDir(var) => {
                 write!(f, "missing config directory environment variable `{var}`")
             }
@@ -230,8 +271,13 @@ impl From<io::Error> for AndroidKeystoreError {
     }
 }
 
-/// Validates a port slug using the same rule as `tools/android/build_apk.sh` (`^[a-z0-9][a-z0-9-]*$`).
+/// Validates a port slug (`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`, `<= 64` bytes, non-reserved on Windows).
 pub fn validate_keystore_slug(slug: &str) -> Result<(), AndroidKeystoreError> {
+    if slug.len() > MAX_KEYSTORE_SLUG_LEN {
+        return Err(AndroidKeystoreError::InvalidSlug(
+            "slug exceeds 64-byte maximum length",
+        ));
+    }
     let mut bytes = slug.bytes();
     let Some(first) = bytes.next() else {
         return Err(AndroidKeystoreError::InvalidSlug("slug must not be empty"));
@@ -241,10 +287,40 @@ pub fn validate_keystore_slug(slug: &str) -> Result<(), AndroidKeystoreError> {
             "slug must start with a lowercase ASCII letter or digit",
         ));
     }
+    if slug.ends_with('-') {
+        return Err(AndroidKeystoreError::InvalidSlug(
+            "slug must not end with '-'",
+        ));
+    }
     if !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
         return Err(AndroidKeystoreError::InvalidSlug(
             "slug must contain only lowercase ASCII letters, digits, or '-'",
         ));
+    }
+    if WINDOWS_RESERVED_SLUGS.contains(&slug) {
+        return Err(AndroidKeystoreError::InvalidSlug(
+            "slug must not be a reserved Windows device name",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates an Android keystore key alias against control bytes, CLI flag prefixes, and shell expansion.
+pub fn validate_keystore_alias(alias: &str) -> Result<(), &'static str> {
+    if alias.is_empty() {
+        return Err("key alias must not be empty");
+    }
+    if alias.len() > MAX_KEYSTORE_ALIAS_LEN {
+        return Err("key alias exceeds 128-byte maximum length");
+    }
+    if alias.starts_with('-') {
+        return Err("key alias must not start with '-'");
+    }
+    if alias.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err("key alias must not contain control characters or NUL bytes");
+    }
+    if alias.contains(['$', '`', ';', '\\', '"', '\'']) {
+        return Err("shell expansion or quote syntax is not permitted in key alias");
     }
     Ok(())
 }
@@ -272,7 +348,8 @@ fn non_empty_env(lookup_env: &impl Fn(&str) -> Option<String>, var: &str) -> Opt
     })
 }
 
-/// Rejects `..` components, empty paths, and embedded NUL bytes with `M10`-redacted diagnostics.
+/// Rejects `..` components (Unix `/` and Windows `\`), Windows drive-relative paths (`C:foo`),
+/// empty paths, and embedded NUL/control bytes with `M10`-redacted diagnostics.
 fn check_no_traversal(path: &Path, label: &str) -> Result<(), AndroidKeystoreError> {
     let raw = path.as_os_str();
     if raw.is_empty() {
@@ -280,8 +357,25 @@ fn check_no_traversal(path: &Path, label: &str) -> Result<(), AndroidKeystoreErr
             path, None, label,
         )));
     }
-    if path.to_string_lossy().as_bytes().contains(&0) {
+    let lossy = path.to_string_lossy();
+    let bytes = lossy.as_bytes();
+    if bytes.iter().any(|&b| b < 0x20 || b == 0x7F) {
         return Err(AndroidKeystoreError::PathTraversal(format!("<{label}>")));
+    }
+    // Reject Windows drive-relative paths (`C:foo` without root slash), across all host OSes.
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || !matches!(bytes[2], b'/' | b'\\'))
+    {
+        return Err(AndroidKeystoreError::PathTraversal(redact_host_path(
+            path, None, label,
+        )));
+    }
+    if lossy.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(AndroidKeystoreError::PathTraversal(redact_host_path(
+            path, None, label,
+        )));
     }
     for component in path.components() {
         if matches!(component, Component::ParentDir) {
@@ -293,9 +387,41 @@ fn check_no_traversal(path: &Path, label: &str) -> Result<(), AndroidKeystoreErr
     Ok(())
 }
 
-/// Walks existing ancestors of `path` and refuses any symlink or Win32 reparse point.
+/// Walks existing ancestors of `path` (anchoring relative paths against `current_dir()`) and
+/// refuses any symlink or Win32 reparse point.
 fn check_ancestors_no_symlinks(path: &Path, label: &str) -> Result<(), AndroidKeystoreError> {
     let mut cursor = PathBuf::new();
+    if path.is_relative() {
+        let cwd = std::env::current_dir()?;
+        for component in cwd.components() {
+            match component {
+                Component::Prefix(prefix) => {
+                    cursor.push(prefix.as_os_str());
+                    continue;
+                }
+                Component::RootDir | Component::CurDir => {
+                    cursor.push(component.as_os_str());
+                    continue;
+                }
+                Component::ParentDir => {
+                    return Err(AndroidKeystoreError::PathTraversal(redact_host_path(
+                        &cwd, None, label,
+                    )));
+                }
+                Component::Normal(seg) => cursor.push(seg),
+            }
+            match fs::symlink_metadata(&cursor) {
+                Ok(meta) if is_symlink_or_reparse(&meta) => {
+                    return Err(AndroidKeystoreError::ForbiddenLinkOrReparse(
+                        redact_host_path(&cursor, None, label),
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
     for component in path.components() {
         match component {
             Component::Prefix(prefix) => {
@@ -357,42 +483,63 @@ struct HangarEnvMetadata {
 fn parse_hangar_env_metadata(path: &Path) -> Result<HangarEnvMetadata, AndroidKeystoreError> {
     let bytes = read_regular_bounded(path, MAX_KEYSTORE_ENV_FILE_BYTES)
         .map_err(|_| AndroidKeystoreError::InvalidEnvFile("unreadable or oversized env file"))?;
-    let text = std::str::from_utf8(&bytes)
+    if bytes.contains(&0) {
+        return Err(AndroidKeystoreError::InvalidEnvFile(
+            "env file must not contain NUL bytes",
+        ));
+    }
+    let raw_text = std::str::from_utf8(&bytes)
         .map_err(|_| AndroidKeystoreError::InvalidEnvFile("env file must be valid UTF-8"))?;
+    let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
 
     let mut meta = HangarEnvMetadata::default();
     for line in text.lines() {
+        if line.contains('\r') {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "bare carriage return is not permitted in env file",
+            ));
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        let body = match trimmed.strip_prefix("export") {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_whitespace()) => rest.trim_start(),
+            _ => trimmed,
+        };
         let Some((raw_key, raw_val)) = body.split_once('=') else {
-            continue;
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "expected KEY=VALUE assignment in env file",
+            ));
         };
         let key = raw_key.trim();
-        let val = strip_matching_quotes(raw_val.trim());
+        if !is_valid_env_identifier(key) {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "invalid variable identifier in env file",
+            ));
+        }
+        let val = parse_env_value(raw_val.trim())?;
         match key {
             HANGAR_KEYSTORE_ENV => {
-                if !val.is_empty() {
-                    if val.contains('$') || val.contains('`') || val.contains(';') {
+                if val.is_empty() {
+                    meta.keystore_path = None;
+                } else {
+                    if val.contains(['$', '`', ';', '|', '&', '<', '>']) {
                         return Err(AndroidKeystoreError::InvalidEnvFile(
                             "shell expansion syntax is not permitted in HANGAR_ANDROID_KEYSTORE",
                         ));
                     }
-                    let p = PathBuf::from(val);
+                    let p = PathBuf::from(&val);
                     check_no_traversal(&p, "hangar-keystore")?;
                     meta.keystore_path = Some(p);
                 }
             }
             HANGAR_KEY_ALIAS_ENV => {
-                if !val.is_empty() {
-                    if val.contains('$') || val.contains('`') || val.contains(';') {
-                        return Err(AndroidKeystoreError::InvalidEnvFile(
-                            "shell expansion syntax is not permitted in HANGAR_ANDROID_KEY_ALIAS",
-                        ));
-                    }
-                    meta.key_alias = Some(val.to_owned());
+                if val.is_empty() {
+                    meta.key_alias = None;
+                } else {
+                    validate_keystore_alias(&val).map_err(AndroidKeystoreError::InvalidEnvFile)?;
+                    meta.key_alias = Some(val);
                 }
             }
             HANGAR_KEYSTORE_PASS_ENV => {
@@ -405,42 +552,156 @@ fn parse_hangar_env_metadata(path: &Path) -> Result<HangarEnvMetadata, AndroidKe
     Ok(meta)
 }
 
-/// Strips one pair of matching ASCII single or double quotes around `s`.
-fn strip_matching_quotes(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
+/// Checks whether `name` is a valid POSIX shell variable identifier (`^[A-Za-z_][A-Za-z0-9_]*$`).
+fn is_valid_env_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Resolves the shared Hangar config root (`$XDG_CONFIG_HOME` or `$HOME/.config`).
-fn resolve_shared_hangar_config_root(
-    os: HostConfigLayout,
-    lookup_env: &impl Fn(&str) -> Option<String>,
-) -> Option<PathBuf> {
-    if let Some(xdg) = non_empty_env(lookup_env, "XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(xdg));
+/// Parses a single-quoted, double-quoted, or unquoted `.env` value with inline `#` comment support,
+/// rejecting unterminated quotes and shell command expansion.
+fn parse_env_value(raw: &str) -> Result<String, AndroidKeystoreError> {
+    if raw.is_empty() || raw.starts_with('#') {
+        return Ok(String::new());
     }
-    match os {
-        HostConfigLayout::Windows => non_empty_env(lookup_env, "APPDATA")
-            .or_else(|| {
-                non_empty_env(lookup_env, "USERPROFILE").map(|p| {
-                    PathBuf::from(p)
-                        .join(".config")
-                        .to_string_lossy()
-                        .into_owned()
-                })
-            })
-            .map(PathBuf::from),
-        HostConfigLayout::Unix | HostConfigLayout::MacOs => {
-            non_empty_env(lookup_env, "HOME").map(|h| PathBuf::from(h).join(".config"))
+    if let Some(after_open) = raw.strip_prefix('\'') {
+        let Some(close_idx) = after_open.find('\'') else {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "unterminated single-quoted value in env file",
+            ));
+        };
+        let inner = &after_open[..close_idx];
+        let tail = after_open[close_idx + 1..].trim();
+        if !tail.is_empty() && !tail.starts_with('#') {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "unexpected trailing characters after single-quoted value",
+            ));
+        }
+        return Ok(inner.to_owned());
+    }
+    if let Some(after_open) = raw.strip_prefix('"') {
+        let mut out = String::with_capacity(after_open.len());
+        let mut chars = after_open.char_indices();
+        let mut closed_at = None;
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '"' => {
+                    closed_at = Some(idx);
+                    break;
+                }
+                '\\' => {
+                    let Some((_, esc)) = chars.next() else {
+                        return Err(AndroidKeystoreError::InvalidEnvFile(
+                            "unterminated escape in double-quoted env value",
+                        ));
+                    };
+                    match esc {
+                        '"' | '\\' => out.push(esc),
+                        '$' | '`' => {
+                            return Err(AndroidKeystoreError::InvalidEnvFile(
+                                "shell expansion syntax is not permitted in double-quoted env value",
+                            ));
+                        }
+                        other => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    }
+                }
+                '`' => {
+                    return Err(AndroidKeystoreError::InvalidEnvFile(
+                        "backtick command substitution is not permitted in env file",
+                    ));
+                }
+                '$' => {
+                    return Err(AndroidKeystoreError::InvalidEnvFile(
+                        "shell expansion syntax is not permitted in double-quoted env value",
+                    ));
+                }
+                other => out.push(other),
+            }
+        }
+        let Some(end_idx) = closed_at else {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "unterminated double-quoted value in env file",
+            ));
+        };
+        let tail = after_open[end_idx + 1..].trim();
+        if !tail.is_empty() && !tail.starts_with('#') {
+            return Err(AndroidKeystoreError::InvalidEnvFile(
+                "unexpected trailing characters after double-quoted value",
+            ));
+        }
+        return Ok(out);
+    }
+
+    // Unquoted value: strip trailing `#` comment when `#` is preceded by ASCII whitespace.
+    let mut unquoted_end = raw.len();
+    let raw_bytes = raw.as_bytes();
+    for i in 1..raw_bytes.len() {
+        if raw_bytes[i] == b'#' && raw_bytes[i - 1].is_ascii_whitespace() {
+            unquoted_end = i;
+            break;
         }
     }
+    let val = raw[..unquoted_end].trim();
+    if val.contains(['"', '\'', '$', '`', ';', '|', '&', '<', '>']) {
+        return Err(AndroidKeystoreError::InvalidEnvFile(
+            "unescaped quote or shell expansion syntax in unquoted env value",
+        ));
+    }
+    Ok(val.to_owned())
+}
+
+/// Resolves ordered, deduplicated shared Hangar config roots for `os`.
+///
+/// When `XDG_CONFIG_HOME` is unset:
+/// - `Unix`: `[$HOME/.config]`
+/// - `MacOs`: `[$HOME/.config, $HOME/Library/Application Support]`
+/// - `Windows`: `[%APPDATA%, %USERPROFILE%/.config, $HOME/.config]`
+fn resolve_shared_hangar_config_roots(
+    os: HostConfigLayout,
+    lookup_env: &impl Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    if let Some(xdg) = non_empty_env(lookup_env, "XDG_CONFIG_HOME") {
+        return vec![PathBuf::from(xdg)];
+    }
+    let mut roots = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    };
+    match os {
+        HostConfigLayout::Windows => {
+            if let Some(appdata) = non_empty_env(lookup_env, "APPDATA") {
+                push_unique(PathBuf::from(appdata));
+            }
+            if let Some(profile) = non_empty_env(lookup_env, "USERPROFILE") {
+                push_unique(PathBuf::from(profile).join(".config"));
+            }
+            if let Some(home) = non_empty_env(lookup_env, "HOME") {
+                push_unique(PathBuf::from(home).join(".config"));
+            }
+        }
+        HostConfigLayout::MacOs => {
+            if let Some(home) = non_empty_env(lookup_env, "HOME") {
+                let h = PathBuf::from(home);
+                push_unique(h.join(".config"));
+                push_unique(h.join("Library/Application Support"));
+            }
+        }
+        HostConfigLayout::Unix => {
+            if let Some(home) = non_empty_env(lookup_env, "HOME") {
+                push_unique(PathBuf::from(home).join(".config"));
+            }
+        }
+    }
+    roots
 }
 
 /// Resolves the per-app fallback config directory (`<config>/<slug>-universal`).
@@ -493,7 +754,13 @@ pub fn resolve_android_keystore_for_os(
     let pass_var = format!("{prefix}_KEYSTORE_PASS");
     let alias_var = format!("{prefix}_KEY_ALIAS");
 
-    let slug_alias = non_empty_env(&lookup_env, &alias_var);
+    let slug_alias = match non_empty_env(&lookup_env, &alias_var) {
+        Some(alias) => {
+            validate_keystore_alias(&alias).map_err(AndroidKeystoreError::InvalidKeyAlias)?;
+            Some(alias)
+        }
+        None => None,
+    };
     let slug_pass_present = non_empty_env(&lookup_env, &pass_var).is_some();
 
     // 1. Explicit <SLUG>_ANDROID_KEYSTORE override.
@@ -520,7 +787,7 @@ pub fn resolve_android_keystore_for_os(
     }
 
     // 2. Shared Hangar release keystore.
-    if let Some(shared_root) = resolve_shared_hangar_config_root(os, &lookup_env) {
+    for shared_root in resolve_shared_hangar_config_roots(os, &lookup_env) {
         let shared_dir = shared_root.join(SHARED_HANGAR_KEY_SUBDIR);
         check_no_traversal(&shared_dir, "shared-keys")?;
         let shared_key = shared_dir.join(SHARED_HANGAR_KEYSTORE_FILE);
@@ -549,7 +816,15 @@ pub fn resolve_android_keystore_for_os(
                 shared_key
             };
 
-            let hangar_alias = non_empty_env(&lookup_env, HANGAR_KEY_ALIAS_ENV).or(meta.key_alias);
+            let hangar_env_alias = match non_empty_env(&lookup_env, HANGAR_KEY_ALIAS_ENV) {
+                Some(alias) => {
+                    validate_keystore_alias(&alias)
+                        .map_err(AndroidKeystoreError::InvalidKeyAlias)?;
+                    Some(alias)
+                }
+                None => None,
+            };
+            let hangar_alias = hangar_env_alias.or(meta.key_alias);
             let hangar_pass_present =
                 non_empty_env(&lookup_env, HANGAR_KEYSTORE_PASS_ENV).is_some() || meta.has_password;
 

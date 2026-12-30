@@ -51,5 +51,9 @@
             <meta-data android:name="android.app.lib_name" android:value="oot_launcher"/>
             <meta-data android:name="android.max_aspect" android:value="3.0"/>
         </activity>
+        <!-- Translucent non-exported SAF folder picker / open-folder helper driven by jni/picker.cpp. -->
+        <activity android:name="io.github.iannitram.oot_universal.Picker" android:exported="false"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar"
+                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"/>
     </application>
 </manifest>

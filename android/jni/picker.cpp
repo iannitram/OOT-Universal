@@ -17,6 +17,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -57,9 +58,9 @@ void sweep_picks(const std::string& dir) {
     DIR* d = opendir(dir.c_str());
     if (!d) return;
     while (dirent* e = readdir(d)) {
+        if (!std::strcmp(e->d_name, ".") || !std::strcmp(e->d_name, "..") || e->d_type == DT_DIR) continue;
         const std::string path = dir + "/" + e->d_name;
-        bool pending = e->d_type == DT_DIR;  // "." and ".."
-        pending |= g_pick.id && path.rfind(g_pick.base + ".", 0) == 0;
+        const bool pending = g_pick.id && path.rfind(g_pick.base + ".", 0) == 0;
         if (!pending) std::remove(path.c_str());
     }
     closedir(d);
@@ -68,20 +69,49 @@ void sweep_picks(const std::string& dir) {
 // Starts Picker with the string extra `key` = `value`.
 bool start_picker(android_app* app, const char* key, const std::string& value) {
     JNIEnv* env = nullptr;
-    if (!app || !app->activity || app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
+    if (!app || !app->activity || !app->activity->vm || !app->activity->clazz) return false;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return false;
     if (env->PushLocalFrame(16) != JNI_OK) return env->ExceptionClear(), false;
-    jobject act = app->activity->clazz;
-    jclass actc = env->GetObjectClass(act);
-    jclass ic = env->FindClass("android/content/Intent");
-    jobject intent = env->NewObject(ic, env->GetMethodID(ic, "<init>", "()V"));
-    jobject pkg = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"));
-    env->CallObjectMethod(intent, env->GetMethodID(ic, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                          pkg, env->NewStringUTF("io.github.iannitram.oot_universal.Picker"));
-    jmethodID put = env->GetMethodID(ic, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
-    env->CallObjectMethod(intent, put, env->NewStringUTF(key), env->NewStringUTF(value.c_str()));
-    env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-    const bool ok = !env->ExceptionCheck();
-    if (!ok) env->ExceptionClear();
+    bool ok = false;
+    [&] {
+        auto check = [&](const void* p) {
+            if (env->ExceptionCheck()) return env->ExceptionClear(), false;
+            return p != nullptr;
+        };
+        jobject act = app->activity->clazz;
+        jclass actc = env->GetObjectClass(act);
+        if (!check(actc)) return;
+        jclass ic = env->FindClass("android/content/Intent");
+        if (!check(ic)) return;
+        jmethodID ctor = env->GetMethodID(ic, "<init>", "()V");
+        if (!check(ctor)) return;
+        jobject intent = env->NewObject(ic, ctor);
+        if (!check(intent)) return;
+        jmethodID get_pkg = env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;");
+        if (!check(get_pkg)) return;
+        jobject pkg = env->CallObjectMethod(act, get_pkg);
+        if (!check(pkg)) return;
+        jmethodID set_cls = env->GetMethodID(
+            ic, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+        if (!check(set_cls)) return;
+        jstring picker_cls = env->NewStringUTF("io.github.iannitram.oot_universal.Picker");
+        if (!check(picker_cls)) return;
+        env->CallObjectMethod(intent, set_cls, pkg, picker_cls);
+        if (env->ExceptionCheck()) return;
+        jmethodID put = env->GetMethodID(ic, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+        if (!check(put)) return;
+        jstring k_str = env->NewStringUTF(key);
+        if (!check(k_str)) return;
+        jstring v_str = env->NewStringUTF(value.c_str());
+        if (!check(v_str)) return;
+        env->CallObjectMethod(intent, put, k_str, v_str);
+        if (env->ExceptionCheck()) return;
+        jmethodID start_act = env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V");
+        if (!check(start_act)) return;
+        env->CallVoidMethod(act, start_act, intent);
+        ok = !env->ExceptionCheck();
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
     env->PopLocalFrame(nullptr);
     if (!ok) logf("android: the folder picker did not start");
     return ok;
