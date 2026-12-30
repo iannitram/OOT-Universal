@@ -44,29 +44,58 @@ enum : char { kUiBars = 1, kUiKeyboardShow = 2, kUiKeyboardHide = 3 };  // the b
 
 // ---- immersive mode: the status and navigation bars hidden (a swipe from an edge shows them for a moment) ---------
 void hide_system_bars(JNIEnv* env, jobject activity) {
-    jclass act = env->GetObjectClass(activity);
-    jobject window = env->CallObjectMethod(activity, env->GetMethodID(act, "getWindow", "()Landroid/view/Window;"));
-    if (env->ExceptionCheck() || !window) {
+    if (!env || !activity) return;
+    // on_ui_request runs from ALooper_addFd without a Java->JNI frame: push our own frame to avoid leaking local refs.
+    if (env->PushLocalFrame(16) != JNI_OK) {
         env->ExceptionClear();
         return;
     }
-    jclass winc = env->GetObjectClass(window);
-    jmethodID get_ctl = env->GetMethodID(winc, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+    [&] {
+        jclass act = env->GetObjectClass(activity);
+        if (!act || env->ExceptionCheck()) return;
+        jmethodID get_win = env->GetMethodID(act, "getWindow", "()Landroid/view/Window;");
+        if (!get_win || env->ExceptionCheck()) return;
+        jobject window = env->CallObjectMethod(activity, get_win);
+        if (env->ExceptionCheck() || !window) return;
+        jclass winc = env->GetObjectClass(window);
+        if (!winc || env->ExceptionCheck()) return;
+        jmethodID get_ctl = env->GetMethodID(winc, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        jobject ctl = get_ctl ? env->CallObjectMethod(window, get_ctl) : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            ctl = nullptr;
+        }
+        if (ctl) {  // Android 11+
+            jclass cc = env->GetObjectClass(ctl);
+            if (!cc || env->ExceptionCheck()) return;
+            jclass types = env->FindClass("android/view/WindowInsets$Type");
+            if (!types || env->ExceptionCheck()) return;
+            jmethodID sys_bars = env->GetStaticMethodID(types, "systemBars", "()I");
+            if (!sys_bars || env->ExceptionCheck()) return;
+            jint bars = env->CallStaticIntMethod(types, sys_bars);
+            if (env->ExceptionCheck()) return;
+            jmethodID set_beh = env->GetMethodID(cc, "setSystemBarsBehavior", "(I)V");
+            if (!set_beh || env->ExceptionCheck()) return;
+            env->CallVoidMethod(ctl, set_beh, 2);  // show transient by swipe
+            if (env->ExceptionCheck()) return;
+            jmethodID hide_m = env->GetMethodID(cc, "hide", "(I)V");
+            if (!hide_m || env->ExceptionCheck()) return;
+            env->CallVoidMethod(ctl, hide_m, bars);
+        } else {  // Android 10: immersive sticky | hide navigation | fullscreen | layout stable/hide navigation/fullscreen
+            jmethodID get_decor = env->GetMethodID(winc, "getDecorView", "()Landroid/view/View;");
+            if (!get_decor || env->ExceptionCheck()) return;
+            jobject decor = env->CallObjectMethod(window, get_decor);
+            if (!decor || env->ExceptionCheck()) return;
+            jclass dc = env->GetObjectClass(decor);
+            if (!dc || env->ExceptionCheck()) return;
+            jmethodID set_vis = env->GetMethodID(dc, "setSystemUiVisibility", "(I)V");
+            if (!set_vis || env->ExceptionCheck()) return;
+            env->CallVoidMethod(decor, set_vis, 0x1706);
+        }
+    }();
     if (env->ExceptionCheck()) env->ExceptionClear();
-    jobject ctl = get_ctl ? env->CallObjectMethod(window, get_ctl) : nullptr;
-    if (env->ExceptionCheck()) env->ExceptionClear(), ctl = nullptr;
-    if (ctl) {  // Android 11+
-        jclass cc = env->GetObjectClass(ctl);
-        jclass types = env->FindClass("android/view/WindowInsets$Type");
-        jint bars = env->CallStaticIntMethod(types, env->GetStaticMethodID(types, "systemBars", "()I"));
-        env->CallVoidMethod(ctl, env->GetMethodID(cc, "setSystemBarsBehavior", "(I)V"), 2);  // show transient by swipe
-        env->CallVoidMethod(ctl, env->GetMethodID(cc, "hide", "(I)V"), bars);
-    } else {  // Android 10: immersive sticky | hide navigation | fullscreen | layout stable/hide navigation/fullscreen
-        jobject decor = env->CallObjectMethod(window, env->GetMethodID(winc, "getDecorView", "()Landroid/view/View;"));
-        if (decor)
-            env->CallVoidMethod(decor, env->GetMethodID(env->GetObjectClass(decor), "setSystemUiVisibility", "(I)V"), 0x1706);
-    }
-    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
 }
 
 // ---- the on-screen keyboard for the port's text fields (templates/android/java/TextInput.java) -------------------
@@ -146,9 +175,12 @@ jobject text_view(JNIEnv* env, jobject activity) {
 }
 
 void soft_keyboard(JNIEnv* env, jobject activity, bool show) {
+    if (!env || !activity) return;
     jobject v = show ? text_view(env, activity) : g_text_view;
     if (!v) return;
-    env->CallVoidMethod(v, show ? g_text_show : g_text_hide);
+    jmethodID m = show ? g_text_show : g_text_hide;
+    if (!m) return;
+    env->CallVoidMethod(v, m);
     if (env->ExceptionCheck()) env->ExceptionClear();
     logf("android: on-screen keyboard %s", show ? "asked for" : "put away");
 }
@@ -161,28 +193,37 @@ void soft_keyboard(JNIEnv* env, jobject activity, bool show) {
 // sensorLandscape is for those. Asked again with each new window, as folding goes back under 600 dp. The rule is
 // universal-android's orientation_for (13 FULL_USER, 6 SENSOR_LANDSCAPE, LARGE_SCREEN_MIN_DP 600): keep the two equal.
 void apply_orientation(ANativeActivity* activity) {
+    if (!activity || !activity->env || !activity->clazz) return;
     JNIEnv* env = activity->env;
+    if (env->PushLocalFrame(16) != JNI_OK) {
+        env->ExceptionClear();
+        return;
+    }
     // The activity's own configuration (Java's, current at once; the glue's copy is refreshed only on its event).
     int32_t sw = -1;
     jclass ac = env->GetObjectClass(activity->clazz);
-    jmethodID get_res = env->GetMethodID(ac, "getResources", "()Landroid/content/res/Resources;");
-    jobject res = get_res ? env->CallObjectMethod(activity->clazz, get_res) : nullptr;
-    if (res) {
-        jclass rc = env->GetObjectClass(res);
-        jmethodID get_cfg = env->GetMethodID(rc, "getConfiguration", "()Landroid/content/res/Configuration;");
-        jobject cfg = get_cfg ? env->CallObjectMethod(res, get_cfg) : nullptr;
-        if (cfg) {
-            jclass cc = env->GetObjectClass(cfg);
-            jfieldID f = env->GetFieldID(cc, "smallestScreenWidthDp", "I");
-            if (f) sw = env->GetIntField(cfg, f);
-            env->DeleteLocalRef(cc);
-            env->DeleteLocalRef(cfg);
+    if (ac && !env->ExceptionCheck()) {
+        jmethodID get_res = env->GetMethodID(ac, "getResources", "()Landroid/content/res/Resources;");
+        if (env->ExceptionCheck()) env->ExceptionClear(), get_res = nullptr;
+        jobject res = get_res ? env->CallObjectMethod(activity->clazz, get_res) : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), res = nullptr;
+        if (res) {
+            jclass rc = env->GetObjectClass(res);
+            jmethodID get_cfg = (rc && !env->ExceptionCheck())
+                                    ? env->GetMethodID(rc, "getConfiguration", "()Landroid/content/res/Configuration;")
+                                    : nullptr;
+            if (env->ExceptionCheck()) env->ExceptionClear(), get_cfg = nullptr;
+            jobject cfg = get_cfg ? env->CallObjectMethod(res, get_cfg) : nullptr;
+            if (env->ExceptionCheck()) env->ExceptionClear(), cfg = nullptr;
+            if (cfg) {
+                jclass cc = env->GetObjectClass(cfg);
+                jfieldID f = (cc && !env->ExceptionCheck()) ? env->GetFieldID(cc, "smallestScreenWidthDp", "I") : nullptr;
+                if (f && !env->ExceptionCheck()) sw = env->GetIntField(cfg, f);
+            }
         }
-        env->DeleteLocalRef(rc);
-        env->DeleteLocalRef(res);
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
-    if (sw <= 0) {  // the native configuration, from the activity's assets
+    if (sw <= 0 && activity->assetManager) {  // the native configuration, from the activity's assets
         if (AConfiguration* cfg = AConfiguration_new()) {
             AConfiguration_fromAssetManager(cfg, activity->assetManager);
             sw = AConfiguration_getSmallestScreenWidthDp(cfg);
@@ -190,14 +231,15 @@ void apply_orientation(ANativeActivity* activity) {
         }
     }
     const int want = sw >= 600 ? 13 : 6;  // ActivityInfo SCREEN_ORIENTATION_FULL_USER, else SENSOR_LANDSCAPE
-    if (want != g_orientation_asked) {
+    if (ac && want != g_orientation_asked) {
         jmethodID m = env->GetMethodID(ac, "setRequestedOrientation", "(I)V");
-        if (m) env->CallVoidMethod(activity->clazz, m, want);
+        if (m && !env->ExceptionCheck()) env->CallVoidMethod(activity->clazz, m, want);
         if (env->ExceptionCheck()) env->ExceptionClear();
         g_orientation_asked = want;
         logf("android: smallest side %d dp: orientation %s", sw, want == 13 ? "any (large screen)" : "landscape");
     }
-    env->DeleteLocalRef(ac);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
 }
 
 int on_ui_request(int fd, int, void*) {

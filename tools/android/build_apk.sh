@@ -87,11 +87,15 @@ if [ $PREFLIGHT = 1 ]; then
 fi
 
 # The inputs, before any tool runs.
-[[ $SLUG =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "--slug needs the port's short name (lower-case letters, digits, -)"
+[[ ${#SLUG} -le 64 && $SLUG =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || die "--slug needs the port's short name (lower-case letters, digits, internal -, <=64 chars)"
+case $SLUG in
+  con | prn | aux | nul | com[0-9] | lpt[0-9]) die "--slug '$SLUG' is a reserved Windows device name" ;;
+esac
 [ -f "$MANIFEST" ] || die "--manifest needs the AndroidManifest.xml (got '${MANIFEST}')"
 [ -n "$VNAME" ] || die "--version-name (or VERSION_NAME) is not set"
 [[ $VCODE =~ ^[1-9][0-9]{0,9}$ ]] && [ "$VCODE" -le 2100000000 ] || die "--version-code needs a number from 1 to 2100000000 (got '${VCODE}')"
 [ -n "$OUT" ] || die "--out needs a folder of its own"
+[ ! -L "$OUT" ] || die "--out $OUT must not be a symlink"
 [ ${#LIBS[@]} -gt 0 ] || die "no library: --lib FILE.so or --libs DIR"
 for f in "${LIBS[@]}"; do [ -f "$f" ] || die "the library $f is not there"; done
 for d in "$JAVA" "$RES" "$ASSETS" "$LICENSES"; do [ -z "$d" ] || [ -d "$d" ] || die "$d is not a folder"; done
@@ -103,23 +107,94 @@ if [ -e "$OUT" ]; then
   [ -z "$(ls -A "$OUT")" ] || [ -f "$OUT/$MARK" ] || die "--out $OUT holds files this script did not make; give it a folder of its own"
 fi
 
+# Safely reads HANGAR_ANDROID_{KEYSTORE,KEYSTORE_PASS,KEY_ALIAS} from $1 without executing shell code,
+# preserving any values already exported in the caller's environment.
+load_hangar_env_file() {
+  local env_file=$1 line k v
+  [ ! -L "$env_file" ] || die "refusing symlinked Hangar env file $env_file"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [ -z "$line" ] && continue
+    case $line in \#*) continue ;; esac
+    case $line in
+      export[[:space:]]*)
+        line=${line#export}
+        line="${line#"${line%%[![:space:]]*}"}" ;;
+    esac
+    case $line in *=*) ;; *) die "invalid line in $env_file (expected KEY=VALUE)" ;; esac
+    k=${line%%=*}
+    v=${line#*=}
+    k="${k%"${k##*[![:space:]]}"}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    case $v in
+      \"*\")
+        v=${v#\"}
+        v=${v%\"}
+        case $v in *'$'* | *'`'*) die "shell expansion is not permitted in $env_file" ;; esac ;;
+      \'*\')
+        v=${v#\'}
+        v=${v%\'} ;;
+      *)
+        case $v in *'$'* | *'`'* | *';'* | *'|'* | *'&'*) die "shell expansion is not permitted in $env_file" ;; esac ;;
+    esac
+    case $k in
+      HANGAR_ANDROID_KEYSTORE)
+        case $v in *'$'* | *'`'* | *';'*) die "shell expansion is not permitted in HANGAR_ANDROID_KEYSTORE" ;; esac
+        [ -n "${HANGAR_ANDROID_KEYSTORE:-}" ] || HANGAR_ANDROID_KEYSTORE=$v ;;
+      HANGAR_ANDROID_KEYSTORE_PASS)
+        [ -n "${HANGAR_ANDROID_KEYSTORE_PASS:-}" ] || HANGAR_ANDROID_KEYSTORE_PASS=$v ;;
+      HANGAR_ANDROID_KEY_ALIAS)
+        case $v in -* | *'$'* | *'`'* | *';'*) die "invalid HANGAR_ANDROID_KEY_ALIAS in $env_file" ;; esac
+        [ -n "${HANGAR_ANDROID_KEY_ALIAS:-}" ] || HANGAR_ANDROID_KEY_ALIAS=$v ;;
+    esac
+  done < "$env_file"
+}
+
 # The signing key (priority: <SLUG>_ANDROID_KEYSTORE -> shared Hangar release keystore -> per-app keystore).
 VAR=$(printf '%s' "$SLUG" | tr '[:lower:]-' '[:upper:]_')_ANDROID
 KEY_VAR=${VAR}_KEYSTORE
 PASS_VAR=${VAR}_KEYSTORE_PASS
 ALIAS_VAR=${VAR}_KEY_ALIAS
-SHARED_KEY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/craft-launcher/keys"
+SHARED_KEY_DIR=""
+if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+  SHARED_KEY_DIR="$XDG_CONFIG_HOME/craft-launcher/keys"
+else
+  case "$NDK_HOST" in
+    windows-*)
+      if [ -n "${APPDATA:-}" ]; then
+        _apk_appdata=$APPDATA
+        command -v cygpath > /dev/null 2>&1 && _apk_appdata=$(cygpath -u "$_apk_appdata")
+        [ -f "$_apk_appdata/craft-launcher/keys/android-release.keystore" ] && SHARED_KEY_DIR="$_apk_appdata/craft-launcher/keys"
+      fi
+      if [ -z "$SHARED_KEY_DIR" ] && [ -n "${USERPROFILE:-}" ]; then
+        _apk_prof=$USERPROFILE
+        command -v cygpath > /dev/null 2>&1 && _apk_prof=$(cygpath -u "$_apk_prof")
+        [ -f "$_apk_prof/.config/craft-launcher/keys/android-release.keystore" ] && SHARED_KEY_DIR="$_apk_prof/.config/craft-launcher/keys"
+      fi ;;
+    darwin-*)
+      if [ ! -f "$HOME/.config/craft-launcher/keys/android-release.keystore" ] && [ -f "$HOME/Library/Application Support/craft-launcher/keys/android-release.keystore" ]; then
+        SHARED_KEY_DIR="$HOME/Library/Application Support/craft-launcher/keys"
+      fi ;;
+  esac
+  [ -n "$SHARED_KEY_DIR" ] || SHARED_KEY_DIR="$HOME/.config/craft-launcher/keys"
+fi
 if [ -n "${!KEY_VAR:-}" ]; then
   KEY=${!KEY_VAR}
+  [ ! -L "$KEY" ] || die "refusing symlinked signing key $KEY"
   [ -f "$KEY" ] || die "$KEY_VAR names $KEY, which is not there"
   export UNIVERSAL_APK_KEY_PASS=${!PASS_VAR:-android}
   KEY_ALIAS=${!ALIAS_VAR:-debug}
 elif [ -f "$SHARED_KEY_DIR/android-release.keystore" ]; then
+  [ ! -L "$SHARED_KEY_DIR/android-release.keystore" ] || die "refusing symlinked Hangar release keystore"
   if [ -f "$SHARED_KEY_DIR/android-release.env" ]; then
-    # shellcheck source=/dev/null
-    . "$SHARED_KEY_DIR/android-release.env"
+    load_hangar_env_file "$SHARED_KEY_DIR/android-release.env"
   fi
   KEY=${HANGAR_ANDROID_KEYSTORE:-$SHARED_KEY_DIR/android-release.keystore}
+  [ ! -L "$KEY" ] || die "refusing symlinked Hangar signing key $KEY"
+  [ -f "$KEY" ] || die "HANGAR_ANDROID_KEYSTORE names $KEY, which is not there"
   export UNIVERSAL_APK_KEY_PASS=${!PASS_VAR:-${HANGAR_ANDROID_KEYSTORE_PASS:-android}}
   KEY_ALIAS=${!ALIAS_VAR:-${HANGAR_ANDROID_KEY_ALIAS:-hangar-release}}
 else
@@ -132,6 +207,7 @@ else
     *) KEYDIR=${XDG_CONFIG_HOME:-$HOME/.config}/$SLUG-universal ;;
   esac
   KEY=$KEYDIR/android.keystore
+  [ ! -L "$KEY" ] || die "refusing symlinked signing key $KEY"
   export UNIVERSAL_APK_KEY_PASS=${!PASS_VAR:-android}
   KEY_ALIAS=${!ALIAS_VAR:-debug}
 fi

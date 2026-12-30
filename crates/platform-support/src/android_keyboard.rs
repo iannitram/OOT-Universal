@@ -33,10 +33,12 @@ pub const SOURCE_TOUCHSCREEN: i32 = 0x0000_1002;
 /// `InputDevice.SOURCE_JOYSTICK`.
 pub const SOURCE_JOYSTICK: i32 = 0x0100_0010;
 
-/// A source that is a game controller: every bit of [`SOURCE_GAMEPAD`] or every bit of
-/// [`SOURCE_JOYSTICK`].
+/// A source that is a game controller: positive device/event source mask (`src > 0`, rejecting
+/// `SOURCE_ANY = -256` and `-1` error sentinels) containing every bit of [`SOURCE_GAMEPAD`] or
+/// every bit of [`SOURCE_JOYSTICK`].
 pub const fn is_pad_source(src: i32) -> bool {
-    (src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK
+    src > 0
+        && ((src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK)
 }
 
 /// A physical pad: a pad source on a device that is not virtual (the on-screen controls, a
@@ -45,9 +47,9 @@ pub const fn is_physical_pad(src: i32, is_virtual: bool) -> bool {
     !is_virtual && is_pad_source(src)
 }
 
-/// Events from a touchscreen with no pad source in the mask are fingers, never a controller.
+/// Events from a touchscreen (`src > 0`) with no pad source in the mask are fingers, never a controller.
 pub const fn is_touch_only_source(src: i32) -> bool {
-    (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !is_pad_source(src)
+    src > 0 && (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !is_pad_source(src)
 }
 
 // ---- Keyboard types & Configuration fields ------------------------------------------------
@@ -75,10 +77,10 @@ pub const HARDKEYBOARDHIDDEN_YES: i32 = 2;
 
 // ---- Detection predicates -----------------------------------------------------------------
 
-/// Whether an `InputDevice` or `KeyEvent` source bitmask includes every bit of
+/// Whether a positive `InputDevice` or `KeyEvent` source bitmask (`src > 0`) includes every bit of
 /// [`SOURCE_KEYBOARD`].
 pub const fn has_keyboard_source(src: i32) -> bool {
-    (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD
+    src > 0 && (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD
 }
 
 /// Whether an `InputDevice` is a real physical alphabetic keyboard.

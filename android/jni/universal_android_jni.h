@@ -82,7 +82,7 @@ constexpr int32_t HARDKEYBOARDHIDDEN_NO = 1;
 constexpr int32_t HARDKEYBOARDHIDDEN_YES = 2;
 
 inline constexpr bool is_pad_source(int32_t src) {
-    return (src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK;
+    return src > 0 && ((src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK);
 }
 
 inline constexpr bool is_physical_pad(int32_t src, bool is_virtual) {
@@ -90,13 +90,13 @@ inline constexpr bool is_physical_pad(int32_t src, bool is_virtual) {
 }
 
 inline constexpr bool is_touch_only_source(int32_t src) {
-    return (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !is_pad_source(src);
+    return src > 0 && (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !is_pad_source(src);
 }
 
 inline constexpr bool is_hardware_keyboard(int32_t src, int32_t keyboard_type, bool is_virtual) {
-    return !is_virtual && keyboard_type == KEYBOARD_TYPE_ALPHABETIC &&
+    return !is_virtual && src > 0 && keyboard_type == KEYBOARD_TYPE_ALPHABETIC &&
            (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD && !is_pad_source(src) &&
-           !is_touch_only_source(src);
+           (src & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
 }
 
 inline constexpr bool is_hardware_keyboard_config(int32_t keyboard, int32_t hard_keyboard_hidden) {
@@ -107,7 +107,8 @@ inline constexpr bool is_hardware_keyboard_config(int32_t keyboard, int32_t hard
 // prompts or hide touch controls: gpio-keys (volume/power) and virtual Back gestures also carry SOURCE_KEYBOARD.
 // Callers must additionally confirm is_hardware_keyboard(...) on the device and consume a mapped game key.
 inline constexpr bool is_keyboard_event_source(int32_t src) {
-    return (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD && !is_pad_source(src) && !is_touch_only_source(src);
+    return src > 0 && (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD && !is_pad_source(src) &&
+           (src & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
 }
 
 struct InputDeviceInfo {

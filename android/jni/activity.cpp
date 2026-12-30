@@ -29,7 +29,8 @@ void logf(const char* fmt, ...) {
 
 JNIEnv* attach(android_app* app) {
     JNIEnv* env = nullptr;
-    if (!app || !app->activity || app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
+    if (!app || !app->activity || !app->activity->vm) return nullptr;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
     return env;
 }
 
@@ -117,21 +118,48 @@ void window_frame_rate(ANativeWindow* w) {
 // shows; with none, the launcher starts as from its icon.
 bool open_launcher(android_app* app, const char* why) {
     JNIEnv* env = attach(app);
-    if (!env) return false;
+    if (!env || !app->activity->clazz) return false;
     if (env->PushLocalFrame(16) != JNI_OK) return env->ExceptionClear(), false;
-    jclass intentc = env->FindClass("android/content/Intent");
-    jobject intent = env->NewObject(intentc, env->GetMethodID(intentc, "<init>", "()V"));
-    env->CallObjectMethod(intent, env->GetMethodID(intentc, "setClassName",
-                                                   "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                          env->NewStringUTF("io.github.iannitram.oot_universal"), env->NewStringUTF("io.github.iannitram.oot_universal.Launcher"));
-    if (why && *why)
-        env->CallObjectMethod(intent, env->GetMethodID(intentc, "putExtra",
-                                                       "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                              env->NewStringUTF("error"), env->NewStringUTF(why));
-    jclass actc = env->GetObjectClass(app->activity->clazz);
-    env->CallVoidMethod(app->activity->clazz, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-    const bool ok = !env->ExceptionCheck();
-    if (!ok) env->ExceptionClear();
+    bool ok = false;
+    [&] {
+        auto check = [&](const void* p) {
+            if (env->ExceptionCheck()) return env->ExceptionClear(), false;
+            return p != nullptr;
+        };
+        jclass intentc = env->FindClass("android/content/Intent");
+        if (!check(intentc)) return;
+        jmethodID ctor = env->GetMethodID(intentc, "<init>", "()V");
+        if (!check(ctor)) return;
+        jobject intent = env->NewObject(intentc, ctor);
+        if (!check(intent)) return;
+        jmethodID set_cls = env->GetMethodID(
+            intentc, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+        if (!check(set_cls)) return;
+        jstring pkg_str = env->NewStringUTF("io.github.iannitram.oot_universal");
+        if (!check(pkg_str)) return;
+        jstring cls_str = env->NewStringUTF("io.github.iannitram.oot_universal.Launcher");
+        if (!check(cls_str)) return;
+        env->CallObjectMethod(intent, set_cls, pkg_str, cls_str);
+        if (env->ExceptionCheck()) return;
+        if (why && *why) {
+            jmethodID put_extra = env->GetMethodID(
+                intentc, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+            if (!check(put_extra)) return;
+            jstring err_key = env->NewStringUTF("error");
+            if (!check(err_key)) return;
+            jstring err_val = env->NewStringUTF(why);
+            if (!check(err_val)) return;
+            env->CallObjectMethod(intent, put_extra, err_key, err_val);
+            if (env->ExceptionCheck()) return;
+        }
+        jclass actc = env->GetObjectClass(app->activity->clazz);
+        if (!check(actc)) return;
+        jmethodID start_act = env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V");
+        if (!check(start_act)) return;
+        env->CallVoidMethod(app->activity->clazz, start_act, intent);
+        ok = !env->ExceptionCheck();
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
     env->PopLocalFrame(nullptr);
     if (!ok) logf("android: the launcher activity did not start");
     return ok;
@@ -139,15 +167,30 @@ bool open_launcher(android_app* app, const char* why) {
 
 std::string native_library_dir(android_app* app) {
     JNIEnv* env = attach(app);
-    if (!env) return "";
-    jobject act = app->activity->clazz;
-    jobject info = env->CallObjectMethod(act, env->GetMethodID(env->GetObjectClass(act), "getApplicationInfo",
-                                                               "()Landroid/content/pm/ApplicationInfo;"));
-    if (env->ExceptionCheck() || !info) return env->ExceptionClear(), "";
-    jfieldID f = env->GetFieldID(env->GetObjectClass(info), "nativeLibraryDir", "Ljava/lang/String;");
-    auto js = static_cast<jstring>(env->GetObjectField(info, f));
+    if (!env || !app->activity->clazz) return "";
+    if (env->PushLocalFrame(16) != JNI_OK) return env->ExceptionClear(), "";
     std::string out;
-    if (const char* cs = js ? env->GetStringUTFChars(js, nullptr) : nullptr) out = cs, env->ReleaseStringUTFChars(js, cs);
+    [&] {
+        jobject act = app->activity->clazz;
+        jclass actc = env->GetObjectClass(act);
+        if (!actc || env->ExceptionCheck()) return;
+        jmethodID get_info = env->GetMethodID(actc, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+        if (!get_info || env->ExceptionCheck()) return;
+        jobject info = env->CallObjectMethod(act, get_info);
+        if (!info || env->ExceptionCheck()) return;
+        jclass infoc = env->GetObjectClass(info);
+        if (!infoc || env->ExceptionCheck()) return;
+        jfieldID f = env->GetFieldID(infoc, "nativeLibraryDir", "Ljava/lang/String;");
+        if (!f || env->ExceptionCheck()) return;
+        auto js = static_cast<jstring>(env->GetObjectField(info, f));
+        if (!js || env->ExceptionCheck()) return;
+        if (const char* cs = env->GetStringUTFChars(js, nullptr)) {
+            out = cs;
+            env->ReleaseStringUTFChars(js, cs);
+        }
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
     return out;
 }
 

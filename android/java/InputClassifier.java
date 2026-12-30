@@ -28,9 +28,9 @@ final class InputClassifier {
     public static final int HARDKEYBOARDHIDDEN_NO = 1;
     public static final int HARDKEYBOARDHIDDEN_YES = 2;
 
-    // A source is a game controller when all bits of SOURCE_GAMEPAD or SOURCE_JOYSTICK are present.
+    // A source is a game controller when src > 0 and all bits of SOURCE_GAMEPAD or SOURCE_JOYSTICK are present.
     static boolean isPadSource(int src) {
-        return (src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK;
+        return src > 0 && ((src & SOURCE_GAMEPAD) == SOURCE_GAMEPAD || (src & SOURCE_JOYSTICK) == SOURCE_JOYSTICK);
     }
 
     // A physical game controller: a pad source on a non-virtual InputDevice.
@@ -38,19 +38,20 @@ final class InputClassifier {
         return !isVirtual && isPadSource(src);
     }
 
-    // Events from a touchscreen with no pad source in the mask are touch input, never a controller.
+    // Events from a touchscreen (src > 0) with no pad source in the mask are touch input, never a controller.
     static boolean isTouchOnlySource(int src) {
-        return (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !isPadSource(src);
+        return src > 0 && (src & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN && !isPadSource(src);
     }
 
     // A physical alphabetic hardware keyboard (USB, Bluetooth, or tablet keyboard cover with optional touchpad).
     // Excludes virtual keyboards, GPIO power/volume keys (NON_ALPHABETIC), touchscreens with keys, and gamepads.
     static boolean isHardwareKeyboard(int src, int keyboardType, boolean isVirtual) {
         return !isVirtual
+                && src > 0
                 && keyboardType == KEYBOARD_TYPE_ALPHABETIC
                 && (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD
                 && !isPadSource(src)
-                && !isTouchOnlySource(src);
+                && (src & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
     }
 
     // Configuration fallback when InputDevice enumeration is unavailable: QWERTY keyboard attached and not hidden.
@@ -65,6 +66,9 @@ final class InputClassifier {
      * for the event's device and require a mapped game key to be consumed.
      */
     static boolean isKeyboardEventSource(int src) {
-        return (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD && !isPadSource(src) && !isTouchOnlySource(src);
+        return src > 0
+                && (src & SOURCE_KEYBOARD) == SOURCE_KEYBOARD
+                && !isPadSource(src)
+                && (src & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
     }
 }

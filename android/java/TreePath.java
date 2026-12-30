@@ -14,18 +14,25 @@ final class TreePath {
 
     // Android's external-storage documents provider: the only one whose trees are folders on a disk.
     static final String EXTERNAL_STORAGE = "com.android.externalstorage.documents";
+    private static final int MAX_PATH_LEN = 4096;
+    private static final int MAX_SEGMENT_LEN = 255;
+    private static final int MIN_VOLUME_ID_LEN = 4;
+    private static final int MAX_VOLUME_ID_LEN = 64;
 
     // The folder a picked tree names, or null when it is none: a tree from another provider (Downloads, a cloud
     // drive: "raw:/...", "msf:123", "downloads"), or an id whose path leaves its root. "primary:Games/X" is
     // <primaryRoot>/Games/X, "home:X" is <primaryRoot>/Documents/X, "7EFF-EC74:X" a memory card's /storage/7EFF-EC74/X.
     static String pathOf(String authority, String treeId, String primaryRoot) {
-        if (!EXTERNAL_STORAGE.equals(authority) || treeId == null) return null;
+        if (!EXTERNAL_STORAGE.equals(authority) || treeId == null || treeId.isEmpty() || treeId.length() > MAX_PATH_LEN)
+            return null;
+        String normRoot = normalizePrimaryRoot(primaryRoot);
+        if (normRoot == null) return null;
         int colon = treeId.indexOf(':');
         String root = colon < 0 ? treeId : treeId.substring(0, colon), rest = colon < 0 ? "" : treeId.substring(colon + 1);
         if (!plainRelative(rest)) return null;
         String base;
-        if (root.equals("primary")) base = trimSlash(primaryRoot);
-        else if (root.equals("home")) base = trimSlash(primaryRoot) + "/Documents";
+        if (root.equals("primary")) base = normRoot;
+        else if (root.equals("home")) base = normRoot + "/Documents";
         else if (volumeId(root)) base = "/storage/" + root;
         else return null;
         return rest.isEmpty() ? base : base + "/" + rest;
@@ -34,7 +41,9 @@ final class TreePath {
     // The document id that shows `path` in the system's file manager, or null when the path is not on shared storage
     // (the app's own folder, which no other app may open).
     static String documentIdOf(String path, String primaryRoot) {
-        String root = trimSlash(primaryRoot);
+        if (path == null || path.isEmpty() || path.length() > MAX_PATH_LEN || hasForbiddenChars(path)) return null;
+        String root = normalizePrimaryRoot(primaryRoot);
+        if (root == null) return null;
         if (path.equals(root)) return "primary:";
         if (path.startsWith(root + "/")) {
             String rest = path.substring(root.length() + 1);
@@ -47,24 +56,45 @@ final class TreePath {
         return volumeId(volume) && plainRelative(rest) ? volume + ":" + rest : null;
     }
 
-    // A volume's file-system id: hex digits and dashes, at least one digit ("7EFF-EC74", or a longer UUID).
+    // A volume's file-system id: 4..=64 hex digits and internal single dashes, at least 4 hex digits ("7EFF-EC74", UUID).
     static boolean volumeId(String id) {
-        boolean digit = false;
+        if (id == null || id.length() < MIN_VOLUME_ID_LEN || id.length() > MAX_VOLUME_ID_LEN) return false;
+        if (id.startsWith("-") || id.endsWith("-") || id.contains("--")) return false;
+        int digits = 0;
         for (int i = 0; i < id.length(); i++) {
             char c = id.charAt(i);
             boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
             if (!hex && c != '-') return false;
-            digit |= hex;
+            if (hex) digits++;
         }
-        return digit;
+        return digits >= 4;
     }
 
-    // A relative path that stays inside its root: no "." or ".." part, no empty part, not absolute.
+    // A relative path that stays inside its root: bounded length, no NUL/CR/LF/backslash/colon, no "." or "..", no empty part.
     static boolean plainRelative(String rest) {
+        if (rest == null || rest.length() > MAX_PATH_LEN || hasForbiddenChars(rest)) return false;
         if (rest.isEmpty()) return true;
         for (String part : rest.split("/", -1))
-            if (part.isEmpty() || part.equals(".") || part.equals("..")) return false;
+            if (part.isEmpty() || part.length() > MAX_SEGMENT_LEN || part.equals(".") || part.equals(".."))
+                return false;
         return true;
+    }
+
+    private static boolean hasForbiddenChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' || c == ':' || c == '\0' || c == '\r' || c == '\n') return true;
+        }
+        return false;
+    }
+
+    private static String normalizePrimaryRoot(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > MAX_PATH_LEN || hasForbiddenChars(raw)) return null;
+        String root = trimSlash(raw);
+        if (root.length() <= 1 || !root.startsWith("/")) return null;
+        for (String seg : root.substring(1).split("/", -1))
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return null;
+        return root;
     }
 
     private static String trimSlash(String s) {
