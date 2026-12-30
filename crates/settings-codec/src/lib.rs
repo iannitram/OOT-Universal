@@ -315,6 +315,14 @@ pub fn decode(bytes: &[u8]) -> Result<Settings, CodecError> {
         }
     };
 
+    if document.schema_version == SETTINGS_SCHEMA_VERSION_V1
+        && (document.stereo_mode.is_some() || document.sbs_video_swap.is_some())
+    {
+        return Err(CodecError::Settings(
+            SettingsError::UnsupportedSchemaVersion(SETTINGS_SCHEMA_VERSION_V1),
+        ));
+    }
+
     let base = Settings::new(
         document.schema_version,
         resolution,
@@ -545,6 +553,8 @@ mod tests {
             br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"future":true}"#,
             br#"{"schema_version":2,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"upscaling_config":{"mode":"fsr_vulkan","quality":"quality","sharpness":50,"frame_pacing":"auto","extra":1}}"#,
             br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"upscaling_config":{"mode":"auto","quality":"quality","sharpness":50,"frame_pacing":"auto"}}"#,
+            br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"stereo_mode":"full_sbs"}"#,
+            br#"{"schema_version":1,"resolution":{"kind":"native"},"frame_cap":60,"upscaler":"off","extras_enabled":false,"sbs_video_swap":false}"#,
             b"{",
         ] {
             assert!(

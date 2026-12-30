@@ -284,6 +284,29 @@ impl LauncherFocus {
         }
     }
 
+    /// Rebuilds `current` with updated base R10 fields while preserving extended schema-v2
+    /// `upscaling_config`, `button_prompts`, `stereo_mode`, and `sbs_video_swap` settings.
+    fn rebuild_draft_preserving_extended(
+        current: Settings,
+        resolution: Resolution,
+        frame_cap: FrameCap,
+        upscaler: Upscaler,
+        extras_enabled: bool,
+    ) -> Settings {
+        Settings::new(
+            SETTINGS_SCHEMA_VERSION,
+            resolution,
+            frame_cap,
+            upscaler,
+            extras_enabled,
+        )
+        .expect("current schema version is always valid")
+        .with_upscaling_config(current.upscaling_config())
+        .with_button_prompts(current.button_prompts())
+        .with_stereo_mode(current.stereo_mode())
+        .with_sbs_video_swap(current.sbs_video_swap())
+    }
+
     /// Steps the draft resolution scale within `0..=4` (provisional R10).
     pub fn step_resolution_scale(&mut self, delta: i8) -> bool {
         let Page::Settings {
@@ -299,14 +322,13 @@ impl LauncherFocus {
             MAX_RESOLUTION_SCALE,
         );
         *draft_scale = next;
-        *draft = Settings::new(
-            SETTINGS_SCHEMA_VERSION,
+        *draft = Self::rebuild_draft_preserving_extended(
+            *draft,
             resolution_from_scale(next),
             draft.frame_cap(),
             draft.upscaler(),
             draft.extras_enabled(),
-        )
-        .expect("current schema version is always valid");
+        );
         true
     }
 
@@ -327,14 +349,13 @@ impl LauncherFocus {
             MAX_UPSCALING_FILTER,
         );
         *draft_filter = next;
-        *draft = Settings::new(
-            SETTINGS_SCHEMA_VERSION,
+        *draft = Self::rebuild_draft_preserving_extended(
+            *draft,
             draft.resolution(),
             draft.frame_cap(),
             upscaler_from_filter(next),
             draft.extras_enabled(),
-        )
-        .expect("current schema version is always valid");
+        );
         true
     }
 
@@ -348,14 +369,13 @@ impl LauncherFocus {
             FrameCap::Fps60 => FrameCap::Fps30,
             FrameCap::Fps30 => FrameCap::Fps60,
         };
-        *draft = Settings::new(
-            SETTINGS_SCHEMA_VERSION,
+        *draft = Self::rebuild_draft_preserving_extended(
+            *draft,
             draft.resolution(),
             cap,
             draft.upscaler(),
             draft.extras_enabled(),
-        )
-        .expect("current schema version is always valid");
+        );
         true
     }
 
@@ -364,14 +384,13 @@ impl LauncherFocus {
         let Page::Settings { draft, .. } = &mut self.page else {
             return false;
         };
-        *draft = Settings::new(
-            SETTINGS_SCHEMA_VERSION,
+        *draft = Self::rebuild_draft_preserving_extended(
+            *draft,
             draft.resolution(),
             draft.frame_cap(),
             draft.upscaler(),
             !draft.extras_enabled(),
-        )
-        .expect("current schema version is always valid");
+        );
         true
     }
 

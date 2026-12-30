@@ -620,7 +620,7 @@ fn redact_home(path: &Path, home: Option<&Path>, os: OutputGuardOs) -> String {
             }
         }
     }
-    raw_str
+    crate::redact_host_paths(&raw_str)
 }
 
 #[cfg(test)]

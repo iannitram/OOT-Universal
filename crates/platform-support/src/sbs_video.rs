@@ -153,8 +153,9 @@ pub struct SbsVideoJob {
 
 /// Errors returned by SBS video conversion planning or asset swap validation.
 ///
-/// All [`fmt::Display`] outputs redact host home/filesystem paths via [`crate::redact_host_paths`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Both [`fmt::Display`] and [`fmt::Debug`] outputs redact host home/filesystem paths via
+/// [`crate::redact_host_paths`] (`M10`).
+#[derive(Clone, Eq, PartialEq)]
 pub enum SbsVideoError {
     /// Conversion target variant cannot be `Standard2D`.
     InvalidTargetVariant,
@@ -242,10 +243,77 @@ impl fmt::Display for SbsVideoError {
     }
 }
 
+impl fmt::Debug for SbsVideoError {
+    /// Formats a host-path-redacted debug representation (`M10`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidTargetVariant => f.write_str("InvalidTargetVariant"),
+            Self::DepthOutOfRange => f.write_str("DepthOutOfRange"),
+            Self::ConvergenceOutOfRange => f.write_str("ConvergenceOutOfRange"),
+            Self::CrfOutOfRange(crf) => f.debug_tuple("CrfOutOfRange").field(crf).finish(),
+            Self::TargetFpsOutOfRange(fps) => {
+                f.debug_tuple("TargetFpsOutOfRange").field(fps).finish()
+            }
+            Self::InvalidRoot { role, detail } => f
+                .debug_struct("InvalidRoot")
+                .field("role", role)
+                .field("detail", &redact_host_paths(detail))
+                .finish(),
+            Self::OverlappingRoots => f.write_str("OverlappingRoots"),
+            Self::OutputGuard(detail) => f
+                .debug_tuple("OutputGuard")
+                .field(&redact_host_paths(detail))
+                .finish(),
+            Self::InvalidRelativeAssetPath(reason) => f
+                .debug_tuple("InvalidRelativeAssetPath")
+                .field(&redact_host_paths(reason))
+                .finish(),
+            Self::UnsafeFilePath(detail) => f
+                .debug_tuple("UnsafeFilePath")
+                .field(&redact_host_paths(detail))
+                .finish(),
+            Self::DuplicateAsset(rel) => f
+                .debug_tuple("DuplicateAsset")
+                .field(&redact_host_paths(rel))
+                .finish(),
+        }
+    }
+}
+
 impl std::error::Error for SbsVideoError {}
 
+/// Returns `true` when `stem` (case-insensitively) matches a reserved Win32 DOS device name.
+fn is_reserved_windows_device_stem(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 /// Validates and canonicalizes a relative video asset path (forward slashes, no traversal,
-/// no leading `-`, no control chars, allowed video extension).
+/// no leading `-`, no control chars, no reserved Windows device names, allowed video extension).
 pub fn validate_canonical_video_rel_path(raw: &str) -> Result<String, SbsVideoError> {
     if raw.is_empty() || raw.len() > MAX_VIDEO_REL_PATH_BYTES {
         return Err(SbsVideoError::InvalidRelativeAssetPath(
@@ -289,6 +357,12 @@ pub fn validate_canonical_video_rel_path(raw: &str) -> Result<String, SbsVideoEr
                 "path segments must contain only ASCII alphanumerics, `_`, `-`, or `.`".to_owned(),
             ));
         }
+        let dev_stem = seg.split('.').next().unwrap_or(seg);
+        if is_reserved_windows_device_stem(dev_stem) {
+            return Err(SbsVideoError::InvalidRelativeAssetPath(
+                "path segment uses a reserved Windows device name".to_owned(),
+            ));
+        }
         segments.push(seg);
     }
 
@@ -313,15 +387,30 @@ pub fn validate_canonical_video_rel_path(raw: &str) -> Result<String, SbsVideoEr
     Ok(segments.join("/"))
 }
 
-/// Computes the deterministic canonical relative path for `variant` from a validated `base_2d_rel`.
+/// Computes the deterministic canonical relative path for `variant` from a validated 2D `base_2d_rel`.
+///
+/// Rejects `base_2d_rel` inputs that are already nested under `sbs3d/` and validates the resulting
+/// candidate variant path against all canonical length and segment bounds.
 pub fn variant_relative_path(
     base_2d_rel: &str,
     variant: SbsVideoVariant,
 ) -> Result<String, SbsVideoError> {
     let canonical = validate_canonical_video_rel_path(base_2d_rel)?;
+    if canonical
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("sbs3d"))
+    {
+        return Err(SbsVideoError::InvalidRelativeAssetPath(
+            "base 2D video path must not already reside under `sbs3d/`".to_owned(),
+        ));
+    }
     match variant.subdir_prefix() {
         None => Ok(canonical),
-        Some(prefix) => Ok(format!("{prefix}/{canonical}")),
+        Some(prefix) => {
+            let candidate = format!("{prefix}/{canonical}");
+            validate_canonical_video_rel_path(&candidate)
+        }
     }
 }
 
@@ -338,7 +427,8 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 /// Validates an absolute root path (`input_root` or `output_root`), refusing relative paths,
-/// control bytes, `..` traversal, and symlinks/reparse points along existing ancestors.
+/// bare filesystem roots, device namespaces, control bytes, `..` traversal, trailing dots/spaces,
+/// and symlinks/reparse points along existing ancestors.
 fn validate_root_path(root: &Path, role: &'static str) -> Result<(), SbsVideoError> {
     let raw_bytes = root.as_os_str().as_encoded_bytes();
     if raw_bytes.is_empty() {
@@ -347,7 +437,7 @@ fn validate_root_path(root: &Path, role: &'static str) -> Result<(), SbsVideoErr
             detail: "path must not be empty".to_owned(),
         });
     }
-    if raw_bytes.iter().any(|&b| matches!(b, 0 | b'\r' | b'\n')) {
+    if raw_bytes.iter().any(|&b| b == 0 || b.is_ascii_control()) {
         return Err(SbsVideoError::InvalidRoot {
             role,
             detail: "path contains control or NUL bytes".to_owned(),
@@ -360,11 +450,43 @@ fn validate_root_path(root: &Path, role: &'static str) -> Result<(), SbsVideoErr
         });
     }
     if root.components().any(|c| {
-        matches!(c, Component::ParentDir) || matches!(c, Component::Normal(seg) if seg == "..")
+        matches!(c, Component::ParentDir | Component::CurDir)
+            || matches!(c, Component::Normal(seg) if seg == ".." || seg == ".")
     }) {
         return Err(SbsVideoError::InvalidRoot {
             role,
-            detail: "path must not contain `..` traversal".to_owned(),
+            detail: "path must not contain `.` or `..` traversal".to_owned(),
+        });
+    }
+
+    let mut has_normal_segment = false;
+    for comp in root.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                if matches!(prefix.kind(), std::path::Prefix::DeviceNS(_)) {
+                    return Err(SbsVideoError::InvalidRoot {
+                        role,
+                        detail: "Windows device namespace prefixes are not allowed".to_owned(),
+                    });
+                }
+            }
+            Component::Normal(seg) => {
+                has_normal_segment = true;
+                let seg_bytes = seg.as_encoded_bytes();
+                if matches!(seg_bytes.last(), Some(b'.' | b' ')) {
+                    return Err(SbsVideoError::InvalidRoot {
+                        role,
+                        detail: "path segment must not end with trailing dot or space".to_owned(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if !has_normal_segment {
+        return Err(SbsVideoError::InvalidRoot {
+            role,
+            detail: "path must name a directory below the filesystem root".to_owned(),
         });
     }
 
@@ -420,6 +542,124 @@ fn validate_root_path(root: &Path, role: &'static str) -> Result<(), SbsVideoErr
         }
     }
     Ok(())
+}
+
+/// Strips Windows `\\?\` / `\\?\UNC\` extended-length verbatim prefixes for clean `ffmpeg` argv paths.
+fn strip_windows_verbatim_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Joins a validated canonical forward-slash `rel` path under `root`, walking every existing
+/// intermediate parent directory and leaf file to refuse symlinks, Win32 reparse points,
+/// non-directory intermediate entries, non-file leaf entries, and non-`NotFound` I/O failures.
+fn resolve_verified_asset_path_under_root(
+    root: &Path,
+    rel: &str,
+    role: &'static str,
+) -> Result<PathBuf, SbsVideoError> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut full_path = root.to_path_buf();
+    for seg in &parts {
+        full_path.push(seg);
+    }
+
+    let mut cursor = root.to_path_buf();
+    let mut parent_exists = true;
+    if parts.len() > 1 {
+        for dir_seg in &parts[..parts.len() - 1] {
+            cursor.push(dir_seg);
+            match fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if is_symlink_or_reparse(&meta) {
+                        return Err(SbsVideoError::UnsafeFilePath(format!(
+                            "{role} intermediate directory at {} must not be a symlink or reparse point",
+                            redact_host_paths(&cursor.to_string_lossy())
+                        )));
+                    }
+                    if !meta.is_dir() {
+                        return Err(SbsVideoError::UnsafeFilePath(format!(
+                            "{role} intermediate entry at {} must be a directory",
+                            redact_host_paths(&cursor.to_string_lossy())
+                        )));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    parent_exists = false;
+                    break;
+                }
+                Err(err) => {
+                    return Err(SbsVideoError::UnsafeFilePath(format!(
+                        "{role} intermediate metadata check failed ({})",
+                        err.kind()
+                    )));
+                }
+            }
+        }
+    }
+
+    if parent_exists {
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                    return Err(SbsVideoError::UnsafeFilePath(format!(
+                        "{role} asset at {} must be a regular non-symlink file",
+                        redact_host_paths(&full_path.to_string_lossy())
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(SbsVideoError::UnsafeFilePath(format!(
+                    "{role} asset metadata check failed ({})",
+                    err.kind()
+                )));
+            }
+        }
+    }
+
+    Ok(strip_windows_verbatim_path(&full_path))
+}
+
+/// Returns `true` when `input_path` and `output_path` refer to the same path or underlying file.
+fn paths_alias_same_file(input_path: &Path, output_path: &Path, fold_case: bool) -> bool {
+    if is_same_or_under(output_path, input_path, fold_case)
+        || is_same_or_under(input_path, output_path, fold_case)
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(in_meta), Ok(out_meta)) = (
+            fs::symlink_metadata(input_path),
+            fs::symlink_metadata(output_path),
+        ) {
+            if in_meta.dev() == out_meta.dev() && in_meta.ino() == out_meta.ino() {
+                return true;
+            }
+        }
+    }
+    if let (Ok(in_canon), Ok(out_canon)) =
+        (fs::canonicalize(input_path), fs::canonicalize(output_path))
+    {
+        if is_same_or_under(&out_canon, &in_canon, fold_case)
+            && is_same_or_under(&in_canon, &out_canon, fold_case)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns `true` if `candidate` equals or lies inside `root` (folding case on case-insensitive OSes).
@@ -575,52 +815,41 @@ pub fn plan_sbs_video_conversion_with_guard<S: AsRef<str>>(
     validate_root_path(input_root, "input_root")?;
     validate_root_path(output_root, "output_root")?;
 
-    let checked_output_root = guard
-        .check_out_location(output_root, git_run)
-        .map_err(|err: OutputGuardError| SbsVideoError::OutputGuard(err.to_string()))?;
+    let checked_output_root =
+        guard
+            .check_out_location(output_root, git_run)
+            .map_err(|err: OutputGuardError| {
+                SbsVideoError::OutputGuard(redact_host_paths(&err.to_string()))
+            })?;
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let normalized_input_root =
         normalize_abs_in(input_root, &cwd).unwrap_or_else(|_| input_root.to_path_buf());
     let fold_case = OutputGuardOs::current().case_insensitive();
-    if is_same_or_under(&checked_output_root, &normalized_input_root, fold_case) {
+    if is_same_or_under(&checked_output_root, &normalized_input_root, fold_case)
+        || is_same_or_under(&normalized_input_root, &checked_output_root, fold_case)
+    {
         return Err(SbsVideoError::OverlappingRoots);
     }
 
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen_ci = std::collections::BTreeSet::new();
     let mut jobs = Vec::with_capacity(relative_assets.len());
 
     for raw_rel in relative_assets {
         let source_rel = validate_canonical_video_rel_path(raw_rel.as_ref())?;
-        if !seen.insert(source_rel.clone()) {
+        if !seen_ci.insert(source_rel.to_ascii_lowercase()) {
             return Err(SbsVideoError::DuplicateAsset(source_rel));
         }
         let output_rel = variant_relative_path(&source_rel, params.variant)?;
 
-        let mut input_path = normalized_input_root.clone();
-        for seg in source_rel.split('/') {
-            input_path.push(seg);
-        }
-        if let Ok(meta) = fs::symlink_metadata(&input_path) {
-            if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(SbsVideoError::UnsafeFilePath(format!(
-                    "input asset at {} must be a regular non-symlink file",
-                    redact_host_paths(&input_path.to_string_lossy())
-                )));
-            }
-        }
-
-        let mut output_path = checked_output_root.clone();
-        for seg in output_rel.split('/') {
-            output_path.push(seg);
-        }
-        if let Ok(meta) = fs::symlink_metadata(&output_path) {
-            if is_symlink_or_reparse(&meta) {
-                return Err(SbsVideoError::UnsafeFilePath(format!(
-                    "output asset at {} must not be a symlink or reparse point",
-                    redact_host_paths(&output_path.to_string_lossy())
-                )));
-            }
+        let input_path =
+            resolve_verified_asset_path_under_root(&normalized_input_root, &source_rel, "input")?;
+        let output_path =
+            resolve_verified_asset_path_under_root(&checked_output_root, &output_rel, "output")?;
+        if paths_alias_same_file(&input_path, &output_path, fold_case) {
+            return Err(SbsVideoError::UnsafeFilePath(
+                "input and output video paths must not alias the same file".to_owned(),
+            ));
         }
 
         let ffmpeg_argv =
@@ -640,6 +869,21 @@ pub fn plan_sbs_video_conversion_with_guard<S: AsRef<str>>(
     Ok(jobs)
 }
 
+/// Resolves the default application data root best-effort so [`plan_sbs_video_conversion`]
+/// prevents outputs from landing inside the app's own data directory.
+fn default_host_app_data_root() -> Option<PathBuf> {
+    let os = crate::app_dirs::AppOs::current()?;
+    let ids = crate::app_dirs::AppIds::new("oot")
+        .ok()?
+        .with_mac_folder("OOT-Universal")
+        .ok()?
+        .with_data_dir_var("OOT_DATA_DIR");
+    let vars =
+        crate::app_dirs::Vars::from_lookup(os, ids.data_dir_var(), |k| std::env::var(k).ok())
+            .ok()?;
+    Some(crate::app_dirs::AppDirs::for_os(os, &ids, &vars).data)
+}
+
 /// Plans deterministic owner-side 3D SBS video conversion jobs using the host environment's
 /// default [`OutputGuard`] and [`host_git`] repository check (`R28` / `M10`).
 pub fn plan_sbs_video_conversion<S: AsRef<str>>(
@@ -651,7 +895,7 @@ pub fn plan_sbs_video_conversion<S: AsRef<str>>(
     let guard = OutputGuard::from_lookup(
         OutputGuardOs::current(),
         Some(input_root.to_path_buf()),
-        None,
+        default_host_app_data_root(),
         Vec::new(),
         |key| std::env::var(key).ok(),
     );
@@ -693,6 +937,63 @@ impl VideoVariantStatus {
         present: true,
         verified: false,
     };
+
+    /// Classifies an observed on-disk variant file, treating zero-byte (`size_bytes == 0`) or
+    /// unverified files as [`Self::CORRUPT`] so truncated outputs never swap over `Standard2D`.
+    #[must_use]
+    pub const fn from_disk_check(present: bool, size_bytes: u64, integrity_verified: bool) -> Self {
+        if !present {
+            Self::ABSENT
+        } else if size_bytes == 0 || !integrity_verified {
+            Self::CORRUPT
+        } else {
+            Self::VERIFIED
+        }
+    }
+}
+
+/// Probes converted Full SBS and Half SBS video variants on disk under `converted_root` for a
+/// validated 2D `base_2d_rel`, refusing symlinks/reparse points and classifying zero-byte or
+/// unverified files as [`VideoVariantStatus::CORRUPT`].
+pub fn probe_video_variants_on_disk(
+    converted_root: &Path,
+    base_2d_rel: &str,
+    full_integrity_ok: bool,
+    half_integrity_ok: bool,
+) -> Result<AvailableVideoVariants, SbsVideoError> {
+    validate_root_path(converted_root, "output_root")?;
+    let probe_one = |variant: SbsVideoVariant,
+                     integrity_ok: bool|
+     -> Result<VideoVariantStatus, SbsVideoError> {
+        let rel = variant_relative_path(base_2d_rel, variant)?;
+        let path = resolve_verified_asset_path_under_root(converted_root, &rel, "variant")?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                    return Err(SbsVideoError::UnsafeFilePath(format!(
+                        "variant asset at {} must be a regular non-symlink file",
+                        redact_host_paths(&path.to_string_lossy())
+                    )));
+                }
+                Ok(VideoVariantStatus::from_disk_check(
+                    true,
+                    meta.len(),
+                    integrity_ok,
+                ))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(VideoVariantStatus::ABSENT)
+            }
+            Err(err) => Err(SbsVideoError::UnsafeFilePath(format!(
+                "variant asset metadata check failed ({})",
+                err.kind()
+            ))),
+        }
+    };
+    Ok(AvailableVideoVariants {
+        full_sbs: probe_one(SbsVideoVariant::FullSbs3D, full_integrity_ok)?,
+        half_sbs: probe_one(SbsVideoVariant::HalfSbs3D, half_integrity_ok)?,
+    })
 }
 
 /// Availability table of converted 3D SBS variants for a single 2D base video asset.
@@ -743,7 +1044,7 @@ pub fn select_video_asset_for_display(
     auto_swap_enabled: bool,
     available_variants: AvailableVideoVariants,
 ) -> Result<VideoSwapDecision, SbsVideoError> {
-    let canonical_2d = validate_canonical_video_rel_path(base_2d_rel)?;
+    let canonical_2d = variant_relative_path(base_2d_rel, SbsVideoVariant::Standard2D)?;
 
     if !auto_swap_enabled {
         return Ok(VideoSwapDecision {
