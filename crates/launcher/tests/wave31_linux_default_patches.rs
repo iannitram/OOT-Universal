@@ -59,6 +59,9 @@ mod linux_only {
         assert!(expected_dir
             .join("0001-adaptive-controller-prompts.patch")
             .is_file());
+        assert!(expected_dir
+            .join("0002-radv-igpu-visual-and-taau-fixes.patch")
+            .is_file());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -90,5 +93,16 @@ mod linux_only {
         );
         assert!(!work_dir.join("patches").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linux_default_build_jobs_scales_safely_within_two_to_four() {
+        use oot_launcher::headless::default_linux_build_jobs;
+        assert_eq!(default_linux_build_jobs(1), 2);
+        assert_eq!(default_linux_build_jobs(4), 2);
+        assert_eq!(default_linux_build_jobs(8), 2);
+        assert_eq!(default_linux_build_jobs(12), 3);
+        assert_eq!(default_linux_build_jobs(16), 4);
+        assert_eq!(default_linux_build_jobs(32), 4);
     }
 }

@@ -381,6 +381,14 @@ fn build_cli_production_setup_config(
     Ok(prod_cfg)
 }
 
+/// Chooses a memory-safe default parallel compile job count (`2..=4`) for Linux
+/// `nx2/make_game.py` builds: keeps 8-thread handhelds at `2` jobs while allowing
+/// 16+ thread Linux handhelds/desktops to use `4` jobs (~2x faster full builds).
+#[cfg(target_os = "linux")]
+pub fn default_linux_build_jobs(available_threads: usize) -> u32 {
+    (available_threads / 4).clamp(2, 4) as u32
+}
+
 /// Constructs [`ProductionSetupConfig`] from validated CLI arguments on Linux.
 #[cfg(target_os = "linux")]
 pub fn build_cli_production_setup_config(
@@ -469,6 +477,11 @@ pub fn build_cli_production_setup_config(
         output_root,
     );
     prod_cfg.nup_path = config.setup_nup.clone();
+    prod_cfg.jobs = default_linux_build_jobs(
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(8),
+    );
 
     if config.provision_toolchains || config.cpm_base_url.is_some() {
         use oot_build_probe::prepare_cpm::CpmProvisionSpec;

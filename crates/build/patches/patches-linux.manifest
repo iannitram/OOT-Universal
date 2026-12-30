@@ -1,4 +1,4 @@
-# Ordered Linux/SteamOS ProjectReLink patch series: portability base followed by adaptive controller prompts.
+# Ordered Linux/SteamOS ProjectReLink patch series: portability base, adaptive controller prompts, and RADV iGPU visual/TAAU fixes.
 # Format: oot-relink-patches.v1 (verified fail-closed by crates/build/src/relink_source.rs).
 format oot-relink-patches.v1
 pin 16cba0845075868d211c63674156fa37401d852e
@@ -40,3 +40,9 @@ after host/nn_hid.c 7c3357aea65ffb49bcf0f81bd0390a80f927470b48af7ed343ba0cb78f40
 after host/pad_sdl.c 6f129e9bebbbc96de9c8f8f351014e4a8e8030b4c1e4704f92be37a03564ab94
 after host/prompts.c 979beadcff978ee4eace4f671d511b38286cbd4e5f6f55656518f3e86c50430a
 after host/prompts.h b1679c3a6373490d04ef1c146c7988e18e4081c940a7316a870b38cf8253d3f5
+
+patch 0002-radv-igpu-visual-and-taau-fixes.patch abf5c5ce13bfe41a6db8a7b3021e9b58f076d409a441a7d94324fcbc0626952e
+before gpu/vk/vk_draw.cpp 64bdfdd1eb6f85f92913d89a860f5f69d9c958a23bc6e5204ff533a800df5767
+before gpu/vk/vk_replay.cpp b6f4da206ad04e7c55b952ea67447a9fd6c1ca64437923bbe35250b106f2e38c
+after gpu/vk/vk_draw.cpp ebeaa736da280e95b15e052c7402720d57022a21866ddcda476c206713118510
+after gpu/vk/vk_replay.cpp ee66d82043c8e70b098f11c54b8bf36b15937e4fbf70b5798c79837f3829b9b0

@@ -75,6 +75,10 @@ pub const DEFAULT_LINUX_RELINK_PATCH_FILES: &[(&str, &[u8])] = &[
         "0001-adaptive-controller-prompts.patch",
         include_bytes!("../patches/0001-adaptive-controller-prompts.patch"),
     ),
+    (
+        "0002-radv-igpu-visual-and-taau-fixes.patch",
+        include_bytes!("../patches/0002-radv-igpu-visual-and-taau-fixes.patch"),
+    ),
 ];
 
 /// Parses the embedded default Linux/SteamOS ProjectReLink patch manifest.

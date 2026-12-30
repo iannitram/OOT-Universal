@@ -35,7 +35,7 @@ fn temp_dir(label: &str) -> PathBuf {
 fn default_linux_patch_manifest_materializes_and_verifies() {
     let manifest = default_linux_relink_patch_manifest();
     assert_eq!(manifest.pin, "16cba0845075868d211c63674156fa37401d852e");
-    assert_eq!(manifest.patches.len(), 2);
+    assert_eq!(manifest.patches.len(), 3);
     assert_eq!(
         manifest.patches[0].name,
         "0000-relink-linux-portability.patch"
@@ -48,7 +48,15 @@ fn default_linux_patch_manifest_materializes_and_verifies() {
         manifest.patches[1].name,
         "0001-adaptive-controller-prompts.patch"
     );
-    assert_eq!(DEFAULT_LINUX_RELINK_PATCH_FILES.len(), 2);
+    assert_eq!(
+        manifest.patches[2].name,
+        "0002-radv-igpu-visual-and-taau-fixes.patch"
+    );
+    assert_eq!(
+        manifest.patches[2].sha256,
+        "abf5c5ce13bfe41a6db8a7b3021e9b58f076d409a441a7d94324fcbc0626952e"
+    );
+    assert_eq!(DEFAULT_LINUX_RELINK_PATCH_FILES.len(), 3);
 
     let dir = temp_dir("patches");
     let written = write_default_linux_relink_patches(&dir).expect("write default linux patches");
@@ -56,6 +64,9 @@ fn default_linux_patch_manifest_materializes_and_verifies() {
     assert!(dir.join("patches-linux.manifest").is_file());
     assert!(dir.join("0000-relink-linux-portability.patch").is_file());
     assert!(dir.join("0001-adaptive-controller-prompts.patch").is_file());
+    assert!(dir
+        .join("0002-radv-igpu-visual-and-taau-fixes.patch")
+        .is_file());
     let _ = fs::remove_dir_all(&dir);
 }
 

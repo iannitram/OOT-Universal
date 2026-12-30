@@ -1,0 +1,98 @@
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -420,6 +420,9 @@
+     // Direct (non-mirrored) uniform ranges copied once for each submitted-memory
+     // view and again after an inline update or another submit in this recording.
+     mkwvk::direct_ub::Cache<VkBuffer> direct_ub_at;
++    // Direct (non-mirrored) read-only UI storage buffers copied once per submitted-memory view
++    // so integrated GPUs (RX_VK_MIRROR=0) do not race the CPU rewriting HUD records mid-frame.
++    mkwvk::direct_ub::Cache<VkBuffer> direct_ssbo_at;
+ };
+ // (a recording's first stream: one for each of the kRecordings slots. RX_VK_STREAM_MB=<n>: that size, 2 by default; a recording
+ // that needs more is given a bigger stream for the rest of it (RX_VK_STREAM_GROW_OFF=1: draws are skipped instead, and the default
+@@ -2962,6 +2965,34 @@
+                              "%#llx%s", (unsigned long long)p.key, ns, (unsigned)d.cbuf_index, off,
+                              (unsigned long long)addr, (unsigned long long)size, d.is_written ? " (written)" : "");
+                 }
++                // (relink, igpu-fix) Direct (non-mirrored) read-only 2D/UI storage buffers alias guest RAM
++                // on integrated GPUs (RX_VK_MIRROR=0), so the CPU can overwrite HUD records before the GPU
++                // finishes reading them. Copy small read-only UI storage buffers into the recording stream
++                // from the submit-time capture (just like direct_ub), avoiding both HUD glitches and the
++                // RX_VK_WAIT_GPU=0 stall. RX_VK_UI_SSBO_SNAPSHOT=0 restores direct binding for A/B tests.
++                static const bool ui_ssbo_snap = !getenv("RX_VK_UI_SSBO_SNAPSHOT") || atoi(getenv("RX_VK_UI_SSBO_SNAPSHOT")) != 0;
++                if (ui_ssbo_snap && ui_draw_now && b && b.direct && !d.is_written && !bare && d.count == 1 && n <= (256ull << 10)) {
++                    static std::atomic_flag ssbo_told = ATOMIC_FLAG_INIT;
++                    if (!ssbo_told.test_and_set())
++                        logf("vk: direct UI storage buffers copied into the recording stream (RX_VK_UI_SSBO_SNAPSHOT=0: direct)");
++                    const uint64_t generation = ub_generation(), capture_view = memory_capture_view();
++                    VkBuffer snap_buf = VK_NULL_HANDLE;
++                    uint64_t snap_at = 0;
++                    if (cur->direct_ssbo_at.find(base, n, generation, capture_view, &snap_buf, &snap_at)) {
++                        b.buffer = snap_buf;
++                        b.offset = snap_at;
++                        b.direct = false;
++                    } else {
++                        const uint64_t snap_at_new = stream_alloc(n, salign);
++                        if (snap_at_new != UINT64_MAX) {
++                            memory_read_as_submitted(base, cur->mapped + snap_at_new, n);
++                            (void)cur->direct_ssbo_at.keep(base, n, generation, capture_view, cur->stream, snap_at_new);
++                            b.buffer = cur->stream;
++                            b.offset = snap_at_new;
++                            b.direct = false;
++                        }
++                    }
++                }
+                 if (b && peek_prog(p.key)) peek_binds.push_back({b.buffer, b.offset, n, (uint32_t)ns, d.cbuf_index, off, ~0U, addr, base});
+                 dw().bufs.push_back(b ? VkDescriptorBufferInfo{b.buffer, b.offset, n}
+                                     : VkDescriptorBufferInfo{dev.null_descriptor ? VK_NULL_HANDLE : zero_buffer, 0,
+@@ -4514,6 +4545,7 @@
+     r.used = 0, r.before = 0;
+     r.c1_at.clear();
+     r.direct_ub_at.reset();
++    r.direct_ssbo_at.reset();
+     cur = &r;
+     pass() = Pass{};
+     work_since_barrier = false;
+@@ -7445,7 +7477,7 @@
+     // locked 60 with this in its place)
+     static const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS")
+                               : Shader::Backend::SPIRV::mma_software || getenv("RX_VK_NO_F16")
+-                                    ? "fd029a317a9a4b94" : "-";   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
++                                    ? "fd029a317a9a4b94,9dc98871eb7fc101" : "-";   // (RX_VK_NO_F16: vk_shader.cpp leaves the network out)
+     if (keys[0] == '-' && !keys[1]) return false;   // (relink: the default on cards with native multiplies, without a snprintf a dispatch)
+     char hex[24];
+     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+@@ -7641,7 +7673,7 @@
+     if (!handle) return false;
+     texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+     if (!out || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;
+-    const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : "fd029a317a9a4b94";
++    const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : "fd029a317a9a4b94,9dc98871eb7fc101";
+     return typed_upscale(cmd, dw().imgs[0].imageView, dw().imgs[ntex].imageView, out, level, p.key, keys, true);
+ }
+ 
+--- a/gpu/vk/vk_replay.cpp
++++ b/gpu/vk/vk_replay.cpp
+@@ -3616,8 +3616,21 @@
+             // (igpu-fix) =0 by default on AMD integrated GPUs: the GPU reads guest memory where it is, and a Radeon 890M ran far
+             // enough behind that the game had rewritten its HUD's records by the time a pass read them: icons flashing in the middle
+             // of the screen and the minimap drawn with another texture whenever the camera moved, gone with the wait (48-56 fps)
++            // (radv-igpu-fix) AMD integrated GPUs on Linux/SteamOS Mesa RADV also run with RX_VK_MIRROR=0
++            // (guest memory read in place without VRAM mirrors). Waiting on each present prevents the CPU
++            // from overwriting HUD records and 3D culling/foliage buffers before the GPU reads them while
++            // keeping RADV's working GPU ASTC decode and GPU unswizzle enabled.
++            static const bool radv_igpu = [] {
++                if (dev.props.vendorID != 0x1002 || dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || !dev.physical)
++                    return false;
++                VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
++                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
++                p2.pNext = &dp;
++                vkGetPhysicalDeviceProperties2(dev.physical, &p2);
++                return dp.driverID == VK_DRIVER_ID_MESA_RADV;
++            }();
+             static const int ahead = getenv("RX_VK_WAIT_GPU") ? atoi(getenv("RX_VK_WAIT_GPU"))
+-                                     : amd_igpu()
++                                     : (amd_igpu() || radv_igpu)
+                                          ? (logf("vk: an AMD integrated GPU: each present waits for its frame's GPU work (RX_VK_WAIT_GPU=-1: not)"), 0)
+                                          : -1;
+             if (ahead == 0) wait_value(value);
