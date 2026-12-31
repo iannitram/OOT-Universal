@@ -451,6 +451,10 @@ pub fn plan_provisioning(
             ];
             if spec.wheel_dir.is_some() {
                 fp_pip_args.push(OsString::from("--unshare=network"));
+            } else {
+                // `org.freedesktop.Sdk` does not grant network access by default; online
+                // PyPI wheel installs require an explicit `--share=network` opt-in.
+                fp_pip_args.push(OsString::from("--share=network"));
             }
             fp_pip_args.push(OsString::from("--nofilesystem=host"));
             fp_pip_args.push(OsString::from("--nofilesystem=home"));
