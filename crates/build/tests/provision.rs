@@ -911,10 +911,15 @@ fn default_python_runs_venv_and_pip_inside_flatpak_sdk_runtime() {
         !pip_args.iter().any(|a| a == "--unshare=network"),
         "online pip install must not pass --unshare=network"
     );
+    assert!(
+        pip_args.iter().any(|a| a == "--share=network"),
+        "online pip install inside org.freedesktop.Sdk must explicitly pass --share=network"
+    );
     for want in [
         "run".to_owned(),
         "--user".to_owned(),
         "--devel".to_owned(),
+        "--share=network".to_owned(),
         "--nofilesystem=host".to_owned(),
         "--nofilesystem=home".to_owned(),
         format!("--filesystem={}", spec.venv_dir.display()),
@@ -945,6 +950,10 @@ fn default_python_runs_venv_and_pip_inside_flatpak_sdk_runtime() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert!(offline_args.iter().any(|a| a == "--unshare=network"));
+    assert!(
+        !offline_args.iter().any(|a| a == "--share=network"),
+        "offline wheelhouse pip install must not pass --share=network"
+    );
     assert!(offline_args
         .iter()
         .any(|a| a == &format!("--filesystem={}:ro", wheel_dir.display())));
